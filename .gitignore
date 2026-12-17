@@ -1,0 +1,10 @@
+# Ye lines apni project ki .gitignore me jod do (M0 tick ke saath)
+# Memory file personal decisions rakhti hai — git me nahi jayegi
+.memory/
+# API key wali local MCP config — git me kabhi nahi
+.cursor/mcp.json
+.agents/mcp_config.json
+# Secrets aur local cheezein
+.env
+.venv/
+__pycache__/

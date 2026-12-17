@@ -1,0 +1,6 @@
+# M0 Core Pins (TRD §3.4 — add M1+ packages when their milestone starts)
+fastapi==0.168.1
+uvicorn[standard]
+pydantic==2.14.4
+PyJWT>=2.15.0
+pytest
