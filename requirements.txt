@@ -1,6 +1,15 @@
-# M0 Core Pins (TRD §3.4 — add M1+ packages when their milestone starts)
+# M0 Core Pins (TRD §3.4)
 fastapi==0.168.1
 uvicorn[standard]
 pydantic==2.14.4
+pydantic-settings
 PyJWT>=2.15.0
 pytest
+
+# M1 Database & Auth Pins (TRD §3.4)
+sqlalchemy[asyncio]==2.1.10
+asyncpg
+alembic
+pwdlib[argon2]
+tzdata
+httpx

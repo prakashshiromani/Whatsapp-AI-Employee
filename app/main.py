@@ -2,9 +2,14 @@ import time
 
 from fastapi import FastAPI
 
+from app.api.admin import router as admin_router
+from app.api.auth import router as auth_router
+
 START_TIME = time.monotonic()
 
 app = FastAPI(title="WhatsApp AI Employee OS", version="1.1")
+app.include_router(auth_router)
+app.include_router(admin_router)
 
 
 @app.get("/health")

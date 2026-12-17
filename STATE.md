@@ -6,11 +6,16 @@
 
 **Last update:** 17 Dec 2026
 **Mode:** LEARNING (study/hint mode)
-**Milestone:** M0 — Setup (Din 1) · **Exit criteria PASS (14/14 tests pass)** → M1 ke liye ready
+**Milestone:** M1 — Neev (Database + Booking) · **Exit criteria PASS (20/20 tests pass)** → **Phase 1 Complete!** M2 ke liye ready
 
 ## Agla tick (yahi se shuru karo)
-- [ ] **GitHub repo banao / push karo** — secret kabhi commit nahi · _Proof: Repo link_
-- [ ] **M1 shuru:** Docker se PostgreSQL up (`docker-compose.yml`) ⭐⭐ · _Proof: compose output_
+- [x] **Docker se PostgreSQL up (`docker compose up -d`)** ⭐⭐ (`Docker 29.10.2`, `wa_ai_postgres` started)
+- [x] **Alembic migration — `database.md` ki 21 tables** ⭐⭐ (`f3a2f3e36fc7_initial_schema.py`, `alembic upgrade head` verified)
+- [x] **Double-booking DB exclusion constraint (`excl_no_double_booking`)** ⭐⭐ (`btree_gist` + `tstzrange` verified)
+- [x] **Seed data** — Glow Studio Salon (`app/db/seed.py`, idempotent)
+- [x] **Booking service + 20-parallel concurrency test** (`app/services/booking.py`, `tests/test_booking.py`) ⭐⭐
+- [x] **Admin JWT login + Admin APIs** (`app/api/auth.py`, `app/api/admin.py`, `app/services/reports.py`, `tests/test_admin_api.py` — 20/20 tests pass) ⭐⭐
+- [ ] **M2 shuru:** `llm.py` provider abstraction (Gemini Flash-Lite primary, Groq fallback) ⭐⭐
 
 ## M0 exit criteria (ye pass ho tabhi M1)
 `/health` chalta hai · 11 security tests pass · 3 zero-work tests pass
@@ -76,3 +81,6 @@
 |---|---|---|---|
 | 17 Dec 2026 | Token-saving setup pack bana (AGENTS, INDEX, STATE, skills, MCP config, TOOLS-ROADMAP) | Setup pack zip | Python check screenshot |
 | 17 Dec 2026 | M0 Setup complete: TRD §13 folders, `/health` + `/docs`, 7 security/slot/zero-work modules, `.env.example`, `requirements.lock.txt` | `pytest -q`: 14 passed in 0.17s | GitHub push + M1 Docker Postgres |
+| 17 Dec 2026 | M1 DB setup: `docker-compose.yml` (`wa_ai_postgres`), `app/config.py`, `app/db/models.py`, Alembic `f3a2f3e36fc7_initial_schema.py` | 21 tables + `excl_no_double_booking` verified in Postgres | Seed data + Booking service + Concurrency test |
+| 17 Dec 2026 | M1 Seed + Booking + 20-parallel Concurrency Test (`app/db/seed.py`, `app/services/booking.py`, `tests/test_booking.py`) | `pytest -q`: 18 passed in 1.65s (1/20 parallel booking success) | Admin JWT login + Admin APIs |
+| 17 Dec 2026 | M1 Complete: Admin JWT (`POST /auth/login`), Admin Services/Appointments/Daily Report APIs (`app/api/auth.py`, `app/api/admin.py`, `app/services/reports.py`) | `pytest -q`: 20 passed in 3.83s | Phase 2 / M2 (`llm.py` + LangGraph) |
