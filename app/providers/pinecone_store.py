@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from pinecone import Pinecone
+from pinecone import Pinecone, ServerlessSpec
 
 from app.config import get_settings
 from app.providers.vector_store import DEFAULT_VECTOR_COLLECTION, VectorChunk, VectorSearchHit
@@ -35,27 +35,16 @@ class PineconeVectorStore:
     ) -> None:
         settings = get_settings()
         self.client = client or Pinecone(api_key=settings.pinecone_api_key)
-        self.index_name = index_name or settings.pinecone_index or DEFAULT_VECTOR_COLLECTION
+        self.index_name = (index_name or settings.pinecone_index or DEFAULT_VECTOR_COLLECTION).replace("_", "-").lower()
         self.dim = dim
 
     def _ensure_index(self, name: str, dim: int = 768) -> None:
         if not self.client.has_index(name):
             self.client.indexes.create(
                 name=name,
-                schema={
-                    "fields": {
-                        "values": {
-                            "type": "dense_vector",
-                            "dimension": dim,
-                            "metric": "cosine",
-                        }
-                    }
-                },
-                deployment={
-                    "deployment_type": "managed",
-                    "cloud": "aws",
-                    "region": "us-east-1",
-                },
+                dimension=dim,
+                metric="cosine",
+                spec=ServerlessSpec(cloud="aws", region="us-east-1"),
             )
 
     def _get_index(self, name: str) -> Any:
