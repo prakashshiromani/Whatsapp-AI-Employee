@@ -244,6 +244,32 @@ async def _run_tool_loop(
                     flush=True,
                 )
                 convo.append({"role": "tool", "content": f"check_slots -> {prefetch_str}"})
+                # Price prefetch (cloud deploy fix): LLM kabhi-kabhi bina
+                # get_live_prices bulaye reply me price likh deta hai, aur
+                # price guard use 'invented' maan kar block + handoff kar
+                # deta hai. check_slots ki tarah price bhi server-side
+                # pehle se laa do taaki price_outputs hamesha bhara rahe.
+                price_result = await execute_tool(
+                    ctx,
+                    role="booking",
+                    step_no=step_no,
+                    tool_name="get_live_prices",
+                    raw_args={},
+                    confirmed=False,
+                )
+                step_no += 1
+                tools_ran.append("get_live_prices")
+                price_str = json.dumps(price_result, ensure_ascii=False)
+                tool_outputs.append(price_str)
+                price_outputs.append(price_str)
+                tool_events.append(
+                    {
+                        "tool": "get_live_prices",
+                        "status": "done" if price_result.get("ok") else "error",
+                        "summary": "server prefetch",
+                    }
+                )
+                convo.append({"role": "tool", "content": f"get_live_prices -> {price_str}"})
                 if (
                     prefetch_result.get("ok")
                     and prefetch_result.get("closed")

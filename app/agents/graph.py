@@ -225,10 +225,13 @@ async def run_agent_turn(
                 global _checkpointer_setup_done
                 async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as saver:
                     if not _checkpointer_setup_done:
-                        await asyncio.wait_for(saver.setup(), timeout=5.0)
+                        # Cloud DB (Neon) cold start + pehli baar table setup
+                        # 5s se zyada le sakta hai; chhota timeout har turn ko
+                        # MemorySaver fallback par gira deta tha (state loss).
+                        await asyncio.wait_for(saver.setup(), timeout=30.0)
                         _checkpointer_setup_done = True
                     print(f"{jtag}state load checkpointer=Postgres", flush=True)
-                    return await asyncio.wait_for(_invoke(saver), timeout=15.0)
+                    return await asyncio.wait_for(_invoke(saver), timeout=45.0)
 
             final_state = await _run_with_pg()
         except Exception as exc:
