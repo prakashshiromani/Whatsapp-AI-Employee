@@ -152,6 +152,70 @@ async def _build_closed_day_offer(
     }
 
 
+async def _build_open_day_offer(
+    ctx: ToolContext,
+    offer: dict[str, Any],
+    chosen_iso: str,
+    step_no: int,
+) -> dict[str, Any] | None:
+    """Deterministic open-day offer: requested slot available -> confirm ask.
+
+    Mirrors _build_closed_day_offer for the open-day case. Without this,
+    pending_action is only set when the LLM happens to call
+    book_appointment; a text-only LLM offer ('slot available hai, book
+    kar doon?') leaves no pending state, so the customer's 'kardo'/'haan'
+    next turn routes to clarify and the booking never happens. All
+    numbers come from the check_slots result and the Service row, so
+    grounding stays strict. Returns None if the service is gone.
+    """
+    svc_id_offer = offer.get("service_id")
+    svc_offer = await ctx.db.get(Service, int(svc_id_offer)) if svc_id_offer else None
+    if svc_offer is None:
+        return None
+    eff_price = svc_offer.offer_price_inr if svc_offer.offer_price_inr is not None else svc_offer.price_inr
+    price_str = str(int(eff_price)) if eff_price == int(eff_price) else str(eff_price)
+    extra_outputs = [f"{svc_offer.name} {price_str}"]
+    slot_isos = list(offer.get("slots") or [])
+    human_slots = list(offer.get("human_slots") or [])[:4]
+    chosen_dt = datetime.fromisoformat(chosen_iso)
+    chosen_human = format_human_datetime(chosen_dt, ctx.now)
+    human_summary = f"{chosen_human} {svc_offer.name} (₹{price_str})"
+    pending_action = {
+        "tool_name": "book_appointment",
+        "arguments": {
+            "service_id": int(svc_id_offer),
+            "staff_id": int(offer.get("staff_id")),
+            "starts_at": chosen_iso,
+            "idempotency_key": f"chat-{ctx.conversation_id}-{int(ctx.now.timestamp())}-{step_no}",
+        },
+        "human_summary": human_summary,
+    }
+    pending_offer = {
+        "service_id": int(svc_id_offer),
+        "service_name": svc_offer.name,
+        "price_inr": price_str,
+        "date": offer.get("target_date"),
+        "human_date": offer.get("human_date"),
+        "slots": slot_isos,
+        "human_slots": human_slots,
+        "proposed_starts_at": chosen_iso,
+        "staff_id": int(offer.get("staff_id")),
+    }
+    extra_outputs.append(human_summary)
+    reply_text = (
+        f"Haan, {human_summary} ka slot available hai. "
+        "Kya main aapka appointment confirm kar doon? "
+        "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+    )
+    extra_outputs.append(reply_text)
+    return {
+        "reply": reply_text,
+        "pending_action": pending_action,
+        "pending_offer": pending_offer,
+        "extra_outputs": extra_outputs,
+    }
+
+
 async def _run_tool_loop(
     state: AgentState,
     *,
@@ -270,6 +334,49 @@ async def _run_tool_loop(
                     }
                 )
                 convo.append({"role": "tool", "content": f"get_live_prices -> {price_str}"})
+                if (
+                    prefetch_result.get("ok")
+                    and not prefetch_result.get("closed")
+                    and parsed_prefetch.target_time is not None
+                ):
+                    # Open day + manga hua time available: deterministic
+                    # confirm offer (LLM ke tool-call par nirbhar nahi).
+                    chosen_iso = None
+                    for iso in list(prefetch_result.get("slots") or []):
+                        slot_dt = datetime.fromisoformat(iso)
+                        if (slot_dt.hour, slot_dt.minute) == (
+                            parsed_prefetch.target_time.hour,
+                            parsed_prefetch.target_time.minute,
+                        ):
+                            chosen_iso = iso
+                            break
+                    if chosen_iso is not None:
+                        offer_built = await _build_open_day_offer(
+                            ctx,
+                            {**prefetch_result, "service_id": prefetch_service_id},
+                            chosen_iso,
+                            step_no,
+                        )
+                        if offer_built is not None:
+                            tool_outputs.extend(offer_built["extra_outputs"])
+                            price_outputs.extend(offer_built["extra_outputs"])
+                            return {
+                                "reply": offer_built["reply"],
+                                "tools_ran": tools_ran,
+                                "tool_outputs": tool_outputs,
+                                "price_outputs": price_outputs,
+                                "kb_sources": kb_sources,
+                                "kb_price_amounts": kb_price_amounts,
+                                "tool_events": tool_events,
+                                "writes_attempted": writes_attempted,
+                                "changes_made": changes_made,
+                                "no_change_reason": no_change_reason,
+                                "pending_action": offer_built["pending_action"],
+                                "pending_offer": offer_built["pending_offer"],
+                                "handoff": handoff,
+                                "handoff_reason": handoff_reason,
+                                "llm_usage": llm_usage,
+                            }
                 if (
                     prefetch_result.get("ok")
                     and prefetch_result.get("closed")
