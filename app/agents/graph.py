@@ -28,7 +28,16 @@ _checkpointer_setup_done = False
 
 def _pg_conn_string() -> str:
     url = get_settings().database_url
-    return url.replace("postgresql+asyncpg://", "postgresql://")
+    url = url.replace("postgresql+asyncpg://", "postgresql://")
+    # Checkpointer psycopg use karta hai, jo libpq-style params samajhta
+    # hai (sslmode), asyncpg wala ssl nahi. Cloud DATABASE_URL me
+    # ?ssl=require hota hai — psycopg ke liye sslmode me badlo, aur
+    # channel_binding hatao (psycopg use bhi nahi samajhta).
+    url = url.replace("ssl=require", "sslmode=require")
+    url = url.replace("&channel_binding=require", "")
+    url = url.replace("channel_binding=require&", "")
+    url = url.replace("?channel_binding=require", "")
+    return url
 
 
 async def _clarify_node(state: AgentState) -> AgentState:
