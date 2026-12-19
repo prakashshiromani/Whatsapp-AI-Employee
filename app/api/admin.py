@@ -1,19 +1,33 @@
 """Admin APIs: services CRUD, appointments list/patch, daily report (api.md §5.3, §5.4, §5.9)."""
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+import hashlib
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.connection import get_db
-from app.db.models import AdminUser, Appointment, Business, Customer, Service, Staff
+from app.db.models import AdminUser, Appointment, Business, Conversation, Customer, Document, Handoff, Message, SecurityEvent, Service, Staff
+from app.channels.whatsapp import MetaWhatsAppClient, WhatsAppSender
+from app.channels.window import is_window_open
+from app.providers.embeddings import EmbeddingProvider, get_embedding_client
+from app.providers.vector_store import get_vector_store
+from app.rag.ingest import (
+    DocumentValidationError,
+    collection_name,
+    delete_document_vectors,
+    get_qdrant_client,
+    index_document_text,
+    sha256_hex,
+    validate_and_extract_text,
+)
 from app.security.jwt_auth import verify_token
 from app.services.reports import get_daily_report
 
@@ -310,3 +324,390 @@ async def daily_report(
         report_date=report_date,
         timezone_name=tz_name,
     )
+
+
+def get_doc_qdrant():
+    return get_vector_store()
+
+
+def get_doc_embedder() -> EmbeddingProvider:
+    return get_embedding_client()
+
+
+async def _check_upload_rate_limit(db: AsyncSession, business_id: int) -> bool:
+    now = datetime.now(timezone.utc)
+    key = f"doc_upload:{business_id}"
+    count = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO rate_limit_counters (key, window_start, count, updated_at)
+                VALUES (:key, :now, 1, :now)
+                ON CONFLICT (key) DO UPDATE SET
+                    count = CASE
+                        WHEN rate_limit_counters.window_start < :cutoff THEN 1
+                        ELSE rate_limit_counters.count + 1
+                    END,
+                    window_start = CASE
+                        WHEN rate_limit_counters.window_start < :cutoff THEN :now
+                        ELSE rate_limit_counters.window_start
+                    END,
+                    updated_at = :now
+                RETURNING count
+                """
+            ),
+            {"key": key, "now": now, "cutoff": now - timedelta(hours=1)},
+        )
+    ).scalar_one()
+    await db.commit()
+    return count <= 10
+
+
+@router.post("/documents", status_code=status.HTTP_201_CREATED)
+async def upload_document(
+    file: UploadFile = File(...),
+    kind: Literal["price_list", "policy", "faq", "menu"] = Form(default="policy"),
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+    qdrant=Depends(get_doc_qdrant),
+    embedder: EmbeddingProvider = Depends(get_doc_embedder),
+) -> dict[str, Any]:
+    if not await _check_upload_rate_limit(db, admin.business_id):
+        db.add(
+            SecurityEvent(
+                business_id=admin.business_id,
+                event_type="rate_limit",
+                severity="medium",
+                details={"endpoint": "/admin/documents"},
+            )
+        )
+        await db.commit()
+        raise HTTPException(status_code=429, detail="Document upload rate limit exceeded (10/hour)")
+
+    raw = await file.read()
+    try:
+        safe_name, extracted_text = validate_and_extract_text(file.filename or "doc.txt", raw)
+    except DocumentValidationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    digest = sha256_hex(raw)
+    existing = (
+        await db.execute(
+            select(Document).where(
+                Document.business_id == admin.business_id,
+                Document.sha256 == digest,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None and existing.status != "deleted":
+        return {
+            "id": existing.id,
+            "filename": existing.filename,
+            "kind": existing.kind,
+            "size_bytes": existing.size_bytes,
+            "chunks": existing.chunk_count,
+            "embedding_model": existing.embedding_model,
+            "status": existing.status,
+            "created_at": existing.created_at.isoformat(),
+        }
+
+    doc = Document(
+        business_id=admin.business_id,
+        filename=safe_name,
+        kind=kind,
+        content=extracted_text,
+        sha256=digest,
+        size_bytes=len(raw),
+        chunk_count=0,
+        status="pending_index",
+        embedding_model=embedder.model_name,
+    )
+    db.add(doc)
+    await db.commit()
+    await db.refresh(doc)
+
+    try:
+        ingest_res = await index_document_text(
+            qdrant=qdrant,
+            embedder=embedder,
+            business_id=admin.business_id,
+            doc_id=doc.id,
+            source=doc.filename,
+            version=doc.version,
+            text=doc.content,
+        )
+        doc.chunk_count = ingest_res.chunk_count
+        doc.status = "indexed"
+        if ingest_res.flagged_injection:
+            db.add(
+                SecurityEvent(
+                    business_id=admin.business_id,
+                    event_type="injection_attempt",
+                    severity="medium",
+                    payload_hash=hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()[:16],
+                    details={"doc_id": doc.id, "filename": doc.filename},
+                )
+            )
+        await db.commit()
+        await db.refresh(doc)
+    except Exception:
+        # Keep doc in Postgres as pending_index so reindex can retry later
+        pass
+
+    return {
+        "id": doc.id,
+        "filename": doc.filename,
+        "kind": doc.kind,
+        "size_bytes": doc.size_bytes,
+        "chunks": doc.chunk_count,
+        "embedding_model": doc.embedding_model,
+        "status": doc.status,
+        "created_at": doc.created_at.isoformat(),
+    }
+
+
+@router.get("/documents")
+async def list_documents(
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    rows = (
+        await db.execute(
+            select(Document)
+            .where(Document.business_id == admin.business_id, Document.status != "deleted")
+            .order_by(Document.id.desc())
+        )
+    ).scalars().all()
+    return {
+        "documents": [
+            {
+                "id": d.id,
+                "filename": d.filename,
+                "kind": d.kind,
+                "size_bytes": d.size_bytes,
+                "chunks": d.chunk_count,
+                "embedding_model": d.embedding_model,
+                "status": d.status,
+                "version": d.version,
+                "created_at": d.created_at.isoformat(),
+            }
+            for d in rows
+        ],
+        "total": len(rows),
+    }
+
+
+@router.delete("/documents/{doc_id}")
+async def delete_document(
+    doc_id: int,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+    qdrant=Depends(get_doc_qdrant),
+) -> dict[str, Any]:
+    doc = (
+        await db.execute(
+            select(Document).where(
+                Document.id == doc_id,
+                Document.business_id == admin.business_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    doc.status = "deleted"
+    await db.commit()
+    col = collection_name(doc.embedding_model, get_settings().embed_dim)
+    delete_document_vectors(
+        qdrant, col_name=col, business_id=admin.business_id, doc_id=doc.id
+    )
+    return {"status": "deleted", "id": doc.id, "filename": doc.filename}
+
+
+def get_admin_wa_sender() -> WhatsAppSender | None:
+    return None
+
+
+class HandoffReplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=4096)
+    send_voice: bool = False
+
+
+class HandoffResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    resolution_note: str = Field(min_length=1, max_length=500)
+
+
+@router.get("/handoffs")
+async def list_handoffs(
+    status_filter: str | None = Query(default="open", alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = (
+        select(Handoff, Conversation, Customer)
+        .join(Conversation, Conversation.id == Handoff.conversation_id)
+        .join(Customer, Customer.id == Conversation.customer_id)
+        .where(Customer.business_id == admin.business_id)
+    )
+    count_stmt = (
+        select(func.count(Handoff.id))
+        .join(Conversation, Conversation.id == Handoff.conversation_id)
+        .join(Customer, Customer.id == Conversation.customer_id)
+        .where(Customer.business_id == admin.business_id)
+    )
+    if status_filter:
+        stmt = stmt.where(Handoff.status == status_filter)
+        count_stmt = count_stmt.where(Handoff.status == status_filter)
+
+    total = (await db.execute(count_stmt)).scalar_one()
+    rows = (
+        await db.execute(stmt.order_by(Handoff.created_at.desc()).limit(limit).offset(offset))
+    ).all()
+
+    items: list[dict[str, Any]] = []
+    for h, conv, cust in rows:
+        last_msg = (
+            await db.execute(
+                select(Message.body)
+                .where(Message.conversation_id == conv.id, Message.direction == "in")
+                .order_by(Message.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        items.append(
+            {
+                "id": h.id,
+                "conversation_id": conv.id,
+                "customer_id": cust.id,
+                "customer_name": cust.name,
+                "customer_wa_id": cust.wa_id,
+                "reason": h.reason,
+                "summary": h.summary,
+                "status": h.status,
+                "created_at": h.created_at.isoformat(),
+                "last_message": last_msg,
+            }
+        )
+    return {"handoffs": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.post("/handoffs/{handoff_id}/reply")
+async def reply_handoff(
+    handoff_id: int,
+    payload: HandoffReplyRequest,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+    sender: WhatsAppSender | None = Depends(get_admin_wa_sender),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(Handoff, Conversation, Customer, Business)
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .join(Business, Business.id == Customer.business_id)
+            .where(Handoff.id == handoff_id, Customer.business_id == admin.business_id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Handoff not found")
+    handoff, conv, cust, biz = row
+
+    now = datetime.now(timezone.utc)
+    if not is_window_open(conv.last_inbound_at, now):
+        db.add(
+            SecurityEvent(
+                business_id=admin.business_id,
+                customer_id=cust.id,
+                event_type="window_violation",
+                severity="medium",
+                details={"handoff_id": handoff.id},
+            )
+        )
+        await db.commit()
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "error": {
+                    "code": "WINDOW_CLOSED",
+                    "message": "24-hour WhatsApp window is closed; only approved template allowed.",
+                }
+            },
+        )
+
+    wa_msg_id = f"handoff_{handoff.id}_{idempotency_key}" if idempotency_key else None
+    if wa_msg_id:
+        existing = (
+            await db.execute(select(Message).where(Message.wa_message_id == wa_msg_id))
+        ).scalar_one_or_none()
+        if existing is not None:
+            return {
+                "status": "sent",
+                "wa_message_id": existing.wa_message_id,
+                "sent_at": existing.created_at.isoformat(),
+            }
+
+    settings = get_settings()
+    wa_sender = sender or MetaWhatsAppClient(
+        (settings.wa_phone_number_id if biz.wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz.wa_phone_number_id)
+        or settings.wa_phone_number_id,
+        settings.wa_access_token,
+    )
+    await wa_sender.send_text(cust.wa_id, payload.message)
+
+    out_msg = Message(
+        conversation_id=conv.id,
+        wa_message_id=wa_msg_id,
+        direction="out",
+        type="text",
+        body=payload.message,
+        status="sent",
+    )
+    db.add(out_msg)
+    await db.commit()
+    await db.refresh(out_msg)
+    return {
+        "status": "sent",
+        "wa_message_id": out_msg.wa_message_id or f"out_{out_msg.id}",
+        "sent_at": out_msg.created_at.isoformat(),
+    }
+
+
+@router.post("/handoffs/{handoff_id}/resolve")
+async def resolve_handoff(
+    handoff_id: int,
+    payload: HandoffResolveRequest,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(Handoff, Conversation, Customer)
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Handoff.id == handoff_id, Customer.business_id == admin.business_id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Handoff not found")
+    handoff, conv, _cust = row
+
+    now = datetime.now(timezone.utc)
+    handoff.status = "resolved"
+    handoff.resolution_note = payload.resolution_note
+    handoff.resolved_at = now
+    conv.status = "bot"
+    await db.commit()
+    await db.refresh(handoff)
+    return {
+        "id": handoff.id,
+        "status": handoff.status,
+        "resolved_at": handoff.resolved_at.isoformat() if handoff.resolved_at else None,
+        "resolution_note": handoff.resolution_note,
+    }

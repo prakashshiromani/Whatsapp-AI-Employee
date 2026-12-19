@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="card" style="margin-top:24px;">
+  <h1>Admin Login</h1>
+  <p style="color:var(--muted);">Apna username aur password dalkar dashboard kholein.</p>
+  {% if error %}
+  <div class="alert-err">{{ error }}</div>
+  {% endif %}
+  <form method="post" action="/dashboard/login">
+    <label>Username</label>
+    <input type="text" name="username" required placeholder="owner" />
+    <label>Password</label>
+    <input type="password" name="password" required placeholder="••••••••" />
+    <button type="submit" class="btn btn-primary" style="width:100%;">Login</button>
+  </form>
+</div>
+{% endblock %}

@@ -7,4 +7,34 @@
 # Secrets aur local cheezein
 .env
 .venv/
+venv/
 __pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local env variants (keep .env.example)
+.env.*
+!.env.example
+
+# Local proof dumps & eval run outputs
+proof/
+evals/results/
+
+# OS, IDE & log files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+*.tmp
+*.bak
+
+.cache/
+.cache-tts-test/
+*.bak*

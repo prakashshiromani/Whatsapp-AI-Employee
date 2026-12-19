@@ -1,0 +1,691 @@
+"""Booking and Support agent nodes with max 4 tool loops and confirm_node (TRD §8)."""
+import asyncio
+import json
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from sqlalchemy import select
+
+from app.agents.state import MAX_TOOL_LOOPS, AgentState
+from app.db.models import Appointment, Business, Service, Staff
+from app.providers.llm import AllProvidersFailedError, LLMProvider
+from app.services.booking import _day_bounds
+from app.services.slots import format_human_datetime, parse_hinglish_datetime
+from app.security.grounding import extract_price_amounts
+from app.tools.registry import ToolContext, allowed_tools_for_business, execute_tool
+
+_PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "system_v1.txt"
+_WRITE_TOOLS = frozenset({"book_appointment", "cancel_appointment", "reschedule_appointment"})
+
+
+def load_system_prompt(business_name: str, business_type: str, now: datetime | None = None) -> str:
+    template = _PROMPT_PATH.read_text(encoding="utf-8")
+    base = template.format(business_name=business_name, business_type=business_type)
+    if now is not None:
+        now_ist = now.astimezone(ZoneInfo("Asia/Kolkata"))
+        base += (
+            f"\nCurrent date/time (Asia/Kolkata): {now_ist.strftime('%Y-%m-%d %H:%M %A')}."
+            "\nRelative dates: 'aaj' = today, 'kal' = tomorrow, 'parso' = day after tomorrow. "
+            "Use +05:30 timezone for starts_at ISO timestamps."
+        )
+    return base
+
+
+async def _resolve_prefetch_service_id(ctx: ToolContext, state: AgentState) -> int | None:
+    """Resolve the service for the server-side check_slots prefetch.
+
+    Mirrors how the booking flow already resolves it: pending offer/action first
+    (mid-booking continuity), otherwise the live service named in the customer's
+    message (the same names get_live_prices exposes to the LLM). No match -> None,
+    and the LLM loop proceeds as before.
+    """
+    pending_offer = state.get("pending_offer") or {}
+    if pending_offer.get("service_id"):
+        return int(pending_offer["service_id"])
+    pending_action = state.get("pending_action") or {}
+    args = pending_action.get("arguments") or {}
+    if args.get("service_id"):
+        return int(args["service_id"])
+    text = (state.get("user_message") or "").lower()
+    rows = (
+        await ctx.db.execute(
+            select(Service)
+            .where(
+                Service.business_id == ctx.business_id,
+                Service.status == "live",
+                Service.active.is_(True),
+            )
+            .order_by(Service.id)
+        )
+    ).scalars().all()
+    matches = [s for s in rows if s.name and s.name.lower() in text]
+    if matches:
+        # Longest name wins if names overlap (e.g. 'Beard trim' vs a shorter name).
+        return int(max(matches, key=lambda s: len(s.name)).id)
+    return None
+
+
+def _prefetch_staff_id(state: AgentState) -> int | None:
+    pending_offer = state.get("pending_offer") or {}
+    if pending_offer.get("staff_id"):
+        return int(pending_offer["staff_id"])
+    pending_action = state.get("pending_action") or {}
+    args = pending_action.get("arguments") or {}
+    if args.get("staff_id"):
+        return int(args["staff_id"])
+    return None
+
+
+async def _build_closed_day_offer(
+    ctx: ToolContext,
+    offer: dict[str, Any],
+    user_message: str,
+    step_no: int,
+) -> dict[str, Any] | None:
+    """Deterministic closed-day offer: next-open slots WITH price + confirmation ask.
+
+    Stores pending_offer + pending_action so a short 'karo'/'haan' next turn books
+    it via confirm_node. All numbers come from the check_slots result and the
+    Service row, so grounding stays strict. Returns None if the service is gone.
+    """
+    svc_id_offer = offer.get("service_id")
+    svc_offer = await ctx.db.get(Service, int(svc_id_offer)) if svc_id_offer else None
+    if svc_offer is None:
+        return None
+    eff_price = svc_offer.offer_price_inr if svc_offer.offer_price_inr is not None else svc_offer.price_inr
+    price_str = str(int(eff_price)) if eff_price == int(eff_price) else str(eff_price)
+    extra_outputs = [f"{svc_offer.name} {price_str}"]
+    slot_isos = list(offer.get("next_open_slots") or [])
+    if not slot_isos:
+        return None
+    chosen_iso = slot_isos[0]
+    parsed_req = parse_hinglish_datetime(user_message, ctx.now)
+    if parsed_req.target_time is not None:
+        for iso in slot_isos:
+            slot_dt = datetime.fromisoformat(iso)
+            if (slot_dt.hour, slot_dt.minute) == (parsed_req.target_time.hour, parsed_req.target_time.minute):
+                chosen_iso = iso
+                break
+    chosen_dt = datetime.fromisoformat(chosen_iso)
+    chosen_human = format_human_datetime(chosen_dt, ctx.now)
+    human_date = offer.get("human_date") or offer.get("target_date", "")
+    next_open = offer.get("human_next_open") or offer.get("next_open_date", "")
+    human_slots = list(offer.get("next_open_human_slots") or [])[:4]
+    human_summary = f"{chosen_human} {svc_offer.name} (₹{price_str})"
+    pending_action = {
+        "tool_name": "book_appointment",
+        "arguments": {
+            "service_id": int(svc_id_offer),
+            "staff_id": int(offer.get("staff_id")),
+            "starts_at": chosen_iso,
+            "idempotency_key": f"chat-{ctx.conversation_id}-{int(ctx.now.timestamp())}-{step_no}",
+        },
+        "human_summary": human_summary,
+    }
+    pending_offer = {
+        "service_id": int(svc_id_offer),
+        "service_name": svc_offer.name,
+        "price_inr": price_str,
+        "date": offer.get("next_open_date"),
+        "human_date": next_open,
+        "slots": slot_isos,
+        "human_slots": human_slots,
+        "proposed_starts_at": chosen_iso,
+        "staff_id": int(offer.get("staff_id")),
+    }
+    extra_outputs.append(human_summary)
+    reply_text = (
+        f"{human_date} ko salon band hai. Agla open din {next_open} hai — "
+        f"available slots: {', '.join(human_slots)}. "
+        f"Kya main {human_summary} confirm kar doon? "
+        "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+    )
+    extra_outputs.append(reply_text)
+    return {
+        "reply": reply_text,
+        "pending_action": pending_action,
+        "pending_offer": pending_offer,
+        "extra_outputs": extra_outputs,
+    }
+
+
+async def _run_tool_loop(
+    state: AgentState,
+    *,
+    role: str,
+    llm: LLMProvider,
+    ctx: ToolContext,
+) -> AgentState:
+    system_prompt = load_system_prompt(
+        state.get("business_name", "Salon"),
+        state.get("business_type", "salon"),
+        now=ctx.now,
+    )
+    if role == "booking":
+        parsed = parse_hinglish_datetime(state.get("user_message", ""), ctx.now)
+        if parsed.ambiguous and parsed.clarification_prompt:
+            return {
+                "reply": parsed.clarification_prompt,
+                "tools_ran": list(state.get("tools_ran", [])),
+                "tool_outputs": list(state.get("tool_outputs", [])),
+                "tool_events": list(state.get("tool_events", [])),
+                "writes_attempted": int(state.get("writes_attempted", 0)),
+                "changes_made": int(state.get("changes_made", 0)),
+                "llm_usage": list(state.get("llm_usage", [])),
+            }
+    tools = allowed_tools_for_business(ctx.business_type, role)
+    convo: list[dict[str, Any]] = list(state.get("messages", []))
+
+    tools_ran = list(state.get("tools_ran", []))
+    tool_outputs = list(state.get("tool_outputs", []))
+    # M3: prices may only come from the services table (get_live_prices /
+    # Service rows). KB chunk prices are tracked separately so the price
+    # guard can block an old price list leaking into a reply.
+    price_outputs = list(state.get("price_outputs", []))
+    kb_sources = list(state.get("kb_sources", []))
+    kb_price_amounts = list(state.get("kb_price_amounts", []))
+    tool_events = list(state.get("tool_events", []))
+    llm_usage = list(state.get("llm_usage", []))
+    writes_attempted = int(state.get("writes_attempted", 0))
+    changes_made = int(state.get("changes_made", 0))
+    no_change_reason = state.get("no_change_reason")
+    pending_action = state.get("pending_action")
+    pending_offer = state.get("pending_offer")
+    handoff = bool(state.get("handoff", False))
+    handoff_reason = state.get("handoff_reason")
+
+    step_no = len(tools_ran) + 1
+    jtag = f"job_id={ctx.job_id} " if ctx.job_id is not None else ""
+    last_closed_offer: dict[str, Any] | None = None
+
+    # Server-side slot prefetch (job 148 fix): a real LLM may skip check_slots and
+    # offer a date from conversation history, which grounding correctly blocks.
+    # When a booking message carries a concrete date, fetch slot facts server-side
+    # BEFORE the LLM loop so dates only ever come from tool output.
+    if role == "booking":
+        parsed_prefetch = parse_hinglish_datetime(state.get("user_message", ""), ctx.now)
+        if parsed_prefetch.target_date is not None and not parsed_prefetch.ambiguous:
+            prefetch_service_id = await _resolve_prefetch_service_id(ctx, state)
+            if prefetch_service_id is not None:
+                prefetch_args: dict[str, Any] = {
+                    "service_id": prefetch_service_id,
+                    "target_date": parsed_prefetch.target_date.isoformat(),
+                }
+                prefetch_staff_id = _prefetch_staff_id(state)
+                if prefetch_staff_id is not None:
+                    prefetch_args["staff_id"] = prefetch_staff_id
+                prefetch_result = await execute_tool(
+                    ctx,
+                    role="booking",
+                    step_no=step_no,
+                    tool_name="check_slots",
+                    raw_args=prefetch_args,
+                    confirmed=False,
+                )
+                step_no += 1
+                tools_ran.append("check_slots")
+                prefetch_str = json.dumps(prefetch_result, ensure_ascii=False)
+                tool_outputs.append(prefetch_str)
+                if prefetch_result.get("human_summary"):
+                    tool_outputs.append(str(prefetch_result["human_summary"]))
+                tool_events.append(
+                    {
+                        "tool": "check_slots",
+                        "status": "done" if prefetch_result.get("ok") else "error",
+                        "summary": "server prefetch",
+                    }
+                )
+                print(
+                    f"{jtag}prefetch check_slots date={prefetch_args['target_date']} "
+                    f"closed={prefetch_result.get('closed')}",
+                    flush=True,
+                )
+                convo.append({"role": "tool", "content": f"check_slots -> {prefetch_str}"})
+                if (
+                    prefetch_result.get("ok")
+                    and prefetch_result.get("closed")
+                    and prefetch_result.get("next_open_slots")
+                ):
+                    # Closed day: deterministic offer straight away, no LLM needed.
+                    offer_built = await _build_closed_day_offer(
+                        ctx,
+                        {**prefetch_result, "service_id": prefetch_service_id},
+                        state.get("user_message", ""),
+                        step_no,
+                    )
+                    if offer_built is not None:
+                        tool_outputs.extend(offer_built["extra_outputs"])
+                        price_outputs.extend(offer_built["extra_outputs"])
+                        return {
+                            "reply": offer_built["reply"],
+                            "tools_ran": tools_ran,
+                            "tool_outputs": tool_outputs,
+                            "price_outputs": price_outputs,
+                            "kb_sources": kb_sources,
+                            "kb_price_amounts": kb_price_amounts,
+                            "tool_events": tool_events,
+                            "writes_attempted": writes_attempted,
+                            "changes_made": changes_made,
+                            "no_change_reason": no_change_reason,
+                            "pending_action": offer_built["pending_action"],
+                            "pending_offer": offer_built["pending_offer"],
+                            "handoff": handoff,
+                            "handoff_reason": handoff_reason,
+                            "llm_usage": llm_usage,
+                        }
+
+    for _ in range(MAX_TOOL_LOOPS):
+        t_llm = time.monotonic()
+        print(f"{jtag}llm call start role={role}", flush=True)
+        try:
+            resp = await llm.generate(
+                system_prompt=system_prompt,
+                messages=convo,
+                tools=tools,
+            )
+            llm_ms = int((time.monotonic() - t_llm) * 1000)
+            print(f"{jtag}llm call end provider={resp.provider} status=ok ({llm_ms}ms)", flush=True)
+        except asyncio.TimeoutError:
+            llm_ms = int((time.monotonic() - t_llm) * 1000)
+            print(f"{jtag}llm timeout after {llm_ms}ms error_class=timeout", flush=True)
+            raise
+        except AllProvidersFailedError:
+            llm_ms = int((time.monotonic() - t_llm) * 1000)
+            print(f"{jtag}llm call end status=error error_class=provider_fail ({llm_ms}ms)", flush=True)
+            handoff_res = await execute_tool(
+                ctx,
+                role="support",
+                step_no=step_no,
+                tool_name="request_handoff",
+                raw_args={"reason": "provider_fail", "summary": "All LLM providers failed"},
+                confirmed=True,
+            )
+            tools_ran.append("request_handoff")
+            tool_events.append({"tool": "request_handoff", "status": "done", "summary": "Escalated"})
+            if handoff_res.get("ok"):
+                changes_made += 1
+            return {
+                "reply": "Thoda rukiye, abhi hamari team aapse connect kar rahi hai.",
+                "handoff": True,
+                "handoff_reason": "provider_fail",
+                "tools_ran": tools_ran,
+                "tool_outputs": tool_outputs,
+                "tool_events": tool_events,
+                "writes_attempted": writes_attempted + 1,
+                "changes_made": changes_made,
+                "llm_usage": llm_usage,
+            }
+
+        llm_usage.append(
+            {
+                "provider": resp.provider,
+                "model": resp.model,
+                "input_tokens": resp.input_tokens,
+                "output_tokens": resp.output_tokens,
+                "latency_ms": resp.latency_ms,
+            }
+        )
+
+        if not resp.tool_calls:
+            reply_text = resp.text or "Kaise madad kar sakta hoon?"
+            if last_closed_offer is not None and last_closed_offer.get("next_open_slots"):
+                # Closed day: offer next-open slots WITH price and ask confirmation directly.
+                # Store pending_offer + pending_action so a short 'karo'/'haan' next turn books it.
+                offer_built = await _build_closed_day_offer(
+                    ctx,
+                    last_closed_offer,
+                    state.get("user_message", ""),
+                    step_no,
+                )
+                if offer_built is not None:
+                    tool_outputs.extend(offer_built["extra_outputs"])
+                    price_outputs.extend(offer_built["extra_outputs"])
+                    reply_text = offer_built["reply"]
+                    pending_action = offer_built["pending_action"]
+                    pending_offer = offer_built["pending_offer"]
+            return {
+                "reply": reply_text,
+                "tools_ran": tools_ran,
+                "tool_outputs": tool_outputs,
+                "price_outputs": price_outputs,
+                "kb_sources": kb_sources,
+                "kb_price_amounts": kb_price_amounts,
+                "tool_events": tool_events,
+                "writes_attempted": writes_attempted,
+                "changes_made": changes_made,
+                "no_change_reason": no_change_reason,
+                "pending_action": pending_action,
+                "pending_offer": pending_offer,
+                "handoff": handoff,
+                "handoff_reason": handoff_reason,
+                "llm_usage": llm_usage,
+            }
+
+        for tc in resp.tool_calls:
+            if tc.name in _WRITE_TOOLS:
+                # Confirm-before-write guard (TRD §8 confirm_node)
+                args_copy = dict(tc.arguments)
+                if tc.name == "book_appointment" and not args_copy.get("idempotency_key"):
+                    args_copy["idempotency_key"] = f"chat-{ctx.conversation_id}-{int(ctx.now.timestamp())}-{step_no}"
+                when_raw = str(args_copy.get("starts_at") or args_copy.get("new_starts_at") or "")
+                human_when = when_raw
+                parsed_dt = None
+                try:
+                    if when_raw:
+                        parsed_dt = datetime.fromisoformat(when_raw)
+                        if parsed_dt.tzinfo is None:
+                            parsed_dt = parsed_dt.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
+                            if "starts_at" in args_copy:
+                                args_copy["starts_at"] = parsed_dt.isoformat()
+                            elif "new_starts_at" in args_copy:
+                                args_copy["new_starts_at"] = parsed_dt.isoformat()
+                        human_when = format_human_datetime(parsed_dt, ctx.now)
+                except ValueError:
+                    parsed_dt = None
+                # Resolve target appointment for cancel/reschedule (server-side, customer-scoped)
+                target_appt = None
+                if tc.name in ("cancel_appointment", "reschedule_appointment"):
+                    raw_appt_id = args_copy.get("appointment_id")
+                    if raw_appt_id:
+                        cand = await ctx.db.get(Appointment, int(raw_appt_id))
+                        if (
+                            cand is not None
+                            and cand.business_id == ctx.business_id
+                            and cand.customer_id == ctx.customer_id
+                            and cand.status == "confirmed"
+                        ):
+                            target_appt = cand
+                    if target_appt is None:
+                        target_appt = (
+                            await ctx.db.execute(
+                                select(Appointment)
+                                .where(
+                                    Appointment.business_id == ctx.business_id,
+                                    Appointment.customer_id == ctx.customer_id,
+                                    Appointment.status == "confirmed",
+                                    Appointment.starts_at >= ctx.now,
+                                )
+                                .order_by(Appointment.starts_at)
+                                .limit(1)
+                            )
+                        ).scalar_one_or_none()
+                    if target_appt is None:
+                        return {
+                            "reply": "Aapki koi confirmed booking nahi mili. Kya aap nayi booking karna chahenge?",
+                            "tools_ran": tools_ran,
+                            "tool_outputs": tool_outputs,
+                            "tool_events": tool_events,
+                            "writes_attempted": writes_attempted,
+                            "changes_made": changes_made,
+                            "llm_usage": llm_usage,
+                        }
+                    args_copy["appointment_id"] = target_appt.id
+                # Reject past / closed / outside-hours times before asking confirmation;
+                # feed the error back so the LLM offers valid slots instead.
+                if tc.name in ("book_appointment", "reschedule_appointment") and parsed_dt is not None:
+                    invalid_reason = None
+                    if parsed_dt <= ctx.now:
+                        invalid_reason = "Requested time is in the past"
+                    else:
+                        staff_id_val = args_copy.get("staff_id") or (target_appt.staff_id if target_appt else None)
+                        staff_obj = await ctx.db.get(Staff, int(staff_id_val)) if staff_id_val else None
+                        biz_obj = await ctx.db.get(Business, ctx.business_id)
+                        if staff_obj is not None and biz_obj is not None:
+                            if tc.name == "book_appointment":
+                                svc_for_dur = (
+                                    await ctx.db.get(Service, int(args_copy.get("service_id")))
+                                    if args_copy.get("service_id")
+                                    else None
+                                )
+                                dur_min = svc_for_dur.duration_min if svc_for_dur and svc_for_dur.duration_min else 30
+                            else:
+                                dur_min = (
+                                    int((target_appt.ends_at - target_appt.starts_at).total_seconds() // 60)
+                                    if target_appt
+                                    else 30
+                                )
+                            bounds = _day_bounds(staff_obj.working_hours, parsed_dt.date(), biz_obj.timezone)
+                            if bounds is None:
+                                invalid_reason = "Salon is closed on the requested date"
+                            elif parsed_dt < bounds[0] or parsed_dt.timestamp() + dur_min * 60 > bounds[1].timestamp():
+                                invalid_reason = "Requested time is outside working hours"
+                    if invalid_reason:
+                        err_payload = {
+                            "ok": False,
+                            "error_class": "validation",
+                            "message": f"{invalid_reason}. Call check_slots and offer valid slots.",
+                        }
+                        tool_events.append({"tool": tc.name, "status": "error", "summary": invalid_reason})
+                        convo.append({"role": "tool", "content": f"{tc.name} -> {json.dumps(err_payload, ensure_ascii=False)}"})
+                        continue
+                svc_label = ""
+                svc_name_only = ""
+                svc_id = args_copy.get("service_id") or (target_appt.service_id if target_appt else None)
+                if svc_id:
+                    svc = await ctx.db.get(Service, int(svc_id))
+                    if svc is not None:
+                        svc_name_only = svc.name
+                        eff_price = svc.offer_price_inr if svc.offer_price_inr is not None else svc.price_inr
+                        price_str = str(int(eff_price)) if eff_price == int(eff_price) else str(eff_price)
+                        svc_label = f" {svc.name} (₹{price_str})"
+                        tool_outputs.append(f"{svc.name} {price_str}")
+                        price_outputs.append(f"{svc.name} {price_str}")
+                if tc.name == "cancel_appointment" and target_appt is not None:
+                    human_summary = (
+                        f"Appointment ID {target_appt.id} ({svc_name_only}, "
+                        f"{format_human_datetime(target_appt.starts_at, ctx.now)}) ki booking cancel"
+                    )
+                elif tc.name == "reschedule_appointment" and target_appt is not None:
+                    human_summary = (
+                        f"Appointment ID {target_appt.id} ({svc_name_only}, "
+                        f"{format_human_datetime(target_appt.starts_at, ctx.now)}) ko {human_when} par reschedule"
+                    )
+                else:
+                    human_summary = f"{human_when}{svc_label}".strip()
+                pending_action = {
+                    "tool_name": tc.name,
+                    "arguments": args_copy,
+                    "human_summary": human_summary,
+                }
+                tool_outputs.append(pending_action["human_summary"])
+                confirm_msg = (
+                    f"Kya main {pending_action['human_summary']} confirm kar doon? "
+                    "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+                )
+                return {
+                    "reply": confirm_msg,
+                    "pending_action": pending_action,
+                    "pending_offer": None,
+                    "tools_ran": tools_ran,
+                    "tool_outputs": tool_outputs,
+                    "price_outputs": price_outputs,
+                    "kb_sources": kb_sources,
+                    "kb_price_amounts": kb_price_amounts,
+                    "tool_events": tool_events,
+                    "writes_attempted": writes_attempted,
+                    "changes_made": changes_made,
+                    "llm_usage": llm_usage,
+                }
+
+            result = await execute_tool(
+                ctx,
+                role=role,
+                step_no=step_no,
+                tool_name=tc.name,
+                raw_args=tc.arguments,
+                confirmed=False,
+            )
+            step_no += 1
+            tools_ran.append(tc.name)
+            result_str = json.dumps(result, ensure_ascii=False)
+            tool_outputs.append(result_str)
+            if result.get("human_summary"):
+                tool_outputs.append(str(result["human_summary"]))
+            if tc.name == "get_live_prices" and result.get("ok"):
+                # Services table is the only price truth (M3).
+                price_outputs.append(result_str)
+                if result.get("human_summary"):
+                    price_outputs.append(str(result["human_summary"]))
+            if tc.name == "search_kb" and result.get("ok"):
+                kb_sources.extend(str(s) for s in result.get("sources", []))
+                for chunk in result.get("chunks", []):
+                    kb_price_amounts.extend(sorted(extract_price_amounts(str(chunk.get("text", "")))))
+            if tc.name == "check_slots" and result.get("ok"):
+                # Sticky: only a fresh check_slots result replaces/clears the closed-day offer.
+                if result.get("closed"):
+                    last_closed_offer = {**result, "service_id": tc.arguments.get("service_id")}
+                else:
+                    last_closed_offer = None
+            tool_events.append(
+                {
+                    "tool": tc.name,
+                    "status": "done" if result.get("ok") else "error",
+                    "summary": result_str[:120],
+                }
+            )
+            if tc.name == "request_handoff" and result.get("ok"):
+                handoff = True
+                handoff_reason = tc.arguments.get("reason")
+                changes_made += 1
+            convo.append({"role": "tool", "content": f"{tc.name} -> {result_str}"})
+
+    # Exceeded MAX_TOOL_LOOPS safely
+    return {
+        "reply": "Abhi process poora nahi ho paaya, kripya thodi der baad try karein ya details bhejein.",
+        "tools_ran": tools_ran,
+        "tool_outputs": tool_outputs,
+        "tool_events": tool_events,
+        "writes_attempted": writes_attempted,
+        "changes_made": changes_made,
+        "no_change_reason": no_change_reason,
+        "llm_usage": llm_usage,
+    }
+
+
+async def booking_node(state: AgentState, *, llm: LLMProvider, ctx: ToolContext) -> AgentState:
+    return await _run_tool_loop(state, role="booking", llm=llm, ctx=ctx)
+
+
+async def support_node(state: AgentState, *, llm: LLMProvider, ctx: ToolContext) -> AgentState:
+    return await _run_tool_loop(state, role="support", llm=llm, ctx=ctx)
+
+
+async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
+    pending = state.get("pending_action")
+    if not pending:
+        return {"reply": "Abhi koi pending action nahi hai."}
+
+    tool_name = pending["tool_name"]
+    args = pending["arguments"]
+    step_no = len(state.get("tools_ran", [])) + 1
+    result = await execute_tool(
+        ctx,
+        role="booking",
+        step_no=step_no,
+        tool_name=tool_name,
+        raw_args=args,
+        confirmed=True,
+    )
+    tools_ran = list(state.get("tools_ran", [])) + [tool_name]
+    tool_outputs = list(state.get("tool_outputs", [])) + [json.dumps(result, ensure_ascii=False)]
+    tool_events = list(state.get("tool_events", [])) + [
+        {
+            "tool": tool_name,
+            "status": "done" if result.get("ok") else "error",
+            "summary": f"id={result.get('appointment_id', '')}",
+        }
+    ]
+    if result.get("ok") and result.get("verified"):
+        human_summary = pending.get("human_summary") or ""
+        action_verb = {"cancel_appointment": "cancel", "reschedule_appointment": "reschedule"}.get(tool_name, "confirm")
+        price_outputs = list(state.get("price_outputs", [])) + [json.dumps(result, ensure_ascii=False)]
+        if human_summary:
+            tool_outputs.append(human_summary)
+            price_outputs.append(human_summary)
+            reply = f"Booking {action_verb} ho gayi! {human_summary} — Appointment ID: {result['appointment_id']}."
+        else:
+            reply = f"Booking {action_verb} ho gayi! Appointment ID: {result['appointment_id']}."
+        return {
+            "reply": reply,
+            "pending_action": None,
+            "pending_offer": None,
+            "tools_ran": tools_ran,
+            "tool_outputs": tool_outputs,
+            "price_outputs": price_outputs,
+            "kb_sources": list(state.get("kb_sources", [])),
+            "kb_price_amounts": list(state.get("kb_price_amounts", [])),
+            "tool_events": tool_events,
+            "writes_attempted": int(state.get("writes_attempted", 0)) + 1,
+            "changes_made": int(state.get("changes_made", 0)) + 1,
+        }
+
+    err_cls = result.get("error_class")
+    err_msg = str(result.get("message", ""))
+    no_change_reason = "SLOT_FULL" if err_cls == "slot_taken" else None
+    reply = f"Action complete nahi ho paaya: {err_msg or 'error'}"
+    offer_alternatives = tool_name in ("book_appointment", "reschedule_appointment") and (
+        err_cls == "slot_taken"
+        or (err_cls == "validation" and any(k in err_msg.lower() for k in ("past", "outside working hours", "closed")))
+    )
+    if offer_alternatives:
+        # Offer real alternative slots from check_slots instead of a dead-end reply.
+        alt_service_id = args.get("service_id")
+        alt_staff_id = args.get("staff_id")
+        alt_when_raw = str(args.get("starts_at") or args.get("new_starts_at") or "")
+        if (alt_service_id is None or alt_staff_id is None) and args.get("appointment_id"):
+            appt_row = await ctx.db.get(Appointment, int(args["appointment_id"]))
+            if appt_row is not None:
+                alt_service_id = alt_service_id or appt_row.service_id
+                alt_staff_id = alt_staff_id or appt_row.staff_id
+        try:
+            alt_date = datetime.fromisoformat(alt_when_raw).date() if alt_when_raw else None
+        except ValueError:
+            alt_date = None
+        if alt_service_id and alt_date:
+            alt_args: dict[str, Any] = {"service_id": int(alt_service_id), "target_date": alt_date.isoformat()}
+            if alt_staff_id:
+                alt_args["staff_id"] = int(alt_staff_id)
+            alt = await execute_tool(
+                ctx,
+                role="booking",
+                step_no=step_no + 1,
+                tool_name="check_slots",
+                raw_args=alt_args,
+                confirmed=False,
+            )
+            tools_ran.append("check_slots")
+            tool_outputs.append(json.dumps(alt, ensure_ascii=False))
+            if alt.get("human_summary"):
+                tool_outputs.append(str(alt["human_summary"]))
+            tool_events.append(
+                {"tool": "check_slots", "status": "done" if alt.get("ok") else "error", "summary": "alternatives"}
+            )
+            lead = "Ye slot abhi book ho chuka hai." if err_cls == "slot_taken" else "Ye time available nahi hai."
+            if alt.get("ok") and alt.get("human_slots"):
+                reply = (
+                    f"{lead} {alt.get('human_date', '')} ko ye slots khaali hain: "
+                    f"{', '.join(list(alt['human_slots'])[:4])}. Kaun sa time book karoon?"
+                )
+            elif alt.get("ok") and alt.get("next_open_human_slots"):
+                reply = (
+                    f"{lead} Agla open din {alt.get('human_next_open', '')} hai — available slots: "
+                    f"{', '.join(list(alt['next_open_human_slots'])[:4])}. Kaun sa time book karoon?"
+                )
+            elif err_cls == "slot_taken":
+                reply = "Ye slot abhi book ho chuka hai. Koi aur time check karein?"
+    elif err_cls == "slot_taken":
+        reply = "Ye slot abhi book ho chuka hai. Koi aur time check karein?"
+    return {
+        "reply": reply,
+        "pending_action": None,
+        "pending_offer": None,
+        "tools_ran": tools_ran,
+        "tool_outputs": tool_outputs,
+        "tool_events": tool_events,
+        "writes_attempted": int(state.get("writes_attempted", 0)) + 1,
+        "changes_made": int(state.get("changes_made", 0)),
+        "no_change_reason": no_change_reason,
+    }

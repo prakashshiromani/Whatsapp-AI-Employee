@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Bookings</h1>
+{% if appointments %}
+  {% for a in appointments %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>{{ a.customer_name }} ({{ a.customer_wa_id }})</strong>
+      <span class="badge badge-{{ a.status }}">{{ a.status }}</span>
+    </div>
+    <div style="color:var(--muted);font-size:14px;margin:6px 0;">
+      {{ a.service_name }} · Staff: {{ a.staff_name }} · {{ a.starts_at }}
+    </div>
+    {% if a.status == 'confirmed' %}
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/cancel" style="display:inline;">
+      <button type="submit" class="btn btn-reject" style="padding:6px 12px;font-size:14px;">Cancel</button>
+    </form>
+    {% endif %}
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="card empty-state">Abhi koi booking nahi hai.</div>
+{% endif %}
+{% endblock %}

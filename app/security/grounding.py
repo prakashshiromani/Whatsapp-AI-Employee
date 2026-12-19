@@ -31,3 +31,46 @@ def grounding_check(reply: str, allowed_sources: list[str]) -> GroundingResult:
         allowed |= extract_numbers(src)
     invented = extract_numbers(reply) - allowed
     return GroundingResult(ok=not invented, invented=invented)
+
+
+_PRICE_RE = re.compile(
+    r"(?:₹|rs\.?|inr)\s*(\d[\d,]*\.?\d*)|(\d[\d,]*\.?\d*)\s*(?:rupaye|rupees|rupay|rs\.?|inr|/-)",
+    re.IGNORECASE,
+)
+
+
+def extract_price_amounts(text: str) -> set[str]:
+    """Currency-marked amounts in text, normalized (₹500, 300 rupaye, INR 200)."""
+    amounts: set[str] = set()
+    for m in _PRICE_RE.finditer(text or ""):
+        raw = m.group(1) or m.group(2)
+        if raw:
+            amounts.add(_normalize(raw))
+    return amounts
+
+
+@dataclass
+class PriceGuardResult:
+    ok: bool
+    invented_prices: set[str]
+
+
+def price_guard_check(
+    reply: str,
+    price_sources: list[str],
+    kb_price_amounts: set[str] | None = None,
+) -> PriceGuardResult:
+    """Price truth = services table only (M3).
+
+    Every currency-marked amount in the reply must come from price_sources
+    (get_live_prices / Service-row outputs). A bare number equal to a price
+    found inside a KB chunk (e.g. an old PDF price list) is also blocked
+    unless the services table confirms the same amount.
+    """
+    allowed: set[str] = set()
+    for src in price_sources:
+        allowed |= extract_numbers(src)
+    invented = extract_price_amounts(reply) - allowed
+    if kb_price_amounts:
+        invented |= (extract_numbers(reply) & set(kb_price_amounts)) - allowed
+    return PriceGuardResult(ok=not invented, invented_prices=invented)

@@ -3,7 +3,7 @@ from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Appointment, Business, Service, Staff
@@ -86,6 +86,30 @@ async def check_slots(
     return generate_slots(day_start, day_end, service.duration_min, booked, now)
 
 
+def _validate_slot_time(
+    *,
+    starts_at: datetime,
+    duration_min: int,
+    staff: Staff,
+    business: Business,
+    now: datetime | None,
+) -> None:
+    """Reject past times and times outside working hours (server-side, LLM-proof)."""
+    tz = ZoneInfo(business.timezone)
+    start = starts_at if starts_at.tzinfo else starts_at.replace(tzinfo=tz)
+    ref_now = now if now is not None else datetime.now(tz)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=tz)
+    if start <= ref_now:
+        raise BookingError("Requested time is in the past")
+    bounds = _day_bounds(staff.working_hours, start.date(), business.timezone)
+    if bounds is None:
+        raise BookingError("Salon is closed on the requested date")
+    day_start, day_end = bounds
+    if start < day_start or start + timedelta(minutes=duration_min) > day_end:
+        raise BookingError("Requested time is outside working hours")
+
+
 async def book_appointment(
     session: AsyncSession,
     *,
@@ -96,6 +120,7 @@ async def book_appointment(
     starts_at: datetime,
     idempotency_key: str,
     confirmed: bool,
+    now: datetime | None = None,
 ) -> Appointment:
     """Book an appointment atomically; DB exclusion constraint prevents double booking."""
     if not confirmed:
@@ -113,11 +138,19 @@ async def book_appointment(
 
     service = await session.get(Service, service_id)
     staff = await session.get(Staff, staff_id)
-    if not service or not staff or service.business_id != business_id or staff.business_id != business_id:
+    business = await session.get(Business, business_id)
+    if not service or not staff or not business or service.business_id != business_id or staff.business_id != business_id:
         raise NotFoundError("Service or staff not found for business")
     if not service.duration_min:
         raise BookingError("Service has no duration_min")
 
+    _validate_slot_time(
+        starts_at=starts_at,
+        duration_min=service.duration_min,
+        staff=staff,
+        business=business,
+        now=now,
+    )
     ends_at = starts_at + timedelta(minutes=service.duration_min)
     appt = Appointment(
         business_id=business_id,
@@ -132,6 +165,11 @@ async def book_appointment(
     session.add(appt)
     try:
         await session.commit()
+    except OperationalError as exc:
+        await session.rollback()
+        if "deadlock" in str(exc.orig).lower():
+            raise SlotTakenError("Requested slot is already booked") from exc
+        raise
     except IntegrityError as exc:
         await session.rollback()
         err_text = str(exc.orig).lower()
@@ -161,6 +199,7 @@ async def reschedule_appointment(
     customer_id: int,
     appointment_id: int,
     new_starts_at: datetime,
+    now: datetime | None = None,
 ) -> Appointment:
     """Reschedule an appointment belonging to the given customer."""
     appt = (
@@ -177,11 +216,26 @@ async def reschedule_appointment(
     if appt.status != "confirmed":
         raise BookingError("Only confirmed appointments can be rescheduled")
 
+    staff = await session.get(Staff, appt.staff_id)
+    business = await session.get(Business, business_id)
+    if staff is not None and business is not None:
+        _validate_slot_time(
+            starts_at=new_starts_at,
+            duration_min=int((appt.ends_at - appt.starts_at).total_seconds() // 60),
+            staff=staff,
+            business=business,
+            now=now,
+        )
     duration = appt.ends_at - appt.starts_at
     appt.starts_at = new_starts_at
     appt.ends_at = new_starts_at + duration
     try:
         await session.commit()
+    except OperationalError as exc:
+        await session.rollback()
+        if "deadlock" in str(exc.orig).lower():
+            raise SlotTakenError("Requested slot is already booked") from exc
+        raise
     except IntegrityError as exc:
         await session.rollback()
         if "excl_no_double_booking" in str(exc.orig).lower():

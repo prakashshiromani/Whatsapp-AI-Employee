@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Aaj ka Din</h1>
+<div class="grid-3">
+  <div class="card" style="margin:0;">
+    <div class="stat-num">{{ bookings_count }}</div>
+    <div class="stat-label">Aaj ki Bookings</div>
+  </div>
+  <div class="card" style="margin:0;">
+    <div class="stat-num">{{ open_handoffs }}</div>
+    <div class="stat-label">Open Handoffs</div>
+  </div>
+  <div class="card" style="margin:0;">
+    <div class="stat-num">{{ live_services }}</div>
+    <div class="stat-label">Live Services</div>
+  </div>
+</div>
+
+<div class="card">
+  <strong>Documents:</strong> {{ docs_ready }} Ready · {{ docs_processing }} Processing
+  <a href="/dashboard/documents" style="float:right;color:var(--primary);font-weight:600;">Dekho →</a>
+</div>
+
+<div class="grid-3" style="grid-template-columns:1fr 1fr;">
+  <a class="card btn" href="/dashboard/services" style="text-align:center;">Price badlo →</a>
+  <a class="card btn" href="/dashboard/documents" style="text-align:center;">Document dalo →</a>
+</div>
+
+<div class="card">
+  <div class="stat-label">Aaj ka AI kharcha: <strong>₹{{ ai_cost_inr }}</strong></div>
+</div>
+
+<h2>Recent Bookings</h2>
+{% if recent_bookings %}
+  {% for b in recent_bookings %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>{{ b.customer_name }}</strong>
+      <span class="badge badge-{{ b.status }}">{{ b.status }}</span>
+    </div>
+    <div style="color:var(--muted);font-size:14px;margin-top:4px;">{{ b.service_name }} · {{ b.starts_at }}</div>
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="card empty-state">Aaj koi booking nahi hai.</div>
+{% endif %}
+{% endblock %}

@@ -1,15 +1,26 @@
+import asyncio
+import sys
 import time
+
+if sys.platform == "win32":
+    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from fastapi import FastAPI
 
 from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
+from app.api.chat import router as chat_router
+from app.api.dashboard import router as dashboard_router
+from app.api.webhook import router as webhook_router
 
 START_TIME = time.monotonic()
 
 app = FastAPI(title="WhatsApp AI Employee OS", version="1.1")
 app.include_router(auth_router)
 app.include_router(admin_router)
+app.include_router(chat_router)
+app.include_router(dashboard_router)
+app.include_router(webhook_router)
 
 
 @app.get("/health")

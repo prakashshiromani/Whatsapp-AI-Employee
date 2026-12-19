@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Documents</h1>
+{% if message %}
+<div class="alert-ok">{{ message }}</div>
+{% endif %}
+<div class="card">
+  <form method="post" action="/dashboard/documents/upload" enctype="multipart/form-data">
+    <label>Document chuno (PDF / TXT / MD)</label>
+    <input type="file" name="file" required />
+    <label>Category</label>
+    <select name="kind">
+      <option value="policy">Policy</option>
+      <option value="faq">FAQ</option>
+      <option value="price_list">Price list</option>
+      <option value="menu">Menu</option>
+    </select>
+    <button type="submit" class="btn btn-primary">Upload Karein</button>
+  </form>
+</div>
+
+{% if documents %}
+  {% for d in documents %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>{{ d.filename }}</strong>
+      <span class="badge badge-{{ d.status }}">
+        {{ "Taiyaar hai (AI ne padh liya)" if d.status == "indexed" else ("Padh raha hai" if d.status == "pending_index" else "Fail") }}
+      </span>
+    </div>
+    <div style="color:var(--muted);font-size:14px;margin-top:4px;">{{ d.kind }} · v{{ d.version }}</div>
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="card empty-state">Abhi koi document upload nahi hua hai.</div>
+{% endif %}
+{% endblock %}

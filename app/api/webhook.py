@@ -1,0 +1,219 @@
+"""WhatsApp Cloud API webhook endpoints: GET /webhook & POST /webhook (TRD §6, api.md §5.1)."""
+import asyncio
+import hashlib
+import hmac
+import json
+import logging
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import PlainTextResponse
+from pydantic import ValidationError
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.channels.whatsapp import WebhookPayload, parse_webhook_events
+from app.config import get_settings
+from app.db.connection import AsyncSessionLocal, get_db
+from app.db.models import Business, Conversation, Customer, SecurityEvent
+from app.security.hmac_verify import verify_signature
+from app.worker.jobs import process_job, sweep_stuck_jobs
+
+router = APIRouter(tags=["webhook"])
+logger = logging.getLogger("whatsapp_ai.webhook")
+
+
+def get_webhook_llm():
+    return None
+
+
+def get_webhook_sender():
+    return None
+
+
+@router.get("/webhook")
+async def verify_webhook(
+    hub_mode: str = Query(..., alias="hub.mode"),
+    hub_challenge: str = Query(..., alias="hub.challenge"),
+    hub_verify_token: str = Query(..., alias="hub.verify_token"),
+) -> PlainTextResponse:
+    """Meta webhook verification — does not touch the database."""
+    expected = get_settings().wa_verify_token
+    if (
+        hub_mode == "subscribe"
+        and expected
+        and hmac.compare_digest(hub_verify_token, expected)
+    ):
+        return PlainTextResponse(hub_challenge)
+    raise HTTPException(status_code=403, detail="Invalid verify token")
+
+
+async def _log_auth_failure_bg(payload_hash: str) -> None:
+    try:
+        async with AsyncSessionLocal() as session:
+            session.add(
+                SecurityEvent(
+                    event_type="auth_failure",
+                    severity="high",
+                    payload_hash=payload_hash,
+                    details={"endpoint": "/webhook"},
+                )
+            )
+            await asyncio.wait_for(session.commit(), timeout=2.0)
+    except Exception as exc:
+        logger.warning("auth_failure bg log skipped: %s", type(exc).__name__)
+
+
+async def _run_job_background(job_id: int, llm: Any, sender: Any) -> None:
+    async with AsyncSessionLocal() as session:
+        await sweep_stuck_jobs(session)
+        await process_job(session, job_id=job_id, llm=llm, sender=sender)
+
+
+@router.post("/webhook")
+async def receive_webhook(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    llm=Depends(get_webhook_llm),
+    sender=Depends(get_webhook_sender),
+) -> Response:
+    t0 = time.monotonic()
+    raw_body = await request.body()
+    signature = request.headers.get("X-Hub-Signature-256")
+    settings = get_settings()
+    print(f"webhook received ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
+
+    if not verify_signature(raw_body, signature, settings.wa_app_secret):
+        dt_ms = (time.monotonic() - t0) * 1000
+        print(f"hmac fail ({dt_ms:.1f}ms)", flush=True)
+        payload_hash = hashlib.sha256(raw_body).hexdigest()[:16]
+        background_tasks.add_task(_log_auth_failure_bg, payload_hash)
+        print(f"response sent 401 ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
+        return Response(status_code=401)
+
+    print(f"hmac ok ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
+
+    try:
+        payload = WebhookPayload.model_validate(json.loads(raw_body))
+    except (json.JSONDecodeError, ValidationError) as exc:
+        raise HTTPException(status_code=422, detail="Invalid webhook payload") from exc
+
+    inbound_msgs, status_updates = parse_webhook_events(payload)
+
+    for st in status_updates:
+        if st.status == "failed":
+            print(f"wa delivery failed mid={st.wa_message_id}", flush=True)
+        await db.execute(
+            text("UPDATE messages SET status = :st WHERE wa_message_id = :mid"),
+            {"st": st.status, "mid": st.wa_message_id},
+        )
+
+    created_job_ids: list[int] = []
+    now = datetime.now(timezone.utc)
+
+    for msg in inbound_msgs:
+        biz = (
+            await db.execute(
+                select(Business).where(Business.wa_phone_number_id == msg.phone_number_id)
+            )
+        ).scalar_one_or_none()
+        if biz is None and settings.wa_phone_number_id and msg.phone_number_id == settings.wa_phone_number_id:
+            biz = (
+                await db.execute(select(Business).order_by(Business.id).limit(1))
+            ).scalar_one_or_none()
+        if biz is None:
+            continue
+
+        # Upsert customer atomically
+        cust_id = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO customers (business_id, wa_id, name)
+                    VALUES (:bid, :wa_id, :name)
+                    ON CONFLICT (business_id, wa_id) DO UPDATE SET
+                        name = COALESCE(EXCLUDED.name, customers.name)
+                    RETURNING id
+                    """
+                ),
+                {"bid": biz.id, "wa_id": msg.wa_id, "name": msg.profile_name},
+            )
+        ).scalar_one()
+
+        conv = (
+            await db.execute(
+                select(Conversation)
+                .where(
+                    Conversation.customer_id == cust_id,
+                    Conversation.is_test.is_(False),
+                    Conversation.status != "closed",
+                )
+                .order_by(Conversation.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if conv is None:
+            conv = Conversation(
+                customer_id=cust_id,
+                status="bot",
+                is_test=False,
+                last_inbound_at=now,
+            )
+            db.add(conv)
+            await db.flush()
+        else:
+            conv.last_inbound_at = now
+
+        # Atomic idempotent message insert (WA-04 replay defense)
+        inserted_msg_id = (
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO messages (conversation_id, wa_message_id, direction, type, body, media_id)
+                    VALUES (:cid, :mid, 'in', :mtype, :body, :media_id)
+                    ON CONFLICT (wa_message_id) DO NOTHING
+                    RETURNING id
+                    """
+                ),
+                {
+                    "cid": conv.id,
+                    "mid": msg.wa_message_id,
+                    "mtype": msg.msg_type,
+                    "body": msg.body,
+                    "media_id": msg.media_id,
+                },
+            )
+        ).scalar_one_or_none()
+
+        if inserted_msg_id is not None:
+            print(f"inbox saved msg_id={inserted_msg_id} ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
+            job_id = (
+                await db.execute(
+                    text(
+                        """
+                        INSERT INTO jobs (message_id, status)
+                        VALUES (:msg_id, 'pending')
+                        RETURNING id
+                        """
+                    ),
+                    {"msg_id": inserted_msg_id},
+                )
+            ).scalar_one()
+            created_job_ids.append(job_id)
+        else:
+            print(f"inbox duplicate ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
+
+    await asyncio.wait_for(db.commit(), timeout=3.0)
+
+    for jid in created_job_ids:
+        background_tasks.add_task(_run_job_background, jid, llm, sender)
+
+    print(f"response sent 200 ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
+    return Response(
+        content=json.dumps({"status": "received"}),
+        media_type="application/json",
+        status_code=200,
+    )

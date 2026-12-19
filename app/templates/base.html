@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>{{ title or "Admin Dashboard" }} · {{ business.name if business else "WhatsApp AI OS" }}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --primary: #1D7FE0;
+      --sky: #38BDF8;
+      --heading: #14509E;
+      --bg: #F5FAFF;
+      --border: #DBEAFE;
+      --card: #FFFFFF;
+      --text: #0F172A;
+      --muted: #475569;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Inter', system-ui, sans-serif;
+      font-size: 16px;
+      background: var(--bg);
+      color: var(--text);
+      padding-bottom: 76px;
+    }
+    h1, h2, h3 { font-family: 'Playfair Display', Georgia, serif; color: var(--heading); margin: 0 0 12px; }
+    header.topbar {
+      background: #FFFFFF;
+      border-bottom: 1px solid var(--border);
+      padding: 14px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      position: sticky;
+      top: 0;
+      z-index: 10;
+    }
+    .brand { font-weight: 700; color: var(--heading); font-size: 18px; }
+    .container { max-width: 720px; margin: 0 auto; padding: 16px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 14px; }
+    .stat-num { font-size: 24px; font-weight: 700; color: var(--primary); }
+    .stat-label { font-size: 13px; color: var(--muted); }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge-confirmed, .badge-indexed { background: #DCFCE7; color: #166534; }
+    .badge-pending, .badge-pending_index { background: #FEF9C3; color: #854D0E; }
+    .badge-cancelled, .badge-failed { background: #FEE2E2; color: #991B1B; }
+    .badge-open, .badge-human { background: #DBEAFE; color: #1E40AF; }
+    .btn {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+    }
+    .btn-primary { background: var(--primary); color: #FFF; border-color: var(--primary); }
+    .btn-approve { background: #16A34A; color: #FFF; border-color: #16A34A; }
+    .btn-reject { background: #DC2626; color: #FFF; border-color: #DC2626; }
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      font-size: 16px;
+      margin-bottom: 10px;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 28px 16px;
+      color: var(--muted);
+    }
+    .alert-err { background: #FEE2E2; color: #991B1B; padding: 12px; border-radius: 10px; margin-bottom: 12px; }
+    .alert-ok { background: #DCFCE7; color: #166534; padding: 12px; border-radius: 10px; margin-bottom: 12px; }
+    nav.bottom-nav {
+      position: fixed;
+      bottom: 0; left: 0; right: 0;
+      background: #FFFFFF;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: space-around;
+      padding: 10px 4px;
+    }
+    nav.bottom-nav a {
+      text-decoration: none;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 600;
+    }
+    nav.bottom-nav a.active { color: var(--primary); }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">{{ business.name if business else "Glow Studio Salon" }}</div>
+    {% if admin %}
+    <a class="btn" href="/dashboard/chat" style="padding:6px 12px;font-size:14px;">Test Chat</a>
+    {% endif %}
+  </header>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+  {% if admin %}
+  <nav class="bottom-nav">
+    <a href="/dashboard" class="{{ 'active' if nav == 'home' else '' }}">Home</a>
+    <a href="/dashboard/bookings" class="{{ 'active' if nav == 'bookings' else '' }}">Bookings</a>
+    <a href="/dashboard/handoffs" class="{{ 'active' if nav == 'handoffs' else '' }}">Handoff</a>
+    <a href="/dashboard/services" class="{{ 'active' if nav == 'services' else '' }}">Services</a>
+    <a href="/dashboard/documents" class="{{ 'active' if nav == 'documents' else '' }}">Docs</a>
+  </nav>
+  {% endif %}
+</body>
+</html>

@@ -12,7 +12,9 @@ from sqlalchemy.pool import NullPool
 from app.config import get_settings
 from app.db.models import Appointment, Business, Customer, Service, Staff
 from app.db.seed import seed_demo_salon
+from app.security.grounding import grounding_check
 from app.services.booking import (
+    BookingError,
     ConfirmationRequiredError,
     NotFoundError,
     SlotTakenError,
@@ -21,6 +23,7 @@ from app.services.booking import (
     check_slots,
     reschedule_appointment,
 )
+from app.services.slots import parse_hinglish_datetime
 
 IST = ZoneInfo("Asia/Kolkata")
 
@@ -68,6 +71,7 @@ def test_seed_is_idempotent():
         try:
             async with Session() as s:
                 await seed_demo_salon(s)
+                svc_before = (await s.execute(select(func.count(Service.id)))).scalar_one()
                 await seed_demo_salon(s)
                 biz_count = (
                     await s.execute(
@@ -79,7 +83,7 @@ def test_seed_is_idempotent():
                 svc_count = (await s.execute(select(func.count(Service.id)))).scalar_one()
                 staff_count = (await s.execute(select(func.count(Staff.id)))).scalar_one()
                 assert biz_count == 1
-                assert svc_count == 4
+                assert svc_count == svc_before >= 4
                 assert staff_count == 2
         finally:
             await engine.dispose()
@@ -280,3 +284,118 @@ def test_20_parallel_bookings_only_one_succeeds():
             await engine.dispose()
 
     asyncio.run(_run())
+
+
+def test_hinglish_variants_and_ambiguous_weekday():
+    now = datetime(2026, 12, 19, 10, 0, tzinfo=IST)
+
+    # 1. "kal 1 baje dopahar" -> 20 Dec 13:00 IST
+    p1 = parse_hinglish_datetime("Date kal 1 baje dopahar mai", now)
+    assert not p1.ambiguous
+    assert p1.target_date == date(2026, 12, 20)
+    assert p1.starts_at == datetime(2026, 12, 20, 13, 0, tzinfo=IST)
+
+    # 2. "parso shaam 5 baje" -> 21 Dec 17:00 IST
+    p2 = parse_hinglish_datetime("parso shaam 5 baje", now)
+    assert not p2.ambiguous
+    assert p2.target_date == date(2026, 12, 21)
+    assert p2.starts_at == datetime(2026, 12, 21, 17, 0, tzinfo=IST)
+
+    # 3. "aaj 11 baje" -> 19 Dec 11:00 IST
+    p3 = parse_hinglish_datetime("aaj 11 baje", now)
+    assert not p3.ambiguous
+    assert p3.target_date == date(2026, 12, 19)
+    assert p3.starts_at == datetime(2026, 12, 19, 11, 0, tzinfo=IST)
+
+    # 4. "kal subah 10 baje" -> 20 Dec 10:00 IST
+    p_kal_subah = parse_hinglish_datetime("kal subah 10 baje", now)
+    assert not p_kal_subah.ambiguous
+    assert p_kal_subah.target_date == date(2026, 12, 20)
+    assert p_kal_subah.starts_at == datetime(2026, 12, 20, 10, 0, tzinfo=IST)
+
+    # 5. "agle hafte somvaar 11 baje" -> next week's Monday 11:00 IST
+    p_next_mon = parse_hinglish_datetime("agle hafte somvaar 11 baje", now)
+    assert not p_next_mon.ambiguous
+    assert p_next_mon.target_date is not None
+    assert p_next_mon.target_date.weekday() == 0
+    assert p_next_mon.target_date > now.date() + timedelta(days=7)
+
+    # 6. "Friday" -> ambiguous, asks confirmation with full date
+    p4 = parse_hinglish_datetime("Friday ko slot hai?", now)
+    assert p4.ambiguous is True
+    assert p4.clarification_prompt is not None
+    assert "confirm" in p4.clarification_prompt.lower()
+
+
+def test_book_rejects_past_closed_and_outside_hours():
+    async def _run():
+        engine, Session = _make_session_factory()
+        cust_id = None
+        try:
+            async with Session() as s:
+                biz, svc, staff = await _get_demo_entities(s)
+                cust = await _create_test_customer(s, biz.id)
+                cust_id = cust.id
+                now = datetime(2030, 1, 7, 9, 0, tzinfo=IST)  # Monday 09:00
+
+                # Past time (same day 08:00 < now)
+                with pytest.raises(BookingError):
+                    await book_appointment(
+                        s,
+                        business_id=biz.id,
+                        customer_id=cust.id,
+                        service_id=svc.id,
+                        staff_id=staff.id,
+                        starts_at=datetime(2030, 1, 7, 8, 0, tzinfo=IST),
+                        idempotency_key=f"idem-{uuid.uuid4()}",
+                        confirmed=True,
+                        now=now,
+                    )
+
+                # Outside working hours (23:00)
+                with pytest.raises(BookingError):
+                    await book_appointment(
+                        s,
+                        business_id=biz.id,
+                        customer_id=cust.id,
+                        service_id=svc.id,
+                        staff_id=staff.id,
+                        starts_at=datetime(2030, 1, 7, 23, 0, tzinfo=IST),
+                        idempotency_key=f"idem-{uuid.uuid4()}",
+                        confirmed=True,
+                        now=now,
+                    )
+
+                # Closed day (Sunday 2030-01-06)
+                with pytest.raises(BookingError):
+                    await book_appointment(
+                        s,
+                        business_id=biz.id,
+                        customer_id=cust.id,
+                        service_id=svc.id,
+                        staff_id=staff.id,
+                        starts_at=datetime(2030, 1, 6, 11, 0, tzinfo=IST),
+                        idempotency_key=f"idem-{uuid.uuid4()}",
+                        confirmed=True,
+                        now=datetime(2030, 1, 5, 9, 0, tzinfo=IST),
+                    )
+        finally:
+            if cust_id is not None:
+                async with Session() as s:
+                    c = await s.get(Customer, cust_id)
+                    if c:
+                        await s.delete(c)
+                        await s.commit()
+            await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_grounding_negative_invented_price_blocked():
+    # Invented price must still block (grounding is not weakened by the facts pack).
+    bad = grounding_check("Haircut sirf ₹999 me ho jayega", ["Haircut (₹500) with Ravi"])
+    assert bad.ok is False
+    assert "999" in bad.invented
+
+    good = grounding_check("Haircut ₹500 ka hai", ["Haircut (₹500) with Ravi"])
+    assert good.ok is True

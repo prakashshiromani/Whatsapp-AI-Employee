@@ -1,0 +1,87 @@
+services:
+  - type: web
+    name: whatsapp-ai-employee-os
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: APP_ENV
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: WA_PHONE_NUMBER_ID
+        sync: false
+      - key: WA_ACCESS_TOKEN
+        sync: false
+      - key: WA_APP_SECRET
+        sync: false
+      - key: WA_VERIFY_TOKEN
+        sync: false
+      - key: LLM_PROVIDER
+        sync: false
+      - key: LLM_MODEL_SMALL
+        sync: false
+      - key: LLM_MODEL_LARGE
+        sync: false
+      - key: LLM_FALLBACK_PROVIDER
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: EMBED_PROVIDER
+        sync: false
+      - key: EMBED_MODEL
+        sync: false
+      - key: EMBED_DIM
+        sync: false
+      - key: VOYAGE_API_KEY
+        sync: false
+      - key: STT_PROVIDER
+        sync: false
+      - key: TTS_PROVIDER
+        sync: false
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: SARVAM_STT_MODEL
+        sync: false
+      - key: SARVAM_STT_MODE
+        sync: false
+      - key: SARVAM_TTS_MODEL
+        sync: false
+      - key: TTS_SPEAKER
+        sync: false
+      - key: TTS_LANGUAGE
+        sync: false
+      - key: EDGE_TTS_VOICE
+        sync: false
+      - key: WHISPER_MODEL
+        sync: false
+      - key: VOICE_REPLY_MAX_CHARS
+        sync: false
+      - key: STT_CONFIDENCE_MIN
+        sync: false
+      - key: VECTOR_STORE
+        sync: false
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: PINECONE_INDEX
+        sync: false
+      - key: QDRANT_URL
+        sync: false
+      - key: QDRANT_API_KEY
+        sync: false
+      - key: LANGFUSE_PUBLIC_KEY
+        sync: false
+      - key: LANGFUSE_SECRET_KEY
+        sync: false
+      - key: LANGFUSE_BASE_URL
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: TEMPLATE_DRY_RUN
+        sync: false

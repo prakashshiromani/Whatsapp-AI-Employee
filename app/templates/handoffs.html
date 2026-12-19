@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Conversations & Handoff</h1>
+{% if handoffs %}
+  {% for h in handoffs %}
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong>{{ h.customer_name }} ({{ h.customer_wa_id }})</strong>
+      <span class="badge badge-open">{{ h.reason }}</span>
+    </div>
+    <p style="color:var(--muted);font-size:14px;margin:8px 0;">{{ h.summary or "Customer waiting for reply" }}</p>
+    <form method="post" action="/dashboard/handoffs/{{ h.id }}/reply">
+      <input type="text" name="message" required placeholder="Customer ko jawab likhein..." />
+      <button type="submit" class="btn btn-primary" style="padding:8px 14px;">Reply Bhejo</button>
+    </form>
+    <form method="post" action="/dashboard/handoffs/{{ h.id }}/resolve" style="margin-top:8px;">
+      <input type="hidden" name="resolution_note" value="Resolved from dashboard" />
+      <button type="submit" class="btn btn-approve" style="padding:8px 14px;">Resolve (Bot Resume)</button>
+    </form>
+  </div>
+  {% endfor %}
+{% else %}
+  <div class="card empty-state">Koi open handoff nahi hai. Sab AI sambhal raha hai!</div>
+{% endif %}
+{% endblock %}

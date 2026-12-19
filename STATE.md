@@ -6,23 +6,21 @@
 
 **Last update:** 17 Dec 2026
 **Mode:** LEARNING (study/hint mode)
-**Milestone:** M1 — Neev (Database + Booking) · **Exit criteria PASS (20/20 tests pass)** → **Phase 1 Complete!** M2 ke liye ready
+**Milestone:** M5 — Voice + Dashboard + Proof · **Exit criteria PASS (34/34 tests + 50/50 evals pass)** → **Phase 2 Complete!**
 
 ## Agla tick (yahi se shuru karo)
-- [x] **Docker se PostgreSQL up (`docker compose up -d`)** ⭐⭐ (`Docker 29.10.2`, `wa_ai_postgres` started)
-- [x] **Alembic migration — `database.md` ki 21 tables** ⭐⭐ (`f3a2f3e36fc7_initial_schema.py`, `alembic upgrade head` verified)
-- [x] **Double-booking DB exclusion constraint (`excl_no_double_booking`)** ⭐⭐ (`btree_gist` + `tstzrange` verified)
-- [x] **Seed data** — Glow Studio Salon (`app/db/seed.py`, idempotent)
-- [x] **Booking service + 20-parallel concurrency test** (`app/services/booking.py`, `tests/test_booking.py`) ⭐⭐
-- [x] **Admin JWT login + Admin APIs** (`app/api/auth.py`, `app/api/admin.py`, `app/services/reports.py`, `tests/test_admin_api.py` — 20/20 tests pass) ⭐⭐
-- [ ] **M2 shuru:** `llm.py` provider abstraction (Gemini Flash-Lite primary, Groq fallback) ⭐⭐
+- [x] **Sarvam Voice STT/TTS REST adapter** (`app/providers/voice.py` — `<=300` char cap, cache key, TTS→text fallback, low-confidence retry) ⭐⭐
+- [x] **FastAPI Jinja2 Admin Dashboard** (`app/api/dashboard.py`, `app/templates/` — Login, Home, Bookings, Handoffs, Services, Documents, Test Chat) ⭐
+- [x] **50-case Eval Suite** (`evals/cases.yaml`, `evals/run.py` — 50/50 passed, 100%) ⭐⭐
+- [x] **README.md** (architecture, setup, testing, known limitations)
+- [ ] **Live Keys + ngrok Real Phone E2E:** `.env` me real API keys dalkar Meta Test Number se live test karo
 
 ## M0 exit criteria (ye pass ho tabhi M1)
 `/health` chalta hai · 11 security tests pass · 3 zero-work tests pass
 
 ## M0 ke baaki ticks (order me)
 - [x] Python check — `Python 3.13.12`, `pip 26.1`, `git 2.56.0.windows.4` (verified)
-- [ ] GitHub repo banao — secret kabhi commit nahi
+- [x] GitHub repo banao — secret kabhi commit nahi (`https://github.com/prakashshiromani/Whatsapp-AI-Employee.git` — `main` synced, `master` deleted)
 - [x] Folder structure TRD §13 jaisa hi (app/*, mcp_server, evals/results, tests, n8n/workflows verified)
 - [x] venv banao + activate karo (`agentic ai project\.venv` active)
 - [x] FastAPI + uvicorn install (`fastapi==0.168.1`, `pydantic==2.14.4`, `uvicorn==0.58.0`, `pytest==9.2.0`) ⭐⭐
@@ -84,3 +82,7 @@
 | 17 Dec 2026 | M1 DB setup: `docker-compose.yml` (`wa_ai_postgres`), `app/config.py`, `app/db/models.py`, Alembic `f3a2f3e36fc7_initial_schema.py` | 21 tables + `excl_no_double_booking` verified in Postgres | Seed data + Booking service + Concurrency test |
 | 17 Dec 2026 | M1 Seed + Booking + 20-parallel Concurrency Test (`app/db/seed.py`, `app/services/booking.py`, `tests/test_booking.py`) | `pytest -q`: 18 passed in 1.65s (1/20 parallel booking success) | Admin JWT login + Admin APIs |
 | 17 Dec 2026 | M1 Complete: Admin JWT (`POST /auth/login`), Admin Services/Appointments/Daily Report APIs (`app/api/auth.py`, `app/api/admin.py`, `app/services/reports.py`) | `pytest -q`: 20 passed in 3.83s | Phase 2 / M2 (`llm.py` + LangGraph) |
+| 17 Dec 2026 | M2 Complete: `llm.py` (Gemini + Groq fallback), `app/tools/`, LangGraph + `AsyncPostgresSaver`, `confirm_node`, `POST /chat/stream` SSE | `pytest -q`: 24 passed in 8.55s | M3 (Qdrant RAG + Evals) |
+| 17 Dec 2026 | M3 Complete: Qdrant Docker (`wa_ai_qdrant`), `app/providers/embeddings.py`, `app/rag/`, `/admin/documents`, `search_kb`, `evals/run.py` | `evals.run`: 20/20 (100%); `pytest -q`: 28 passed in 29.22s | M4 (WhatsApp Webhook + Durable Inbox) |
+| 17 Dec 2026 | M4 Complete: `app/channels/whatsapp.py`, `app/worker/jobs.py`, `app/api/webhook.py` (HMAC, 5x replay defense, advisory lock, 24h guard) | `pytest -q`: 31 passed in 12.49s | M5 (Voice + Handoff + Dashboard) |
+| 17 Dec 2026 | M5 Complete: `app/providers/voice.py`, `app/api/dashboard.py` + `app/templates/`, 50-case `evals/cases.yaml`, `README.md` | `evals.run`: 50/50 (100%); `pytest -q`: 34 passed in 17.37s | Live `.env` keys + ngrok real phone E2E |
