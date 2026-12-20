@@ -458,12 +458,8 @@ def test_chat_stream_4turn_price_date_confirm_booking(monkeypatch):
                 provider="fake",
                 model="fake",
             ),
-            # Turn 2: booking intent without date -> asks date/time
-            LLMResponse(
-                text="Bilkul! Kis date aur time par appointment book karni hai?",
-                provider="fake",
-                model="fake",
-            ),
+            # Turn 2: booking intent without date -> deterministic Hinglish clarify
+            # guard (server-side, no LLM call), so no fake response needed here.
             # Turn 3: next-open-day "1 baje dopahar" -> check_slots -> book_appointment (pauses at confirm_node)
             LLMResponse(
                 text="",
@@ -521,7 +517,7 @@ def test_chat_stream_4turn_price_date_confirm_booking(monkeypatch):
             r2 = client.post("/chat/stream", headers=headers, json={"message": "Appointment book karni hai", "conversation_id": conv_id})
             assert r2.status_code == 200
             f2 = [d for n, d in _parse_sse(r2.text) if n == "final"][0]
-            assert "date" in f2["reply"].lower()
+            assert "din" in f2["reply"].lower() and "baje" in f2["reply"].lower()
 
             r3 = client.post("/chat/stream", headers=headers, json={"message": user_date_msg, "conversation_id": conv_id})
             assert r3.status_code == 200

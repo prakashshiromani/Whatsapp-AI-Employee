@@ -155,6 +155,7 @@ async def run_agent_turn(
     user_message: str,
     llm: LLMProvider | None = None,
     use_postgres_checkpointer: bool = True,
+    checkpointer: Any = None,
     now: datetime | None = None,
     job_id: int | None = None,
     qdrant: Any = None,
@@ -219,7 +220,12 @@ async def run_agent_turn(
         return result
 
     global _checkpointer_setup_done
-    if use_postgres_checkpointer:
+    if checkpointer is not None:
+        # Caller-provided checkpointer (eval runner per-case MemorySaver):
+        # state semantics are the same; PG persistence is proven on Render.
+        print(f"{jtag}state load checkpointer=provided", flush=True)
+        final_state = await _invoke(checkpointer)
+    elif use_postgres_checkpointer:
         try:
             async def _run_with_pg() -> AgentState:
                 global _checkpointer_setup_done
@@ -235,7 +241,7 @@ async def run_agent_turn(
 
             final_state = await _run_with_pg()
         except Exception as exc:
-            print(f"{jtag}state load checkpointer=MemorySaver fallback ({type(exc).__name__})", flush=True)
+            print(f"{jtag}state load checkpointer=MemorySaver fallback ({type(exc).__name__}: {str(exc)[:200]})", flush=True)
             final_state = await _invoke(MemorySaver())
     else:
         print(f"{jtag}state load checkpointer=MemorySaver", flush=True)

@@ -404,7 +404,7 @@ class Handoff(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "reason IN ('rag_miss','grounding_fail','complaint','unclear','provider_fail','rate_limit','customer_request')",
+            "reason IN ('rag_miss','grounding_fail','complaint','unclear','provider_fail','rate_limit','customer_request','unknown_price')",
             name="ck_handoffs_reason",
         ),
         CheckConstraint("status IN ('open','resolved')", name="ck_handoffs_status"),

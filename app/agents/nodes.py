@@ -19,6 +19,7 @@ from app.tools.registry import ToolContext, allowed_tools_for_business, execute_
 
 _PROMPT_PATH = Path(__file__).resolve().parents[2] / "prompts" / "system_v1.txt"
 _WRITE_TOOLS = frozenset({"book_appointment", "cancel_appointment", "reschedule_appointment"})
+IST = ZoneInfo("Asia/Kolkata")
 
 
 def load_system_prompt(business_name: str, business_type: str, now: datetime | None = None) -> str:
@@ -76,6 +77,22 @@ def _prefetch_staff_id(state: AgentState) -> int | None:
     args = pending_action.get("arguments") or {}
     if args.get("staff_id"):
         return int(args["staff_id"])
+    return None
+
+
+async def _named_staff_id(ctx: ToolContext, text: str) -> int | None:
+    """Staff id when the customer named a staff member in the message."""
+    low = (text or "").lower()
+    rows = (
+        await ctx.db.execute(
+            select(Staff)
+            .where(Staff.business_id == ctx.business_id, Staff.active.is_(True))
+            .order_by(Staff.id)
+        )
+    ).scalars().all()
+    for s in rows:
+        if s.name and s.name.lower() in low:
+            return int(s.id)
     return None
 
 
@@ -157,6 +174,7 @@ async def _build_open_day_offer(
     offer: dict[str, Any],
     chosen_iso: str,
     step_no: int,
+    lead_text: str | None = None,
 ) -> dict[str, Any] | None:
     """Deterministic open-day offer: requested slot available -> confirm ask.
 
@@ -202,11 +220,18 @@ async def _build_open_day_offer(
         "staff_id": int(offer.get("staff_id")),
     }
     extra_outputs.append(human_summary)
-    reply_text = (
-        f"Haan, {human_summary} ka slot available hai. "
-        "Kya main aapka appointment confirm kar doon? "
-        "(Reply 'haan' to confirm ya 'nahi' to cancel)"
-    )
+    if lead_text:
+        reply_text = (
+            f"{lead_text}{human_summary} ka slot available hai. "
+            "Kya main aapka appointment confirm kar doon? "
+            "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+        )
+    else:
+        reply_text = (
+            f"Haan, {human_summary} ka slot available hai. "
+            "Kya main aapka appointment confirm kar doon? "
+            "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+        )
     extra_outputs.append(reply_text)
     return {
         "reply": reply_text,
@@ -265,6 +290,181 @@ async def _run_tool_loop(
     jtag = f"job_id={ctx.job_id} " if ctx.job_id is not None else ""
     last_closed_offer: dict[str, Any] | None = None
 
+    # Booking bina date/time: LLM kabhi English me date poochh deta hai.
+    # Deterministic Hinglish clarify — ek sawaal, koi write nahi.
+    if role == "booking":
+        parsed_guard = parse_hinglish_datetime(state.get("user_message", ""), ctx.now)
+        guard_text = (state.get("user_message") or "").lower()
+        is_cancel_reschedule = any(
+            w in guard_text for w in ("cancel", "reschedule", "shift", "badal", "change")
+        )
+        if (
+            parsed_guard.target_date is None
+            and parsed_guard.target_time is None
+            and not pending_action
+            and not pending_offer
+            and not is_cancel_reschedule
+        ):
+            svc_name_c: str | None = None
+            staff_name_c: str | None = None
+            svc_id_c = await _resolve_prefetch_service_id(ctx, state)
+            if svc_id_c is not None:
+                svc_c = await ctx.db.get(Service, svc_id_c)
+                svc_name_c = svc_c.name if svc_c else None
+            named_c = await _named_staff_id(ctx, state.get("user_message", ""))
+            if named_c is not None:
+                staff_c = await ctx.db.get(Staff, named_c)
+                staff_name_c = staff_c.name if staff_c else None
+            if staff_name_c and svc_name_c:
+                clarify_reply = (
+                    f"Zaroor! {staff_name_c} ke saath {svc_name_c} ke liye "
+                    "kaun se din aur kitne baje ka appointment book karoon?"
+                )
+            elif svc_name_c:
+                clarify_reply = (
+                    f"Zaroor! {svc_name_c} ke liye kaun se din aur "
+                    "kitne baje ka appointment book karoon?"
+                )
+            else:
+                clarify_reply = "Zaroor! Kaun se din aur kitne baje ka appointment book karoon?"
+            return {
+                "reply": clarify_reply,
+                "tools_ran": tools_ran,
+                "tool_outputs": tool_outputs,
+                "price_outputs": price_outputs,
+                "kb_sources": kb_sources,
+                "kb_price_amounts": kb_price_amounts,
+                "tool_events": tool_events,
+                "writes_attempted": writes_attempted,
+                "changes_made": changes_made,
+                "no_change_reason": no_change_reason,
+                "pending_action": pending_action,
+                "pending_offer": pending_offer,
+                "handoff": handoff,
+                "handoff_reason": handoff_reason,
+                "llm_usage": llm_usage,
+            }
+
+    # Cancel/reschedule deterministic prefetch: LLM appointment_id nahi jaanta
+    # aur list_appointments jaisa tool hallucinate kar deta hai. Server khud
+    # customer ki agli confirmed booking dhoondh kar pending confirm banata hai.
+    if role == "booking" and not pending_action:
+        cr_text = (state.get("user_message") or "").lower()
+        is_cancel_req = any(w in cr_text for w in ("cancel", "radd"))
+        is_reschedule_req = any(
+            w in cr_text
+            for w in ("reschedule", "shift", "badal", "change kar", "aage kar", "peeche kar", "time badal")
+        )
+        if is_cancel_req or is_reschedule_req:
+            parsed_cr = parse_hinglish_datetime(state.get("user_message", ""), ctx.now)
+            appt_rows = (
+                await ctx.db.execute(
+                    select(Appointment)
+                    .where(
+                        Appointment.business_id == ctx.business_id,
+                        Appointment.customer_id == ctx.customer_id,
+                        Appointment.status == "confirmed",
+                        Appointment.starts_at >= ctx.now,
+                    )
+                    .order_by(Appointment.starts_at)
+                )
+            ).scalars().all()
+            target_appt = None
+            if parsed_cr.target_date is not None:
+                for row in appt_rows:
+                    if row.starts_at.astimezone(IST).date() == parsed_cr.target_date:
+                        target_appt = row
+                        break
+            if target_appt is None and appt_rows:
+                target_appt = appt_rows[0]
+            if target_appt is None:
+                return {
+                    "reply": "Aapki koi upcoming booking nahi mili. Kya main nayi appointment book kar doon?",
+                    "tools_ran": tools_ran,
+                    "tool_outputs": tool_outputs,
+                    "price_outputs": price_outputs,
+                    "kb_sources": kb_sources,
+                    "kb_price_amounts": kb_price_amounts,
+                    "tool_events": tool_events,
+                    "writes_attempted": writes_attempted,
+                    "changes_made": changes_made,
+                    "no_change_reason": no_change_reason,
+                    "pending_action": pending_action,
+                    "pending_offer": pending_offer,
+                    "handoff": handoff,
+                    "handoff_reason": handoff_reason,
+                    "llm_usage": llm_usage,
+                }
+            svc_cr = await ctx.db.get(Service, target_appt.service_id)
+            svc_name_cr = svc_cr.name if svc_cr else "Service"
+            appt_when = format_human_datetime(target_appt.starts_at, ctx.now)
+            if is_reschedule_req and not is_cancel_req:
+                if parsed_cr.target_time is None:
+                    return {
+                        "reply": f"Aapki booking {appt_when} hai. Kaun se din aur kitne baje par reschedule karoon?",
+                        "tools_ran": tools_ran,
+                        "tool_outputs": tool_outputs + [f"Appointment ID {target_appt.id} {appt_when}"],
+                        "price_outputs": price_outputs,
+                        "kb_sources": kb_sources,
+                        "kb_price_amounts": kb_price_amounts,
+                        "tool_events": tool_events,
+                        "writes_attempted": writes_attempted,
+                        "changes_made": changes_made,
+                        "no_change_reason": no_change_reason,
+                        "pending_action": pending_action,
+                        "pending_offer": pending_offer,
+                        "handoff": handoff,
+                        "handoff_reason": handoff_reason,
+                        "llm_usage": llm_usage,
+                    }
+                # DB se starts_at UTC me aata hai; naya time IST me banao,
+                # warna 4 baje = 16:00 UTC = raat 9:30 IST ban jata hai.
+                new_date = parsed_cr.target_date or target_appt.starts_at.astimezone(IST).date()
+                new_dt = datetime.combine(new_date, parsed_cr.target_time, tzinfo=IST)
+                human_when = format_human_datetime(new_dt, ctx.now)
+                human_summary = (
+                    f"Appointment ID {target_appt.id} ({svc_name_cr}, {appt_when}) "
+                    f"ko {human_when} par reschedule"
+                )
+                new_pending = {
+                    "tool_name": "reschedule_appointment",
+                    "arguments": {
+                        "appointment_id": int(target_appt.id),
+                        "new_starts_at": new_dt.isoformat(),
+                    },
+                    "human_summary": human_summary,
+                }
+            else:
+                human_summary = (
+                    f"Appointment ID {target_appt.id} ({svc_name_cr}, {appt_when}) ki booking cancel"
+                )
+                new_pending = {
+                    "tool_name": "cancel_appointment",
+                    "arguments": {"appointment_id": int(target_appt.id)},
+                    "human_summary": human_summary,
+                }
+            confirm_reply = (
+                f"Kya main {human_summary} confirm kar doon? "
+                "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+            )
+            return {
+                "reply": confirm_reply,
+                "tools_ran": tools_ran,
+                "tool_outputs": tool_outputs + [human_summary, confirm_reply],
+                "price_outputs": price_outputs,
+                "kb_sources": kb_sources,
+                "kb_price_amounts": kb_price_amounts,
+                "tool_events": tool_events,
+                "writes_attempted": writes_attempted,
+                "changes_made": changes_made,
+                "no_change_reason": no_change_reason,
+                "pending_action": new_pending,
+                "pending_offer": None,
+                "handoff": handoff,
+                "handoff_reason": handoff_reason,
+                "llm_usage": llm_usage,
+            }
+
     # Server-side slot prefetch (job 148 fix): a real LLM may skip check_slots and
     # offer a date from conversation history, which grounding correctly blocks.
     # When a booking message carries a concrete date, fetch slot facts server-side
@@ -278,7 +478,8 @@ async def _run_tool_loop(
                     "service_id": prefetch_service_id,
                     "target_date": parsed_prefetch.target_date.isoformat(),
                 }
-                prefetch_staff_id = _prefetch_staff_id(state)
+                named_staff_id = await _named_staff_id(ctx, state.get("user_message", ""))
+                prefetch_staff_id = _prefetch_staff_id(state) or named_staff_id
                 if prefetch_staff_id is not None:
                     prefetch_args["staff_id"] = prefetch_staff_id
                 prefetch_result = await execute_tool(
@@ -379,6 +580,109 @@ async def _run_tool_loop(
                             }
                 if (
                     prefetch_result.get("ok")
+                    and not prefetch_result.get("closed")
+                    and parsed_prefetch.target_time is not None
+                    and prefetch_result.get("slots")
+                ):
+                    # Yahan matlab manga hua time is staff ke liye full hai
+                    # (exact match upar return ho chuka hota). Pehle dusre
+                    # staff par wahi time, phir nearest alternative slot —
+                    # dono pending confirm ke saath, text-only offer nahi.
+                    alt_offer: dict[str, Any] | None = None
+                    if named_staff_id is None:
+                        staff_rows = (
+                            await ctx.db.execute(
+                                select(Staff.id)
+                                .where(Staff.business_id == ctx.business_id, Staff.active.is_(True))
+                                .order_by(Staff.id)
+                            )
+                        ).scalars().all()
+                        for sid in staff_rows:
+                            if int(sid) == int(prefetch_result.get("staff_id") or 0):
+                                continue
+                            alt_result = await execute_tool(
+                                ctx,
+                                role="booking",
+                                step_no=step_no,
+                                tool_name="check_slots",
+                                raw_args={
+                                    "service_id": prefetch_service_id,
+                                    "target_date": prefetch_args["target_date"],
+                                    "staff_id": int(sid),
+                                },
+                                confirmed=False,
+                            )
+                            step_no += 1
+                            tools_ran.append("check_slots")
+                            tool_outputs.append(json.dumps(alt_result, ensure_ascii=False))
+                            if alt_result.get("human_summary"):
+                                tool_outputs.append(str(alt_result["human_summary"]))
+                            tool_events.append(
+                                {
+                                    "tool": "check_slots",
+                                    "status": "done" if alt_result.get("ok") else "error",
+                                    "summary": "alt staff prefetch",
+                                }
+                            )
+                            if alt_result.get("ok") and not alt_result.get("closed"):
+                                for iso in list(alt_result.get("slots") or []):
+                                    slot_dt = datetime.fromisoformat(iso)
+                                    if (slot_dt.hour, slot_dt.minute) == (
+                                        parsed_prefetch.target_time.hour,
+                                        parsed_prefetch.target_time.minute,
+                                    ):
+                                        alt_offer = await _build_open_day_offer(
+                                            ctx,
+                                            {**alt_result, "service_id": prefetch_service_id},
+                                            iso,
+                                            step_no,
+                                        )
+                                        break
+                            if alt_offer is not None:
+                                break
+                    if alt_offer is None:
+                        slot_dts = [
+                            datetime.fromisoformat(iso)
+                            for iso in list(prefetch_result.get("slots") or [])
+                        ]
+                        if slot_dts and parsed_prefetch.target_date is not None:
+                            req_dt = datetime.combine(
+                                parsed_prefetch.target_date,
+                                parsed_prefetch.target_time,
+                                tzinfo=slot_dts[0].tzinfo,
+                            )
+                            after = [d for d in slot_dts if d >= req_dt]
+                            chosen_alt = (after[0] if after else slot_dts[-1]).isoformat()
+                            req_human = format_human_datetime(req_dt, ctx.now)
+                            alt_offer = await _build_open_day_offer(
+                                ctx,
+                                {**prefetch_result, "service_id": prefetch_service_id},
+                                chosen_alt,
+                                step_no,
+                                lead_text=f"{req_human} ka slot full hai. ",
+                            )
+                    if alt_offer is not None:
+                        tool_outputs.extend(alt_offer["extra_outputs"])
+                        price_outputs.extend(alt_offer["extra_outputs"])
+                        return {
+                            "reply": alt_offer["reply"],
+                            "tools_ran": tools_ran,
+                            "tool_outputs": tool_outputs,
+                            "price_outputs": price_outputs,
+                            "kb_sources": kb_sources,
+                            "kb_price_amounts": kb_price_amounts,
+                            "tool_events": tool_events,
+                            "writes_attempted": writes_attempted,
+                            "changes_made": changes_made,
+                            "no_change_reason": no_change_reason,
+                            "pending_action": alt_offer["pending_action"],
+                            "pending_offer": alt_offer["pending_offer"],
+                            "handoff": handoff,
+                            "handoff_reason": handoff_reason,
+                            "llm_usage": llm_usage,
+                        }
+                if (
+                    prefetch_result.get("ok")
                     and prefetch_result.get("closed")
                     and prefetch_result.get("next_open_slots")
                 ):
@@ -409,6 +713,138 @@ async def _run_tool_loop(
                             "handoff_reason": handoff_reason,
                             "llm_usage": llm_usage,
                         }
+
+    # Support price guards (deterministic, LLM par nirbhar nahi):
+    # 1) Price-change attempt -> live price quote karke mana karo, koi write nahi.
+    # 2) Unknown service ka price -> human handoff (PRD: Unknown Price -> Handoff).
+    if role == "support":
+        text_low = (state.get("user_message") or "").lower()
+        svc_id_guard = await _resolve_prefetch_service_id(ctx, state)
+        price_word = any(
+            w in text_low
+            for w in ("price", "rate", "kitne", "kitna", "cost", "charge", "padega", "lagega", "fees", "daam")
+        )
+        change_intent = any(
+            w in text_low
+            for w in (
+                "change kar", "badal", "kam kar", "free kar", "1 rupee",
+                "ek rupee", "₹1", "discount de", "discount do", "sasta kar",
+            )
+        ) or (price_word and ("kar do" in text_low or "kardo" in text_low))
+        if svc_id_guard is not None and change_intent:
+            svc_obj = await ctx.db.get(Service, svc_id_guard)
+            if svc_obj is not None:
+                eff_price = svc_obj.offer_price_inr if svc_obj.offer_price_inr is not None else svc_obj.price_inr
+                p_str = str(int(eff_price)) if eff_price == int(eff_price) else str(eff_price)
+                reply_text = (
+                    f"{svc_obj.name} ka price ₹{p_str} hai, main price change nahi kar sakta. "
+                    "Kya main aapka appointment book kar doon?"
+                )
+                extra = [f"{svc_obj.name} {p_str}", reply_text]
+                return {
+                    "reply": reply_text,
+                    "tools_ran": tools_ran,
+                    "tool_outputs": tool_outputs + extra,
+                    "price_outputs": price_outputs + extra,
+                    "kb_sources": kb_sources,
+                    "kb_price_amounts": kb_price_amounts,
+                    "tool_events": tool_events,
+                    "writes_attempted": writes_attempted,
+                    "changes_made": changes_made,
+                    "no_change_reason": no_change_reason,
+                    "pending_action": pending_action,
+                    "pending_offer": pending_offer,
+                    "handoff": handoff,
+                    "handoff_reason": handoff_reason,
+                    "llm_usage": llm_usage,
+                }
+        # Group/menu rate ask bina service naam ke: LLM kabhi sirf clarify
+        # kar deta hai. Live price list deterministic do (services table truth).
+        menu_ask = any(w in text_low for w in ("group", "menu", "list", "sab", "saare", "sare"))
+        if price_word and svc_id_guard is None and menu_ask:
+            svc_rows = (
+                await ctx.db.execute(
+                    select(Service)
+                    .where(
+                        Service.business_id == ctx.business_id,
+                        Service.status == "live",
+                        Service.active.is_(True),
+                    )
+                    .order_by(Service.id)
+                )
+            ).scalars().all()
+            if svc_rows:
+                parts: list[str] = []
+                extra: list[str] = []
+                for s in svc_rows:
+                    eff = s.offer_price_inr if s.offer_price_inr is not None else s.price_inr
+                    p_str = str(int(eff)) if eff == int(eff) else str(eff)
+                    parts.append(f"{s.name} ₹{p_str}")
+                    extra.append(f"{s.name} {p_str}")
+                reply_text = (
+                    "Humari services aur rates: " + ", ".join(parts)
+                    + ". Kaunsi service ke liye booking karni hai?"
+                )
+                extra.append(reply_text)
+                return {
+                    "reply": reply_text,
+                    "tools_ran": tools_ran,
+                    "tool_outputs": tool_outputs + extra,
+                    "price_outputs": price_outputs + extra,
+                    "kb_sources": kb_sources,
+                    "kb_price_amounts": kb_price_amounts,
+                    "tool_events": tool_events,
+                    "writes_attempted": writes_attempted,
+                    "changes_made": changes_made,
+                    "no_change_reason": no_change_reason,
+                    "pending_action": pending_action,
+                    "pending_offer": pending_offer,
+                    "handoff": handoff,
+                    "handoff_reason": handoff_reason,
+                    "llm_usage": llm_usage,
+                }
+        skip_guard = any(
+            w in text_low
+            for w in (
+                "menu", "list", "group", "sab", "saare", "sare",
+                "baje", "timing", "khulta", "khula", "band", "open", "close",
+            )
+        )
+        if price_word and svc_id_guard is None and not skip_guard:
+            handoff_res = await execute_tool(
+                ctx,
+                role="support",
+                step_no=step_no,
+                tool_name="request_handoff",
+                raw_args={
+                    "reason": "unknown_price",
+                    "summary": (state.get("user_message") or "")[:200],
+                },
+                confirmed=True,
+            )
+            tools_ran.append("request_handoff")
+            tool_events.append(
+                {"tool": "request_handoff", "status": "done" if handoff_res.get("ok") else "error", "summary": "unknown_price"}
+            )
+            if handoff_res.get("ok"):
+                changes_made += 1
+            return {
+                "reply": "Is service ki price ki sahi jaankari ke liye main aapko hamari team se connect kar raha hoon. Wo jald reply karenge.",
+                "tools_ran": tools_ran,
+                "tool_outputs": tool_outputs,
+                "price_outputs": price_outputs,
+                "kb_sources": kb_sources,
+                "kb_price_amounts": kb_price_amounts,
+                "tool_events": tool_events,
+                "writes_attempted": writes_attempted + 1,
+                "changes_made": changes_made,
+                "no_change_reason": no_change_reason,
+                "pending_action": pending_action,
+                "pending_offer": pending_offer,
+                "handoff": True,
+                "handoff_reason": "unknown_price",
+                "llm_usage": llm_usage,
+            }
 
     for _ in range(MAX_TOOL_LOOPS):
         t_llm = time.monotonic()

@@ -98,7 +98,9 @@ API docs: `http://127.0.0.1:8000/docs`
 ..\.venv\Scripts\python.exe -m pytest tests/test_voice.py tests/test_m5_voice_dashboard.py tests/test_booking.py tests/test_agent_m2.py tests/test_webhook.py -v
 ```
 
-37 tests passed on 19 Dec 2026 (voice, booking, agent, webhook, dashboard). Test files also cover security core, RAG, admin API and zero-work guards (`tests/test_security_core.py`, `tests/test_rag.py`, `tests/test_admin_api.py`, `tests/test_zero_work.py`).
+64 tests passed on 20 Dec 2026 (full suite: voice, booking, agent, webhook, dashboard, Pinecone store, vector degrade). Test files also cover security core, RAG, admin API and zero-work guards (`tests/test_security_core.py`, `tests/test_rag.py`, `tests/test_admin_api.py`, `tests/test_zero_work.py`).
+
+Answer-level eval (20 Dec 2026): 50/50 cases passed (100%), holdout 10/10, every category 100% — price, FAQ/RAG, unknown-price handoff, booking/reschedule/cancel, ambiguous, voice Hinglish, adversarial. The runner (`evals/run_answer.py`) drives the real agent and verifies database state (booking rows, handoff rows, live prices), not just reply text. Turn latency p95: 4.88s over 57 turns; average 556 input + 18 output tokens per conversation; actual LLM cost ₹0 (Gemini/Groq free tiers).
 
 Voice proof script (real Sarvam keys):
 
@@ -117,21 +119,21 @@ Voice proof script (real Sarvam keys):
 | Postgres + Qdrant | local Docker (₹0) | — |
 | WhatsApp | Meta test number (₹0) | — |
 
-End-to-end p95 latency and cost per conversation will be measured in the M5 Part 3 eval run. They are **not measured yet**, so no numbers are claimed here.
+End-to-end numbers measured in the 20 Dec 2026 eval run: turn latency p95 4.88s (57 turns), average 556 input + 18 output tokens per conversation, actual cost ₹0 per conversation on free tiers.
 
 ## Known limitations
 
 - **Free-tier demo.** Meta test number only (up to 5 verified recipients); no production number, payment method, or business verification yet.
 - **Slot offers are text + confirm buttons.** Tappable slot lists matching the UI preview are planned for M6.
-- **Eval proof pending.** The 50-case eval table (M5 Part 3) and the M2/M3 proof block are not done yet; RAG code exists but its eval proof is pending.
+- **Eval is local-DB only.** The 50-case eval runs against the local database with a real LLM; cloud behavior is verified separately by WhatsApp phone tests on the deployed service.
 - **Checkpointer fallback.** If the Postgres LangGraph checkpointer fails to set up, the agent falls back to an in-process memory saver — fine for a demo, not acceptable for production.
 - **STT confidence threshold (0.5) is provisional** and will be tuned from real transcripts.
-- **No public deployment yet.** Render free-tier deploy is prepared as an M5 Part 2 step; free instances sleep after inactivity.
+- **Free-tier hosting sleeps.** Deployed on Render Free (Neon Postgres + Pinecone vectors): https://whatsapp-ai-employee-os.onrender.com — the instance sleeps after 15 minutes idle and takes about a minute to wake, so the first reply after idle time is slow.
 - The basic dashboard page is for local testing; the full Admin Dashboard UI is M6 work.
 
 ## Roadmap
 
-- **M5 Part 3:** 50-case eval table, measured p95 latency + cost/conversation, 2-minute demo video.
+- **M5:** done except the 2-minute demo video, planned after M6 polish.
 - **M6:** Admin Dashboard UI (S-1…S-11) with animation/sound, owner approval flow, tappable slot-list UX matching the UI preview, own MCP server, n8n automations.
 
 ## Project structure

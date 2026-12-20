@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Appointment, Handoff, Service, Staff, ToolCall
@@ -546,6 +547,22 @@ async def execute_tool(
             latency_ms=int((time.monotonic() - t0) * 1000),
         )
         return {"ok": False, "error_class": "validation", "message": str(exc)}
+    except SQLAlchemyError as exc:
+        # DB error ke baad session poisoned rehta hai; pehle rollback,
+        # warna audit log bhi PendingRollbackError dega aur turn crash hoga.
+        await ctx.db.rollback()
+        await _log_tool_call(
+            ctx,
+            step_no=step_no,
+            tool_name=tool_name,
+            input_data=raw_args,
+            output_summary=type(exc).__name__,
+            status="error",
+            error_class="db_error",
+            verified=False,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+        )
+        return {"ok": False, "error_class": "db_error", "message": "Database error"}
     except Exception as exc:
         await _log_tool_call(
             ctx,

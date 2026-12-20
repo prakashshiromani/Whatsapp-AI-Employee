@@ -62,5 +62,6 @@ class RequestHandoffInput(BaseModel):
         "provider_fail",
         "rate_limit",
         "customer_request",
+        "unknown_price",
     ]
     summary: str = Field(min_length=1, max_length=500)

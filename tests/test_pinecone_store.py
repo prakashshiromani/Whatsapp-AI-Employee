@@ -57,9 +57,9 @@ class _FakePineconeClient:
         return self._index_objs.setdefault(name, _FakePineconeIndex())
 
 
-def test_pinecone_create_if_missing_schema_style():
+def test_pinecone_create_if_missing_classic_style():
     client = _FakePineconeClient()
-    store = PineconeVectorStore(client=client, index_name="kb__gemini-embedding-001__768", dim=768)
+    store = PineconeVectorStore(client=client, index_name="kb-gemini-embedding-001-768", dim=768)
 
     chunk = VectorChunk(
         id="c1",
@@ -75,10 +75,11 @@ def test_pinecone_create_if_missing_schema_style():
     store.upsert([chunk])
     assert len(client.indexes.create_calls) == 1
     call = client.indexes.create_calls[0]
-    assert call["name"] == "kb__gemini-embedding-001__768"
-    assert call["schema"]["fields"]["values"]["dimension"] == 768
-    assert call["schema"]["fields"]["values"]["metric"] == "cosine"
-    assert call["deployment"] == {"deployment_type": "managed", "cloud": "aws", "region": "us-east-1"}
+    assert call["name"] == "kb-gemini-embedding-001-768"
+    assert call["dimension"] == 768
+    assert call["metric"] == "cosine"
+    assert call["spec"].cloud == "aws"
+    assert call["spec"].region == "us-east-1"
 
     # Second upsert must NOT re-create index
     store.upsert([chunk])
@@ -86,8 +87,8 @@ def test_pinecone_create_if_missing_schema_style():
 
 
 def test_pinecone_upsert_shape_and_namespace_isolation():
-    client = _FakePineconeClient(existing={"kb__gemini-embedding-001__768"})
-    store = PineconeVectorStore(client=client, index_name="kb__gemini-embedding-001__768")
+    client = _FakePineconeClient(existing={"kb-gemini-embedding-001-768"})
+    store = PineconeVectorStore(client=client, index_name="kb-gemini-embedding-001-768")
 
     huge_text = "A" * 50000
     c_a = VectorChunk(
@@ -114,7 +115,7 @@ def test_pinecone_upsert_shape_and_namespace_isolation():
     )
     store.upsert([c_a, c_b])
 
-    idx = client.Index("kb__gemini-embedding-001__768")
+    idx = client.Index("kb-gemini-embedding-001-768")
     assert "1" in idx.namespaces and "2" in idx.namespaces
     md_a = idx.namespaces["1"]["a1"]["metadata"]
     assert set(md_a.keys()) == {"business_id", "doc_id", "chunk_id", "source", "page", "version", "text"}
@@ -129,8 +130,8 @@ def test_pinecone_upsert_shape_and_namespace_isolation():
 
 
 def test_pinecone_delete_by_document_filter():
-    client = _FakePineconeClient(existing={"kb__gemini-embedding-001__768"})
-    store = PineconeVectorStore(client=client, index_name="kb__gemini-embedding-001__768")
+    client = _FakePineconeClient(existing={"kb-gemini-embedding-001-768"})
+    store = PineconeVectorStore(client=client, index_name="kb-gemini-embedding-001-768")
 
     store.upsert(
         [
@@ -149,7 +150,7 @@ def test_pinecone_delete_by_document_filter():
     )
     store.delete_by_document(document_id=42, business_id=7)
 
-    idx = client.Index("kb__gemini-embedding-001__768")
+    idx = client.Index("kb-gemini-embedding-001-768")
     assert idx.delete_calls == [{"filter": {"doc_id": {"$eq": 42}}, "namespace": "7"}]
     assert idx.namespaces["7"] == {}
 

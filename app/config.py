@@ -47,7 +47,7 @@ class Settings(BaseSettings):
     qdrant_api_key: str = ""
     vector_store: str = "qdrant"
     pinecone_api_key: str = ""
-    pinecone_index: str = "kb__gemini-embedding-001__768"
+    pinecone_index: str = "kb-gemini-embedding-001-768"
     langfuse_public_key: str = ""
     langfuse_secret_key: str = ""
     langfuse_base_url: str = "https://us.cloud.langfuse.com"
