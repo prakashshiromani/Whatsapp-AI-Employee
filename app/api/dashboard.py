@@ -197,16 +197,19 @@ async def _ctx(
     # hai). Sound kabhi akela signal nahi — toast hamesha dikhta hai.
     _msg = str(ctx.get("msg") or "")
     _err = str(ctx.get("err") or "")
+    # Demo niyam (2026-12-21): booking/order/report sound sirf usi event
+    # par; admin ke apne action (cancel/complete/resolve/decide/save) par
+    # success. Approval/handoff ALERT sound naye pending/open event par
+    # live polling se bajta hai, faisle ke baad nahi.
+    _low = _msg.lower()
     if _err:
         ctx["toast_sound"] = "error"
+    elif "cancel" in _low or "complete" in _low or "pehle se confirmed" in _low:
+        ctx["toast_sound"] = "success"
     elif "Booking" in _msg:
         ctx["toast_sound"] = "booking"
     elif "Order" in _msg:
         ctx["toast_sound"] = "order"
-    elif "Resolve" in _msg or "Reply" in _msg:
-        ctx["toast_sound"] = "handoff"
-    elif "faisla" in _msg or "Approve" in _msg or "Reject" in _msg:
-        ctx["toast_sound"] = "approval"
     elif "Report" in _msg:
         ctx["toast_sound"] = "report"
     else:
@@ -528,6 +531,83 @@ async def home_page(
     return _templates.TemplateResponse(request, "home.html", ctx)
 
 
+# ------------------------------------------------- Live counts (sound poll)
+@router.get("/api/live-counts")
+async def live_counts(
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dashboard khula ho tab JS har 15s poll karta hai (sound + badge).
+
+    Sirf login session se — bina login 401, koi data nahi. Counts DB se
+    sach; latest ids naye event ki pehchan ke liye (JS baseline se
+    compare karke sirf badhne par sound bajata hai).
+    """
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return JSONResponse({"ok": False, "message": "Login karo"}, status_code=401)
+    tz = ZoneInfo(biz.timezone)
+    today = datetime.now(tz).date()
+    day_start, day_end = _day_bounds(today, tz)
+
+    bookings_today = (
+        await db.execute(
+            select(func.count(Appointment.id)).where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= day_start,
+                Appointment.starts_at < day_end,
+            )
+        )
+    ).scalar_one()
+    latest_booking_id = (
+        await db.execute(
+            select(func.max(Appointment.id)).where(Appointment.business_id == biz.id)
+        )
+    ).scalar_one()
+    orders_today = (
+        await db.execute(
+            select(func.count(Order.id)).where(
+                Order.business_id == biz.id,
+                Order.created_at >= day_start,
+                Order.created_at < day_end,
+            )
+        )
+    ).scalar_one()
+    latest_order_id = (
+        await db.execute(select(func.max(Order.id)).where(Order.business_id == biz.id))
+    ).scalar_one()
+    latest_approval_id = (
+        await db.execute(
+            select(func.max(Approval.id))
+            .join(Conversation, Conversation.id == Approval.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Customer.business_id == biz.id, Approval.status == "pending")
+        )
+    ).scalar_one()
+    latest_handoff_id = (
+        await db.execute(
+            select(func.max(Handoff.id))
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Customer.business_id == biz.id, Handoff.status == "open")
+        )
+    ).scalar_one()
+    return JSONResponse(
+        {
+            "ok": True,
+            "bookings_today": int(bookings_today),
+            "orders_today": int(orders_today),
+            "pending_approvals": await _pending_approvals_count(db, biz.id),
+            "open_handoffs": await _open_handoffs_count(db, biz.id),
+            "latest_booking_id": int(latest_booking_id or 0),
+            "latest_order_id": int(latest_order_id or 0),
+            "latest_approval_id": int(latest_approval_id or 0),
+            "latest_handoff_id": int(latest_handoff_id or 0),
+            "action_singular": _tpl(biz)["action_singular"],
+        }
+    )
+
+
 # -------------------------------------------------------------- S-3 Bookings
 
 
@@ -819,6 +899,7 @@ async def approvals_decide(
         return JSONResponse(
             {
                 "ok": True,
+                "decision": decision,
                 "pending_count": await _pending_approvals_count(db, biz.id),
                 "message": message,
             }
@@ -1139,6 +1220,10 @@ async def report_page(
         title="Report",
         nav="report",
         extra={
+            # Report khulte hi shaant report chime + toast (demo: Subah
+            # Report). Sirf default range par — date badal kar dekhne par
+            # baar-baar nahi bajega.
+            **({"msg": "Report taiyaar hai"} if not date_from and not date_to else {}),
             "date_from": d_from.isoformat(),
             "date_to": d_to.isoformat(),
             "total_bookings": total_bookings,

@@ -5,11 +5,11 @@
 
 <div class="grid-3">
   <div class="card stat-card">
-    <div class="stat-num" data-count="{{ bookings_count }}">{{ bookings_count }}</div>
+    <div class="stat-num" data-count="{{ bookings_count }}" data-live="bookings_today">{{ bookings_count }}</div>
     <div class="stat-label">Aaj ki {{ tpl.action_singular }}s</div>
   </div>
   <div class="card stat-card">
-    <div class="stat-num" data-count="{{ pending_approvals }}" data-pending-count>{{ pending_approvals }}</div>
+    <div class="stat-num" data-count="{{ pending_approvals }}" data-pending-count data-live="pending_approvals">{{ pending_approvals }}</div>
     <div class="stat-label">Pending approval</div>
   </div>
   <div class="card stat-card">

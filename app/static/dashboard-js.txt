@@ -1,5 +1,6 @@
 /* Admin Dashboard sound + motion + live counters (ui.md §5.1).
    8 sounds WebAudio synth se (0KB file) + 1 halka click tick.
+   Recipes animation-sound-demo.html se demo-exact hain (2026-12-21).
    Sound kabhi akela signal nahi — har sound ke saath toast/badge/card
    badlav bhi hota hai.
    Default: sound ON (Prakash ka 2026-12-20 faisla — preview wale sounds
@@ -74,7 +75,7 @@
       osc.frequency.setValueAtTime(freq, t0);
       var peak = (gainPeak || 0.22) * settings.volume;
       gain.gain.setValueAtTime(0.0001, t0);
-      gain.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(Math.max(peak, 0.0002), t0 + 0.015);
       gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
       osc.connect(gain).connect(ac.destination);
       osc.start(t0);
@@ -82,17 +83,22 @@
     } catch (e) { /* sound fail ho to UI kabhi na ruke */ }
   }
 
+  /* Demo-exact recipes (animation-sound-demo.html, Prakash approved
+     2026-12-21): frequency/delay/duration/wave/peak sab demo jaisa.
+     Volume setting peak ko scale karti hai (demo slider ki tarah). */
   var SOUNDS = {
     click: function () { tone(1250, 0, 0.05, 'sine', 0.07); },
-    booking: function () { tone(880, 0, 0.16); tone(1174.66, 0.13, 0.22); },
-    message: function () { tone(659.25, 0, 0.12, 'sine', 0.16); },
-    success: function () { tone(523.25, 0, 0.14); tone(659.25, 0.1, 0.14); tone(783.99, 0.2, 0.24); },
-    approval: function () { tone(739.99, 0, 0.14, 'triangle'); tone(739.99, 0.18, 0.14, 'triangle'); tone(987.77, 0.36, 0.24, 'triangle'); },
-    handoff: function () { tone(466.16, 0, 0.16, 'square', 0.12); tone(622.25, 0.16, 0.26, 'square', 0.12); },
-    error: function () { tone(185, 0, 0.22, 'sawtooth', 0.1); },
-    order: function () { tone(587.33, 0, 0.16); tone(880, 0.12, 0.2); },
-    report: function () { tone(392, 0, 0.2); tone(523.25, 0.16, 0.2); tone(659.25, 0.32, 0.3); }
+    booking: function () { tone(1318, 0, 0.16, 'sine'); tone(1760, 0.09, 0.22, 'sine'); },
+    pop: function () { tone(620, 0, 0.09, 'sine', 0.16); tone(920, 0.05, 0.1, 'sine', 0.14); },
+    success: function () { tone(523, 0, 0.14, 'triangle'); tone(659, 0.09, 0.14, 'triangle'); tone(784, 0.18, 0.14, 'triangle'); tone(1046, 0.27, 0.26, 'triangle'); },
+    approval: function () { tone(880, 0, 0.13, 'square', 0.1); tone(880, 0.17, 0.13, 'square', 0.1); tone(1174, 0.34, 0.24, 'square', 0.1); },
+    handoff: function () { tone(659, 0, 0.18, 'triangle'); tone(523, 0.2, 0.3, 'triangle'); tone(659, 0.55, 0.18, 'triangle'); tone(523, 0.75, 0.3, 'triangle'); },
+    error: function () { tone(164, 0, 0.28, 'sawtooth', 0.12); },
+    order: function () { tone(987, 0, 0.1, 'sine'); tone(1318, 0.07, 0.22, 'sine'); },
+    report: function () { tone(784, 0, 0.2, 'sine', 0.15); tone(1046, 0.16, 0.3, 'sine', 0.15); }
   };
+  /* Purane call sites 'message' naam use karte hain — demo ka 'pop' hi hai. */
+  SOUNDS.message = SOUNDS.pop;
 
   function playSound(name, force) {
     if (!settings.sound && !force) return;
@@ -216,19 +222,40 @@
           return resp.json();
         }).then(function (data) {
           if (!data || data.ok !== true) throw new Error('not-ok');
-          if (card && card.parentNode) card.parentNode.removeChild(card);
+          var rejected = data.decision === 'rejected' ||
+            (!data.decision && /Reject/.test(data.message || ''));
+          var finishDecide = function () {
+            if (card && card.parentNode) card.parentNode.removeChild(card);
+            if (!document.querySelector('[data-approval-card]')) {
+              var holder = document.querySelector('.card-stagger');
+              if (holder && !document.getElementById('approvals-empty')) {
+                var empty = document.createElement('div');
+                empty.className = 'card';
+                empty.id = 'approvals-empty';
+                empty.innerHTML = '<div class="empty-state"><div class="big">Koi pending approval nahi hai</div><div>Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.</div></div>';
+                holder.appendChild(empty);
+              }
+            }
+          };
           if (typeof data.pending_count !== 'undefined') updatePendingBadges(data.pending_count);
           else updatePendingBadges(Math.max(0, currentPendingCount() - 1));
-          notify('success', data.message || 'Faisla save ho gaya');
-          if (!document.querySelector('[data-approval-card]')) {
-            var holder = document.querySelector('.card-stagger') || (card && card.parentNode);
-            if (holder && !document.getElementById('approvals-empty')) {
-              var empty = document.createElement('div');
-              empty.className = 'card';
-              empty.id = 'approvals-empty';
-              empty.innerHTML = '<div class="empty-state"><div class="big">Koi pending approval nahi hai</div><div>Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.</div></div>';
-              holder.appendChild(empty);
+          if (rejected) {
+            /* Demo: reject par shake + error buzz, phir card hatao. */
+            playSound('error');
+            showToast(data.message || 'Reject ho gaya', true);
+            if (card) { card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); }
+            setTimeout(finishDecide, settings.motion === 'kam' ? 60 : 680);
+          } else {
+            /* Demo: approve par check-draw + success sound, phir card hatao. */
+            playSound('success');
+            showToast(data.message || 'Faisla save ho gaya', true);
+            if (card) {
+              var chk = document.createElement('div');
+              chk.className = 'checkwrap pop-in';
+              chk.innerHTML = '<svg class="checksvg" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11"/><path d="M8 13.5 L11.5 17 L18 9.5"/></svg>Approve ho gaya';
+              card.appendChild(chk);
             }
+            setTimeout(finishDecide, settings.motion === 'kam' ? 60 : 900);
           }
         }).catch(function () {
           /* Fetch/JSON fail: asal form submit par wapas (server redirect
@@ -237,6 +264,80 @@
           form.submit();
         });
       });
+    });
+  }
+
+  /* ---------------- Live events (dashboard khula ho tab) ----------------
+     Har 15s /dashboard/api/live-counts poll: nayi booking/order par usi
+     ka sound, approval/handoff badhne par alert sound + badge bounce +
+     toast. Pehle poll par baseline banta hai — purane counts par sound
+     nahi bajta. Tab hidden ho to poll rukta hai; wapas dikhne par turant
+     ek poll. Sound kabhi akela nahi — toast hamesha saath. */
+  var liveBaseline = null;
+  var liveTimer = null;
+  function bounceBadges() {
+    document.querySelectorAll('[data-pending-badge], .bell-badge, .nav-badge').forEach(function (b) {
+      if (parseInt(b.textContent, 10) > 0) {
+        b.classList.remove('bounce'); void b.offsetWidth; b.classList.add('bounce');
+      }
+    });
+  }
+  function setLiveNumber(key, value) {
+    document.querySelectorAll('[data-live="' + key + '"]').forEach(function (el) {
+      if (el.textContent !== String(value)) {
+        el.textContent = String(value);
+        el.classList.remove('pop-in'); void el.offsetWidth; el.classList.add('pop-in');
+      }
+    });
+  }
+  function livePoll() {
+    if (!window.fetch) return;
+    if (document.hidden) return;
+    fetch('/dashboard/api/live-counts', {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' }
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error('live-counts ' + resp.status);
+      return resp.json();
+    }).then(function (d) {
+      if (!d || d.ok !== true) return;
+      updatePendingBadges(d.pending_approvals);
+      setLiveNumber('bookings_today', d.bookings_today);
+      setLiveNumber('pending_approvals', d.pending_approvals);
+      setLiveNumber('open_handoffs', d.open_handoffs);
+      setLiveNumber('orders_today', d.orders_today);
+      if (!liveBaseline) { liveBaseline = d; return; }
+      var prev = liveBaseline;
+      liveBaseline = d;
+      var events = [];
+      if ((d.latest_booking_id || 0) > (prev.latest_booking_id || 0)) {
+        events.push({ sound: 'booking', text: 'Nayi ' + (d.action_singular || 'booking') + ' aayi' });
+      }
+      if ((d.latest_order_id || 0) > (prev.latest_order_id || 0)) {
+        events.push({ sound: 'order', text: 'Naya order aaya' });
+      }
+      if ((d.latest_approval_id || 0) > (prev.latest_approval_id || 0)) {
+        events.push({ sound: 'approval', text: 'Naya approval pending hai' });
+      }
+      if ((d.latest_handoff_id || 0) > (prev.latest_handoff_id || 0)) {
+        events.push({ sound: 'handoff', text: 'Customer ko insaan chahiye — handoff aaya' });
+      }
+      if (!events.length) return;
+      /* Ek poll me kai event: sabse urgent sound (handoff > approval >
+         booking > order), toast me sab likha aayega. */
+      var order = { handoff: 0, approval: 1, booking: 2, order: 3 };
+      events.sort(function (a, b) { return order[a.sound] - order[b.sound]; });
+      playSound(events[0].sound);
+      showToast(events.map(function (e) { return e.text; }).join(' · '), true);
+      bounceBadges();
+    }).catch(function () { /* poll fail: chup raho, agla poll try karega */ });
+  }
+  function initLivePoll() {
+    if (!document.body.classList.contains('has-sidebar')) return; /* sirf login ke baad */
+    livePoll();
+    liveTimer = setInterval(livePoll, 15000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) livePoll();
     });
   }
 
@@ -504,11 +605,12 @@
         unlockAudio();
         var name = btn.getAttribute('data-sound-test');
         playSound(name, true);
-        showToast('Ye ' + name + ' wala sound hai', true);
+        showToast('Ye "' + btn.textContent.trim() + '" wala sound hai', true);
       });
     });
 
     initDecideForms();
+    initLivePoll();
     initPriceToggle();
     initWizard();
     initUnsavedWarn();

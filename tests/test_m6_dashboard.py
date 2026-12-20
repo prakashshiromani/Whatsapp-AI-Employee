@@ -813,3 +813,93 @@ def test_dashboard_sidebar_renders_only_when_logged_in(monkeypatch):
             assert 'class="bottom-nav"' in home.text
     finally:
         _cleanup_client(engine)
+
+
+def test_dashboard_sound_recipes_demo_exact():
+    """Sound fix (2026-12-21): JS recipes animation-sound-demo.html se
+    demo-exact — frequency/wave/demo labels; live polling wiring maujud."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    js = (root / "app" / "static" / "dashboard-js.txt").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "dashboard.css").read_text(encoding="utf-8")
+    settings_html = (root / "app" / "templates" / "settings.html").read_text(encoding="utf-8")
+    base = (root / "app" / "templates" / "base.html").read_text(encoding="utf-8")
+
+    # Demo recipes: booking ding, pop, success 4-note, square approval,
+    # handoff do-tone do baar, 164 error buzz, order coin, report chime
+    assert "tone(1318, 0, 0.16, 'sine')" in js
+    assert "tone(1760, 0.09, 0.22, 'sine')" in js
+    assert "tone(620, 0, 0.09, 'sine', 0.16)" in js
+    assert "tone(920, 0.05, 0.1, 'sine', 0.14)" in js
+    assert "tone(1046, 0.27, 0.26, 'triangle')" in js
+    assert "tone(880, 0, 0.13, 'square', 0.1)" in js
+    assert "tone(1174, 0.34, 0.24, 'square', 0.1)" in js
+    assert "tone(659, 0.55, 0.18, 'triangle')" in js
+    assert "tone(164, 0, 0.28, 'sawtooth', 0.12)" in js
+    assert "tone(987, 0, 0.1, 'sine')" in js
+    assert "tone(1046, 0.16, 0.3, 'sine', 0.15)" in js
+    assert "SOUNDS.message = SOUNDS.pop" in js  # purane call sites alias
+    assert "t0 + 0.015" in js  # demo attack ramp
+
+    # Live polling: 15s, hidden tab par rukta hai, baseline par chup
+    assert "/dashboard/api/live-counts" in js
+    assert "setInterval(livePoll, 15000)" in js
+    assert "document.hidden" in js
+    assert "latest_booking_id" in js and "latest_handoff_id" in js
+
+    # Demo animations: badge bounce, popIn, check-draw, shake
+    assert "@keyframes bounceB" in css
+    assert "@keyframes popIn" in css
+    assert ".checksvg circle" in css
+    assert "animation: shakeX var(--dur) ease 2" in css
+
+    # S-11: demo ke 8 sound + click, demo wale naam
+    for label in (
+        "Nayi Booking", "Naya Message", "Success", "Approval Alert",
+        "Handoff Alert", "Error", "Order / Payment", "Subah Report",
+    ):
+        assert label in settings_html
+    assert 'data-sound-test="pop"' in settings_html
+    assert settings_html.count("data-sound-test=") == 9
+
+    # Server data-sound wiring base me barkarar
+    assert 'data-sound="{{ toast_sound' in base
+
+
+def test_dashboard_live_counts_auth_and_shape(monkeypatch):
+    """Live-counts: bina login 401 (koi data nahi); login par sahi shape
+    aur seeded rows ke counts/latest ids sach."""
+    engine, Session = _make_client(monkeypatch)
+    ids: dict = {}
+    try:
+        with TestClient(app) as client:
+            unauth = client.get("/dashboard/api/live-counts")
+            assert unauth.status_code == 401
+            assert "bookings_today" not in unauth.text
+
+            ids = asyncio.run(_seed_dashboard_rows(Session))
+            _login(client)
+            resp = client.get("/dashboard/api/live-counts")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["ok"] is True
+            for key in (
+                "bookings_today", "orders_today", "pending_approvals",
+                "open_handoffs", "latest_booking_id", "latest_order_id",
+                "latest_approval_id", "latest_handoff_id", "action_singular",
+            ):
+                assert key in data
+            assert data["bookings_today"] >= 1
+            assert data["orders_today"] >= 1
+            assert data["pending_approvals"] >= 1
+            assert data["open_handoffs"] >= 1
+            assert data["latest_booking_id"] >= ids["appointment_id"]
+            assert data["latest_order_id"] >= ids["order_id"]
+            assert data["latest_approval_id"] >= ids["approval_id"]
+            assert data["latest_handoff_id"] >= ids["handoff_id"]
+            assert data["action_singular"] == "booking"
+    finally:
+        if ids:
+            asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
