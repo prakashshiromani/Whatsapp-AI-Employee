@@ -12,6 +12,7 @@
         <div class="row-name">{{ a.customer_name }}</div>
         <div class="row-sub">Kaam: {{ a.action_label }}{% if a.detail %} · {{ a.detail }}{% endif %}</div>
         <div class="row-sub">{{ a.when }}{% if a.amount %} · Paisa/Risk: ₹{{ a.amount }}{% endif %}</div>
+        {% if a.expires %}<div class="row-sub">Faisla {{ a.expires }} tak — uske baad ye request expire ho jayegi.</div>{% endif %}
       </div>
       <div class="row-side"><span class="badge badge-pending">Pending</span></div>
     </div>
@@ -35,7 +36,7 @@
 </div></div>
 {% endif %}
 
-<p class="small muted">Note: Approve/Reject par status aur counters turant badal jate hain. Customer ko confirmation message bhejna aur bot ko wahi se aage badhana Step 3 me judega.</p>
+<p class="small muted">Note: Approve/Reject hote hi bot wahi se aage badhta hai aur customer ko WhatsApp par confirmation ya mana wala message chala jata hai. Status aur counters usi pal badal jate hain.</p>
 
 {% if decided %}
 <div class="card">
@@ -43,7 +44,7 @@
   {% for d in decided %}
   <div class="row-item">
     <div class="row-main"><div class="row-name">{{ d.customer_name }}</div><div class="row-sub">{{ d.action_label }}</div></div>
-    <div class="row-side"><span class="badge badge-{{ d.status }}">{{ d.status }}</span></div>
+    <div class="row-side"><span class="badge badge-{{ d.badge }}">{{ d.status }}</span></div>
   </div>
   {% endfor %}
 </div>

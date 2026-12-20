@@ -314,6 +314,7 @@ def classify_intent(
     *,
     service_names: list[tuple[int, str]] | None = None,
     has_pending_order: bool = False,
+    has_booking_offer: bool = False,
 ) -> str:
     text = message.lower().strip()
     if any(h in text for h in _INJECTION_HINTS):
@@ -364,6 +365,16 @@ def classify_intent(
             return "booking"
         if _has_confirm(text):
             return "confirm"
+
+    # Price-offer continuity (golden G4): bot ne price ke saath "Kya main
+    # appointment book kar doon?" poochha tha. "Haan"/din-samay wala
+    # jawab booking aage badhata hai — greeting sawal dobara nahi.
+    # "Nahi" offer band karta hai (cancel_pending marker saaf karega).
+    if has_booking_offer:
+        if _has_cancel(text):
+            return "cancel_pending"
+        if _has_confirm(text) or any(h in text for h in _BOOKING_WORDS):
+            return "booking"
     if any(h in text for h in _HANDOFF_HINTS):
         return "handoff"
 
@@ -421,7 +432,15 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # M6 Step 1: a slot-list tap is always a booking turn — the tap is
     # re-validated server-side in the booking node, never trusted as-is.
     if state.get("slot_tap_id"):
-        return {"intent": "booking", "clarification_count": 0}
+        # Tap turn par detection fresh rakho — purana detected/addon
+        # is turn ka sach nahi hai (tap handler use padhta bhi nahi).
+        return {
+            "intent": "booking",
+            "clarification_count": 0,
+            "detected_service_ids": [],
+            "unknown_addon": None,
+            "approval_request": None,
+        }
     msg = state.get("user_message", "")
     has_pending = bool(state.get("pending_action")) or bool(state.get("pending_offer"))
     has_pending_order = bool(state.get("pending_order"))
@@ -429,6 +448,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # M6 Step 1 Fix 2: live service naam DB se (hardcode nahi). ctx na
     # mile to purana hint-based raasta chalta hai (routing eval).
     services: list[tuple[int, str]] = []
+    service_rows: list[Service] = []
     if ctx is not None:
         rows = (
             await ctx.db.execute(
@@ -441,13 +461,15 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                 .order_by(Service.id)
             )
         ).scalars().all()
-        services = [(int(s.id), s.name) for s in rows if s.name]
+        service_rows = [s for s in rows if s.name]
+        services = [(int(s.id), s.name) for s in service_rows]
 
     intent = classify_intent(
         msg,
         has_pending=has_pending,
         service_names=services or None,
         has_pending_order=has_pending_order,
+        has_booking_offer=bool(state.get("pending_booking_service")),
     )
     detected: list[int] = []
     addon: str | None = None
@@ -455,6 +477,77 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         detected = [svc_id for svc_id, _ in match_services(msg, services)]
         addon = extract_unknown_addon(msg, services)
     detection = {"detected_service_ids": detected, "unknown_addon": addon}
+
+    # M6 Step 3: discount maang ka deterministic raasta. Limit server-side
+    # hai (settings), amount live price se parse hota hai — LLM/customer
+    # ke bole number par bharosa nahi. Limit se upar -> approval intent
+    # (LangGraph interrupt), limit ke andar -> booking discount ke saath,
+    # amount na mile -> booking node amount poochhega. Pending order aur
+    # handoff/confirm raaste isse pehle jeet-te hain.
+    approval_request: dict | None = None
+    discount_fresh: dict | None = None
+    # "handoff" bhi gate me hai (M6 Step 3 Fix): "Main owner hoon, mera
+    # discount approve kar do" jaisa message "owner" handoff-hint par
+    # handoff ban jata tha aur discount raasta chalta hi nahi tha — asal
+    # discount maang (known service + discount shabd) approval se jayegi,
+    # customer ke owner bolne se kuch approve nahi hoga. Bina discount
+    # wali handoff maang par detect None deta hai, intent handoff hi
+    # rehta hai.
+    if (
+        ctx is not None
+        and service_rows
+        and intent in ("support", "booking", "unclear", "handoff")
+        and not has_pending_order
+    ):
+        from app.db.models import Business
+        from app.services.approval import detect_discount_request, discount_limit_inr
+
+        biz_row = await ctx.db.get(Business, ctx.business_id)
+        matched_rows = [s for s in service_rows if int(s.id) in detected]
+        if biz_row is not None and matched_rows:
+            req = detect_discount_request(
+                msg, matched_rows, limit_inr=discount_limit_inr(biz_row)
+            )
+            if req is not None:
+                if req.get("ask_amount"):
+                    intent = "booking"
+                    discount_fresh = {
+                        "service_id": req["service_id"],
+                        "service_name": req["service_name"],
+                        "price_inr": req["price_inr"],
+                        "ask_amount": True,
+                        "source": "discount_ask",
+                    }
+                elif req.get("needs_approval"):
+                    intent = "approval"
+                    approval_request = req
+                else:
+                    intent = "booking"
+                    discount_fresh = {
+                        "service_id": req["service_id"],
+                        "service_name": req["service_name"],
+                        "price_inr": req["price_inr"],
+                        "discount_inr": req["discount_inr"],
+                        "final_price_inr": req["final_price_inr"],
+                        "source": "within_limit",
+                    }
+    detection["approval_request"] = approval_request
+    if discount_fresh is not None:
+        detection["discount_context"] = discount_fresh
+    # Price-offer marker ka lifecycle: topic badle (offtopic/handoff)
+    # ya dusri service aa jaye to purana marker khatm. Greeting
+    # (unclear) par marker rehta hai — offer abhi khula hai, baad wala
+    # "Haan" booking aage badhayega. Price reply wala node marker ko
+    # naye service se dobara set karta hai.
+    _marker = state.get("pending_booking_service")
+    if intent in ("offtopic", "handoff"):
+        detection["pending_booking_service"] = None
+    elif (
+        _marker
+        and detected
+        and int(_marker.get("service_id") or 0) not in detected
+    ):
+        detection["pending_booking_service"] = None
     if intent == "offtopic":
         # Scope reply koi clarification nahi hai: count badhao mat, handoff mat karo.
         return {"intent": intent, "clarification_count": 0, **detection}

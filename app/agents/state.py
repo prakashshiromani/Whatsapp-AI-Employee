@@ -28,8 +28,28 @@ class AgentState(TypedDict, total=False):
     # detected_service_ids / unknown_addon are set fresh each turn by the
     # supervisor from the live services table (never hardcoded names).
     pending_order: dict[str, Any] | None
+    # Greeting-button fix (2026-12-20): reply_kind is THIS turn's reply
+    # type for the WhatsApp worker ("order" | "slot_list" | "confirm" |
+    # None). Buttons/list attach ONLY by reply_kind, never by stale
+    # pending_* state presence. Reset to None every turn in
+    # run_agent_turn; nodes set it only on interactive replies.
+    reply_kind: str | None
+    # Price-offer continuity: support price reply ("Kya main appointment
+    # book kar doon?") sets this so a following "Haan"/date continues
+    # the booking for that service. Cleared when an offer is built,
+    # booking completes/cancels, order flow starts, or topic changes.
+    pending_booking_service: dict[str, Any] | None
     detected_service_ids: list[int]
     unknown_addon: str | None
+    # M6 Step 3 (owner approval): approval_request supervisor har turn
+    # fresh bharta hai jab customer discount maange (server-side parse,
+    # live price se). pending_approval = interrupt par ruka hua approval
+    # ({approval_id, ...}). discount_context = limit ke andar wala ya
+    # owner-approved discount jo booking offer me lagna hai
+    # ({service_id, discount_inr, final_price_inr, source}).
+    approval_request: dict[str, Any] | None
+    pending_approval: dict[str, Any] | None
+    discount_context: dict[str, Any] | None
     retrieved_chunks: list[str]
     tool_outputs: list[str]
     # M3 price-truth guard: outputs that may carry prices (services table only),

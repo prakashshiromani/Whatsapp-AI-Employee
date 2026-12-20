@@ -723,19 +723,229 @@ from app.db.models import Approval, Lead, Order, OrderItem  # noqa: E402
 
 def _approval_view(appr: Approval, cust: Customer | None) -> dict[str, Any]:
     action = appr.action or {}
+    if action.get("type") == "discount":
+        if action.get("discount_inr") is not None:
+            label = (
+                f"Discount ₹{action.get('discount_inr')} — {action.get('service_name') or 'Service'}"
+            )
+        else:
+            # Amount record me nahi hai to ₹None/₹0 jaisa invented
+            # number kabhi mat dikhao.
+            label = f"Discount — {action.get('service_name') or 'Service'}"
+    else:
+        label = str(action.get("type") or action.get("action") or "Approval")
     return {
         "id": appr.id,
         "conversation_id": appr.conversation_id,
         "customer_id": cust.id if cust else None,
         "customer_name": (cust.name or cust.wa_id) if cust else None,
         "action": action,
-        "action_label": str(action.get("type") or action.get("action") or "Approval"),
+        "action_label": label,
         "amount_inr": str(action["amount_inr"]) if action.get("amount_inr") is not None else None,
         "status": appr.status,
         "expires_at": appr.expires_at.isoformat() if appr.expires_at else None,
         "decided_at": appr.decided_at.isoformat() if appr.decided_at else None,
         "created_at": appr.created_at.isoformat(),
     }
+
+
+async def _send_approval_customer_message(
+    db: AsyncSession,
+    *,
+    appr: Approval,
+    conv: Conversation,
+    cust: Customer,
+    biz: Business,
+    decision: str,
+    sender: WhatsAppSender | None,
+    now: datetime,
+) -> dict[str, Any]:
+    """Faisle ke baad ruka turn resume karo aur customer ko jawab bhejo.
+
+    Resume checkpoint se hota hai; checkpoint na mile to DB action se
+    fallback jawab banta hai (numbers server-side stored hain). 24h
+    window band ho to free-text nahi jata — faisla phir bhi lagu rehta
+    hai, message approved template ka intezaar karega (Step 6/7).
+    """
+    from app.agents.graph import resume_approval_turn
+    from app.services.approval import fallback_resume_reply
+
+    # Sender hamesha asal sender object ho — FastAPI Depends object
+    # jaisi galti yahan dobara crash na kare (Step 3 Fix 3).
+    if sender is not None and not hasattr(sender, "send_text"):
+        sender = None
+    try:
+        resumed = await resume_approval_turn(
+            db,
+            business=biz,
+            customer_id=cust.id,
+            conversation_id=conv.id,
+            approval_id=appr.id,
+            decision=decision,
+            now=now,
+        )
+    except Exception as exc:
+        # Resume fail ho to bhi faisla lagu hai — DB fallback jawab
+        # jayega, decide crash nahi hoga.
+        print(f"approval resume fail approval_id={appr.id} error_class={type(exc).__name__}", flush=True)
+        resumed = None
+    reply_kind = None
+    pending_order = None
+    if resumed is not None:
+        reply_text = str(resumed.get("reply") or "")
+        pending_offer = resumed.get("pending_offer")
+        pending_action = resumed.get("pending_action")
+        # Golden run 2 fix: kirana approved resume ka pending_order
+        # worker tak pahunchna chahiye — bina iske Order buttons
+        # nahi bante, summary plain text me chali jati hai.
+        pending_order = resumed.get("pending_order")
+        reply_kind = resumed.get("reply_kind")
+    else:
+        reply_text, _sources = fallback_resume_reply(
+            appr.action or {},
+            decision,
+            booking_type=(biz.type or "salon") in ("salon", "clinic", "coaching"),
+        )
+        pending_offer = None
+        pending_action = None
+        # Fallback se jawab ja chuka hai — resumed_at nishan lagao taaki
+        # customer ki agli wahi discount maang par naya approval bane,
+        # purana (khaas kar expired) record dobara reuse na ho.
+        action = dict(appr.action or {})
+        action["resumed_at"] = now.isoformat()
+        appr.action = action
+        await db.commit()
+    if not reply_text:
+        return {"customer_message_sent": False, "customer_reply": "", "note": "reply khali"}
+    if not is_window_open(conv.last_inbound_at, now):
+        return {
+            "customer_message_sent": False,
+            "customer_reply": reply_text,
+            "note": "24h window band hai — approved template chahiye hoga",
+        }
+    settings = get_settings()
+    wa_sender = sender or MetaWhatsAppClient(
+        (settings.wa_phone_number_id if biz.wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz.wa_phone_number_id)
+        or settings.wa_phone_number_id,
+        settings.wa_access_token,
+    )
+    # Worker wala wahi send raasta: slot list / Haan-Nahi buttons / text
+    # fallback + Message save — approval resume ka jawab aam booking
+    # jawab jaisa hi dikhega. List raaste par body me approval ki khabar
+    # nahi aati, isliye pehle chhota khabar-text jata hai.
+    from app.worker.jobs import _send_whatsapp_reply
+
+    try:
+        action = appr.action or {}
+        if (
+            decision == "approved"
+            and pending_offer
+            and len(pending_offer.get("slots") or []) >= 2
+            and action.get("discount_inr") is not None
+            and action.get("final_price_inr") is not None
+        ):
+            news = (
+                f"Badhaai ho! Admin ne *₹{action.get('discount_inr')}* discount approve "
+                f"kar diya hai. *{action.get('service_name') or 'Service'}* ab "
+                f"*₹{action.get('final_price_inr')}* me milega — apna slot choose karein:"
+            )
+            await wa_sender.send_text(cust.wa_id, news)
+            db.add(
+                Message(
+                    conversation_id=conv.id,
+                    direction="out",
+                    type="text",
+                    body=news,
+                    status="sent",
+                )
+            )
+            await db.commit()
+
+        await _send_whatsapp_reply(
+            db,
+            sender=wa_sender,
+            business_id=biz.id,
+            customer=cust,
+            conversation=conv,
+            reply_text=reply_text,
+            pending_action=pending_action,
+            pending_offer=pending_offer,
+            pending_order=pending_order,
+            reply_kind=reply_kind,
+            now=now,
+        )
+    except Exception as exc:
+        # Customer message fail (jaise Meta 400: number allowed list
+        # me nahi) par faisla DB me rehta hai aur decide crash nahi
+        # hota. Failure ka record SecurityEvent me jata hai taaki
+        # owner ko baad me dikhe ki khabar nahi gayi.
+        await db.rollback()
+        reason = type(exc).__name__
+        status_code = getattr(exc, "status_code", None)
+        if status_code is None and getattr(exc, "response", None) is not None:
+            status_code = getattr(exc.response, "status_code", None)
+        if status_code is not None:
+            reason = f"{reason} {status_code}"
+        print(f"approval customer message fail approval_id={appr.id} error={reason}", flush=True)
+        db.add(
+            SecurityEvent(
+                business_id=biz.id,
+                customer_id=cust.id,
+                event_type="provider_fail",
+                severity="medium",
+                details={
+                    "approval_id": appr.id,
+                    "decision": decision,
+                    "stage": "approval_customer_message",
+                    "error": reason,
+                },
+            )
+        )
+        await db.commit()
+        return {
+            "customer_message_sent": False,
+            "customer_reply": reply_text,
+            "note": f"customer message bhejna fail: {reason}",
+        }
+    return {
+        "customer_message_sent": True,
+        "customer_reply": reply_text,
+        "note": "worker send raaste se bheja",
+    }
+
+
+async def notify_expired_approvals(
+    db: AsyncSession,
+    *,
+    business_id: int,
+    sender: WhatsAppSender | None = None,
+    now: datetime | None = None,
+) -> int:
+    """Expire hue approvals ke customers ko khabar do (M6 Step 3)."""
+    from app.services.approval import expire_stale_approvals
+
+    now = now or datetime.now(timezone.utc)
+    expired = await expire_stale_approvals(db, now=now, business_id=business_id)
+    sent = 0
+    for appr in expired:
+        row = (
+            await db.execute(
+                select(Conversation, Customer, Business)
+                .join(Customer, Customer.id == Conversation.customer_id)
+                .join(Business, Business.id == Customer.business_id)
+                .where(Conversation.id == appr.conversation_id)
+            )
+        ).first()
+        if row is None:
+            continue
+        conv, cust, biz = row
+        out = await _send_approval_customer_message(
+            db, appr=appr, conv=conv, cust=cust, biz=biz,
+            decision="expired", sender=sender, now=now,
+        )
+        if out.get("customer_message_sent"):
+            sent += 1
+    return sent
 
 
 @router.get("/approvals")
@@ -746,6 +956,10 @@ async def list_approvals(
     admin: AdminUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    # M6 Step 3: 24h purane pending yahan bhi expire dikhen (count sach).
+    from app.services.approval import expire_stale_approvals
+
+    await expire_stale_approvals(db, business_id=admin.business_id)
     stmt = (
         select(Approval, Customer)
         .join(Conversation, Conversation.id == Approval.conversation_id)
@@ -785,30 +999,46 @@ async def decide_approval(
     payload: ApprovalDecision,
     admin: AdminUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
+    sender: WhatsAppSender | None = Depends(get_admin_wa_sender),
 ) -> dict[str, Any]:
-    """Approve/Reject a pending approval (status badlav asal hai).
+    """Approve/Reject a pending approval (api.md §5.7, M6 Step 3).
 
-    NOTE (Step 3): LangGraph interrupt resume + customer ko confirmation
-    message Step 3 me judega; yahan sirf DB status + counters badalte hain.
+    Faisla DB me likhta hai, phir interrupt par ruka turn resume hota hai
+    aur customer ko WhatsApp par confirmation/mana jata hai. Sirf
+    role=owner, sirf apne business ki approval; expired/decided par 409.
+    Amount client kabhi nahi badal sakta — payload sirf haan/na hai.
     """
+    if admin.role != "owner":
+        raise HTTPException(status_code=403, detail="Approval sirf owner decide kar sakta hai")
+    now = datetime.now(timezone.utc)
+    await notify_expired_approvals(db, business_id=admin.business_id, sender=sender, now=now)
     row = (
         await db.execute(
-            select(Approval, Customer)
+            select(Approval, Customer, Conversation, Business)
             .join(Conversation, Conversation.id == Approval.conversation_id)
             .join(Customer, Customer.id == Conversation.customer_id)
+            .join(Business, Business.id == Customer.business_id)
             .where(Approval.id == approval_id, Customer.business_id == admin.business_id)
         )
     ).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Approval not found")
-    appr, cust = row
+    appr, cust, conv, biz = row
+    if appr.status == "expired":
+        raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")
     if appr.status != "pending":
-        raise HTTPException(status_code=422, detail="Approval pehle hi decide ho chuka hai")
-    now = datetime.now(timezone.utc)
-    if appr.expires_at is not None and appr.expires_at < now:
+        raise HTTPException(status_code=409, detail="Approval pehle hi decide ho chuka hai")
+    _exp = appr.expires_at
+    if _exp is not None and _exp.tzinfo is None:
+        _exp = _exp.replace(tzinfo=timezone.utc)
+    if _exp is not None and _exp < now:
         appr.status = "expired"
         await db.commit()
-        raise HTTPException(status_code=422, detail="Approval expire ho gaya hai")
+        await _send_approval_customer_message(
+            db, appr=appr, conv=conv, cust=cust, biz=biz,
+            decision="expired", sender=sender, now=now,
+        )
+        raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")
     appr.status = payload.decision
     appr.decided_at = now
     db.add(
@@ -822,6 +1052,10 @@ async def decide_approval(
     )
     await db.commit()
     await db.refresh(appr)
+    send_out = await _send_approval_customer_message(
+        db, appr=appr, conv=conv, cust=cust, biz=biz,
+        decision=payload.decision, sender=sender, now=now,
+    )
     pending = (
         await db.execute(
             select(func.count(Approval.id))
@@ -832,8 +1066,8 @@ async def decide_approval(
     ).scalar_one()
     view = _approval_view(appr, cust)
     view["pending_count"] = pending
+    view.update(send_out)
     return view
-
 
 @router.get("/orders")
 async def list_orders(

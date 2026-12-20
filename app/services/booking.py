@@ -1,5 +1,5 @@
 """Booking service layer (TRD §7, database.md §5)."""
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, text
@@ -134,7 +134,39 @@ async def book_appointment(
     if existing is not None:
         if existing.business_id != business_id or existing.customer_id != customer_id:
             raise BookingError("Idempotency key belongs to another customer")
-        return existing
+        # Wahi booking ki retry par purani row wapas (duplicate nahi).
+        # Lekin key takra jaye aur purani row cancelled ho ya slot hi
+        # alag ho, to nayi booking rukni nahi chahiye — derived key se
+        # nayi row banti hai (golden run 1, F1: key me slot ki pehchan
+        # na hone se dusri booking purana ID lauta rahi thi).
+        def _same_instant(a: datetime, b: datetime) -> bool:
+            if a.tzinfo is None:
+                a = a.replace(tzinfo=timezone.utc)
+            if b.tzinfo is None:
+                b = b.replace(tzinfo=timezone.utc)
+            return int(a.timestamp()) == int(b.timestamp())
+
+        while existing is not None:
+            if (
+                existing.status != "cancelled"
+                and existing.service_id == service_id
+                and existing.staff_id == staff_id
+                and _same_instant(existing.starts_at, starts_at)
+            ):
+                return existing
+            idempotency_key = f"{idempotency_key}-r{existing.id}"
+            existing = (
+                await session.execute(
+                    select(Appointment).where(
+                        Appointment.idempotency_key == idempotency_key
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None and (
+                existing.business_id != business_id
+                or existing.customer_id != customer_id
+            ):
+                raise BookingError("Idempotency key belongs to another customer")
 
     service = await session.get(Service, service_id)
     staff = await session.get(Staff, staff_id)

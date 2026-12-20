@@ -407,7 +407,7 @@ class Handoff(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "reason IN ('rag_miss','grounding_fail','complaint','unclear','provider_fail','rate_limit','customer_request','unknown_price')",
+            "reason IN ('rag_miss','grounding_fail','complaint','unclear','provider_fail','rate_limit','customer_request','unknown_price','ai_disabled')",
             name="ck_handoffs_reason",
         ),
         CheckConstraint("status IN ('open','resolved')", name="ck_handoffs_status"),
@@ -496,7 +496,7 @@ class SecurityEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('auth_failure','rate_limit','injection_attempt','grounding_fail','window_violation','idempotency_collision','provider_fail','price_draft_confirmed','business_type_changed','approval_decided')",
+            "event_type IN ('auth_failure','rate_limit','injection_attempt','grounding_fail','window_violation','idempotency_collision','provider_fail','price_draft_confirmed','business_type_changed','approval_decided','owner_alert')",
             name="ck_security_events_type",
         ),
         CheckConstraint("severity IN ('low','medium','high')", name="ck_security_events_severity"),

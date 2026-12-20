@@ -13,7 +13,7 @@ from app.agents.graph import run_agent_turn
 from app.channels.whatsapp import MetaWhatsAppClient, WhatsAppSender, build_slot_row_id
 from app.channels.window import is_window_open
 from app.config import get_settings
-from app.db.models import Business, Conversation, Customer, Job, Message, SecurityEvent, UsageLog
+from app.db.models import Business, Conversation, Customer, Handoff, Job, Message, SecurityEvent, UsageLog
 from app.providers.llm import LLMProvider
 from app.providers.tracing import flush_tracing, trace_voice_event
 from app.providers.voice import (
@@ -217,6 +217,7 @@ async def _send_whatsapp_reply(
     job_id: int | None = None,
     pending_offer: dict[str, Any] | None = None,
     pending_order: dict[str, Any] | None = None,
+    reply_kind: str | None = None,
 ) -> None:
     if not is_window_open(conversation.last_inbound_at, now):
         db.add(
@@ -240,27 +241,36 @@ async def _send_whatsapp_reply(
     # instead of a long text block. The grounded reply_text is still what
     # gets logged (and voiced); if the list send fails we fall back to
     # the buttons/text path below, so the customer always gets the offer.
+    # Greeting-button fix (2026-12-20): interactive payload SIRF is
+    # turn ke reply_kind se bandha hai, pending_* state ki maujoodgi
+    # se nahi. Pehle pending_order rehne par har jawab (greeting
+    # sawal tak) par Order buttons lag jate the, aur pending_offer
+    # rehne par confirm-ask ki jagah slot list dobara chali jati thi.
+    # reply_kind values: "order" (order summary/later), "slot_list"
+    # (taaza slot offer), "confirm" (Haan/Nahi pakka sawal), None
+    # (plain text — greeting, support, booking-done, sab).
     sent_interactive = False
-    list_payload = _slot_list_payload(pending_offer)
-    send_list = getattr(sender, "send_list_message", None)
-    if list_payload is not None and send_list is not None:
-        list_body, list_sections = list_payload
-        try:
-            list_res = await send_list(customer.wa_id, list_body, "Slots dekhein", list_sections)
-        except Exception as exc:
-            list_res = {"ok": False, "error": type(exc).__name__}
-        if isinstance(list_res, dict) and list_res.get("ok"):
-            sent_interactive = True
-            print(f"job_id={job_id} send list ok rows={len(list_sections[0]['rows'])}", flush=True)
-        else:
-            print(f"job_id={job_id} send list fail -> fallback buttons/text", flush=True)
+    if reply_kind == "slot_list":
+        list_payload = _slot_list_payload(pending_offer)
+        send_list = getattr(sender, "send_list_message", None)
+        if list_payload is not None and send_list is not None:
+            list_body, list_sections = list_payload
+            try:
+                list_res = await send_list(customer.wa_id, list_body, "Slots dekhein", list_sections)
+            except Exception as exc:
+                list_res = {"ok": False, "error": type(exc).__name__}
+            if isinstance(list_res, dict) and list_res.get("ok"):
+                sent_interactive = True
+                print(f"job_id={job_id} send list ok rows={len(list_sections[0]['rows'])}", flush=True)
+            else:
+                print(f"job_id={job_id} send list fail -> fallback buttons/text", flush=True)
 
     if not sent_interactive:
-        if pending_order is not None and pending_action is None:
-            # M6 Step 1 Fix 2: Order summary ke buttons (preview ka
-            # Order + Lead flow). Button fail ho to text fallback —
-            # reply_text me "Order confirm" bolne ki line pehle se hai,
-            # aur pending_order state me rehta hai.
+        if reply_kind == "order" and pending_order is not None:
+            # Order summary ke buttons (preview ka Order + Lead flow).
+            # Button fail ho to text fallback — reply_text me "Order
+            # confirm" bolne ki line pehle se hai, aur pending_order
+            # state me rehta hai.
             try:
                 await sender.send_interactive_buttons(
                     customer.wa_id,
@@ -271,13 +281,17 @@ async def _send_whatsapp_reply(
             except Exception as exc:
                 print(f"job_id={job_id} send order buttons fail -> text fallback {type(exc).__name__}", flush=True)
                 await sender.send_text(customer.wa_id, reply_text)
-        elif pending_action is not None:
+        elif reply_kind in ("confirm", "slot_list") and pending_action is not None:
+            # "confirm": slot tap ke baad ka pakka sawal. "slot_list"
+            # yahan tab aata hai jab list nahi gayi (ek hi slot ya
+            # list send fail) — tab Haan/Nahi hi sahi raasta hai.
             try:
                 await sender.send_interactive_buttons(
                     customer.wa_id,
                     reply_text,
                     [("confirm_yes", "Haan, Confirm"), ("confirm_no", "Nahi, Cancel")],
                 )
+                sent_interactive = True
             except Exception as exc:
                 print(f"send fail interactive {type(exc).__name__}", flush=True)
                 raise
@@ -292,7 +306,7 @@ async def _send_whatsapp_reply(
         Message(
             conversation_id=conversation.id,
             direction="out",
-            type="interactive" if (sent_interactive or pending_action or pending_order) else "text",
+            type="interactive" if sent_interactive else "text",
             body=reply_text,
             status="sent",
         )
@@ -376,6 +390,49 @@ async def process_job(
     try:
         if conv.status == "human":
             print(f"job_id={job_id} skipped (conversation paused in human handoff)", flush=True)
+            await db.execute(
+                text("UPDATE jobs SET status = 'done', updated_at = now() WHERE id = :id"),
+                {"id": job_id},
+            )
+            await db.commit()
+            return True
+
+        # M6 Step 3: 24h expiry sweep — expire hue approvals ke customers
+        # ko khabar jati hai (koi bhi job is business ka sweep chala deta
+        # hai; decide/list raaste bhi sweep karte hain).
+        try:
+            from app.api.admin import notify_expired_approvals
+
+            await notify_expired_approvals(db, business_id=biz.id, sender=wa_sender, now=now)
+        except Exception as exc:
+            print(f"job_id={job_id} approval expiry sweep fail {type(exc).__name__}", flush=True)
+            await db.rollback()
+
+        # M6 Step 3: AI master toggle (S-11). AI band ho to bot jawab
+        # nahi deta; message pehle hi save hai (webhook), aur handoff
+        # queue me owner ko dikhta hai — chupchaap gayab nahi hota.
+        from app.services.approval import ai_enabled
+
+        if not ai_enabled(biz):
+            print(f"job_id={job_id} skipped (AI band hai — owner handoff)", flush=True)
+            existing_handoff = (
+                await db.execute(
+                    select(Handoff).where(
+                        Handoff.conversation_id == conv.id,
+                        Handoff.status == "open",
+                        Handoff.reason == "ai_disabled",
+                    )
+                )
+            ).scalars().first()
+            if existing_handoff is None:
+                from app.services.handoff import request_handoff as _req_handoff
+
+                await _req_handoff(
+                    db,
+                    conversation_id=conv.id,
+                    reason="ai_disabled",
+                    summary="AI band hai (Settings) — owner jawab de",
+                )
             await db.execute(
                 text("UPDATE jobs SET status = 'done', updated_at = now() WHERE id = :id"),
                 {"id": job_id},
@@ -565,6 +622,7 @@ async def process_job(
                 job_id=job_id,
                 pending_offer=result.get("pending_offer"),
                 pending_order=result.get("pending_order"),
+                reply_kind=result.get("reply_kind"),
             )
             print(f"job_id={job_id} reply send ok", flush=True)
             flush_tracing()

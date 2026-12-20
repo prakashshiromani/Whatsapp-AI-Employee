@@ -15,6 +15,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.api.admin import get_admin_wa_sender
 from app.config import get_settings
 from app.db.connection import get_db
 from app.db.models import (
@@ -28,6 +29,7 @@ from app.db.models import (
     Order,
     OrderItem,
     RateLimitCounter,
+    SecurityEvent,
     Service,
     Staff,
 )
@@ -51,6 +53,50 @@ DASHBOARD_PATHS = [
 ]
 
 
+class _FakeSender:
+    """Tests ka WhatsApp sender — asal Meta kabhi nahi chhuta.
+
+    Step 3 Fix 3: decide ka customer message isi fake se jata hai
+    (get_admin_wa_sender dependency override). Pehle dashboard
+    decide Depends object ko sender bana deta tha aur admin decide
+    asal Meta ko 400 par crash hota tha.
+    """
+
+    def __init__(self):
+        self.texts: list[tuple[str, str]] = []
+        self.buttons: list[tuple[str, str, list]] = []
+        self.lists: list[tuple[str, str]] = []
+
+    async def send_text(self, wa_id, text):
+        self.texts.append((wa_id, text))
+        return {"ok": True}
+
+    async def send_interactive_buttons(self, wa_id, text, buttons):
+        self.buttons.append((wa_id, text, list(buttons)))
+        return {"ok": True}
+
+    async def send_list_message(self, wa_id, body, button, sections):
+        self.lists.append((wa_id, body))
+        return {"ok": True}
+
+    def all_texts(self) -> list[str]:
+        return [t for _, t in self.texts] + [t for _, t, _ in self.buttons]
+
+
+_FAKE_SENDER = _FakeSender()
+
+
+class _FailingSender:
+    async def send_text(self, wa_id, text):
+        raise RuntimeError("Simulated Meta send failure")
+
+    async def send_interactive_buttons(self, wa_id, text, buttons):
+        raise RuntimeError("Simulated Meta send failure")
+
+    async def send_list_message(self, wa_id, body, button, sections):
+        raise RuntimeError("Simulated Meta send failure")
+
+
 def _make_client(monkeypatch):
     monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-with-at-least-32-characters")
     get_settings.cache_clear()
@@ -70,6 +116,10 @@ def _make_client(monkeypatch):
             yield s
 
     app.dependency_overrides[get_db] = _override_get_db
+    _FAKE_SENDER.texts.clear()
+    _FAKE_SENDER.buttons.clear()
+    _FAKE_SENDER.lists.clear()
+    app.dependency_overrides[get_admin_wa_sender] = lambda: _FAKE_SENDER
     return engine, Session
 
 
@@ -391,6 +441,13 @@ def test_dashboard_approval_decide_reduces_pending(monkeypatch):
                     return a.status
 
             assert asyncio.run(_status()) == "approved"
+            # Customer ko khabar fake sender se gayi (asal Meta nahi),
+            # aur seeded approval me price/final na hone par bhi jawab
+            # me ₹0 jaisa invented number nahi aaya.
+            sent = _FAKE_SENDER.all_texts()
+            assert sent, "decide ke baad customer message fake sender se jana chahiye"
+            assert all("₹0" not in t for t in sent), sent
+            assert any("800" in t for t in sent), sent
     finally:
         asyncio.run(_cleanup_rows(Session, ids))
         _cleanup_client(engine)
@@ -435,7 +492,65 @@ def test_admin_api_new_endpoints_auth_and_scope(monkeypatch):
                 headers=headers,
             )
             assert decide.status_code == 200
-            assert decide.json()["status"] == "rejected"
+            body = decide.json()
+            assert body["status"] == "rejected"
+            # Customer message fake sender se gaya; price record me
+            # nahi hai to jawab number-free hai (₹0 kabhi nahi).
+            assert body["customer_message_sent"] is True, body
+            assert "₹0" not in body["customer_reply"], body
+            assert _FAKE_SENDER.all_texts(), "fake sender par message jana chahiye"
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_admin_decide_send_failure_keeps_decision_and_records_event(monkeypatch):
+    """Meta send fail ho to decide crash nahi hota (Step 3 Fix 3).
+
+    Faisla DB me rehta hai, customer_message_sent=False aata hai aur
+    failure ka SecurityEvent record banta hai.
+    """
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        app.dependency_overrides[get_admin_wa_sender] = lambda: _FailingSender()
+        with TestClient(app) as client:
+            login = client.post(
+                "/auth/login",
+                json={"username": "owner", "password": "demo-admin-pass-change-me"},
+            )
+            assert login.status_code == 200
+            headers = {"Authorization": f"Bearer {login.json()['access_token']}"}
+            decide = client.post(
+                f"/admin/approvals/{ids['approval_id']}",
+                json={"decision": "approved"},
+                headers=headers,
+            )
+            assert decide.status_code == 200, decide.text
+            body = decide.json()
+            assert body["status"] == "approved"
+            assert body["customer_message_sent"] is False, body
+            assert "fail" in body["note"], body
+
+            async def _check():
+                async with Session() as s:
+                    a = await s.get(Approval, ids["approval_id"])
+                    events = (
+                        await s.execute(
+                            select(SecurityEvent).where(
+                                SecurityEvent.event_type == "provider_fail",
+                                SecurityEvent.customer_id == ids["customer_id"],
+                            )
+                        )
+                    ).scalars().all()
+                    return a.status, events
+
+            status, events = asyncio.run(_check())
+            assert status == "approved"
+            assert events, "send failure ka SecurityEvent record banna chahiye"
+            assert any(
+                (e.details or {}).get("stage") == "approval_customer_message" for e in events
+            ), [e.details for e in events]
     finally:
         asyncio.run(_cleanup_rows(Session, ids))
         _cleanup_client(engine)

@@ -28,6 +28,7 @@ from app.api.admin import (
     StaffCreate,
     create_staff,
     decide_approval,
+    get_admin_wa_sender,
     get_doc_embedder,
     get_doc_qdrant,
     patch_business,
@@ -145,6 +146,10 @@ async def _get_dashboard_admin(
 
 
 async def _pending_approvals_count(db: AsyncSession, business_id: int) -> int:
+    # M6 Step 3: badge/count hamesha sach — 24h purane pending pehle expire.
+    from app.services.approval import expire_stale_approvals
+
+    await expire_stale_approvals(db, business_id=business_id)
     return (
         await db.execute(
             select(func.count(Approval.id))
@@ -565,14 +570,24 @@ async def approvals_page(
     approvals = []
     for a, c in rows:
         action = a.action or {}
+        if action.get("type") == "discount":
+            label = f"Discount ₹{action.get('discount_inr')} — {action.get('service_name') or 'Service'}"
+            detail = (
+                f"₹{action.get('price_inr')} → ₹{action.get('final_price_inr')}"
+                + (f" · {action.get('starts_at')}" if action.get("starts_at") else "")
+            )
+        else:
+            label = str(action.get("type") or action.get("action") or "Approval wala kaam")
+            detail = str(action.get("detail") or action.get("reason") or "")
         approvals.append(
             {
                 "id": a.id,
                 "customer_name": c.name or c.wa_id,
-                "action_label": str(action.get("type") or action.get("action") or "Approval wala kaam"),
-                "detail": str(action.get("detail") or action.get("reason") or ""),
+                "action_label": label,
+                "detail": detail,
                 "amount": _money(Decimal(str(action["amount_inr"]))) if action.get("amount_inr") is not None else None,
                 "when": _fmt_dt(a.created_at, tz),
+                "expires": _fmt_dt(a.expires_at, tz) if a.expires_at else "",
             }
         )
     decided_rows = (
@@ -580,7 +595,7 @@ async def approvals_page(
             select(Approval, Customer)
             .join(Conversation, Conversation.id == Approval.conversation_id)
             .join(Customer, Customer.id == Conversation.customer_id)
-            .where(Customer.business_id == biz.id, Approval.status.in_(["approved", "rejected"]))
+            .where(Customer.business_id == biz.id, Approval.status.in_(["approved", "rejected", "expired"]))
             .order_by(Approval.decided_at.desc())
             .limit(10)
         )
@@ -589,8 +604,17 @@ async def approvals_page(
         {
             "id": a.id,
             "customer_name": c.name or c.wa_id,
-            "action_label": str((a.action or {}).get("type") or (a.action or {}).get("action") or "Approval"),
+            "action_label": (
+                (
+                    f"Discount ₹{(a.action or {}).get('discount_inr')} — {(a.action or {}).get('service_name') or 'Service'}"
+                    if (a.action or {}).get("discount_inr") is not None
+                    else f"Discount — {(a.action or {}).get('service_name') or 'Service'}"
+                )
+                if (a.action or {}).get("type") == "discount"
+                else str((a.action or {}).get("type") or (a.action or {}).get("action") or "Approval")
+            ),
             "status": a.status,
+            "badge": "cancelled" if a.status in ("rejected", "expired") else "confirmed",
         }
         for a, c in decided_rows
     ]
@@ -611,6 +635,7 @@ async def approvals_decide(
     decision: str = Form(...),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
+    sender=Depends(get_admin_wa_sender),
 ) -> RedirectResponse:
     admin, biz = await _get_dashboard_admin(db, access_token)
     if admin is None or biz is None:
@@ -618,8 +643,17 @@ async def approvals_decide(
     if decision not in ("approved", "rejected"):
         return RedirectResponse(url="/dashboard/approvals?err=Galat+faisla", status_code=303)
     try:
-        await decide_approval(
-            approval_id, payload=ApprovalDecision(decision=decision), admin=admin, db=db
+        # Sender FastAPI dependency se resolve hota hai. Pehle ye
+        # argument diya hi nahi gaya tha, to decide_approval ko
+        # Depends object milta tha aur send_text par crash hota tha
+        # (Step 3 Fix 3). Tests isi dependency ko fake sender se
+        # override karte hain — asal Meta test me kabhi nahi chhuta.
+        result = await decide_approval(
+            approval_id,
+            payload=ApprovalDecision(decision=decision),
+            admin=admin,
+            db=db,
+            sender=sender,
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Approval decide nahi hua"
@@ -627,8 +661,14 @@ async def approvals_decide(
             url=f"/dashboard/approvals?err={detail.replace(' ', '+')}", status_code=303
         )
     word = "Approve" if decision == "approved" else "Reject"
+    if result.get("customer_message_sent"):
+        tail = "Customer+ko+WhatsApp+message+bhej+diya+gaya"
+    elif "window" in str(result.get("note") or ""):
+        tail = "Customer+ka+24h+window+band+hai,+message+template+ka+intezaar+karega"
+    else:
+        tail = "Faisla+save+ho+gaya,+lekin+customer+message+abhi+nahi+ja+paaya"
     return RedirectResponse(
-        url=f"/dashboard/approvals?msg={word}+ho+gaya.+Customer+ko+message+Step+3+me+jayega",
+        url=f"/dashboard/approvals?msg={word}+ho+gaya.+{tail}",
         status_code=303,
     )
 
@@ -1282,6 +1322,24 @@ async def settings_page(
     ).scalars().all()
     staff = [{"id": s.id, "name": s.name, "active": s.active} for s in staff_rows]
     wa_connected = bool(biz.wa_phone_number_id)
+    # M6 Step 3 (S-11): 24h window ki asal haalat — sabse taaza customer
+    # message (last_inbound_at) se. Token kabhi nahi dikhta.
+    from app.channels.window import is_window_open as _wa_window_open
+
+    last_inbound = (
+        await db.execute(
+            select(func.max(Conversation.last_inbound_at))
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Customer.business_id == biz.id)
+        )
+    ).scalar_one()
+    _now_utc = datetime.now(timezone.utc)
+    wa_window_open = _wa_window_open(last_inbound, _now_utc)
+    _tz = ZoneInfo(biz.timezone)
+    wa_last_msg = _fmt_dt(last_inbound, _tz) if last_inbound else "Abhi koi customer message nahi aaya"
+    wa_window_closes = (
+        _fmt_dt(last_inbound + timedelta(hours=24), _tz) if last_inbound and wa_window_open else ""
+    )
     ctx = await _ctx(
         db,
         admin,
@@ -1295,7 +1353,12 @@ async def settings_page(
             "staff": staff,
             "wa_connected": wa_connected,
             "wa_number_masked": ("••••" + str(biz.wa_phone_number_id)[-4:]) if biz.wa_phone_number_id else "—",
+            "wa_window_open": wa_window_open,
+            "wa_last_msg": wa_last_msg,
+            "wa_window_closes": wa_window_closes,
+            "wa_template_needed": not wa_window_open,
             "ai": {
+                "enabled": bool(ai.get("enabled", True)),
                 "voice": bool(ai.get("voice", True)),
                 "photo": bool(ai.get("photo", True)),
                 "reminder": bool(ai.get("reminder", True)),
@@ -1304,6 +1367,7 @@ async def settings_page(
                 "language": ai.get("language", "hinglish"),
             },
             "notif": {
+                "approval_alert": bool(notif.get("approval_alert", True)),
                 "lead_alert": bool(notif.get("lead_alert", True)),
                 "handoff_alert": bool(notif.get("handoff_alert", True)),
                 "morning_report": bool(notif.get("morning_report", True)),
@@ -1324,10 +1388,12 @@ async def settings_save(
     biz_type: str = Form(default="salon"),
     discount_limit_inr: str = Form(default="500"),
     language: str = Form(default="hinglish"),
+    ai_enabled: str | None = Form(default=None),
     voice: str | None = Form(default=None),
     photo: str | None = Form(default=None),
     reminder: str | None = Form(default=None),
     memory: str | None = Form(default=None),
+    approval_alert: str | None = Form(default=None),
     lead_alert: str | None = Form(default=None),
     handoff_alert: str | None = Form(default=None),
     morning_report: str | None = Form(default=None),
@@ -1361,6 +1427,7 @@ async def settings_save(
             address=address.strip(),
             opening_hours=hours,
             ai={
+                "enabled": bool(ai_enabled),
                 "voice": bool(voice),
                 "photo": bool(photo),
                 "reminder": bool(reminder),
@@ -1369,6 +1436,7 @@ async def settings_save(
                 "language": language if language in ("hinglish", "hindi", "english") else "hinglish",
             },
             notifications={
+                "approval_alert": bool(approval_alert),
                 "lead_alert": bool(lead_alert),
                 "handoff_alert": bool(handoff_alert),
                 "morning_report": bool(morning_report),

@@ -309,7 +309,12 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
             return biz.id, svc.id, staff.id
 
     biz_id, svc_id, staff_id = asyncio.run(_prep())
-    slot_iso = datetime(2031, 3, 10, 11, 0, tzinfo=IST).isoformat()
+    slot_dt = datetime(2031, 3, 10, 11, 0, tzinfo=IST)
+    slot_iso = slot_dt.isoformat()
+    # Fake LLM apna idempotency_key bhejega, lekin server use kabhi
+    # nahi chalata: F1 ke baad booking ki pehchan server banata hai
+    # (chat-{conv}-{service}-{staff}-{slot}). Isliye verify LLM wale
+    # key se nahi, server wale key + freed slot se hoga.
     idem = f"chat-e2e-{uuid.uuid4().hex[:10]}"
 
     fake_llm = _StaticProvider(
@@ -387,14 +392,33 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
 
         async def _verify_db():
             async with Session() as s:
+                # Slot _prep me saaf kiya gaya tha, isliye is slot par
+                # confirmed row sirf isi test ki booking ho sakti hai.
+                # Key server wala hona chahiye (LLM wala nahi) — F1 guard
+                # ka seedha saboot; derived "-r<id>" form bhi chalega
+                # agar kabhi key takraaye.
+                expected_key = f"chat-{conv_id}-{svc_id}-{staff_id}-203103101100"
                 appt = (
                     await s.execute(
-                        select(Appointment).where(Appointment.idempotency_key == idem)
+                        select(Appointment).where(
+                            Appointment.starts_at == slot_dt,
+                            Appointment.business_id == biz_id,
+                            Appointment.service_id == svc_id,
+                            Appointment.staff_id == staff_id,
+                            Appointment.status == "confirmed",
+                        )
                     )
                 ).scalar_one_or_none()
                 assert appt is not None
                 assert appt.status == "confirmed"
                 assert appt.business_id == biz_id
+                assert appt.service_id == svc_id
+                assert appt.staff_id == staff_id
+                assert appt.starts_at.astimezone(IST) == slot_dt
+                assert appt.idempotency_key != idem
+                assert appt.idempotency_key == expected_key or appt.idempotency_key.startswith(
+                    f"{expected_key}-r"
+                )
 
                 tcalls = (
                     await s.execute(
@@ -493,7 +517,11 @@ def test_chat_stream_4turn_price_date_confirm_booking(monkeypatch):
             # isliye yahan koi fake response nahi rakha.
             # Turn 2: booking intent without date -> deterministic Hinglish clarify
             # guard (server-side, no LLM call), so no fake response needed here.
-            # Turn 3: next-open-day "1 baje dopahar" -> check_slots -> book_appointment (pauses at confirm_node)
+            # Turn 3: next-open-day "1 baje dopahar" -> price-offer marker
+            # (pending_booking_service) se service resolve hokar server
+            # prefetch deterministic offer deta hai (LLM fake sequence
+            # ab is raaste par nahi chalta; booking confirm_node se hoti
+            # hai, idempotency key server banata hai).
             LLMResponse(
                 text="",
                 tool_calls=[
@@ -573,8 +601,16 @@ def test_chat_stream_4turn_price_date_confirm_booking(monkeypatch):
 
         async def _verify_db():
             async with Session() as s:
+                # Booking ab deterministic prefetch-offer raaste se banti
+                # hai (server idempotency key), isliye slot se verify
+                # karo — slot test se pehle saaf kiya gaya tha.
                 appt = (
-                    await s.execute(select(Appointment).where(Appointment.idempotency_key == idem))
+                    await s.execute(
+                        select(Appointment).where(
+                            Appointment.starts_at == slot_dt,
+                            Appointment.status == "confirmed",
+                        )
+                    )
                 ).scalar_one_or_none()
                 assert appt is not None
                 assert appt.status == "confirmed"

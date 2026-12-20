@@ -36,6 +36,10 @@
   <div class="card">
     <h2>AI Settings</h2>
     <div class="toggle-row">
+      <div><div class="t-label">AI chalu hai</div><div class="t-sub">Band karne par bot jawab nahi dega — customer ke message Handoff queue me tumhe dikhenge</div></div>
+      <label class="switch"><input type="checkbox" name="ai_enabled" value="1" {% if ai.enabled %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <div class="toggle-row">
       <div><div class="t-label">Voice jawab</div><div class="t-sub">Customer voice bheje to AI voice me jawab de</div></div>
       <label class="switch"><input type="checkbox" name="voice" value="1" {% if ai.voice %}checked{% endif %} /><span class="track"></span></label>
     </div>
@@ -60,11 +64,15 @@
       <option value="hindi" {% if ai.language == "hindi" %}selected{% endif %}>Hindi</option>
       <option value="english" {% if ai.language == "english" %}selected{% endif %}>English</option>
     </select>
-    <p class="small muted">Ye settings asal me save hoti hain (business settings me). Inka bot-engine par poora asar Step 3/7 ki wiring ke saath pakka hoga.</p>
+    <p class="small muted">Ye settings asal me save hoti hain aur bot par turant lagu hoti hain: AI band karne par bot chup ho jayega (message Handoff queue me dikhega), discount limit se bada discount tumhari approval ke bina nahi hoga.</p>
   </div>
 
   <div class="card">
     <h2>Notifications</h2>
+    <div class="toggle-row">
+      <div><div class="t-label">Approval alert</div><div class="t-sub">Bada discount ya risky kaam approval maange to batao</div></div>
+      <label class="switch"><input type="checkbox" name="approval_alert" value="1" {% if notif.approval_alert %}checked{% endif %} /><span class="track"></span></label>
+    </div>
     <div class="toggle-row">
       <div><div class="t-label">Naya lead alert</div><div class="t-sub">Garam lead aaye to batao</div></div>
       <label class="switch"><input type="checkbox" name="lead_alert" value="1" {% if notif.lead_alert %}checked{% endif %} /><span class="track"></span></label>
@@ -111,7 +119,14 @@
   {% if wa_connected %}
   <div class="row-item"><span>Status</span><span class="badge badge-confirmed">Connected</span></div>
   <div class="row-item"><span>Number ID</span><strong>{{ wa_number_masked }}</strong></div>
-  <p class="small muted">Suraksha ke liye poora number aur token yahan kabhi nahi dikhta. 24-hour window aur template status ka live view Step 3/7 me judega.</p>
+  <div class="row-item"><span>24h window</span>{% if wa_window_open %}<span class="badge badge-confirmed">Khula hai</span>{% else %}<span class="badge badge-cancelled">Band hai</span>{% endif %}</div>
+  <div class="row-item"><span>Aakhri customer message</span><strong>{{ wa_last_msg }}</strong></div>
+  {% if wa_window_open %}
+  <p class="small muted">Window {{ wa_window_closes }} tak khula hai — tab tak bot aur tum aam message bhej sakte ho.</p>
+  {% else %}
+  <p class="small muted">24h window band hai — ab customer ko message bhejne ke liye approved WhatsApp template chahiye hoga. Customer ka naya message aate hi window phir khul jayega.</p>
+  {% endif %}
+  <p class="small muted">Suraksha ke liye poora number aur token yahan kabhi nahi dikhta. Template ki approval sthiti Meta dashboard me dikhti hai — yahan sirf window ki asal haalat dikhai gayi hai.</p>
   {% else %}
   <div class="empty-state"><div class="big">WhatsApp abhi connected nahi hai</div><div>Number jodna onboarding (Step 4) ke saath hoga.</div></div>
   {% endif %}

@@ -109,6 +109,11 @@ def test_classify_service_detection_unit():
     assert extract_unknown_addon("keratin ke saath balayage bhi add kar do", services) == "Balayage"
     assert extract_unknown_addon("sana ke saath facial appointment book karo", services) is None
     assert [n for _, n in match_services("keratin ke saath hair spa bhi add kar do", services)] == ["Keratin", "Hair Spa"]
+    # Price-offer continuity (golden G4): price jawab ke baad "Haan"
+    # booking hai, greeting sawal nahi; "Nahi" offer band karta hai.
+    assert classify_intent("haan", False, service_names=services, has_booking_offer=True) == "booking"
+    assert classify_intent("nahi", False, service_names=services, has_booking_offer=True) == "cancel_pending"
+    assert classify_intent("hi", False, service_names=services, has_booking_offer=True) == "unclear"
 
 
 def test_exact_input_order_summary_with_hair_spa():
@@ -132,6 +137,8 @@ def test_exact_input_order_summary_with_hair_spa():
                 assert r["handoff"] is False, r["reply"]
                 po = r.get("pending_order")
                 assert po is not None and po["total_inr"] == "3399", po
+                # Order buttons sirf isi jawab par (reply_kind order).
+                assert r.get("reply_kind") == "order", r
                 # Confirm ke bina kuch create nahi.
                 orders = (
                     await s.execute(select(Order).where(Order.customer_id == cust.id))
@@ -246,6 +253,9 @@ def test_order_confirm_creates_order_lead_and_slot_step():
                 # Slot step: kal Sunday band -> agle open din ka offer pending hai.
                 assert r2.get("pending_action") is not None, r2["reply"]
                 assert r2.get("pending_order") is None
+                # Slot step par order buttons nahi — slot list jayegi.
+                assert r2.get("reply_kind") == "slot_list", r2
+                assert r2.get("pending_booking_service") is None
         finally:
             await _cleanup(engine, Session, cust_ids)
 
@@ -267,6 +277,7 @@ def test_order_later_keeps_pending_then_confirm():
                 r2 = await _turn(s, biz, cust, conv, "Baad me bataunga")
                 assert "Order yahin rakha hai" in r2["reply"], r2["reply"]
                 assert r2.get("pending_order") is not None
+                assert r2.get("reply_kind") == "order", r2
                 orders = (
                     await s.execute(select(Order).where(Order.customer_id == cust.id))
                 ).scalars().all()
@@ -317,6 +328,12 @@ def test_keratin_info_no_forced_booking():
                 assert r["intent"] == "support", r["reply"]
                 assert "2500" in r["reply"], r["reply"]
                 assert r.get("pending_action") is None, r["reply"]
+                assert r.get("reply_kind") is None, r
+                # Price jawab booking offer karta hai: marker set hai
+                # taaki agla "Haan" booking aage badhaye, lekin booking
+                # zabardasti shuru nahi hui (koi pending action nahi).
+                marker = r.get("pending_booking_service")
+                assert marker is not None and marker["service_name"] == "Keratin", marker
                 assert CLARIFY_Q not in r["reply"], r["reply"]
                 appts = (
                     await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
