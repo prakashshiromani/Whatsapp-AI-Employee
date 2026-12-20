@@ -735,6 +735,13 @@ def classify_intent(
         if _is_greeting_only(text) or _is_fragment(text):
             return "booking"
         if _has_confirm(text):
+            # g32 (2026-12-21): price-offer marker ke saath picker
+            # context bhi ho to "Haan" booking aage badhata hai
+            # (price-offer continuity), confirm_node ka dead-end
+            # nahi. Asli pending action/offer par marker hota hi
+            # nahi, isliye confirm-card wala raasta waisa hi hai.
+            if has_booking_offer:
+                return "booking"
             return "confirm"
 
     # Price-offer continuity (golden G4): bot ne price ke saath "Kya main
@@ -795,6 +802,13 @@ def classify_intent(
         # Salon ke scope se bilkul bahar ka sawal (coding, padhai, general
         # knowledge): saaf scope reply, greeting question nahi.
         return "offtopic"
+    if _has_date_signal(text) or _has_time_signal(text):
+        # Matrix 2026-12-21: akela din/samay ("kal", "11:", "11:00")
+        # booking shuruaat hai — picker service list ke saath din/
+        # samay context me rakhega. Pehle "kal"/"11:00" greeting
+        # sawal par gir jata tha aur bola gaya din/samay kho jata
+        # tha ("parso"/"5 baje" _BOOKING_ACTIONS se chal jate the).
+        return "booking"
     if has_pending:
         # Mid-booking: never fall back to the greeting/clarify question.
         return "booking"

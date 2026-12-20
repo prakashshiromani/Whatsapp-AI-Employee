@@ -135,7 +135,7 @@ async def receive_webhook(
                     INSERT INTO customers (business_id, wa_id, name)
                     VALUES (:bid, :wa_id, :name)
                     ON CONFLICT (business_id, wa_id) DO UPDATE SET
-                        name = COALESCE(EXCLUDED.name, customers.name)
+                        name = COALESCE(NULLIF(customers.name, ''), NULLIF(EXCLUDED.name, ''))
                     RETURNING id
                     """
                 ),

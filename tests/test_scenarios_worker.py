@@ -559,6 +559,8 @@ def test_g_haan_retap_already_booked_same_id():
         job = await _enqueue(s, conv_id, f"Haircut {message.lower()}")
         await _process(s, job, fake)
         assert "confirm_yes" in fake.button_ids(), vars(fake)
+        # UX fix 1: confirm card par Slots dekhein bhi.
+        assert "show_slots" in fake.button_ids(), vars(fake)
 
         tap1 = await _enqueue(s, conv_id, "Haan, Confirm", mtype="interactive", reply_id="confirm_yes")
         fake1 = _FakeSender()
@@ -577,6 +579,66 @@ def test_g_haan_retap_already_booked_same_id():
         sent = fake2.all_texts()
         assert sent and "pehle hi confirm" in sent[0], sent
         assert f"Appointment ID: {appt_id}" in sent[0], sent
+
+        # UX fix 1 stale guard: booking ke baad purane card ka
+        # "Slots dekhein" tap list dobara nahi kholta — wahi
+        # already-booked jawab, dusri booking nahi.
+        tap3 = await _enqueue(s, conv_id, "Slots dekhein", mtype="interactive", reply_id="show_slots")
+        fake3 = _FakeSender()
+        await _process(s, tap3, fake3)
+        assert fake3.lists == [], vars(fake3)
+        sent3 = fake3.all_texts()
+        assert sent3 and f"Appointment ID: {appt_id}" in sent3[0], sent3
+        assert len(await _appointments(s, cust_id)) == 1
+
+    _run(_case)
+
+
+def test_g_show_slots_tap_opens_list_then_books():
+    """UX fix 1 worker raasta: confirm card -> Slots dekhein tap ->
+    slot list -> slot tap -> confirm -> Haan -> ek booking."""
+
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "showslots")
+        cust_ids.append(cust_id)
+        message, slot_ist, staff_id, _d = await _free_slot(s, biz_id, "Haircut")
+        fake = _FakeSender()
+        await _process(s, await _enqueue(s, conv_id, f"Haircut {message.lower()}"), fake)
+        assert fake.button_ids() == ["confirm_yes", "show_slots", "confirm_no"], vars(fake)
+        assert fake.lists == [], vars(fake)
+        assert await _appointments(s, cust_id) == []
+
+        fake2 = _FakeSender()
+        await _process(
+            s,
+            await _enqueue(s, conv_id, "Slots dekhein", mtype="interactive", reply_id="show_slots"),
+            fake2,
+        )
+        assert len(fake2.lists) == 1, vars(fake2)
+        assert await _appointments(s, cust_id) == [], "list khulne par booking ban gayi"
+
+        tap_id = build_slot_row_id(slot_ist, int(staff_id))
+        fake3 = _FakeSender()
+        await _process(
+            s,
+            await _enqueue(
+                s, conv_id, slot_ist.strftime("%I:%M %p").lstrip("0"),
+                mtype="interactive", reply_id=tap_id,
+            ),
+            fake3,
+        )
+        assert "confirm_yes" in fake3.button_ids(), vars(fake3)
+        assert await _appointments(s, cust_id) == [], "slot tap akela booking kar gaya"
+
+        fake4 = _FakeSender()
+        await _process(
+            s,
+            await _enqueue(s, conv_id, "Haan, Confirm", mtype="interactive", reply_id="confirm_yes"),
+            fake4,
+        )
+        appts = await _appointments(s, cust_id)
+        assert len(appts) == 1 and appts[0].starts_at.astimezone(IST) == slot_ist, appts
+        assert any("Appointment ID" in t for t in fake4.all_texts()), fake4.all_texts()
 
     _run(_case)
 
@@ -1158,6 +1220,9 @@ def test_g_list_payload_pagination_and_long_names():
         payload2 = _slot_list_payload(pending_offer, page=1)
         assert payload2 is not None
         body2, sections2 = payload2
+        # UX fix 2: page 2 ka header page 1 se alag — repeat nahi lage.
+        assert "baaki slots (page 2)" in body2, body2
+        assert body2 != body, (body2, body)
         rows2 = sections2[0]["rows"]
         assert len(rows2) == 5, rows2
         assert all(not r["id"].startswith("slot_page_") for r in rows2), rows2
@@ -1205,6 +1270,8 @@ def test_g_list_pagination_typed_number_and_fallback():
         tap = await _enqueue(s, conv_id, "Aur slots", mtype="interactive", reply_id="slot_page_1")
         await _process(s, tap, fake2)
         assert len(fake2.lists) == 1, vars(fake2)
+        # UX fix 2: page 2 ka body page 1 se alag (baaki slots).
+        assert "baaki slots (page 2)" in fake2.lists[0][1], fake2.lists[0][1]
         rows2 = fake2.lists[0][2][0]["rows"]
         assert len(rows2) == len(slots) - 9, rows2
 

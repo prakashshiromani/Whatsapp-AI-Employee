@@ -8,10 +8,10 @@
   <form method="post" action="/dashboard/documents/upload" enctype="multipart/form-data">
     <label>Document ki kism chuno</label>
     <div class="chips" role="radiogroup" aria-label="Document kind">
-      <label class="chip"><input type="radio" name="kind" value="price_list" style="width:auto;margin:0 6px 0 0;" />Price list</label>
-      <label class="chip"><input type="radio" name="kind" value="policy" checked style="width:auto;margin:0 6px 0 0;" />Policy</label>
-      <label class="chip"><input type="radio" name="kind" value="faq" style="width:auto;margin:0 6px 0 0;" />FAQ</label>
-      <label class="chip"><input type="radio" name="kind" value="menu" style="width:auto;margin:0 6px 0 0;" />Menu</label>
+      <label class="chip"><input type="radio" name="kind" value="price_list" /><span>Price list</span></label>
+      <label class="chip"><input type="radio" name="kind" value="policy" checked /><span>Policy</span></label>
+      <label class="chip"><input type="radio" name="kind" value="faq" /><span>FAQ</span></label>
+      <label class="chip"><input type="radio" name="kind" value="menu" /><span>Menu</span></label>
     </div>
     <label for="doc-file">File chuno (PDF / text)</label>
     <input id="doc-file" type="file" name="file" required />

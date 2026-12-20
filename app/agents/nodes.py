@@ -1131,8 +1131,7 @@ async def _build_closed_day_offer(
     reply_text = (
         f"{lead_text or ''}*{human_date}* ko salon band hai. Agla open din *{next_open}* hai — "
         f"available slots: {', '.join(human_slots)}. "
-        f"Kya main {human_summary} confirm kar doon? "
-        "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+        f"Kya main {human_summary} confirm kar doon?"
     )
     extra_outputs.append(reply_text)
     return {
@@ -1216,14 +1215,12 @@ async def _build_open_day_offer(
     if lead_text:
         reply_text = (
             f"{lead_text}{human_summary} ka slot available hai. "
-            "Kya main aapka appointment confirm kar doon? "
-            "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+            "Kya main aapka appointment confirm kar doon?"
         )
     else:
         reply_text = (
             f"Haan, {human_summary} ka slot available hai. "
-            "Kya main aapka appointment confirm kar doon? "
-            "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+            "Kya main aapka appointment confirm kar doon?"
         )
     extra_outputs.append(reply_text)
     return {
@@ -1476,8 +1473,7 @@ def _pending_resume_reply(state: AgentState) -> tuple[str, str | None, list[str]
         if summary:
             reply = (
                 f"Aapki booking yahin ruki hai: {summary}. "
-                "Kya main ise confirm kar doon? "
-                "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+                "Kya main ise confirm kar doon?"
             )
             _src_c = [summary, reply]
             if pending_offer.get("final_price_inr") is not None:
@@ -1581,6 +1577,18 @@ def _pending_resume_reply(state: AgentState) -> tuple[str, str | None, list[str]
             sources = [f"{o.get('name')} {o.get('price_inr')}" for o in services]
             return reply, "service_list", sources + [reply]
         if context.get("service_id"):
+            # g32/matrix (2026-12-21): service ka naam jawab me —
+            # marker hai to wahi sach (naam + price), warna generic.
+            _mname = str(marker.get("service_name") or "")
+            if _mname:
+                _mprice = str(marker.get("price_inr") or "")
+                reply = (
+                    f"*{_mname}*"
+                    + (f" (*₹{_mprice}*)" if _mprice else "")
+                    + " ke liye kaun se din aur kitne baje ka appointment book karoon?"
+                )
+                sources = [f"{_mname} {_mprice}"] if _mprice else []
+                return reply, None, sources + [reply]
             reply = "Aapki booking aadhi bani hai — kaun se din aur kitne baje ka appointment book karoon?"
             return reply, None, [reply]
     if marker:
@@ -1797,8 +1805,7 @@ async def _handle_slot_tap(
                 "Maafi, wo slot abhi bhar gaya hai. "
                 f"Agla open din *{po.get('human_date', '')}* hai — "
                 f"available slots: {', '.join(po.get('human_slots') or [])}. "
-                f"Kya main {pa.get('human_summary', '')} confirm kar doon? "
-                "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+                f"Kya main {pa.get('human_summary', '')} confirm kar doon?"
             )
             return {
                 "reply": reply,
@@ -2857,17 +2864,21 @@ async def _run_tool_loop(
                 _stale_reply = (
                     f"Aapki booking pehle hi confirm hai — *{_stale_name}* "
                     f"*{_stale_when}* par pehle hi pakki hai. "
-                    f"*Appointment ID: {int(_stale_appt.id)}*. "
-                    "Kuch badalna ho to bata dijiye."
+                    f"*Appointment ID: {int(_stale_appt.id)}*."
                 )
+                _enrich_s = await _booking_enrichment(ctx, state, int(_stale_appt.id))
+                _src_s = [
+                    f"Appointment ID {int(_stale_appt.id)}",
+                    f"{_stale_name} {_stale_when}",
+                ]
+                if _enrich_s:
+                    _stale_reply += _enrich_s[0]
+                    _src_s.append(_enrich_s[1])
+                _stale_reply += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
                 return _scenario_return(
                     _stale_reply,
                     reply_kind=None,
-                    extra=[
-                        f"Appointment ID {int(_stale_appt.id)}",
-                        f"{_stale_name} {_stale_when}",
-                        _stale_reply,
-                    ],
+                    extra=_src_s + [_stale_reply],
                 )
             # Fix5-A3: offer residue hai par koi verified
             # confirmed booking nahi (booking cancel ho chuki
@@ -2955,7 +2966,7 @@ async def _run_tool_loop(
                 if _pctx0.get("action") == "cancel":
                     _summary0 = f"*Appointment ID {_aid0}* (*{_svc_name0}*, *{_when0}*) ki booking cancel"
                     return _scenario_return(
-                        f"Kya main {_summary0} confirm kar doon? (Reply 'haan' to confirm ya 'nahi' to cancel)",
+                        f"Kya main {_summary0} confirm kar doon?",
                         reply_kind="confirm",
                         pending_action={"tool_name": "cancel_appointment", "arguments": {"appointment_id": _aid0}, "human_summary": _summary0},
                         extra=[_summary0],
@@ -2967,7 +2978,7 @@ async def _run_tool_loop(
                     _new_dt0 = datetime.fromisoformat(str(_new_iso0))
                     _summary0 = f"*Appointment ID {_aid0}* (*{_svc_name0}*, *{_when0}*) ko *{format_human_datetime(_new_dt0, ctx.now)}* par reschedule"
                     return _scenario_return(
-                        f"Kya main {_summary0} confirm kar doon? (Reply 'haan' to confirm ya 'nahi' to cancel)",
+                        f"Kya main {_summary0} confirm kar doon?",
                         reply_kind="confirm",
                         pending_action={"tool_name": "reschedule_appointment", "arguments": {"appointment_id": _aid0, "new_starts_at": _new_dt0.isoformat()}, "human_summary": _summary0},
                         extra=[_summary0],
@@ -2999,9 +3010,21 @@ async def _run_tool_loop(
                 _new_date_r = _parsed_r.target_date or _appt_r.starts_at.astimezone(IST).date()
                 _new_dt_r = datetime.combine(_new_date_r, _parsed_r.target_time, tzinfo=IST)
                 if _new_dt_r == _appt_r.starts_at.astimezone(IST):
+                    # g18 (2026-12-21): noop jawab bhi enriched —
+                    # business/staff naam + cancel/reschedule hint,
+                    # already-booked echoes jaisa hi contract.
+                    _noop_r = (
+                        f"Bilkul, aapki booking *{_when_r}* par waisi hi pakki hai — koi badlaav nahi kiya. *Appointment ID: {_aid_r}*."
+                    )
+                    _src_r = [f"Appointment ID {_aid_r} {_when_r}"]
+                    _enrich_r = await _booking_enrichment(ctx, state, int(_aid_r))
+                    if _enrich_r:
+                        _noop_r += _enrich_r[0]
+                        _src_r.append(_enrich_r[1])
+                    _noop_r += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
                     return _scenario_return(
-                        f"Bilkul, aapki booking *{_when_r}* par waisi hi pakki hai — koi badlaav nahi kiya. *Appointment ID: {_aid_r}*.",
-                        extra=[f"Appointment ID {_aid_r} {_when_r}"],
+                        _noop_r,
+                        extra=_src_r + [_noop_r],
                     )
                 if _new_dt_r <= ctx.now:
                     return _scenario_return(
@@ -3021,7 +3044,7 @@ async def _run_tool_loop(
                 if _free_match:
                     _summary_r = f"*Appointment ID {_aid_r}* (*{_svc_name_r}*, *{_when_r}*) ko *{format_human_datetime(_new_dt_r, ctx.now)}* par reschedule"
                     return _scenario_return(
-                        f"Kya main {_summary_r} confirm kar doon? (Reply 'haan' to confirm ya 'nahi' to cancel)",
+                        f"Kya main {_summary_r} confirm kar doon?",
                         reply_kind="confirm",
                         pending_action={"tool_name": "reschedule_appointment", "arguments": {"appointment_id": _aid_r, "new_starts_at": _new_dt_r.isoformat()}, "human_summary": _summary_r},
                         extra=[_summary_r],
@@ -3242,6 +3265,37 @@ async def _run_tool_loop(
             except ValueError:
                 _ctx_date = None
         _eff_date = _parsed_p.target_date or _ctx_date
+        # UX fix 1: confirm card ke "Slots dekhein" button (ya
+        # "slots dikhao") par date pending offer se aati hai —
+        # customer ne din dobara nahi bola, par offer wahi din ka
+        # hai. Bina iske branch 2 kabhi chalta hi nahi tha aur
+        # jawab LLM par chala jata tha.
+        if _eff_date is None and _slot_ask and pending_offer:
+            _offer_date_raw = pending_offer.get("date") or pending_offer.get("proposed_starts_at")
+            if _offer_date_raw:
+                try:
+                    _eff_date = datetime.fromisoformat(str(_offer_date_raw)).astimezone(IST).date()
+                except ValueError:
+                    _eff_date = None
+        # Matrix 2026-12-21: slot list / confirm card par dusri
+        # service ka akela naam ("Hair spa") — din offer se inherit
+        # hoga, warna branch 2 kabhi chalta hi nahi tha aur turn
+        # LLM fallthrough par gir jata tha (service-switch kho
+        # jata tha). Samay neeche G2 carry se proposed slot se aata
+        # hai, isliye nayi service ki list wahi din + wahi samay
+        # proposed ke saath aati hai.
+        _rev_service_early = bool(
+            pending_offer
+            and _detected_p
+            and int(pending_offer.get("service_id") or 0) not in _detected_p
+        )
+        if _eff_date is None and _rev_service_early:
+            _offer_date_raw = pending_offer.get("date") or pending_offer.get("proposed_starts_at")
+            if _offer_date_raw:
+                try:
+                    _eff_date = datetime.fromisoformat(str(_offer_date_raw)).astimezone(IST).date()
+                except ValueError:
+                    _eff_date = None
         _eff_time_cand = _typed or _pctx.get("time_cand")
         if _parsed_p.target_time is not None and _typed is None:
             _eff_time_cand = {
@@ -3251,7 +3305,7 @@ async def _run_tool_loop(
             }
         # G2: sirf date badla ho ("Kal nahi, parso") to purana samay
         # carry hota hai — pending confirm ka time hi naya time hai.
-        if _eff_time_cand is None and _parsed_p.target_date is not None:
+        if _eff_time_cand is None and (_parsed_p.target_date is not None or _rev_service_early):
             _carry_iso = None
             if pending_action:
                 _carry_iso = (pending_action.get("arguments") or {}).get("starts_at")
@@ -3270,7 +3324,7 @@ async def _run_tool_loop(
 
         _dc_keep_p: dict[str, Any] | None = None
 
-        def _picker_return(reply, *, reply_kind=None, pending_action=None, pending_offer=None, context=None, extra=None):
+        def _picker_return(reply, *, reply_kind=None, pending_action=None, pending_offer=None, context=None, extra=None, marker=None):
             extra = list(extra or [])
             return {
                 "reply": reply,
@@ -3287,7 +3341,7 @@ async def _run_tool_loop(
                 "pending_offer": pending_offer,
                 "pending_booking_context": context,
                 "reply_kind": reply_kind,
-                "pending_booking_service": None,
+                "pending_booking_service": marker,
                 "discount_context": _dc_keep_p,
                 "handoff": handoff,
                 "handoff_reason": handoff_reason,
@@ -3756,11 +3810,19 @@ async def _run_tool_loop(
                     # worker re-tap guard ka ask pattern bhi rehta
                     # hai; list wale flow me tap ke baad wahi card
                     # banta hai.
+                    # UX fix 1 (2026-12-20 phone proof): service
+                    # pata ho aur customer ne is turn me pakka
+                    # samay bola ho jo free slot se match kare, to
+                    # seedha confirm card (Haan / Slots dekhein /
+                    # Nahi) — slot list dobara nahi. List sirf
+                    # slot-ask ("slots dikhao", "jo bhi available
+                    # ho") ya bina-samay wale turns par. Service
+                    # tap turn par explicit samay hota hi nahi,
+                    # isliye g11 ka list-first raasta waisa hi hai.
                     _rev_confirm = bool(
                         _exact_chosen
                         and _explicit_time_turn
                         and not _slot_ask
-                        and (_is_revision_p or _fresh_complete_p)
                     )
                     if _rev_confirm and _po2 is not None:
                         _po2 = {**_po2, "confirm_ready": True}
@@ -3776,11 +3838,60 @@ async def _run_tool_loop(
                 return _picker_return(_reply_f, context={"service_id": _svc_id_p}, extra=[_reply_f])
 
         # 3) Service pata, date nahi: context me service rakho, din poochho.
-        if _svc_id_p is not None and _eff_date is None and not _discount_fresh_turn and not _cancel_words and not _order_turn_p and _tap_service_id is not None:
+        # Matrix 2026-12-21: typed samay ("11:00"/"5 baje") + service
+        # pata (marker/context) + din nahi — pehle ye turn sirf tap
+        # par yahan aata tha; typed samay LLM fallthrough par gir
+        # jata tha aur samay kho jata tha. Ab samay context me
+        # note karke din poochha jata hai.
+        # g32 (2026-12-21): tap/price-offer ke baad "Haan"/"ok"/
+        # "kar do" — service marker/context se pata hai, din nahi.
+        # Pehle ye turn branch 3 ke gate (tap/typed) par ruk kar
+        # neeche clarify-guard tak girta tha; ab picker khud din-
+        # samay poochh kar booking aage badhata hai, service list
+        # dobara kabhi nahi khulti.
+        _confirm_resume_p = bool(
+            _has_confirm(_plow) and not _has_cancel(_plow)
+        )
+        if _svc_id_p is not None and _eff_date is None and not _discount_fresh_turn and not _cancel_words and not _order_turn_p and (_tap_service_id is not None or _typed is not None or _confirm_resume_p):
             _svc_obj2 = await ctx.db.get(Service, _svc_id_p)
-            _reply_d = f"Zaroor! *{_svc_obj2.name if _svc_obj2 else 'Service'}* ke liye kaun se din aur kitne baje ka appointment book karoon?"
-            _src_d = [f"{_svc_obj2.name} {_svc_price_str(_svc_obj2)}", _reply_d] if _svc_obj2 else [_reply_d]
-            return _picker_return(_reply_d, context={"service_id": _svc_id_p, "time_cand": _eff_time_cand}, extra=_src_d)
+            # UX fix 5: service list se tap = price + "book kar
+            # doon?" (typed service naam wala hi sach wala raasta).
+            # Marker lagta hai taaki "Haan" par booking aage badhe;
+            # context me service rehti hai.
+            if _svc_obj2 is not None:
+                _price_d = _svc_price_str(_svc_obj2)
+                if _eff_time_cand is not None and (_typed is not None or _confirm_resume_p):
+                    _tlabel_d = f"{_eff_time_cand['hour12']}:{int(_eff_time_cand['minute']):02d}"
+                    _reply_d = (
+                        f"*{_svc_obj2.name}* (*₹{_price_d}*) *{_tlabel_d}* par — "
+                        "kaun se din ka appointment book karoon?"
+                    )
+                elif _confirm_resume_p and _tap_service_id is None:
+                    _reply_d = (
+                        f"*{_svc_obj2.name}* (*₹{_price_d}*) ke liye "
+                        "kaun se din aur kitne baje ka appointment book karoon?"
+                    )
+                else:
+                    _reply_d = (
+                        f"*{_svc_obj2.name}* ka price *₹{_price_d}* hai. "
+                        "Kya main aapke liye appointment book kar doon?"
+                    )
+                _src_d = [f"{_svc_obj2.name} {_price_d}", _reply_d]
+                _marker_d = {
+                    "service_id": int(_svc_obj2.id),
+                    "service_name": _svc_obj2.name,
+                    "price_inr": _price_d,
+                }
+            else:
+                _reply_d = "Zaroor! Kaun se din aur kitne baje ka appointment book karoon?"
+                _src_d = [_reply_d]
+                _marker_d = None
+            return _picker_return(
+                _reply_d,
+                context={"service_id": _svc_id_p, "time_cand": _eff_time_cand},
+                extra=_src_d,
+                marker=_marker_d,
+            )
 
         # 4) Service nahi chuni: pehle service list (slots kabhi nahi).
         if _svc_id_p is None and not _discount_fresh_turn and not _cancel_words and not _order_turn_p and (_eff_date is not None or _slot_ask or _pctx or _typed is not None):
@@ -4573,8 +4684,7 @@ async def _run_tool_loop(
                     "then_book": {"service_id": _new_svc_cb, "starts_at": _new_dt_cb.isoformat()},
                 }
                 confirm_reply = (
-                    f"Kya main {human_summary} confirm kar doon? "
-                    "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+                    f"Kya main {human_summary} confirm kar doon?"
                 )
                 _src_cb = [f"{_new_svc_name} {_new_price}", human_summary, confirm_reply]
                 return {
@@ -4622,10 +4732,21 @@ async def _run_tool_loop(
                 new_dt = datetime.combine(new_date, parsed_cr.target_time, tzinfo=IST)
                 # G6: apne hi samay par reschedule = safal, false clash nahi.
                 if new_dt == target_appt.starts_at.astimezone(IST):
+                    # g18 (2026-12-21): noop jawab enriched —
+                    # business/staff naam + hint (UX fix 4 contract).
+                    _noop_cr = (
+                        f"Bilkul, aapki booking *{appt_when}* par waisi hi pakki hai — koi badlaav nahi kiya. *Appointment ID: {target_appt.id}*."
+                    )
+                    _src_cr = [f"Appointment ID {target_appt.id} {appt_when}"]
+                    _enrich_cr = await _booking_enrichment(ctx, state, int(target_appt.id))
+                    if _enrich_cr:
+                        _noop_cr += _enrich_cr[0]
+                        _src_cr.append(_enrich_cr[1])
+                    _noop_cr += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
                     return {
-                        "reply": f"Bilkul, aapki booking *{appt_when}* par waisi hi pakki hai — koi badlaav nahi kiya. *Appointment ID: {target_appt.id}*.",
+                        "reply": _noop_cr,
                         "tools_ran": tools_ran,
-                        "tool_outputs": tool_outputs + [f"Appointment ID {target_appt.id} {appt_when}"],
+                        "tool_outputs": tool_outputs + _src_cr + [_noop_cr],
                         "price_outputs": price_outputs,
                         "kb_sources": kb_sources,
                         "kb_price_amounts": kb_price_amounts,
@@ -4722,8 +4843,7 @@ async def _run_tool_loop(
                     "human_summary": human_summary,
                 }
             confirm_reply = (
-                f"Kya main {human_summary} confirm kar doon? "
-                "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+                f"Kya main {human_summary} confirm kar doon?"
             )
             return {
                 "reply": confirm_reply,
@@ -5151,6 +5271,123 @@ async def _run_tool_loop(
             w in text_low
             for w in ("price", "rate", "kitne", "kitna", "cost", "charge", "padega", "lagega", "fees", "daam")
         )
+        # UX fix 5 (phone proof): service/menu/price-list ki maang
+        # par text dump ki jagah interactive service list. Sirf
+        # booking categories par, jab koi khaas service na boli
+        # gayi ho (khaas service ka price sawal neeche wale sach
+        # wale raaste par hi jayega) aur koi pending booking step
+        # beech me na ho (mid-booking resume G1 ka kaam hai).
+        _svc_info_ask = any(
+            p in text_low
+            for p in (
+                "service", "services", "menu", "price list", "rate list",
+                "list bhejo", "list dikhao", "kya kya hai", "kya-kya hai",
+            )
+        )
+        # Eval NA-05 (2026-12-21): "Home service ka price kya hai?"
+        # me "service" shabd hai, par sawal ek KHAAAS (catalog se
+        # bahar) service ka hai — generic list intercept use kha
+        # gaya aur unknown-price handoff kabhi chala hi nahi.
+        # Generic shabd hata kar kuch bache (home, bridal, makeup,
+        # nail...) to sawal khaas hai: intercept band, neeche wala
+        # sach wala raasta (known -> price jawab, unknown ->
+        # handoff_unknown_price) chalega. Sirf generic maang
+        # ("Service", "price list bhejo", "services aur menu
+        # dikhao", "group booking ka rate") par hi list khulegi.
+        _generic_tokens = {
+            "service", "services", "menu", "list", "price", "prices",
+            "rate", "rates", "bhejo", "dikhao", "dikhaiye", "batao",
+            "bataiye", "bataye", "aaj", "ke", "ka", "ki", "ko", "aur",
+            "kya", "hai", "hain", "group", "booking", "book",
+            "appointment", "liye", "chahiye", "karni", "karna", "kar",
+            "do", "sab", "saare", "sare", "sabhi", "poori", "puri",
+            "salon", "dukaan", "shop", "available", "kaunsi", "konsi",
+            "kaun", "si", "me", "mein", "par", "pe", "bhi", "ji",
+            "please", "bhai", "bhaiya", "kitne", "kitna", "padega",
+            "lagega", "cost", "charge", "charges", "fees", "daam",
+            "wala", "wali", "wale", "hota", "hoti", "milta", "milti",
+            "complete", "all", "de", "dena", "dijiye", "kardo",
+            "kya-kya", "kyaa", "kal", "parso", "subah", "shaam",
+            "baje", "slot", "slots", "time", "din", "samay",
+        }
+        _resid_tokens = [
+            t for t in re.findall(r"[a-z0-9₹-]+", text_low)
+            if t not in _generic_tokens and not t.isdigit()
+        ]
+        _specific_service_ask = bool(_resid_tokens)
+        # g32 (2026-12-21): sirf service-list snapshot wala context
+        # (service chunna baki hai) mid-booking step nahi hai — list
+        # dobara maangne par wahi list khulegi, din context me
+        # rehta hai. Price jawab ke baad marker se aaya svc_id_guard
+        # bhi khaas service ka sawal nahi hai; khaas naam detected
+        # ho tabhi guard asal hai aur intercept band rehta hai.
+        _ctx_pre = state.get("pending_booking_context") or {}
+        _ctx_services_only_pre = bool(
+            _ctx_pre.get("services")
+            and not _ctx_pre.get("service_id")
+            and not pending_offer
+            and not pending_action
+            and not state.get("pending_order")
+        )
+        _mid_pending_pre = bool(
+            pending_offer
+            or pending_action
+            or state.get("pending_order")
+            or (state.get("pending_booking_context") and not _ctx_services_only_pre)
+        )
+        _marker_only_guard = bool(
+            svc_id_guard is not None
+            and not state.get("detected_service_ids")
+            and not pending_offer
+            and not pending_action
+            and (state.get("pending_booking_service") or {}).get("service_id")
+        )
+        if (
+            _is_booking_type
+            and _svc_info_ask
+            and not _specific_service_ask
+            and (svc_id_guard is None or _marker_only_guard)
+            and not state.get("detected_service_ids")
+            and not _mid_pending_pre
+            and not state.get("unknown_addon")
+        ):
+            _options_s5 = await _live_service_options(ctx)
+            if _options_s5:
+                _brief_s5 = ", ".join(
+                    f"*{o['name']}* (₹{o['price_inr']})" for o in _options_s5
+                )
+                _reply_s5 = (
+                    f"Hamari services: {_brief_s5}. "
+                    "Neeche list se chunein:"
+                )
+                _extra_s5 = [f"{o['name']} {o['price_inr']}" for o in _options_s5] + [_reply_s5]
+                return {
+                    "reply": _reply_s5,
+                    "tools_ran": tools_ran,
+                    "tool_outputs": tool_outputs + _extra_s5,
+                    "price_outputs": price_outputs + _extra_s5,
+                    "kb_sources": kb_sources,
+                    "kb_price_amounts": kb_price_amounts,
+                    "tool_events": tool_events,
+                    "writes_attempted": writes_attempted,
+                    "changes_made": changes_made,
+                    "no_change_reason": no_change_reason,
+                    "pending_action": None,
+                    "pending_offer": None,
+                    "pending_order": state.get("pending_order"),
+                    "pending_booking_context": {
+                        "date_iso": _ctx_pre.get("date_iso"),
+                        "human_date": _ctx_pre.get("human_date"),
+                        "time_cand": _ctx_pre.get("time_cand"),
+                        "services": _options_s5,
+                    },
+                    "discount_context": state.get("discount_context"),
+                    "reply_kind": "service_list",
+                    "pending_booking_service": state.get("pending_booking_service"),
+                    "handoff": handoff,
+                    "handoff_reason": handoff_reason,
+                    "llm_usage": llm_usage,
+                }
         change_intent = any(
             w in text_low
             for w in (
@@ -5197,11 +5434,26 @@ async def _run_tool_loop(
         # wahi step resume. Pending offer/action/order/context/
         # discount waisa ka waisa; marker poochhi gayi service se
         # overwrite NAHI hota (warna "Haan" galat service book kare).
+        # g32 (2026-12-21): sirf service-list snapshot wala context
+        # mid-booking step nahi hai — khaas service ka price sawal
+        # yahan fresh price jawab + marker dega (neeche wala sach
+        # wala raasta), list-resume nahi. Din context me rehta hai,
+        # isliye "Haan" par wahi din ke slots khulte hain. Asli
+        # mid-booking (offer/action/order/discount) par G1 waisa hi.
+        _ctx_g1 = state.get("pending_booking_context") or {}
+        _ctx_services_only = bool(
+            _ctx_g1.get("services")
+            and not _ctx_g1.get("service_id")
+            and not pending_offer
+            and not pending_action
+            and not state.get("pending_order")
+            and (state.get("discount_context") or {}).get("final_price_inr") is None
+        )
         _mid_pending = bool(
             pending_offer
             or pending_action
             or state.get("pending_order")
-            or state.get("pending_booking_context")
+            or (state.get("pending_booking_context") and not _ctx_services_only)
             or (state.get("discount_context") or {}).get("final_price_inr") is not None
         )
         if price_word and _mid_pending:
@@ -5755,8 +6007,7 @@ async def _run_tool_loop(
                 }
                 tool_outputs.append(pending_action["human_summary"])
                 confirm_msg = (
-                    f"Kya main {pending_action['human_summary']} confirm kar doon? "
-                    "(Reply 'haan' to confirm ya 'nahi' to cancel)"
+                    f"Kya main {pending_action['human_summary']} confirm kar doon?"
                 )
                 return {
                     "reply": confirm_msg,
@@ -5838,6 +6089,43 @@ async def support_node(state: AgentState, *, llm: LLMProvider, ctx: ToolContext)
     return await _run_tool_loop(state, role="support", llm=llm, ctx=ctx)
 
 
+async def _booking_enrichment(
+    ctx: ToolContext, state: AgentState, appointment_id: int, *, cancelled: bool = False
+) -> tuple[str, str] | None:
+    """UX fix 4: confirmation ke liye business + staff naam (DB sach).
+
+    Return (reply_suffix, grounding_source) ya None jab dono naam
+    na milein. Staff naam appointment row se aata hai — pending
+    args par bharosa nahi (LLM-shaped ho sakte hain). Naam me
+    digit ho ("Studio 24") to source grounding ko sach deta hai.
+    """
+    appt = await ctx.db.get(Appointment, int(appointment_id))
+    staff_name = ""
+    if appt is not None and appt.staff_id:
+        staff_row = await ctx.db.get(Staff, int(appt.staff_id))
+        staff_name = str(staff_row.name) if staff_row and staff_row.name else ""
+    biz_name = str(state.get("business_name") or "").strip()
+    if not biz_name:
+        biz_row = await ctx.db.get(Business, int(ctx.business_id))
+        biz_name = str(biz_row.name) if biz_row and biz_row.name else ""
+    extra = ""
+    if biz_name:
+        extra += f" *{biz_name}* par"
+    if staff_name:
+        extra += f" *{staff_name}* ke saath"
+    if not extra:
+        return None
+    if cancelled:
+        return (
+            f" Ye booking{extra} thi.",
+            f"staff {staff_name} business {biz_name}",
+        )
+    return (
+        f" Aapki booking{extra} pakki hai.",
+        f"staff {staff_name} business {biz_name}",
+    )
+
+
 async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
     pending = state.get("pending_action")
     if not pending:
@@ -5880,14 +6168,18 @@ async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                 _reply_c = (
                     f"Aapki booking pehle hi confirm hai — *{_name_c}* "
                     f"*{_when_c}* par pehle hi pakki hai. "
-                    f"*Appointment ID: {int(_cand_c.id)}*. "
-                    "Kuch badalna ho to bata dijiye."
+                    f"*Appointment ID: {int(_cand_c.id)}*."
                 )
+                _enrich_cc = await _booking_enrichment(ctx, state, int(_cand_c.id))
                 _src_c = [
                     f"Appointment ID {int(_cand_c.id)}",
                     f"{_name_c} {_when_c}",
-                    _reply_c,
                 ]
+                if _enrich_cc:
+                    _reply_c += _enrich_cc[0]
+                    _src_c.append(_enrich_cc[1])
+                _reply_c += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
+                _src_c.append(_reply_c)
                 return {
                     "reply": _reply_c,
                     "reply_kind": None,
@@ -5902,10 +6194,22 @@ async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                     "writes_attempted": int(state.get("writes_attempted", 0)),
                     "changes_made": int(state.get("changes_made", 0)),
                 }
-        if state.get("pending_offer") or str(_ctx_c.get("kind") or "") in (
-            "staff_choice",
-            "booking_choice",
-            "reschedule_target",
+        # Matrix 2026-12-21: picker context (service list) / marker /
+        # order par bhi resume — pehle sirf offer/choice-kind
+        # context resume hota tha, service-list par "haan"/"ok"
+        # dead-end jawab ("Abhi koi pending action nahi hai") deta
+        # tha aur list dobara nahi aati thi. _pending_resume_reply
+        # khud tay karta hai ki resume banta hai ya nahi.
+        if (
+            state.get("pending_offer")
+            or state.get("pending_booking_context")
+            or state.get("pending_booking_service")
+            or state.get("pending_order")
+            or str(_ctx_c.get("kind") or "") in (
+                "staff_choice",
+                "booking_choice",
+                "reschedule_target",
+            )
         ):
             _resume_c = _pending_resume_reply(state)
             if _resume_c is not None:
@@ -5947,14 +6251,18 @@ async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
             _stale_reply_c = (
                 f"Aapki booking pehle hi confirm hai — *{_stale_name_c}* "
                 f"*{_stale_when_c}* par pehle hi pakki hai. "
-                f"*Appointment ID: {int(_stale_appt_c.id)}*. "
-                "Kuch badalna ho to bata dijiye."
+                f"*Appointment ID: {int(_stale_appt_c.id)}*."
             )
+            _enrich_sc = await _booking_enrichment(ctx, state, int(_stale_appt_c.id))
             _stale_src_c = [
                 f"Appointment ID {int(_stale_appt_c.id)}",
                 f"{_stale_name_c} {_stale_when_c}",
-                _stale_reply_c,
             ]
+            if _enrich_sc:
+                _stale_reply_c += _enrich_sc[0]
+                _stale_src_c.append(_enrich_sc[1])
+            _stale_reply_c += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
+            _stale_src_c.append(_stale_reply_c)
             return {
                 "reply": _stale_reply_c,
                 "reply_kind": None,
@@ -6007,6 +6315,25 @@ async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
             reply = f"Bilkul, aapki booking wahi samay par pakki hai — koi badlaav nahi kiya. *Appointment ID: {result['appointment_id']}*."
         elif result.get("already_cancelled"):
             reply = f"Ye booking pehle hi cancel ho chuki hai. *Appointment ID: {result['appointment_id']}*."
+        # UX fix 4 (phone proof): confirmation me business naam,
+        # staff naam aur cancel/reschedule hint — customer ko
+        # pakka pata chale kahan, kis ke saath, aur badlaav kaise
+        # kare. Naam DB sach se (appointment -> staff row; business
+        # naam state se), sources me jod kar grounding-safe.
+        # Cancel par hint nahi (booking bachi hi nahi); noop
+        # reschedule par bhi naam+hint (booking zinda hai).
+        _enrich_c = await _booking_enrichment(
+            ctx,
+            state,
+            int(result["appointment_id"]),
+            cancelled=tool_name == "cancel_appointment",
+        )
+        if _enrich_c:
+            reply += _enrich_c[0]
+            tool_outputs.append(_enrich_c[1])
+            price_outputs.append(_enrich_c[1])
+        if tool_name in ("book_appointment", "reschedule_appointment"):
+            reply += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
         # G6 combined: cancel ke baad nayi booking ka confirm card
         # (dono badlaav ek hi card me dikhe the; nayi booking apne
         # Haan Confirm par hi banti hai).

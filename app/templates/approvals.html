@@ -6,24 +6,26 @@
 {% if approvals %}
 <div class="card-stagger">
   {% for a in approvals %}
-  <div class="card">
+  <div class="card" data-approval-card>
     <div class="row-item" style="border:none;padding:0;">
       <div class="row-main">
         <div class="row-name">{{ a.customer_name }}</div>
-        <div class="row-sub">Kaam: {{ a.action_label }}{% if a.detail %} · {{ a.detail }}{% endif %}</div>
-        <div class="row-sub">{{ a.when }}{% if a.amount %} · Paisa/Risk: ₹{{ a.amount }}{% endif %}</div>
+        <div class="row-sub">Kaam: {{ a.action_label }}</div>
+        {% if a.amount %}<div class="amount-big">₹{{ a.amount }}</div>{% endif %}
+        {% if a.detail %}<div class="amount-detail">{{ a.detail }}</div>{% endif %}
+        <div class="row-sub">{{ a.when }}</div>
         {% if a.expires %}<div class="row-sub">Faisla {{ a.expires }} tak — uske baad ye request expire ho jayegi.</div>{% endif %}
       </div>
       <div class="row-side"><span class="badge badge-pending">Pending</span></div>
     </div>
     <div class="btn-row" style="margin-top:12px;">
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam approve ho jayega.">
+      <form class="decide-form" method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam approve ho jayega.">
         <input type="hidden" name="decision" value="approved" />
-        <button class="btn btn-approve" type="submit">Approve ✓</button>
+        <button class="btn btn-approve" type="submit"><svg class="svg-icon svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="20 6 9 17 4 12"/></svg>Approve</button>
       </form>
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam reject ho jayega.">
+      <form class="decide-form" method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam reject ho jayega.">
         <input type="hidden" name="decision" value="rejected" />
-        <button class="btn btn-reject" type="submit">Reject ✕</button>
+        <button class="btn btn-reject" type="submit"><svg class="svg-icon svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Reject</button>
       </form>
     </div>
   </div>

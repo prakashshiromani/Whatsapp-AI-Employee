@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sys
 import time
 from pathlib import Path
@@ -36,4 +37,9 @@ app.mount(
 def health_check() -> dict[str, str | int]:
     """Liveness check without touching the database."""
     uptime_sec = int(time.monotonic() - START_TIME)
-    return {"status": "ok", "version": "1.1", "uptime_sec": uptime_sec}
+    return {
+        "status": "ok",
+        "version": "1.1",
+        "uptime_sec": uptime_sec,
+        "commit": os.environ.get("RENDER_GIT_COMMIT", "local")[:12],
+    }

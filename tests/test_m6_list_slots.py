@@ -156,6 +156,9 @@ def test_list_reply_parsing_carries_row_id():
     assert msg.reply_kind == "list"
     assert msg.reply_id == "slot_20261221_1030_1"
     assert msg.body == "10:30 AM"
+    # UX fix 4: contacts profile name parser se aata hai (webhook
+    # use customer.name me sirf khali hone par bharta hai).
+    assert msg.profile_name == "Prakash"
     parsed = parse_slot_row_id(msg.reply_id)
     assert parsed is not None
     d, t, staff_id = parsed
@@ -460,6 +463,21 @@ def test_slot_list_payload_caps_10_and_notes_more():
     rows = [r for sec in sections for r in sec["rows"]]
     assert len(rows) == 10
     assert "likh kar bhej dijiye" in body
+    # UX fix 2: page 2 ka header alag (baaki slots), page 1 waisa hi.
+    assert "baaki slots" not in body, body
+    payload2 = _slot_list_payload(
+        {
+            "slots": slots,
+            "staff_id": 1,
+            "human_date": "kal, 21 Dec",
+            "service_name": "Haircut",
+            "price_inr": "500",
+        },
+        page=1,
+    )
+    assert payload2 is not None
+    body2, _sections2 = payload2
+    assert "baaki slots (page 2)" in body2, body2
 
 
 def test_service_list_payload_and_row_id():

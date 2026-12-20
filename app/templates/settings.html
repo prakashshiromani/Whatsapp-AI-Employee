@@ -2,7 +2,7 @@
 {% block content %}
 <h1>Settings</h1>
 
-<form id="settings-form" method="post" action="/dashboard/settings/save">
+<form id="settings-form" method="post" action="/dashboard/settings/save" data-unsaved-warn>
   <div class="card">
     <h2>Business Profile</h2>
     <label for="biz-name">Business naam</label>
@@ -14,7 +14,7 @@
     <label>Business Type</label>
     <div class="chips" role="radiogroup" aria-label="Business type">
       {% for t in ["salon", "kirana", "clinic", "coaching"] %}
-      <label class="chip"><input type="radio" name="biz_type" value="{{ t }}" {% if biz_type == t %}checked{% endif %} style="width:auto;margin:0 6px 0 0;" />{{ t|capitalize }}</label>
+      <label class="chip"><input type="radio" name="biz_type" value="{{ t }}" {% if biz_type == t %}checked{% endif %} /><span>{{ t|capitalize }}</span></label>
       {% endfor %}
     </div>
     <p class="small muted">Type badalte hi dashboard ke naam ({{ tpl.action_label }}, {{ tpl.item_label }}) badal jayenge. Nayi price table ka draft-confirm wala poora raasta Step 4 me aayega — tab tak purani live price table chalti rahegi.</p>
@@ -135,8 +135,8 @@
 <div class="card">
   <h2>Sound &amp; Animation</h2>
   <div class="toggle-row">
-    <div><div class="t-label">Sound</div><div class="t-sub">Dashboard ke important event par sound baje</div></div>
-    <label class="switch"><input type="checkbox" id="sound-toggle" /><span class="track"></span></label>
+    <div><div class="t-label">Sound</div><div class="t-sub">Dashboard ke important event par sound baje (default chalu hai)</div></div>
+    <label class="switch"><input type="checkbox" id="sound-toggle" checked /><span class="track"></span></label>
   </div>
   <label for="sound-volume" style="margin-top:12px;">Volume</label>
   <input id="sound-volume" type="range" min="0" max="100" value="70" />
@@ -150,8 +150,20 @@
     <button class="btn btn-sm" type="button" data-sound-test="approval">Approval</button>
     <button class="btn btn-sm" type="button" data-sound-test="handoff">Handoff</button>
     <button class="btn btn-sm" type="button" data-sound-test="success">Success</button>
+    <button class="btn btn-sm" type="button" data-sound-test="message">Message</button>
+    <button class="btn btn-sm" type="button" data-sound-test="order">Order</button>
+    <button class="btn btn-sm" type="button" data-sound-test="report">Report</button>
+    <button class="btn btn-sm" type="button" data-sound-test="error">Error</button>
+    <button class="btn btn-sm" type="button" data-sound-test="click">Click</button>
   </div>
-  <p class="small muted" style="margin-top:10px;">Sound sirf is dashboard me bajega. WhatsApp chat ke sound WhatsApp ke apne hote hain. Sound band ho tab bhi badge, toast aur card har event par dikhega. Default abhi OFF hai — pehle sun kar faisla karo, phir chalu karo.</p>
+  <p class="small muted" style="margin-top:10px;">Sound sirf is dashboard me bajega. WhatsApp chat ke sound WhatsApp ke apne hote hain. Sound band ho tab bhi badge, toast aur card har event par dikhega. Default chalu hai — upar wale button dabakar har sound sun sakte ho; pasand na aaye to Sound band kar do, band wala faisla yaad rahega.</p>
+</div>
+
+<div class="card">
+  <h2>App Install</h2>
+  <p class="small muted">Dashboard ko phone ki home screen par app ki tarah rakho — browser khole bina ek tap me khulega.</p>
+  <button class="btn btn-primary install-app-btn" type="button" data-install-btn hidden>App install karo</button>
+  <p class="small muted" data-install-hint hidden>iPhone par: neeche wala Share button dabao, phir "Add to Home Screen" chuno.</p>
 </div>
 
 <div class="card">

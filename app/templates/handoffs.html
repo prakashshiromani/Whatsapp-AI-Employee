@@ -6,7 +6,7 @@
 {% if handoffs %}
 <div class="card-stagger">
   {% for h in handoffs %}
-  <div class="card card-handoff">
+  <div class="card card-handoff card-handoff-urgent">
     <div class="row-item" style="border:none;padding:0;">
       <div class="row-main">
         <div class="row-name">{{ h.customer_name }}</div>
@@ -17,9 +17,10 @@
     </div>
     <div class="msg-thread">
       {% for m in h.messages %}
-      <div class="msg-line {{ m.direction }}">
-        <span class="who">{% if m.direction == "in" %}Customer{% else %}Bot/Admin{% endif %}:</span>
-        {{ m.body }} <span class="when">· {{ m.when }}</span>
+      <div class="bubble {% if m.direction == 'in' %}bubble-in{% else %}bubble-out{% endif %}">
+        <span class="who">{% if m.direction == "in" %}Customer{% else %}Bot/Admin{% endif %}</span>
+        {{ m.body }}
+        <span class="when">{{ m.when }}</span>
       </div>
       {% else %}
       <div class="muted">Koi message nahi mila.</div>

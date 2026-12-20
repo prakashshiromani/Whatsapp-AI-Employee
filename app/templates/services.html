@@ -1,37 +1,42 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ tpl.item_label }}</h1>
-<p class="muted">Price ka sach yahi table hai. Price badalte hi naya price live ho jata hai — AI wahi bolega.</p>
+<p class="muted">Price ka sach yahi table hai. Price par tap karke naya price likho — Save karte hi naya price live ho jata hai, AI wahi bolega.</p>
 
 {% if services %}
 <div class="card-stagger">
   {% for s in services %}
   <div class="card">
-    <div class="row-item" style="border:none;padding:0;">
+    <div class="service-head">
       <div class="row-main">
         <div class="row-name">{{ s.name }}</div>
         <div class="row-sub">
           {% if biz_type == "kirana" %}{{ s.unit_label or "—" }}{% else %}{{ s.duration_min }} minute{% endif %}
-          · Price ₹{{ s.effective_display }}{% if s.offer_price_inr %} <s class="muted">₹{{ s.price_display }}</s> (offer){% endif %}
         </div>
       </div>
-      <div class="row-side">
+      <div class="service-side">
         {% if s.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}
+        <form method="post" action="/dashboard/services/{{ s.id }}/toggle" data-confirm="Pakka? {{ s.name }} {% if s.active %}band{% else %}chalu{% endif %} ho jayegi.">
+          <button class="btn-text {% if s.active %}btn-text-danger{% else %}btn-text-ok{% endif %}" type="submit">{% if s.active %}Band karo{% else %}Chalu karo{% endif %}</button>
+        </form>
       </div>
     </div>
-    <form method="post" action="/dashboard/services/{{ s.id }}/price" style="margin-top:10px;">
+    <button type="button" class="price-display" data-price-toggle aria-expanded="false" aria-controls="price-form-{{ s.id }}" aria-label="{{ s.name }} ka price badlo">
+      <span class="price-big">₹{{ s.effective_display }}{% if s.offer_price_inr %} <s>₹{{ s.price_display }}</s> <span class="price-offer-tag">(offer)</span>{% endif %}</span>
+      <span class="price-edit-hint"><svg class="svg-icon svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>Price badlo</span>
+    </button>
+    <form class="price-form" id="price-form-{{ s.id }}" method="post" action="/dashboard/services/{{ s.id }}/price" hidden>
       <label for="price-{{ s.id }}">Naya price (₹)</label>
       <div class="price-input-row">
         <input id="price-{{ s.id }}" name="price_inr" type="number" step="0.01" min="0" value="{{ s.price_inr }}" required />
         <button class="btn btn-primary" type="submit">Save</button>
+        <button class="btn price-cancel" type="button" data-price-cancel>Cancel</button>
       </div>
-    </form>
-    <form method="post" action="/dashboard/services/{{ s.id }}/toggle" data-confirm="Pakka? {{ s.name }} {% if s.active %}band{% else %}chalu{% endif %} ho jayegi." style="margin-top:8px;">
-      <button class="btn btn-sm" type="submit">{% if s.active %}Band karo{% else %}Chalu karo{% endif %}</button>
     </form>
   </div>
   {% endfor %}
 </div>
+<noscript><style>.price-display{display:none!important}.price-form[hidden]{display:block!important}</style></noscript>
 {% else %}
 <div class="card"><div class="empty-state">
   <div class="big">Abhi koi {{ tpl.item_singular|lower }} nahi hai</div>

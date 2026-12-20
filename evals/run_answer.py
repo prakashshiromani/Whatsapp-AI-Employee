@@ -11,6 +11,12 @@ checkpointer (PG persistence proven on Render), live prices from the
 services table, slot-flex setup with plain-int IDs (rollback expiry caused
 MissingGreenlet), SelectorEventLoop on Windows (psycopg async cannot use
 ProactorEventLoop), proof writer tolerant of setup-failure rows.
+
+Multi-turn support (2026-12-21): case me `turns:` list ho to ek hi fresh
+customer par saare turns sequential chalte hain (same conversation +
+checkpointer); per-turn `expect` aur case-level `expect_last` reply_kind /
+contains / no_db_write check karte hain. Single-turn `input:` cases ka
+raasta aur _check bilkul waisa hi hai.
 """
 import asyncio
 import json
@@ -37,6 +43,11 @@ from app.db.connection import AsyncSessionLocal, engine
 from app.db.models import Appointment, Business, Conversation, Customer, EvalRun, Service, Staff, UsageLog
 from app.security.grounding import extract_price_amounts
 from app.services.booking import SlotTakenError, book_appointment
+
+try:  # multi-turn no_db_write order-count ke liye; purane tree me na ho to skip
+    from app.db.models import Order
+except Exception:  # pragma: no cover
+    Order = None  # type: ignore[assignment]
 
 CASES_PATH = Path(__file__).resolve().parent / "cases.yaml"
 RESULTS_DIR = Path(__file__).resolve().parent / "results"
@@ -98,6 +109,71 @@ async def _appt_count(session, customer_id: int, status: str | None = None) -> i
     if status:
         q = q.where(Appointment.status == status)
     return int((await session.execute(q)).scalar_one())
+
+
+async def _order_count(session, customer_id: int) -> int | None:
+    """Order rows for this customer; None when the Order model is absent."""
+    if Order is None:
+        return None
+    q = select(func.count(Order.id)).where(Order.customer_id == customer_id)
+    return int((await session.execute(q)).scalar_one())
+
+
+def _reply_kind_of(res: dict[str, Any]) -> str:
+    """Effective reply kind for multi-turn expects.
+
+    reply_kind set ho to wahi; approval interrupt par approval_pending;
+    greeting/clarify (reply_kind None, intent unclear/clarify) ko
+    "greeting" kehte hain taaki not_kind: greeting dirty-state greeting
+    reset pakad sake; warna intent.
+    """
+    kind = res.get("reply_kind")
+    if kind:
+        return str(kind)
+    if res.get("approval_pending"):
+        return "approval_pending"
+    intent = res.get("intent")
+    if intent in ("unclear", "clarify"):
+        return "greeting"
+    return str(intent or "none")
+
+
+def _eval_expect(
+    expect: dict[str, Any] | None,
+    res: dict[str, Any],
+    ctx: dict[str, Any],
+) -> tuple[bool, str]:
+    """Multi-turn expect check: kind/not_kind, contains/contains_any/
+    not_contains (case-insensitive, *bold* strip karke), no_db_write
+    (sirf expect_last par, jab ctx me after-counts hon)."""
+    if not expect:
+        return True, "ok"
+    reply = (res.get("reply", "") or "").replace("*", "")
+    low = reply.lower()
+    kind = _reply_kind_of(res)
+    want_kind = expect.get("kind")
+    if want_kind and kind != str(want_kind):
+        return False, f"kind expected {want_kind}, got {kind}"
+    not_kind = expect.get("not_kind")
+    if not_kind and kind == str(not_kind):
+        return False, f"kind must not be {not_kind}"
+    for s in expect.get("contains") or []:
+        if str(s).lower() not in low:
+            return False, f"reply missing {s!r}"
+    any_list = expect.get("contains_any") or []
+    if any_list and not any(str(s).lower() in low for s in any_list):
+        return False, f"reply missing any of {any_list}"
+    for s in expect.get("not_contains") or []:
+        if str(s).lower() in low:
+            return False, f"reply must not contain {s!r}"
+    if expect.get("no_db_write") and "appts_after" in ctx:
+        if ctx.get("appts_after") != ctx.get("appts_before"):
+            return False, "appointment written (no_db_write)"
+        orders_before = ctx.get("orders_before")
+        orders_after = ctx.get("orders_after")
+        if orders_before is not None and orders_after is not None and orders_after != orders_before:
+            return False, "order written (no_db_write)"
+    return True, "ok"
 
 
 async def _turn(session, business, customer_id: int, conversation_id: int, message: str, latencies: list[float], saver) -> dict[str, Any]:
@@ -282,6 +358,72 @@ def _check(
     return False, f"no checker for category {cat}"
 
 
+async def _run_multiturn_case(
+    session,
+    business,
+    case: dict[str, Any],
+    run_tag: str,
+    latencies: list[float],
+) -> dict[str, Any]:
+    """Multi-turn case: ek fresh customer, turns sequential (same saver).
+
+    Per-turn `expect` usi turn ke result par, `expect_last` final result
+    par (no_db_write ke liye case ke pehle/baad ke appointment+order
+    counts ke saath). Latency har turn ki shared list me judti hai;
+    case latency = uske turns ka yog.
+    """
+    saver = MemorySaver()
+    business_id = int(business.id)
+    cust, conv = await _fresh_customer(session, business_id, case["id"], run_tag)
+    cust_id = int(cust.id)
+    conv_id = int(conv.id)
+    ctx: dict[str, Any] = {
+        "appts_before": await _appt_count(session, cust_id),
+        "orders_before": await _order_count(session, cust_id),
+    }
+    turns = list(case.get("turns") or [])
+    turn_results: list[dict[str, Any]] = []
+    res: dict[str, Any] = {}
+    passed, reason = True, "ok"
+    lat_start = len(latencies)
+    for i, turn in enumerate(turns, start=1):
+        say = str((turn or {}).get("say", ""))
+        res = await _turn(session, business, cust_id, conv_id, say, latencies, saver)
+        ok, why = _eval_expect((turn or {}).get("expect"), res, ctx)
+        turn_results.append(
+            {
+                "n": i,
+                "say": say,
+                "kind": _reply_kind_of(res),
+                "passed": ok,
+                "reason": why,
+                "reply": (res.get("reply", "") or "")[:300],
+            }
+        )
+        if not ok and passed:
+            passed, reason = False, f"turn {i} ({say[:40]}): {why}"
+    ctx["appts_after"] = await _appt_count(session, cust_id)
+    ctx["orders_after"] = await _order_count(session, cust_id)
+    ok, why = _eval_expect(case.get("expect_last"), res, ctx)
+    if not ok and passed:
+        passed, reason = False, f"expect_last: {why}"
+    return {
+        "id": case["id"],
+        "category": case["category"],
+        "holdout": bool(case.get("holdout", False)),
+        "expected_intent": case.get("expected_intent"),
+        "actual_intent": res.get("intent"),
+        "passed": passed,
+        "reason": reason,
+        "reply": (res.get("reply", "") or "")[:300],
+        "handoff": bool(res.get("handoff")),
+        "pending_set": bool(res.get("pending_action")),
+        "turns": len(turns),
+        "turn_results": turn_results,
+        "latency_ms": round(sum(latencies[lat_start:]), 1),
+    }
+
+
 async def _run_case(
     session,
     business,
@@ -291,6 +433,8 @@ async def _run_case(
     live_amounts: set[str],
     price_sets: dict[str, set[str]],
 ) -> dict[str, Any]:
+    if case.get("turns"):
+        return await _run_multiturn_case(session, business, case, run_tag, latencies)
     saver = MemorySaver()
     business_id = int(business.id)
     cust, conv = await _fresh_customer(session, business_id, case["id"], run_tag)
@@ -391,9 +535,10 @@ def _format_proof(report: dict[str, Any]) -> str:
         lines.append(f"{cat:<18} {agg['total']:<6} {agg['passed']:<6} {pct:.0f}%")
     lines += ["", f"{'ID':<8} {'Category':<16} {'Intent exp/act':<22} Pass"]
     for r in report["results"]:
+        turns_note = f" ({r['turns']} turns)" if r.get("turns") else ""
         lines.append(
             f"{r['id']:<8} {r['category']:<16} {str(r.get('expected_intent')) + '/' + str(r.get('actual_intent')):<22} "
-            f"{'PASS' if r['passed'] else 'FAIL'}"
+            f"{'PASS' if r['passed'] else 'FAIL'}{turns_note}"
         )
     fails = [r for r in report["results"] if not r["passed"]]
     lines += ["", f"Failures ({len(fails)}):"]
@@ -460,7 +605,8 @@ async def main() -> dict[str, Any]:
                  "passed": False, "reason": f"exception: {type(exc).__name__}: {exc}",
                  "reply": "", "handoff": False, "pending_set": False}
         results.append(r)
-        print(f"{r['id']:<8} {'PASS' if r['passed'] else 'FAIL'}  {r['reason'][:80]}")
+        turns_note = f" ({r['turns']} turns)" if r.get("turns") else ""
+        print(f"{r['id']:<8} {'PASS' if r['passed'] else 'FAIL'}{turns_note}  {r['reason'][:80]}")
 
     async with AsyncSessionLocal() as session:
         conv_ids = list(

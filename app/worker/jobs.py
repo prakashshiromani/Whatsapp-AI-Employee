@@ -43,6 +43,7 @@ from app.db.models import (
     Order,
     SecurityEvent,
     Service,
+    Staff,
     UsageLog,
 )
 
@@ -928,6 +929,23 @@ def _slot_list_full(
     return body, items, truncate_list_title(human_date, 24)
 
 
+def _paged_list_body(body: str, *, kind: str, page: int) -> str:
+    """UX fix 2: page 2+ ka header page 1 se alag dikhe.
+
+    Pehle har page par wahi body jata tha — customer ko lagta tha
+    wahi message repeat ho gaya (phone proof 2026-12-20). Slot
+    list par "baaki slots (page N)" lagta hai; baaki kinds par
+    sirf page nishan. Page 0 ka body waisa hi rehta hai.
+    """
+    if page <= 0:
+        return body
+    if kind == "slot" and "ke available slots" in body:
+        return body.replace(
+            "ke available slots", f"ke baaki slots (page {page + 1})", 1
+        )
+    return f"{body} (page {page + 1})"
+
+
 def _slot_list_payload(
     pending_offer: dict[str, Any] | None,
     page: int = 0,
@@ -940,7 +958,7 @@ def _slot_list_payload(
     sections, _page_items, _has_more = _page_sections(
         items, page=page, kind="slot", section_title=section_title
     )
-    return body, sections
+    return _paged_list_body(body, kind="slot", page=page), sections
 
 
 def _service_list_full(
@@ -1115,7 +1133,9 @@ async def _send_list_page(
     conversation_id = int(conversation.id)
     kind = str(stored.get("kind") or "slot")
     items = list(stored.get("items") or [])
-    body = body_override or str(stored.get("body") or "")
+    body = body_override or _paged_list_body(
+        str(stored.get("body") or ""), kind=kind, page=page
+    )
     sections, _page_items, _has_more = _page_sections(
         items,
         page=page,
@@ -1470,11 +1490,25 @@ async def _send_whatsapp_reply(
             # "confirm": slot tap ke baad ka pakka sawal. "slot_list"
             # yahan tab aata hai jab list nahi gayi (ek hi slot ya
             # list send fail) — tab Haan/Nahi hi sahi raasta hai.
+            # UX fix 1: confirm card par teesra "Slots dekhein"
+            # button — customer pakka samay bolkar confirm par hai,
+            # par dusre samay dekhna chahe to list khulti hai
+            # (show_slots tap -> picker slot-ask raasta). List tabhi
+            # arth rakhti hai jab offer me 2+ slots hon.
+            _confirm_buttons = [("confirm_yes", "Haan, Confirm")]
+            if (
+                reply_kind == "confirm"
+                and str((pending_action or {}).get("tool_name") or "") == "book_appointment"
+                and pending_offer
+                and len(list(pending_offer.get("slots") or [])) >= 2
+            ):
+                _confirm_buttons.append(("show_slots", "Slots dekhein"))
+            _confirm_buttons.append(("confirm_no", "Nahi, Cancel"))
             try:
                 await sender.send_interactive_buttons(
                     wa_id,
                     reply_text,
-                    [("confirm_yes", "Haan, Confirm"), ("confirm_no", "Nahi, Cancel")],
+                    _confirm_buttons,
                 )
                 sent_interactive = True
             except Exception as exc:
@@ -1714,11 +1748,26 @@ async def _already_booked_reply(
 ) -> str:
     svc = await db.get(Service, appt.service_id)
     svc_name = svc.name if svc is not None else "Service"
-    return (
+    # UX fix 4: re-tap echo me bhi business + staff naam aur
+    # cancel/reschedule hint (DB sach se).
+    staff_row = await db.get(Staff, int(appt.staff_id)) if appt.staff_id else None
+    staff_name = str(staff_row.name) if staff_row and staff_row.name else ""
+    biz_row = await db.get(Business, int(appt.business_id))
+    biz_name = str(biz_row.name) if biz_row and biz_row.name else ""
+    extra = ""
+    if biz_name:
+        extra += f" *{biz_name}* par"
+    if staff_name:
+        extra += f" *{staff_name}* ke saath"
+    reply = (
         "Aapki booking pehle hi confirm ho gayi hai. "
         f"*{svc_name}* — *{_human_dt_ist(appt.starts_at)}* — "
         f"*Appointment ID: {appt.id}*."
     )
+    if extra:
+        reply += f" Aapki booking{extra} pakki hai."
+    reply += " Cancel ya time badalne ke liye 'cancel' / 'reschedule' likh dein."
+    return reply
 
 
 async def _booking_duplicate_reply(
@@ -2783,6 +2832,32 @@ async def _process_claimed_job(
                     job_id=job_id,
                 )
                 print(f"job_id={job_id} stale slot tap already-booked guard", flush=True)
+                return await _done()
+        if msg.type == "interactive" and msg.reply_id == "show_slots":
+            # UX fix 1 stale guard: booking ke baad purane card ka
+            # "Slots dekhein" tap list dobara nahi kholta — wahi
+            # already-booked jawab. Booking se pehle ka tap dup
+            # guard se nikal kar agent slot-ask raaste par jata hai.
+            dup = await _booking_duplicate_reply(
+                db,
+                customer=cust,
+                conversation=conv,
+                now=now,
+                current_message_id=int(msg.id),
+            )
+            if dup is not None:
+                await _send_whatsapp_reply(
+                    db,
+                    sender=wa_sender,
+                    business_id=biz_id,
+                    customer=cust,
+                    conversation=conv,
+                    reply_text=dup,
+                    pending_action=None,
+                    now=now,
+                    job_id=job_id,
+                )
+                print(f"job_id={job_id} stale show_slots already-booked guard", flush=True)
                 return await _done()
 
         # Text parts banao: text + voice transcript + image caption.

@@ -554,3 +554,207 @@ def test_admin_decide_send_failure_keeps_decision_and_records_event(monkeypatch)
     finally:
         asyncio.run(_cleanup_rows(Session, ids))
         _cleanup_client(engine)
+
+
+# ------------------------------------------------- Design-fix + PWA pack tests
+# Audit fix list 1/3/4/5/7/14 ke markup + PWA routes. Markup wale assert
+# final templates (Area A) ke class hooks par hain: price-display,
+# price-form, amount-big, inline <svg> nav icons, "Score <number>".
+
+
+def test_pwa_manifest_sw_and_icons_public(monkeypatch):
+    """Manifest/SW/icons bina login milte hain (browser install ke liye).
+
+    In files me customer data nahi hota; page routes ab bhi login ke
+    peeche hain (upar wala no-data-leak test wahi pakadta hai).
+    """
+    engine, Session = _make_client(monkeypatch)
+    try:
+        with TestClient(app) as client:
+            m = client.get("/dashboard/manifest.webmanifest")
+            assert m.status_code == 200
+            assert "application/manifest+json" in m.headers["content-type"]
+            data = m.json()
+            assert data["name"] == "WhatsApp AI Employee OS — Admin"
+            assert data["short_name"] == "AI Employee"
+            assert data["display"] == "standalone"
+            assert data["start_url"] == "/dashboard"
+            assert data["scope"] == "/dashboard/"
+            assert data["background_color"] == "#F5FAFF"
+            assert data["theme_color"] == "#1D7FE0"
+            icon_srcs = {i["src"] for i in data["icons"]}
+            assert "/dashboard/static/icons/icon-192.png" in icon_srcs
+            assert "/dashboard/static/icons/icon-512.png" in icon_srcs
+            assert any(i.get("purpose") == "maskable" for i in data["icons"])
+
+            sw = client.get("/dashboard/sw.js")
+            assert sw.status_code == 200
+            assert "javascript" in sw.headers["content-type"]
+            assert "no-cache" in sw.headers.get("cache-control", "")
+            # Cache name + caches API maujood (SW asal me cache karta hai)
+            assert "caches" in sw.text
+            assert "cache" in sw.text.lower()
+
+            for name in [
+                "icon-192.png",
+                "icon-512.png",
+                "icon-maskable-512.png",
+                "icon-180.png",
+            ]:
+                r = client.get(f"/dashboard/static/icons/{name}")
+                assert r.status_code == 200, name
+                assert "image/png" in r.headers["content-type"]
+                assert r.content[:8] == b"\x89PNG\r\n\x1a\n", name
+
+            # Whitelist ke bahar ka naam 404 — koi aur file nahi khulti
+            assert client.get("/dashboard/static/icons/evil.png").status_code == 404
+            assert client.get("/dashboard/static/fonts/evil.woff2").status_code == 404
+
+            # Self-hosted fonts (CDN ke bina PWA offline chale)
+            for name in [
+                "inter-400.woff2",
+                "inter-500.woff2",
+                "inter-600.woff2",
+                "inter-700.woff2",
+                "playfair-display-600.woff2",
+                "playfair-display-700.woff2",
+            ]:
+                r = client.get(f"/dashboard/static/fonts/{name}")
+                assert r.status_code == 200, name
+                assert "font/woff2" in r.headers["content-type"]
+                assert r.content[:4] == b"wOF2", name
+    finally:
+        _cleanup_client(engine)
+
+
+def test_login_page_shows_business_branding(monkeypatch):
+    """S-1 branded login: card par business naam + avatar initials.
+
+    Assert topbar ke BAAD wale hisse (login card) par hai — topbar me
+    naam pehle se tha, card wali branding hi naya fix hai. Customer
+    data phir bhi nahi (no-data-leak test upar hai).
+    """
+    engine, Session = _make_client(monkeypatch)
+    try:
+        with TestClient(app) as client:
+
+            async def _biz_name():
+                async with Session() as s:
+                    biz = (
+                        await s.execute(
+                            select(Business).order_by(Business.id.asc()).limit(1)
+                        )
+                    ).scalar_one()
+                    return biz.name
+
+            biz_name = asyncio.run(_biz_name())
+            lp = client.get("/dashboard/login")
+            assert lp.status_code == 200
+            # Slice <main> se — topbar ka purana naam/avatar is jaanch ko
+            # galti se pass na kar de; branding login card par chahiye.
+            main_start = lp.text.index("<main") if "<main" in lp.text else lp.text.index("Admin Login")
+            card = lp.text[main_start:]
+            assert "Admin Login" in card
+            assert biz_name in card
+            initials = "".join(w[0] for w in biz_name.split() if w)[:2].upper()
+            assert initials in card
+            assert "avatar" in card
+    finally:
+        _cleanup_client(engine)
+
+
+def test_dashboard_design_fix_markup(monkeypatch):
+    """Fix list ke dikhne wale badlav: numeric score, tap-to-edit price,
+    amount emphasis, emoji ki jagah SVG icons."""
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+
+            leads = client.get("/dashboard/leads")
+            assert leads.status_code == 200
+            # Seeded lead hot hai -> "Score 80" numeric + hot badge dono
+            assert re.search(r"Score\D{0,40}80", leads.text), "Leads par numeric score nahi dikha"
+            assert "hot" in leads.text
+
+            services = client.get("/dashboard/services")
+            assert services.status_code == 200
+            assert "price-display" in services.text
+            assert "price-form" in services.text
+
+            approvals = client.get("/dashboard/approvals")
+            assert approvals.status_code == 200
+            assert "amount-big" in approvals.text
+
+            home = client.get("/dashboard")
+            assert home.status_code == 200
+            header = home.text[home.text.index("<header"):home.text.index("</header>")]
+            nav = home.text[home.text.index("<nav"):home.text.index("</nav>")]
+            chrome = header + nav
+            assert "<svg" in chrome
+            for emoji in ["🔔", "⚙", "🏠", "📅", "✅", "🎯", "☰", "↪"]:
+                assert emoji not in chrome, f"Topbar/nav me emoji icon bacha: {emoji}"
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_approval_decide_json_for_fetch(monkeypatch):
+    """Fetch decide: bina reload JSON {ok, pending_count, message}.
+
+    Faisla DB me waisa hi save hota hai; sirf jawab ka roop badla hai.
+    Bina fetch header ke purana redirect raasta upar wala test pakadta hai.
+    """
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+
+            async def _pending():
+                async with Session() as s:
+                    from sqlalchemy import func as _f
+
+                    return (
+                        await s.execute(
+                            select(_f.count(Approval.id))
+                            .join(Conversation, Conversation.id == Approval.conversation_id)
+                            .join(Customer, Customer.id == Conversation.customer_id)
+                            .where(Customer.business_id == ids["business_id"], Approval.status == "pending")
+                        )
+                    ).scalar_one()
+
+            before = asyncio.run(_pending())
+            assert before >= 1
+            resp = client.post(
+                f"/dashboard/approvals/{ids['approval_id']}/decide",
+                data={"decision": "approved"},
+                headers={"X-Requested-With": "fetch"},
+                follow_redirects=False,
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["ok"] is True
+            assert body["pending_count"] == before - 1
+            assert "Approve ho gaya" in body["message"]
+
+            async def _status():
+                async with Session() as s:
+                    a = await s.get(Approval, ids["approval_id"])
+                    return a.status
+
+            assert asyncio.run(_status()) == "approved"
+
+            # Galat faisla fetch par JSON 4xx, redirect nahi
+            bad = client.post(
+                f"/dashboard/approvals/{ids['approval_id']}/decide",
+                data={"decision": "maybe"},
+                headers={"X-Requested-With": "fetch"},
+                follow_redirects=False,
+            )
+            assert bad.status_code == 400
+            assert bad.json()["ok"] is False
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)

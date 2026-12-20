@@ -6,14 +6,17 @@
 {% if leads %}
 <div class="card-stagger">
   {% for lead in leads %}
-  <div class="card {% if lead.score == 'hot' %}card-hot{% endif %}">
+  <div class="card {% if lead.score_word == 'hot' %}card-hot{% endif %}">
     <div class="row-item" style="border:none;padding:0;">
       <div class="row-main">
         <div class="row-name">{{ lead.customer_name }}</div>
         <div class="row-sub">Interest: {{ lead.interest }}</div>
         <div class="row-sub">Stage: {{ lead.stage }} · {{ lead.when }}</div>
       </div>
-      <div class="row-side"><span class="badge badge-{{ lead.score }}">{{ lead.score }}</span></div>
+      <div class="row-side lead-side">
+        <span class="score-num">Score {{ lead.score }}</span>
+        <span class="badge badge-{{ lead.score_word }}">{{ lead.score_word }}</span>
+      </div>
     </div>
   </div>
   {% endfor %}

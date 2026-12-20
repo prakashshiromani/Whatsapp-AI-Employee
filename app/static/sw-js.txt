@@ -1,0 +1,137 @@
+/* WhatsApp AI Employee OS — Admin Dashboard service worker.
+   Serve hota hai GET /dashboard/sw.js se (scope /dashboard/).
+   File PC par sw-js.txt naam se rehti hai (dashboard-js.txt wala pattern).
+   Cache niyam:
+   - Static shell (CSS/JS/icons/manifest): cache-first, peeche update.
+   - Fonts CDN (Google Fonts abhi base.html me hai): stale-while-revalidate.
+   - Page/HTML/API (customer data wala): network-first, CACHE KABHI NAHI.
+     Network fail ho to navigation par saada offline page (koi data nahi).
+   - Sirf GET handle hota hai; POST seedha network par jata hai. */
+var CACHE_VERSION = 'wa-admin-v1';
+var FONT_CACHE = 'wa-admin-fonts-v1';
+var KEEP_CACHES = [CACHE_VERSION, FONT_CACHE];
+
+/* Asal served URL: JS = /dashboard/static/dashboard.js (dashboard.py route).
+   CSS abhi base.html me /static/dashboard.css hai; dono candidate rakhe
+   hain — jo mile cache hoga, jo na mile chup-chaap skip (install fail
+   nahi hoga). Icons/manifest Area A/C ke final path par nirbhar hain;
+   path badle to yahan bhi badlo. */
+var PRECACHE_URLS = [
+  '/dashboard/static/dashboard.js',
+  '/static/dashboard.css',
+  '/dashboard/manifest.webmanifest',
+  '/dashboard/static/icons/icon-192.png',
+  '/dashboard/static/icons/icon-512.png',
+  '/dashboard/static/icons/icon-maskable-512.png',
+  '/dashboard/static/icons/icon-180.png',
+  '/dashboard/static/fonts/inter-400.woff2',
+  '/dashboard/static/fonts/inter-500.woff2',
+  '/dashboard/static/fonts/inter-600.woff2',
+  '/dashboard/static/fonts/inter-700.woff2',
+  '/dashboard/static/fonts/playfair-display-600.woff2',
+  '/dashboard/static/fonts/playfair-display-700.woff2'
+];
+
+var OFFLINE_HTML = '<!DOCTYPE html><html lang="hi"><head><meta charset="UTF-8">' +
+  '<meta name="viewport" content="width=device-width, initial-scale=1.0">' +
+  '<title>Admin Dashboard</title>' +
+  '<style>body{font-family:system-ui,sans-serif;background:#F5FAFF;color:#14509E;' +
+  'margin:0;padding:32px 20px;text-align:center}h1{font-size:22px}p{color:#334155;' +
+  'font-size:16px;line-height:1.5}button{background:#1D7FE0;color:#fff;border:0;' +
+  'border-radius:10px;padding:12px 22px;font-size:16px;min-height:44px}</style></head>' +
+  '<body><h1>Internet nahi hai</h1>' +
+  '<p>Connection aate hi page dobara khulega. Tab tak kuch bhi purana data nahi dikhaya jayega.</p>' +
+  '<button onclick="location.reload()">Dobara try karo</button></body></html>';
+
+function isStaticAsset(url) {
+  var p = url.pathname;
+  if (p.indexOf('/dashboard/static/') === 0) return true;
+  if (p.indexOf('/static/') === 0) return true;
+  return /\.(css|js|png|jpg|jpeg|svg|ico|woff|woff2|ttf|webmanifest)$/i.test(p);
+}
+
+function isFontCdn(url) {
+  return url.hostname === 'fonts.googleapis.com' || url.hostname === 'fonts.gstatic.com';
+}
+
+self.addEventListener('install', function (event) {
+  event.waitUntil(
+    caches.open(CACHE_VERSION).then(function (cache) {
+      return Promise.all(PRECACHE_URLS.map(function (u) {
+        return cache.add(u).catch(function () { /* ek URL na mile to baaki ruke nahi */ });
+      }));
+    }).then(function () { return self.skipWaiting(); })
+  );
+});
+
+self.addEventListener('activate', function (event) {
+  event.waitUntil(
+    caches.keys().then(function (names) {
+      return Promise.all(names.map(function (name) {
+        if (KEEP_CACHES.indexOf(name) === -1) return caches.delete(name);
+        return null;
+      }));
+    }).then(function () { return self.clients.claim(); })
+  );
+});
+
+/* Cache-first + peeche fresh copy (static shell ke liye). */
+function cacheFirst(request, cacheName) {
+  return caches.open(cacheName).then(function (cache) {
+    return cache.match(request).then(function (cached) {
+      var network = fetch(request).then(function (resp) {
+        if (resp && (resp.ok || resp.type === 'opaque')) cache.put(request, resp.clone());
+        return resp;
+      }).catch(function () { return null; });
+      return cached || network.then(function (resp) {
+        return resp || new Response('', { status: 504, statusText: 'Offline' });
+      });
+    });
+  });
+}
+
+self.addEventListener('fetch', function (event) {
+  var request = event.request;
+  if (request.method !== 'GET') return;
+
+  var url;
+  try { url = new URL(request.url); } catch (e) { return; }
+
+  /* Fonts CDN: stale-while-revalidate (base.html abhi Google Fonts use karta hai). */
+  if (isFontCdn(url)) {
+    event.respondWith(cacheFirst(request, FONT_CACHE));
+    return;
+  }
+
+  /* Doosre origin ki cheezon ko haath nahi lagana. */
+  if (url.origin !== self.location.origin) return;
+
+  /* Static shell: cache-first. */
+  if (isStaticAsset(url)) {
+    event.respondWith(cacheFirst(request, CACHE_VERSION));
+    return;
+  }
+
+  /* Navigation: network-first; fail ho to offline page (data kabhi cache nahi). */
+  if (request.mode === 'navigate') {
+    event.respondWith(
+      fetch(request).catch(function () {
+        return new Response(OFFLINE_HTML, {
+          status: 503,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        });
+      })
+    );
+    return;
+  }
+
+  /* Baaki sab (HTML/API/data): network-first, cache kabhi nahi. */
+  event.respondWith(
+    fetch(request).catch(function () {
+      return new Response('Internet nahi hai', {
+        status: 503,
+        headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+      });
+    })
+  );
+});

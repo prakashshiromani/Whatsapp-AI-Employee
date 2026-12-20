@@ -13,7 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from pwdlib import PasswordHash
 from sqlalchemy import func, select
@@ -193,6 +193,24 @@ async def _ctx(
     }
     if extra:
         ctx.update(extra)
+    # Toast sound: server msg/err se sound naam (JS body[data-sound] padhta
+    # hai). Sound kabhi akela signal nahi — toast hamesha dikhta hai.
+    _msg = str(ctx.get("msg") or "")
+    _err = str(ctx.get("err") or "")
+    if _err:
+        ctx["toast_sound"] = "error"
+    elif "Booking" in _msg:
+        ctx["toast_sound"] = "booking"
+    elif "Order" in _msg:
+        ctx["toast_sound"] = "order"
+    elif "Resolve" in _msg or "Reply" in _msg:
+        ctx["toast_sound"] = "handoff"
+    elif "faisla" in _msg or "Approve" in _msg or "Reject" in _msg:
+        ctx["toast_sound"] = "approval"
+    elif "Report" in _msg:
+        ctx["toast_sound"] = "report"
+    else:
+        ctx["toast_sound"] = "success"
     return ctx
 
 
@@ -227,24 +245,127 @@ def _money(val: Decimal | int | float | None) -> str:
 # rename kare) to wahi pehle serve hogi.
 
 
+def _static_dir() -> Path:
+    return Path(__file__).resolve().parents[1] / "static"
+
+
 @router.get("/static/dashboard.js")
 async def dashboard_js() -> FileResponse:
-    static_dir = Path(__file__).resolve().parents[1] / "static"
+    static_dir = _static_dir()
     js_file = static_dir / "dashboard.js"
     if not js_file.is_file():
         js_file = static_dir / "dashboard-js.txt"
     return FileResponse(str(js_file), media_type="application/javascript")
 
 
+# ----------------------------------------------------------- PWA static pack
+# Manifest/icons/SW/fonts public hain — browser ko bina login chahiye
+# (install + SW registration login se pehle hota hai). In files me
+# customer data nahi hota; saare page/data routes pehle jaise hi JWT
+# cookie ke peeche hain. SW ka scope /dashboard/ hai kyunki wo
+# /dashboard/sw.js se serve hota hai.
+
+
+@router.get("/manifest.webmanifest")
+async def pwa_manifest() -> FileResponse:
+    return FileResponse(
+        str(_static_dir() / "manifest.webmanifest"),
+        media_type="application/manifest+json",
+    )
+
+
+@router.get("/sw.js")
+async def pwa_service_worker() -> FileResponse:
+    static_dir = _static_dir()
+    sw_file = static_dir / "sw.js"
+    if not sw_file.is_file():
+        # JS wali hi file policy: asal content sw-js.txt me rehta hai.
+        sw_file = static_dir / "sw-js.txt"
+    return FileResponse(
+        str(sw_file),
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+_ICON_FILES = {"icon-192.png", "icon-512.png", "icon-maskable-512.png", "icon-180.png"}
+
+
+@router.get("/static/icons/{name}")
+async def pwa_icon(name: str) -> FileResponse:
+    # Whitelist — path traversal se koi aur file nahi khulegi.
+    if name not in _ICON_FILES:
+        raise HTTPException(status_code=404, detail="Icon nahi mila")
+    return FileResponse(
+        str(_static_dir() / "icons" / name),
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=604800"},
+    )
+
+
+_FONT_FILES = {
+    "inter-400.woff2",
+    "inter-500.woff2",
+    "inter-600.woff2",
+    "inter-700.woff2",
+    "playfair-display-600.woff2",
+    "playfair-display-700.woff2",
+}
+
+
+@router.get("/static/fonts/{name}")
+async def pwa_font(name: str) -> FileResponse:
+    if name not in _FONT_FILES:
+        raise HTTPException(status_code=404, detail="Font nahi mila")
+    return FileResponse(
+        str(_static_dir() / "fonts" / name),
+        media_type="font/woff2",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 # ---------------------------------------------------------------- S-1 Login
 
 
+async def _login_branding(db: AsyncSession) -> dict[str, Any]:
+    """Login card ki branding — pehli (default/demo) business row se.
+
+    Sirf business naam + initials (public branding, preview S-1);
+    koi customer data login se pehle nahi dikhta. Row na mile to
+    product naam fallback hai.
+    """
+    biz = (
+        await db.execute(select(Business).order_by(Business.id.asc()).limit(1))
+    ).scalar_one_or_none()
+    if biz is None or not (biz.name or "").strip():
+        return {
+            "business_name": "WhatsApp AI Employee OS",
+            "initials": "AI",
+            "tpl": _tpl(None),
+        }
+    name = biz.name.strip()
+    initials = "".join(w[0] for w in name.split() if w)[:2].upper() or "AI"
+    return {"business_name": name, "initials": initials, "tpl": _tpl(biz)}
+
+
 @router.get("/login", response_class=HTMLResponse)
-async def login_page(request: Request) -> HTMLResponse:
+async def login_page(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    branding = await _login_branding(db)
     return _templates.TemplateResponse(
         request,
         "login.html",
-        {"title": "Admin Login", "admin": None, "business": None, "tpl": _tpl(None), "error": None},
+        {
+            "title": "Admin Login",
+            "admin": None,
+            "business": None,
+            "tpl": branding["tpl"],
+            "business_name": branding["business_name"],
+            "initials": branding["initials"],
+            "error": None,
+        },
     )
 
 
@@ -259,6 +380,7 @@ async def login_submit(
         await db.execute(select(AdminUser).where(AdminUser.username == username))
     ).scalar_one_or_none()
     if admin is None or not _password_hash.verify(password, admin.password_hash):
+        branding = await _login_branding(db)
         return _templates.TemplateResponse(
             request,
             "login.html",
@@ -266,7 +388,9 @@ async def login_submit(
                 "title": "Admin Login",
                 "admin": None,
                 "business": None,
-                "tpl": _tpl(None),
+                "tpl": branding["tpl"],
+                "business_name": branding["business_name"],
+                "initials": branding["initials"],
                 "error": "Password galat hai, dobara try karo.",
             },
             status_code=401,
@@ -589,7 +713,7 @@ async def approvals_page(
                 "customer_name": c.name or c.wa_id,
                 "action_label": label,
                 "detail": detail,
-                "amount": _money(Decimal(str(action["amount_inr"]))) if action.get("amount_inr") is not None else None,
+                "amount": _money(Decimal(str(action["amount_inr"] if action.get("amount_inr") is not None else action["discount_inr"]))) if (action.get("amount_inr") is not None or action.get("discount_inr") is not None) else None,
                 "when": _fmt_dt(a.created_at, tz),
                 "expires": _fmt_dt(a.expires_at, tz) if a.expires_at else "",
             }
@@ -638,15 +762,28 @@ async def approvals_page(
 @router.post("/approvals/{approval_id}/decide")
 async def approvals_decide(
     approval_id: int,
+    request: Request,
     decision: str = Form(...),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
     sender=Depends(get_admin_wa_sender),
-) -> RedirectResponse:
+) -> Any:
+    # JS fetch (bina reload live counter ke liye) JSON maangta hai;
+    # bina fetch ke purana redirect+toast raasta bilkul waisa hi hai.
+    wants_json = (
+        request.headers.get("x-requested-with") == "fetch"
+        or "application/json" in (request.headers.get("accept") or "")
+    )
     admin, biz = await _get_dashboard_admin(db, access_token)
     if admin is None or biz is None:
+        if wants_json:
+            return JSONResponse(
+                {"ok": False, "message": "Login karo, phir try karo."}, status_code=401
+            )
         return _login_redirect()
     if decision not in ("approved", "rejected"):
+        if wants_json:
+            return JSONResponse({"ok": False, "message": "Galat faisla"}, status_code=400)
         return RedirectResponse(url="/dashboard/approvals?err=Galat+faisla", status_code=303)
     try:
         # Sender FastAPI dependency se resolve hota hai. Pehle ye
@@ -663,18 +800,31 @@ async def approvals_decide(
         )
     except HTTPException as exc:
         detail = exc.detail if isinstance(exc.detail, str) else "Approval decide nahi hua"
+        if wants_json:
+            return JSONResponse(
+                {"ok": False, "message": detail}, status_code=exc.status_code
+            )
         return RedirectResponse(
             url=f"/dashboard/approvals?err={detail.replace(' ', '+')}", status_code=303
         )
     word = "Approve" if decision == "approved" else "Reject"
     if result.get("customer_message_sent"):
-        tail = "Customer+ko+WhatsApp+message+bhej+diya+gaya"
+        tail = "Customer ko WhatsApp message bhej diya gaya"
     elif "window" in str(result.get("note") or ""):
-        tail = "Customer+ka+24h+window+band+hai,+message+template+ka+intezaar+karega"
+        tail = "Customer ka 24h window band hai, message template ka intezaar karega"
     else:
-        tail = "Faisla+save+ho+gaya,+lekin+customer+message+abhi+nahi+ja+paaya"
+        tail = "Faisla save ho gaya, lekin customer message abhi nahi ja paaya"
+    message = f"{word} ho gaya. {tail}"
+    if wants_json:
+        return JSONResponse(
+            {
+                "ok": True,
+                "pending_count": await _pending_approvals_count(db, biz.id),
+                "message": message,
+            }
+        )
     return RedirectResponse(
-        url=f"/dashboard/approvals?msg={word}+ho+gaya.+{tail}",
+        url=f"/dashboard/approvals?msg={message.replace(' ', '+')}",
         status_code=303,
     )
 
@@ -702,18 +852,24 @@ async def leads_page(
         )
     ).all()
     score_rank = {"hot": 0, "warm": 1, "cold": 2}
+    # DB me Lead.score sirf word hai (hot/warm/cold CHECK constraint);
+    # numeric score usi word se derived band value hai taaki template
+    # "Score 80" dikha sake (ui.md S-5). Asli numeric column aaye to
+    # sirf ye mapping badlegi. Badge ke liye score_word wahi word hai.
+    score_num = {"hot": 80, "warm": 50, "cold": 20}
     leads = [
         {
             "id": lead.id,
             "customer_name": cust.name or cust.wa_id,
             "interest": lead.interest or "—",
-            "score": (lead.score or "warm"),
+            "score": score_num.get(lead.score or "warm", 50),
+            "score_word": (lead.score or "warm"),
             "stage": lead.stage,
             "when": _fmt_dt(lead.created_at, tz),
         }
         for lead, cust in rows
     ]
-    leads.sort(key=lambda x: score_rank.get(x["score"], 1))
+    leads.sort(key=lambda x: score_rank.get(x["score_word"], 1))
 
     order_rows = (
         await db.execute(
