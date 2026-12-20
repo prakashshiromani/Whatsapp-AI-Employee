@@ -1,32 +1,76 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Services & Price</h1>
-{% if message %}
-<div class="alert-ok">{{ message }}</div>
-{% endif %}
-{% for s in services %}
-<div class="card">
-  <div style="display:flex;justify-content:space-between;align-items:center;">
-    <strong>{{ s.name }}</strong>
-    <span>₹{{ s.effective_price_inr }}</span>
+<h1>{{ tpl.item_label }}</h1>
+<p class="muted">Price ka sach yahi table hai. Price badalte hi naya price live ho jata hai — AI wahi bolega.</p>
+
+{% if services %}
+<div class="card-stagger">
+  {% for s in services %}
+  <div class="card">
+    <div class="row-item" style="border:none;padding:0;">
+      <div class="row-main">
+        <div class="row-name">{{ s.name }}</div>
+        <div class="row-sub">
+          {% if biz_type == "kirana" %}{{ s.unit_label or "—" }}{% else %}{{ s.duration_min }} minute{% endif %}
+          · Price ₹{{ s.effective_display }}{% if s.offer_price_inr %} <s class="muted">₹{{ s.price_display }}</s> (offer){% endif %}
+        </div>
+      </div>
+      <div class="row-side">
+        {% if s.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}
+      </div>
+    </div>
+    <form method="post" action="/dashboard/services/{{ s.id }}/price" style="margin-top:10px;">
+      <label for="price-{{ s.id }}">Naya price (₹)</label>
+      <div class="price-input-row">
+        <input id="price-{{ s.id }}" name="price_inr" type="number" step="0.01" min="0" value="{{ s.price_inr }}" required />
+        <button class="btn btn-primary" type="submit">Save</button>
+      </div>
+    </form>
+    <form method="post" action="/dashboard/services/{{ s.id }}/toggle" data-confirm="Pakka? {{ s.name }} {% if s.active %}band{% else %}chalu{% endif %} ho jayegi." style="margin-top:8px;">
+      <button class="btn btn-sm" type="submit">{% if s.active %}Band karo{% else %}Chalu karo{% endif %}</button>
+    </form>
   </div>
-  <div style="color:var(--muted);font-size:14px;margin:4px 0;">
-    Duration: {{ s.duration_min or '-' }} min · Asal price: ₹{{ s.price_inr }}
-  </div>
-  <form method="post" action="/dashboard/services/{{ s.id }}/price" style="display:flex;gap:8px;margin-top:8px;">
-    <input type="text" name="price_inr" value="{{ s.price_inr }}" style="margin:0;" />
-    <button type="submit" class="btn btn-primary">Save</button>
-  </form>
+  {% endfor %}
 </div>
-{% endfor %}
+{% else %}
+<div class="card"><div class="empty-state">
+  <div class="big">Abhi koi {{ tpl.item_singular|lower }} nahi hai</div>
+  <div>Neeche se pehli {{ tpl.item_singular|lower }} jodo.</div>
+</div></div>
+{% endif %}
 
 <div class="card">
-  <h2>Nayi Service Jodo</h2>
+  <h2>Nayi {{ tpl.item_singular }} jodo</h2>
   <form method="post" action="/dashboard/services/create">
-    <input type="text" name="name" required placeholder="Service naam (e.g. Hair Spa)" />
-    <input type="number" name="duration_min" required min="5" placeholder="Duration (minutes)" />
-    <input type="text" name="price_inr" required placeholder="Price (e.g. 900.00)" />
-    <button type="submit" class="btn btn-primary">Add Service</button>
+    <label for="new-name">Naam</label>
+    <input id="new-name" name="name" type="text" required maxlength="80" placeholder="Jaise: Facial" />
+    {% if biz_type == "kirana" %}
+    <label for="new-unit">Unit (jaise: 1 packet)</label>
+    <input id="new-unit" name="unit_label" type="text" maxlength="40" placeholder="1 packet" />
+    <input type="hidden" name="duration_min" value="1" />
+    {% else %}
+    <label for="new-duration">Time (minute)</label>
+    <input id="new-duration" name="duration_min" type="number" min="1" value="30" required />
+    {% endif %}
+    <label for="new-price">Price (₹)</label>
+    <input id="new-price" name="price_inr" type="number" step="0.01" min="0" required placeholder="500" />
+    <button class="btn btn-primary btn-block" type="submit">{{ tpl.item_singular }} jodo</button>
   </form>
+  <p class="small muted">Offer price lagana Step 4 me aayega. Abhi price badlav aur band/chalu asal me kaam karte hain.</p>
+</div>
+
+<div class="card">
+  <h2>Staff</h2>
+  {% if staff %}
+    {% for st in staff %}
+    <div class="row-item">
+      <div class="row-main"><div class="row-name">{{ st.name }}</div><div class="row-sub">{{ tpl.time_label }} ke liye available</div></div>
+      <div class="row-side">{% if st.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}</div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="empty-state"><div class="big">Abhi koi staff nahi hai</div><div>Settings se staff jodo.</div></div>
+  {% endif %}
+  <p class="small muted">Kaun staff kis {{ tpl.item_singular|lower }} ke liye available hai (shift assignment) — iske liye schema me staff–service link abhi nahi hai, isliye ye hissa abhi sirf staff list hai. Shift assignment wala control Step 4 ke saath aayega (dead button nahi rakha hai).</p>
 </div>
 {% endblock %}

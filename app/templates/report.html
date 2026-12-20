@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Report</h1>
+<form method="get" action="/dashboard/report">
+  <div class="grid-2">
+    <div><label for="date_from">Kahan se</label><input id="date_from" type="date" name="date_from" value="{{ date_from }}" /></div>
+    <div><label for="date_to">Kahan tak</label><input id="date_to" type="date" name="date_to" value="{{ date_to }}" /></div>
+  </div>
+  <button class="btn btn-primary btn-block" type="submit">Report dekho</button>
+</form>
+
+<div class="grid-3" style="margin-top:14px;">
+  <div class="card stat-card"><div class="stat-num" data-count="{{ total_bookings }}">{{ total_bookings }}</div><div class="stat-label">{{ tpl.action_label }}</div></div>
+  <div class="card stat-card"><div class="stat-num" data-count="{{ total_leads }}">{{ total_leads }}</div><div class="stat-label">Leads ({{ total_hot }} garam)</div></div>
+  <div class="card stat-card"><div class="stat-num">₹{{ total_revenue }}</div><div class="stat-label">Hisaab (confirmed)</div></div>
+</div>
+
+<div class="card">
+  <h2>Hisaab summary</h2>
+  <div class="row-item"><span>Confirmed {{ tpl.action_singular }}s</span><strong>{{ total_confirmed }}</strong></div>
+  <div class="row-item"><span>Cancelled</span><strong>{{ total_cancelled }}</strong></div>
+  <div class="row-item"><span>Kul hisaab (confirmed)</span><strong>₹{{ total_revenue }}</strong></div>
+</div>
+
+<div class="card">
+  <h2>Din-bhar ka chart</h2>
+  {% if daily %}
+  <div class="bar-chart">
+    {% for d in daily %}
+    <div class="bar-col">
+      <div class="bar-count">{{ d.count }}</div>
+      <div class="bar-fill" style="height:{{ d.pct }}%;"></div>
+      <div class="bar-label">{{ d.date }}</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <div class="empty-state"><div class="big">Is range me data nahi hai</div></div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Top {{ tpl.item_singular }}s</h2>
+  {% if top_services %}
+    {% for s in top_services %}
+    <div class="row-item">
+      <div class="row-main"><div class="row-name">{{ s.name }}</div><div class="row-sub">{{ s.count }} {{ tpl.action_singular }}s</div></div>
+      <div class="row-side"><strong>₹{{ s.revenue }}</strong></div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="empty-state"><div class="big">Is range me koi {{ tpl.action_singular }} nahi hui</div></div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>AI Cost — aaj</h2>
+  <div class="row-item"><span>Aaj ka kul kharcha</span><strong>₹{{ ai_cost }}</strong></div>
+  <div class="row-item"><span>Conversations</span><strong>{{ ai_conversations }}</strong></div>
+  <div class="row-item"><span>₹ / conversation</span><strong>{% if per_conversation != "—" %}₹{{ per_conversation }}{% else %}—{% endif %}</strong></div>
+  <div class="row-item"><span>Avg jawab time</span><strong>{{ avg_ms }}</strong></div>
+  <div class="row-item"><span>p95 jawab time</span><strong>{{ p95_ms }}</strong></div>
+  {% if hourly_bars %}
+  <h3 style="margin-top:14px;">Ghante ke hisaab se AI calls</h3>
+  <div class="bar-chart">
+    {% for b in hourly_bars %}
+    <div class="bar-col">
+      <div class="bar-count">{{ b.count }}</div>
+      <div class="bar-fill" style="height:{{ b.pct }}%;"></div>
+      <div class="bar-label">{{ b.hour }}:00</div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p class="small muted">Number usage_log ke asal record se aate hain. Jo data nahi hai wahan "—" dikhta hai — andaza nahi lagaya jata.</p>
+</div>
+{% endblock %}

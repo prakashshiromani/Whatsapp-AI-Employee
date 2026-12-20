@@ -711,3 +711,354 @@ async def resolve_handoff(
         "resolved_at": handoff.resolved_at.isoformat() if handoff.resolved_at else None,
         "resolution_note": handoff.resolution_note,
     }
+
+
+# ---------------------------------------------------------------------------
+# M6 Step 2 additions (api.md §5.5 orders/leads, §5.7 approvals,
+# §5.11 business/onboarding) — JWT auth, business-scoped.
+# ---------------------------------------------------------------------------
+
+from app.db.models import Approval, Lead, Order, OrderItem  # noqa: E402
+
+
+def _approval_view(appr: Approval, cust: Customer | None) -> dict[str, Any]:
+    action = appr.action or {}
+    return {
+        "id": appr.id,
+        "conversation_id": appr.conversation_id,
+        "customer_id": cust.id if cust else None,
+        "customer_name": (cust.name or cust.wa_id) if cust else None,
+        "action": action,
+        "action_label": str(action.get("type") or action.get("action") or "Approval"),
+        "amount_inr": str(action["amount_inr"]) if action.get("amount_inr") is not None else None,
+        "status": appr.status,
+        "expires_at": appr.expires_at.isoformat() if appr.expires_at else None,
+        "decided_at": appr.decided_at.isoformat() if appr.decided_at else None,
+        "created_at": appr.created_at.isoformat(),
+    }
+
+
+@router.get("/approvals")
+async def list_approvals(
+    status_filter: str | None = Query(default="pending", alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = (
+        select(Approval, Customer)
+        .join(Conversation, Conversation.id == Approval.conversation_id)
+        .join(Customer, Customer.id == Conversation.customer_id)
+        .where(Customer.business_id == admin.business_id)
+    )
+    count_stmt = (
+        select(func.count(Approval.id))
+        .join(Conversation, Conversation.id == Approval.conversation_id)
+        .join(Customer, Customer.id == Conversation.customer_id)
+        .where(Customer.business_id == admin.business_id)
+    )
+    if status_filter:
+        stmt = stmt.where(Approval.status == status_filter)
+        count_stmt = count_stmt.where(Approval.status == status_filter)
+    total = (await db.execute(count_stmt)).scalar_one()
+    rows = (
+        await db.execute(stmt.order_by(Approval.created_at.desc()).limit(limit).offset(offset))
+    ).all()
+    return {
+        "approvals": [_approval_view(a, c) for a, c in rows],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+class ApprovalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: Literal["approved", "rejected"]
+
+
+@router.post("/approvals/{approval_id}")
+async def decide_approval(
+    approval_id: int,
+    payload: ApprovalDecision,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Approve/Reject a pending approval (status badlav asal hai).
+
+    NOTE (Step 3): LangGraph interrupt resume + customer ko confirmation
+    message Step 3 me judega; yahan sirf DB status + counters badalte hain.
+    """
+    row = (
+        await db.execute(
+            select(Approval, Customer)
+            .join(Conversation, Conversation.id == Approval.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Approval.id == approval_id, Customer.business_id == admin.business_id)
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Approval not found")
+    appr, cust = row
+    if appr.status != "pending":
+        raise HTTPException(status_code=422, detail="Approval pehle hi decide ho chuka hai")
+    now = datetime.now(timezone.utc)
+    if appr.expires_at is not None and appr.expires_at < now:
+        appr.status = "expired"
+        await db.commit()
+        raise HTTPException(status_code=422, detail="Approval expire ho gaya hai")
+    appr.status = payload.decision
+    appr.decided_at = now
+    db.add(
+        SecurityEvent(
+            business_id=admin.business_id,
+            customer_id=cust.id,
+            event_type="approval_decided",
+            severity="low",
+            details={"approval_id": appr.id, "decision": payload.decision},
+        )
+    )
+    await db.commit()
+    await db.refresh(appr)
+    pending = (
+        await db.execute(
+            select(func.count(Approval.id))
+            .join(Conversation, Conversation.id == Approval.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Customer.business_id == admin.business_id, Approval.status == "pending")
+        )
+    ).scalar_one()
+    view = _approval_view(appr, cust)
+    view["pending_count"] = pending
+    return view
+
+
+@router.get("/orders")
+async def list_orders(
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    stmt = (
+        select(Order, Customer)
+        .join(Customer, Customer.id == Order.customer_id)
+        .where(Order.business_id == admin.business_id)
+    )
+    count_stmt = select(func.count(Order.id)).where(Order.business_id == admin.business_id)
+    if status_filter:
+        stmt = stmt.where(Order.status == status_filter)
+        count_stmt = count_stmt.where(Order.status == status_filter)
+    total = (await db.execute(count_stmt)).scalar_one()
+    rows = (
+        await db.execute(stmt.order_by(Order.created_at.desc()).limit(limit).offset(offset))
+    ).all()
+    items: list[dict[str, Any]] = []
+    for order, cust in rows:
+        item_rows = (
+            await db.execute(
+                select(OrderItem, Service)
+                .join(Service, Service.id == OrderItem.service_id)
+                .where(OrderItem.order_id == order.id)
+            )
+        ).all()
+        items.append(
+            {
+                "id": order.id,
+                "customer_id": cust.id,
+                "customer_name": cust.name or cust.wa_id,
+                "total_inr": f"{order.total_inr:.2f}",
+                "status": order.status,
+                "created_at": order.created_at.isoformat(),
+                "items": [
+                    {
+                        "service_id": svc.id,
+                        "service_name": svc.name,
+                        "qty": it.qty,
+                        "unit_price_inr": f"{it.unit_price_inr:.2f}",
+                    }
+                    for it, svc in item_rows
+                ],
+            }
+        )
+    return {"orders": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get("/leads")
+async def list_leads(
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    total = (
+        await db.execute(
+            select(func.count(Lead.id))
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(Customer.business_id == admin.business_id)
+        )
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            select(Lead, Customer)
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(Customer.business_id == admin.business_id)
+            .order_by(Lead.created_at.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+    ).all()
+    return {
+        "leads": [
+            {
+                "id": lead.id,
+                "customer_id": cust.id,
+                "customer_name": cust.name or cust.wa_id,
+                "interest": lead.interest,
+                "score": lead.score or "warm",
+                "stage": lead.stage,
+                "created_at": lead.created_at.isoformat(),
+            }
+            for lead, cust in rows
+        ],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
+
+
+def _business_view(biz: Business) -> dict[str, Any]:
+    settings = biz.settings or {}
+    return {
+        "id": biz.id,
+        "name": biz.name,
+        "type": biz.type,
+        "timezone": biz.timezone,
+        "wa_phone_number_id": biz.wa_phone_number_id,
+        "owner_wa_id": biz.owner_wa_id,
+        "opening_hours": biz.opening_hours or {},
+        "onboarding_status": biz.onboarding_status,
+        "settings": {
+            "phone": settings.get("phone"),
+            "address": settings.get("address"),
+            "ai": settings.get("ai") or {},
+            "notifications": settings.get("notifications") or {},
+        },
+    }
+
+
+@router.get("/business")
+async def get_business(
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    biz = await db.get(Business, admin.business_id)
+    if biz is None:
+        raise HTTPException(status_code=404, detail="Business not found")
+    staff_rows = (
+        await db.execute(
+            select(Staff).where(Staff.business_id == biz.id).order_by(Staff.id)
+        )
+    ).scalars().all()
+    view = _business_view(biz)
+    view["staff"] = [
+        {"id": s.id, "name": s.name, "working_hours": s.working_hours, "active": s.active}
+        for s in staff_rows
+    ]
+    return view
+
+
+class BusinessPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+    address: str | None = Field(default=None, max_length=300)
+    opening_hours: dict[str, Any] | None = None
+    ai: dict[str, Any] | None = None
+    notifications: dict[str, Any] | None = None
+
+
+@router.patch("/business")
+async def patch_business(
+    payload: BusinessPatch,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    biz = await db.get(Business, admin.business_id)
+    if biz is None:
+        raise HTTPException(status_code=404, detail="Business not found")
+    if payload.name is not None:
+        biz.name = payload.name.strip()
+    if payload.opening_hours is not None:
+        biz.opening_hours = payload.opening_hours
+    settings = dict(biz.settings or {})
+    if payload.phone is not None:
+        settings["phone"] = payload.phone.strip()
+    if payload.address is not None:
+        settings["address"] = payload.address.strip()
+    if payload.ai is not None:
+        merged = dict(settings.get("ai") or {})
+        merged.update(payload.ai)
+        settings["ai"] = merged
+    if payload.notifications is not None:
+        merged_n = dict(settings.get("notifications") or {})
+        merged_n.update(payload.notifications)
+        settings["notifications"] = merged_n
+    biz.settings = settings
+    await db.commit()
+    await db.refresh(biz)
+    return _business_view(biz)
+
+
+class BusinessTypeRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["salon", "kirana", "clinic", "coaching"]
+
+
+@router.post("/onboarding/business-type")
+async def set_business_type(
+    payload: BusinessTypeRequest,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Type chuno/badlo — labels template se badalte hain (TRD §10.1).
+
+    NOTE (Step 4): nayi type par draft price table Confirm wala poora
+    raasta Step 4 me hoga; tab tak purani live price table chalti rahegi.
+    """
+    biz = await db.get(Business, admin.business_id)
+    if biz is None:
+        raise HTTPException(status_code=404, detail="Business not found")
+    biz.type = payload.type
+    if biz.onboarding_status == "pending":
+        biz.onboarding_status = "type_chosen"
+    await db.commit()
+    await db.refresh(biz)
+    return _business_view(biz)
+
+
+class StaffCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=80)
+    working_hours: dict[str, Any] | None = None
+
+
+@router.post("/staff", status_code=status.HTTP_201_CREATED)
+async def create_staff(
+    payload: StaffCreate,
+    admin: AdminUser = Depends(get_current_admin),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    biz = await db.get(Business, admin.business_id)
+    hours = payload.working_hours or (biz.opening_hours if biz else {})
+    staff = Staff(business_id=admin.business_id, name=payload.name.strip(), working_hours=hours, active=True)
+    db.add(staff)
+    await db.commit()
+    await db.refresh(staff)
+    return {"id": staff.id, "name": staff.name, "working_hours": staff.working_hours, "active": staff.active}

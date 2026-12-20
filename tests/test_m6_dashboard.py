@@ -1,0 +1,441 @@
+"""M6 Step 2 tests: Admin Dashboard S-1…S-11 real DB data par (ui.md §3, §5.1).
+
+Bina login koi data nahi; login ke baad har screen 200; S-2 ke number list
+se match; price badlav services table me; handoff resolve par bot resume;
+approval decide par pending count ghatta hai.
+"""
+import asyncio
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from app.config import get_settings
+from app.db.connection import get_db
+from app.db.models import (
+    Appointment,
+    Approval,
+    Business,
+    Conversation,
+    Customer,
+    Handoff,
+    Lead,
+    Order,
+    OrderItem,
+    RateLimitCounter,
+    Service,
+    Staff,
+)
+from app.db.seed import seed_demo_salon
+from app.main import app
+
+DASHBOARD_PATHS = [
+    "/dashboard",
+    "/dashboard/bookings",
+    "/dashboard/approvals",
+    "/dashboard/leads",
+    "/dashboard/handoffs",
+    "/dashboard/report",
+    "/dashboard/documents",
+    "/dashboard/evals",
+    "/dashboard/services",
+    "/dashboard/settings",
+    "/dashboard/more",
+    "/dashboard/onboarding",
+    "/dashboard/chat",
+]
+
+
+def _make_client(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-with-at-least-32-characters")
+    get_settings.cache_clear()
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+
+    async def _prep():
+        async with Session() as s:
+            await seed_demo_salon(s)
+            await s.execute(delete(RateLimitCounter).where(RateLimitCounter.key.like("login_ip:%")))
+            await s.commit()
+
+    asyncio.run(_prep())
+
+    async def _override_get_db():
+        async with Session() as s:
+            yield s
+
+    app.dependency_overrides[get_db] = _override_get_db
+    return engine, Session
+
+
+def _cleanup_client(engine):
+    app.dependency_overrides.clear()
+    asyncio.run(engine.dispose())
+    get_settings.cache_clear()
+
+
+def _login(client: TestClient) -> None:
+    resp = client.post(
+        "/dashboard/login",
+        data={"username": "owner", "password": "demo-admin-pass-change-me"},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert "Aaj ka Din" in resp.text
+
+
+async def _seed_dashboard_rows(Session) -> dict:
+    """Aaj ki booking + hot lead + order + open handoff + pending approval."""
+    ids: dict = {}
+    async with Session() as s:
+        biz = (
+            await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+        ).scalar_one()
+        ids["business_id"] = biz.id
+        svc = (
+            await s.execute(select(Service).where(Service.business_id == biz.id, Service.name == "Haircut"))
+        ).scalar_one()
+        staff = (
+            await s.execute(select(Staff).where(Staff.business_id == biz.id).order_by(Staff.id))
+        ).scalars().first()
+        tag = uuid.uuid4().hex[:8]
+        cust = Customer(business_id=biz.id, wa_id=f"m6d_{tag}", name=f"M6 Dash Customer {tag}")
+        s.add(cust)
+        await s.flush()
+        ids["customer_id"] = cust.id
+        ids["customer_name"] = cust.name
+
+        now = datetime.now(timezone.utc)
+        start = now + timedelta(hours=2)
+        appt = Appointment(
+            business_id=biz.id,
+            customer_id=cust.id,
+            service_id=svc.id,
+            staff_id=staff.id,
+            starts_at=start,
+            ends_at=start + timedelta(minutes=30),
+            status="confirmed",
+            idempotency_key=f"m6dash_{tag}",
+        )
+        s.add(appt)
+        await s.flush()
+        ids["appointment_id"] = appt.id
+
+        lead = Lead(customer_id=cust.id, interest="Keratin", score="hot", stage="new")
+        s.add(lead)
+
+        order = Order(
+            business_id=biz.id,
+            customer_id=cust.id,
+            total_inr=Decimal("500.00"),
+            status="confirmed",
+            idempotency_key=f"m6order_{tag}",
+        )
+        s.add(order)
+        await s.flush()
+        s.add(OrderItem(order_id=order.id, service_id=svc.id, qty=1, unit_price_inr=Decimal("500.00")))
+        ids["order_id"] = order.id
+
+        conv = Conversation(customer_id=cust.id, status="human", is_test=False, last_inbound_at=now)
+        s.add(conv)
+        await s.flush()
+        ids["conversation_id"] = conv.id
+        handoff = Handoff(conversation_id=conv.id, reason="complaint", summary="M6 test handoff", status="open")
+        s.add(handoff)
+        await s.flush()
+        ids["handoff_id"] = handoff.id
+
+        approval = Approval(
+            conversation_id=conv.id,
+            action={"type": "discount", "amount_inr": "800", "detail": "M6 test discount"},
+            status="pending",
+            expires_at=now + timedelta(hours=24),
+        )
+        s.add(approval)
+        await s.flush()
+        ids["approval_id"] = approval.id
+        await s.commit()
+    return ids
+
+
+async def _cleanup_rows(Session, ids: dict) -> None:
+    async with Session() as s:
+        cust_id = ids.get("customer_id")
+        if cust_id:
+            c = await s.get(Customer, cust_id)
+            if c:
+                await s.delete(c)  # cascade: appointments/orders/leads/conversations…
+        await s.commit()
+
+
+def test_dashboard_requires_login_no_data_leak(monkeypatch):
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            for path in DASHBOARD_PATHS:
+                resp = client.get(path, follow_redirects=False)
+                assert resp.status_code == 303, f"{path} bina login khul gaya"
+                assert resp.headers["location"] == "/dashboard/login"
+                # Seeded customer ka naam bina login kabhi nahi dikhna chahiye
+                assert ids["customer_name"] not in resp.text
+            lp = client.get("/dashboard/login")
+            assert lp.status_code == 200
+            assert "Admin Login" in lp.text
+            assert ids["customer_name"] not in lp.text
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_all_screens_render_with_real_data(monkeypatch):
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+
+            home = client.get("/dashboard")
+            assert home.status_code == 200
+            assert "Aaj ka Din" in home.text
+            # S-2 number aur list match: heading me (N) aur stat-num ek hi N
+            m = re.search(r"Aaj ki Bookings \((\d+)\)", home.text)
+            assert m, "S-2 heading me count nahi mila"
+            count = int(m.group(1))
+            assert f'data-count="{count}"' in home.text
+            # Seeded aaj-ki booking list me dikhe (2 ghante baad ki hai; din badal
+            # jaye to S-3 par pakka dikhegi — neeche wahi check hai)
+            assert "Documents:" in home.text
+            assert "Price badlo" in home.text
+
+            bookings = client.get("/dashboard/bookings")
+            assert bookings.status_code == 200
+            assert "Bookings" in bookings.text
+            # Seeded appointment aaj ya kal ki date par dikhni chahiye
+            found = ids["customer_name"] in bookings.text
+            if not found:
+                tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
+                bookings2 = client.get(f"/dashboard/bookings?date_q={tomorrow}")
+                found = ids["customer_name"] in bookings2.text
+            assert found, "Seeded appointment S-3 par nahi dikhi"
+
+            approvals = client.get("/dashboard/approvals")
+            assert approvals.status_code == 200
+            assert ids["customer_name"] in approvals.text
+            assert "800" in approvals.text
+
+            leads = client.get("/dashboard/leads")
+            assert leads.status_code == 200
+            assert ids["customer_name"] in leads.text
+            assert "hot" in leads.text
+            assert "Orders" in leads.text
+            assert "Haircut" in leads.text  # order item
+
+            handoffs = client.get("/dashboard/handoffs")
+            assert handoffs.status_code == 200
+            assert ids["customer_name"] in handoffs.text
+
+            report = client.get("/dashboard/report")
+            assert report.status_code == 200
+            assert "AI Cost" in report.text
+
+            docs = client.get("/dashboard/documents")
+            assert docs.status_code == 200
+            assert "Documents" in docs.text
+            assert "chunk" not in docs.text.lower().replace("chunks", "")
+
+            evals = client.get("/dashboard/evals")
+            assert evals.status_code == 200
+            assert "Evals" in evals.text
+
+            services = client.get("/dashboard/services")
+            assert services.status_code == 200
+            # Jinja HTML me & ko &amp; bana deta hai, isliye raw HTML se milao.
+            assert "Services &amp; Price" in services.text
+            assert "Haircut" in services.text
+            assert "500" in services.text
+
+            settings_page = client.get("/dashboard/settings")
+            assert settings_page.status_code == 200
+            assert "Sound" in settings_page.text
+            assert "Working Hours" in settings_page.text
+
+            more = client.get("/dashboard/more")
+            assert more.status_code == 200
+            # More menu order sirf menu hisse ke andar check karo — header ke
+            # gear icon ka title bhi "Settings" hai, wo jaanch se bahar rahe.
+            # Design order: Services -> Documents -> Report -> Evals -> Handoff
+            # -> Test Chat -> Settings (aakhri).
+            menu_start = more.text.index('<div class="menu-list">')
+            menu_html = more.text[menu_start:]
+            order_idx = [
+                menu_html.index(x)
+                for x in ["Services &amp; Price", "Documents", "Report", "Evals", "Handoff", "Test Chat", "Settings"]
+            ]
+            assert order_idx == sorted(order_idx)
+
+            onboarding = client.get("/dashboard/onboarding")
+            assert onboarding.status_code == 200
+            assert "Business type chuno" in onboarding.text
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_price_change_live_and_restored(monkeypatch):
+    engine, Session = _make_client(monkeypatch)
+    try:
+        with TestClient(app) as client:
+            _login(client)
+
+            async def _haircut():
+                async with Session() as s:
+                    biz = (
+                        await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+                    ).scalar_one()
+                    svc = (
+                        await s.execute(select(Service).where(Service.business_id == biz.id, Service.name == "Haircut"))
+                    ).scalar_one()
+                    return svc.id, svc.price_inr
+
+            svc_id, original = asyncio.run(_haircut())
+            try:
+                resp = client.post(
+                    f"/dashboard/services/{svc_id}/price",
+                    data={"price_inr": "550"},
+                    follow_redirects=True,
+                )
+                assert resp.status_code == 200
+                assert "Naya price live ho gaya" in resp.text
+                _, new_price = asyncio.run(_haircut())
+                assert new_price == Decimal("550.00")
+            finally:
+                # Safai: purana price wapas (500)
+                client.post(
+                    f"/dashboard/services/{svc_id}/price",
+                    data={"price_inr": str(original)},
+                    follow_redirects=True,
+                )
+                _, restored = asyncio.run(_haircut())
+                assert restored == original
+    finally:
+        _cleanup_client(engine)
+
+
+def test_dashboard_handoff_resolve_resumes_bot(monkeypatch):
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            resp = client.post(
+                f"/dashboard/handoffs/{ids['handoff_id']}/resolve",
+                data={"resolution_note": "M6 test resolve"},
+                follow_redirects=True,
+            )
+            assert resp.status_code == 200
+
+            async def _check():
+                async with Session() as s:
+                    h = await s.get(Handoff, ids["handoff_id"])
+                    conv = await s.get(Conversation, ids["conversation_id"])
+                    return h.status, conv.status
+
+            h_status, conv_status = asyncio.run(_check())
+            assert h_status == "resolved"
+            assert conv_status == "bot"
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_approval_decide_reduces_pending(monkeypatch):
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            _login(client)
+
+            async def _pending():
+                async with Session() as s:
+                    from sqlalchemy import func as _f
+
+                    return (
+                        await s.execute(
+                            select(_f.count(Approval.id))
+                            .join(Conversation, Conversation.id == Approval.conversation_id)
+                            .join(Customer, Customer.id == Conversation.customer_id)
+                            .where(Customer.business_id == ids["business_id"], Approval.status == "pending")
+                        )
+                    ).scalar_one()
+
+            before = asyncio.run(_pending())
+            assert before >= 1
+            resp = client.post(
+                f"/dashboard/approvals/{ids['approval_id']}/decide",
+                data={"decision": "approved"},
+                follow_redirects=True,
+            )
+            assert resp.status_code == 200
+            after = asyncio.run(_pending())
+            assert after == before - 1
+
+            async def _status():
+                async with Session() as s:
+                    a = await s.get(Approval, ids["approval_id"])
+                    return a.status
+
+            assert asyncio.run(_status()) == "approved"
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_admin_api_new_endpoints_auth_and_scope(monkeypatch):
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        with TestClient(app) as client:
+            # Bina token -> 401
+            for path in ["/admin/approvals", "/admin/orders", "/admin/leads", "/admin/business"]:
+                assert client.get(path).status_code == 401, path
+
+            login = client.post(
+                "/auth/login",
+                json={"username": "owner", "password": "demo-admin-pass-change-me"},
+            )
+            assert login.status_code == 200
+            token = login.json()["access_token"]
+            headers = {"Authorization": f"Bearer {token}"}
+
+            approvals = client.get("/admin/approvals", headers=headers)
+            assert approvals.status_code == 200
+            assert approvals.json()["total"] >= 1
+
+            orders = client.get("/admin/orders", headers=headers)
+            assert orders.status_code == 200
+            assert any(o["id"] == ids["order_id"] for o in orders.json()["orders"])
+
+            leads = client.get("/admin/leads", headers=headers)
+            assert leads.status_code == 200
+            assert any(lead["score"] == "hot" for lead in leads.json()["leads"])
+
+            business = client.get("/admin/business", headers=headers)
+            assert business.status_code == 200
+            assert business.json()["type"] == "salon"
+
+            decide = client.post(
+                f"/admin/approvals/{ids['approval_id']}",
+                json={"decision": "rejected"},
+                headers=headers,
+            )
+            assert decide.status_code == 200
+            assert decide.json()["status"] == "rejected"
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)

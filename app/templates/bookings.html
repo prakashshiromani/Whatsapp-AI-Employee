@@ -1,24 +1,51 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Bookings</h1>
-{% if appointments %}
-  {% for a in appointments %}
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>{{ a.customer_name }} ({{ a.customer_wa_id }})</strong>
-      <span class="badge badge-{{ a.status }}">{{ a.status }}</span>
-    </div>
-    <div style="color:var(--muted);font-size:14px;margin:6px 0;">
-      {{ a.service_name }} · Staff: {{ a.staff_name }} · {{ a.starts_at }}
-    </div>
-    {% if a.status == 'confirmed' %}
-    <form method="post" action="/dashboard/bookings/{{ a.id }}/cancel" style="display:inline;">
-      <button type="submit" class="btn btn-reject" style="padding:6px 12px;font-size:14px;">Cancel</button>
-    </form>
-    {% endif %}
-  </div>
+<h1>{{ tpl.action_label }}</h1>
+<p class="muted">{{ sel_label }} · {{ appointments|length }} {{ tpl.action_singular }}s</p>
+
+<div class="chips">
+  {% for chip in chips %}
+  <a class="chip {% if chip.active %}active{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}">{{ chip.label }} · <span class="chip-count">{{ chip.count }}</span></a>
   {% endfor %}
-{% else %}
-  <div class="card empty-state">Abhi koi booking nahi hai.</div>
-{% endif %}
+</div>
+<form method="get" action="/dashboard/bookings" style="display:flex;gap:8px;align-items:center;">
+  <input type="date" name="date_q" value="{{ sel_date }}" style="margin:0;" />
+  <button class="btn btn-primary" type="submit">Din dekho</button>
+</form>
+
+<div class="card" style="margin-top:14px;">
+  {% if appointments %}
+    {% for a in appointments %}
+    <div class="row-item">
+      <div class="row-main">
+        <div class="row-name">{{ a.customer_name }}</div>
+        <div class="row-sub">{{ a.time }} · {{ a.service_name }} · {{ a.staff_name }} · ₹{{ a.price }}</div>
+        <div class="row-sub">{{ a.customer_wa_id }}</div>
+      </div>
+      <div class="row-side">
+        <span class="badge badge-{{ a.status }}">{{ a.status }}</span>
+        {% if a.status == "confirmed" %}
+        <div class="btn-row" style="margin-top:8px;justify-content:flex-end;">
+          <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Ye {{ tpl.action_singular }} complete mark karun?">
+            <input type="hidden" name="status" value="completed" />
+            <input type="hidden" name="date_q" value="{{ sel_date }}" />
+            <button class="btn btn-approve btn-sm" type="submit">Complete</button>
+          </form>
+          <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Pakka? Ye {{ tpl.action_singular }} cancel ho jayegi.">
+            <input type="hidden" name="status" value="cancelled" />
+            <input type="hidden" name="date_q" value="{{ sel_date }}" />
+            <button class="btn btn-reject btn-sm" type="submit">Cancel</button>
+          </form>
+        </div>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="empty-state">
+      <div class="big">Is din koi {{ tpl.action_singular }} nahi hai</div>
+      <div>Doosra din chuno, ya customer ke WhatsApp {{ tpl.action_singular }} ka intezaar karo.</div>
+    </div>
+  {% endif %}
+</div>
 {% endblock %}

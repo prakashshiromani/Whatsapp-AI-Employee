@@ -1,17 +1,16 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="card" style="margin-top:24px;">
+<div class="card" style="max-width:420px;margin:24px auto;">
   <h1>Admin Login</h1>
-  <p style="color:var(--muted);">Apna username aur password dalkar dashboard kholein.</p>
-  {% if error %}
-  <div class="alert-err">{{ error }}</div>
-  {% endif %}
+  <p class="muted">Apne Admin account se login karo.</p>
+  {% if error %}<div class="alert-err">{{ error }}</div>{% endif %}
   <form method="post" action="/dashboard/login">
-    <label>Username</label>
-    <input type="text" name="username" required placeholder="owner" />
-    <label>Password</label>
-    <input type="password" name="password" required placeholder="••••••••" />
-    <button type="submit" class="btn btn-primary" style="width:100%;">Login</button>
+    <label for="username">Username</label>
+    <input id="username" name="username" type="text" required autocomplete="username" placeholder="owner" />
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Password likho" />
+    <button class="btn btn-primary btn-block" type="submit">Login karo</button>
   </form>
+  <p class="small muted" style="margin-top:12px;">Login ke baad Aaj ka Din khulega. Bina login dashboard ka koi data nahi dikhta.</p>
 </div>
 {% endblock %}

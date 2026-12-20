@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Approvals</h1>
+<p class="muted">Pending: <strong id="pending-count">{{ approvals|length }}</strong> — bade discount aur risky kaam tumhari haan ke bina nahi honge.</p>
+
+{% if approvals %}
+<div class="card-stagger">
+  {% for a in approvals %}
+  <div class="card">
+    <div class="row-item" style="border:none;padding:0;">
+      <div class="row-main">
+        <div class="row-name">{{ a.customer_name }}</div>
+        <div class="row-sub">Kaam: {{ a.action_label }}{% if a.detail %} · {{ a.detail }}{% endif %}</div>
+        <div class="row-sub">{{ a.when }}{% if a.amount %} · Paisa/Risk: ₹{{ a.amount }}{% endif %}</div>
+      </div>
+      <div class="row-side"><span class="badge badge-pending">Pending</span></div>
+    </div>
+    <div class="btn-row" style="margin-top:12px;">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam approve ho jayega.">
+        <input type="hidden" name="decision" value="approved" />
+        <button class="btn btn-approve" type="submit">Approve ✓</button>
+      </form>
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam reject ho jayega.">
+        <input type="hidden" name="decision" value="rejected" />
+        <button class="btn btn-reject" type="submit">Reject ✕</button>
+      </form>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card"><div class="empty-state">
+  <div class="big">Koi pending approval nahi hai</div>
+  <div>Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.</div>
+</div></div>
+{% endif %}
+
+<p class="small muted">Note: Approve/Reject par status aur counters turant badal jate hain. Customer ko confirmation message bhejna aur bot ko wahi se aage badhana Step 3 me judega.</p>
+
+{% if decided %}
+<div class="card">
+  <h2>Haal ke faisle</h2>
+  {% for d in decided %}
+  <div class="row-item">
+    <div class="row-main"><div class="row-name">{{ d.customer_name }}</div><div class="row-sub">{{ d.action_label }}</div></div>
+    <div class="row-side"><span class="badge badge-{{ d.status }}">{{ d.status }}</span></div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>More</h1>
+<div class="menu-list">
+  <a href="/dashboard/services"><span>{{ tpl.item_label }}<span class="menu-sub">Price badlo, nayi {{ tpl.item_singular|lower }} jodo</span></span><span aria-hidden="true">›</span></a>
+  <a href="/dashboard/documents"><span>Documents<span class="menu-sub">Price list / Policy / FAQ dalo</span></span><span aria-hidden="true">›</span></a>
+  <a href="/dashboard/report"><span>Report<span class="menu-sub">Hisaab aur AI kharcha</span></span><span aria-hidden="true">›</span></a>
+  <a href="/dashboard/evals"><span>Evals<span class="menu-sub">Aakhri eval run ka result</span></span><span aria-hidden="true">›</span></a>
+  <a href="/dashboard/handoffs"><span>Handoff Queue{% if open_handoffs %} ({{ open_handoffs }}){% endif %}<span class="menu-sub">Insaan ka jawab maangne wale customer</span></span><span aria-hidden="true">›</span></a>
+  <a href="/dashboard/chat"><span>Test Chat<span class="menu-sub">WhatsApp ke bina agent test karo</span></span><span aria-hidden="true">›</span></a>
+  <a href="/dashboard/settings"><span>Settings<span class="menu-sub">Business, hours, AI, sound</span></span><span aria-hidden="true">›</span></a>
+</div>
+{% endblock %}

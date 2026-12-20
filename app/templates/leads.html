@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Leads</h1>
+<p class="muted">Garam lead sabse upar — pehle unse baat karo.</p>
+
+{% if leads %}
+<div class="card-stagger">
+  {% for lead in leads %}
+  <div class="card {% if lead.score == 'hot' %}card-hot{% endif %}">
+    <div class="row-item" style="border:none;padding:0;">
+      <div class="row-main">
+        <div class="row-name">{{ lead.customer_name }}</div>
+        <div class="row-sub">Interest: {{ lead.interest }}</div>
+        <div class="row-sub">Stage: {{ lead.stage }} · {{ lead.when }}</div>
+      </div>
+      <div class="row-side"><span class="badge badge-{{ lead.score }}">{{ lead.score }}</span></div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card"><div class="empty-state">
+  <div class="big">Abhi koi lead nahi hai</div>
+  <div>Customer interest dikhayega to lead yahan ban jayegi.</div>
+</div></div>
+{% endif %}
+
+<h2 style="margin-top:20px;">Orders</h2>
+<p class="muted">Customer ke confirm orders (Step 1 ke Order flow se bane hue bhi yahi dikhenge).</p>
+{% if orders %}
+<div class="card">
+  {% for o in orders %}
+  <div class="row-item">
+    <div class="row-main">
+      <div class="row-name">{{ o.customer_name }}</div>
+      <div class="row-sub">{{ o.items_text }}</div>
+      <div class="row-sub">{{ o.when }} · Total ₹{{ o.total }}</div>
+    </div>
+    <div class="row-side"><span class="badge badge-{{ o.status }}">{{ o.status }}</span></div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="card"><div class="empty-state">
+  <div class="big">Abhi koi order nahi hai</div>
+  <div>Order confirm hote hi yahan dikh jayega.</div>
+</div></div>
+{% endif %}
+{% endblock %}

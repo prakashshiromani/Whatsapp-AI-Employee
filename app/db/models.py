@@ -496,7 +496,7 @@ class SecurityEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('auth_failure','rate_limit','injection_attempt','grounding_fail','window_violation','idempotency_collision','provider_fail','price_draft_confirmed','business_type_changed')",
+            "event_type IN ('auth_failure','rate_limit','injection_attempt','grounding_fail','window_violation','idempotency_collision','provider_fail','price_draft_confirmed','business_type_changed','approval_decided')",
             name="ck_security_events_type",
         ),
         CheckConstraint("severity IN ('low','medium','high')", name="ck_security_events_severity"),

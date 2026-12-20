@@ -1,47 +1,69 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Aaj ka Din</h1>
+<p class="muted">{{ today_label }}</p>
+
 <div class="grid-3">
-  <div class="card" style="margin:0;">
-    <div class="stat-num">{{ bookings_count }}</div>
-    <div class="stat-label">Aaj ki Bookings</div>
+  <div class="card stat-card">
+    <div class="stat-num" data-count="{{ bookings_count }}">{{ bookings_count }}</div>
+    <div class="stat-label">Aaj ki {{ tpl.action_singular }}s</div>
   </div>
-  <div class="card" style="margin:0;">
-    <div class="stat-num">{{ open_handoffs }}</div>
-    <div class="stat-label">Open Handoffs</div>
+  <div class="card stat-card">
+    <div class="stat-num" data-count="{{ pending_approvals }}">{{ pending_approvals }}</div>
+    <div class="stat-label">Pending approval</div>
   </div>
-  <div class="card" style="margin:0;">
-    <div class="stat-num">{{ live_services }}</div>
-    <div class="stat-label">Live Services</div>
+  <div class="card stat-card">
+    <div class="stat-num" data-count="{{ hot_leads }}">{{ hot_leads }}</div>
+    <div class="stat-label">Garam lead</div>
   </div>
 </div>
 
 <div class="card">
-  <strong>Documents:</strong> {{ docs_ready }} Ready · {{ docs_processing }} Processing
-  <a href="/dashboard/documents" style="float:right;color:var(--primary);font-weight:600;">Dekho →</a>
-</div>
-
-<div class="grid-3" style="grid-template-columns:1fr 1fr;">
-  <a class="card btn" href="/dashboard/services" style="text-align:center;">Price badlo →</a>
-  <a class="card btn" href="/dashboard/documents" style="text-align:center;">Document dalo →</a>
-</div>
-
-<div class="card">
-  <div class="stat-label">Aaj ka AI kharcha: <strong>₹{{ ai_cost_inr }}</strong></div>
-</div>
-
-<h2>Recent Bookings</h2>
-{% if recent_bookings %}
-  {% for b in recent_bookings %}
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>{{ b.customer_name }}</strong>
-      <span class="badge badge-{{ b.status }}">{{ b.status }}</span>
+  <h2>Aaj ki {{ tpl.action_label }} ({{ bookings_count }})</h2>
+  {% if today_list %}
+    {% for b in today_list %}
+    <div class="row-item">
+      <div class="row-main">
+        <div class="row-name">{{ b.customer_name }}</div>
+        <div class="row-sub">{{ b.time }} · {{ b.service_name }} · ₹{{ b.price }}</div>
+      </div>
+      <div class="row-side"><span class="badge badge-{{ b.status }}">{{ b.status }}</span></div>
     </div>
-    <div style="color:var(--muted);font-size:14px;margin-top:4px;">{{ b.service_name }} · {{ b.starts_at }}</div>
-  </div>
-  {% endfor %}
-{% else %}
-  <div class="card empty-state">Aaj koi booking nahi hai.</div>
+    {% endfor %}
+    {% if more_count %}<p class="muted" style="margin-top:10px;">+{{ more_count }} aur — <a href="/dashboard/bookings">saari dekho</a></p>{% endif %}
+  {% else %}
+    <div class="empty-state">
+      <div class="big">Aaj koi {{ tpl.action_singular }} nahi hai</div>
+      <div>Jaise hi customer WhatsApp par {{ tpl.action_singular }} karega, yahan dikh jayega.</div>
+    </div>
+  {% endif %}
+</div>
+
+<a class="strip {% if docs_stuck %}strip-warn{% endif %}" href="/dashboard/documents">
+  <span>Documents: <strong>{{ docs_ready }} Ready</strong> · {{ docs_processing }} Processing{% if docs_stuck %} — ek document 10 minute se zyada atka hai{% endif %}</span>
+  <span aria-hidden="true">›</span>
+</a>
+
+<div class="grid-2">
+  <a class="card shortcut" href="/dashboard/services" style="text-decoration:none;color:inherit;">
+    <div class="s-title">Price badlo</div>
+    <div class="s-sub">{{ tpl.item_label }} me jaakar naya price live karo</div>
+  </a>
+  <a class="card shortcut" href="/dashboard/documents" style="text-decoration:none;color:inherit;">
+    <div class="s-title">Document dalo</div>
+    <div class="s-sub">Price list / Policy / FAQ upload karo</div>
+  </a>
+</div>
+
+<div class="strip">
+  <span>Aaj ka AI kharcha <strong>₹{{ ai_cost_inr }}</strong> · ₹{{ per_conversation_inr }}/conversation</span>
+  <a href="/dashboard/report" class="btn btn-sm">Report</a>
+</div>
+
+{% if open_handoffs %}
+<a class="strip" href="/dashboard/handoffs">
+  <span><strong>{{ open_handoffs }}</strong> customer insaan ka jawab maang rahe hain</span>
+  <span aria-hidden="true">›</span>
+</a>
 {% endif %}
 {% endblock %}

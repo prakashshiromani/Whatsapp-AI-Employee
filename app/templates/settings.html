@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Settings</h1>
+
+<form id="settings-form" method="post" action="/dashboard/settings/save">
+  <div class="card">
+    <h2>Business Profile</h2>
+    <label for="biz-name">Business naam</label>
+    <input id="biz-name" name="name" type="text" required value="{{ business.name }}" maxlength="120" />
+    <label for="biz-phone">Phone</label>
+    <input id="biz-phone" name="phone" type="tel" value="{{ phone }}" maxlength="30" placeholder="Apna business phone" />
+    <label for="biz-address">Address</label>
+    <input id="biz-address" name="address" type="text" value="{{ address }}" maxlength="300" placeholder="Dukaan ka address" />
+    <label>Business Type</label>
+    <div class="chips" role="radiogroup" aria-label="Business type">
+      {% for t in ["salon", "kirana", "clinic", "coaching"] %}
+      <label class="chip"><input type="radio" name="biz_type" value="{{ t }}" {% if biz_type == t %}checked{% endif %} style="width:auto;margin:0 6px 0 0;" />{{ t|capitalize }}</label>
+      {% endfor %}
+    </div>
+    <p class="small muted">Type badalte hi dashboard ke naam ({{ tpl.action_label }}, {{ tpl.item_label }}) badal jayenge. Nayi price table ka draft-confirm wala poora raasta Step 4 me aayega — tab tak purani live price table chalti rahegi.</p>
+  </div>
+
+  <div class="card">
+    <h2>Working Hours</h2>
+    <p class="small muted">Dukaan ke khulne-band hone ka time. Band din par tick karo.</p>
+    {% for row in hours_rows %}
+    <div class="hours-row">
+      <span class="day-name">{{ row.label }}</span>
+      <input type="time" name="open_{{ row.key }}" value="{{ row.open }}" aria-label="{{ row.label }} khulne ka time" />
+      <input type="time" name="close_{{ row.key }}" value="{{ row.close }}" aria-label="{{ row.label }} band hone ka time" />
+      <label style="margin:0;"><input type="checkbox" name="closed_{{ row.key }}" value="1" {% if row.closed %}checked{% endif %} style="width:auto;margin:0 4px 0 0;" />Band</label>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="card">
+    <h2>AI Settings</h2>
+    <div class="toggle-row">
+      <div><div class="t-label">Voice jawab</div><div class="t-sub">Customer voice bheje to AI voice me jawab de</div></div>
+      <label class="switch"><input type="checkbox" name="voice" value="1" {% if ai.voice %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div><div class="t-label">Photo samajhna</div><div class="t-sub">Customer photo bheje to AI pehchane</div></div>
+      <label class="switch"><input type="checkbox" name="photo" value="1" {% if ai.photo %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div><div class="t-label">Auto reminder</div><div class="t-sub">{{ tpl.action_singular|capitalize }} se pehle yaad dilana</div></div>
+      <label class="switch"><input type="checkbox" name="reminder" value="1" {% if ai.reminder %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div><div class="t-label">Customer memory</div><div class="t-sub">Purane customer ko naam se pehchanna</div></div>
+      <label class="switch"><input type="checkbox" name="memory" value="1" {% if ai.memory %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <label for="discount-limit" style="margin-top:12px;">Discount approval limit (₹)</label>
+    <input id="discount-limit" name="discount_limit_inr" type="number" min="0" step="1" value="{{ ai.discount_limit_inr }}" />
+    <p class="small muted">Isse bada discount Admin approval ke bina nahi hoga.</p>
+    <label for="ai-language">AI bhasha</label>
+    <select id="ai-language" name="language">
+      <option value="hinglish" {% if ai.language == "hinglish" %}selected{% endif %}>Hinglish</option>
+      <option value="hindi" {% if ai.language == "hindi" %}selected{% endif %}>Hindi</option>
+      <option value="english" {% if ai.language == "english" %}selected{% endif %}>English</option>
+    </select>
+    <p class="small muted">Ye settings asal me save hoti hain (business settings me). Inka bot-engine par poora asar Step 3/7 ki wiring ke saath pakka hoga.</p>
+  </div>
+
+  <div class="card">
+    <h2>Notifications</h2>
+    <div class="toggle-row">
+      <div><div class="t-label">Naya lead alert</div><div class="t-sub">Garam lead aaye to batao</div></div>
+      <label class="switch"><input type="checkbox" name="lead_alert" value="1" {% if notif.lead_alert %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div><div class="t-label">Handoff alert</div><div class="t-sub">Customer insaan maange to batao</div></div>
+      <label class="switch"><input type="checkbox" name="handoff_alert" value="1" {% if notif.handoff_alert %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+    <div class="toggle-row">
+      <div><div class="t-label">Roz subah report (9 AM)</div><div class="t-sub">Subah ki report taiyaar mile</div></div>
+      <label class="switch"><input type="checkbox" name="morning_report" value="1" {% if notif.morning_report %}checked{% endif %} /><span class="track"></span></label>
+    </div>
+  </div>
+
+  <div class="save-bar">
+    <button class="btn btn-primary" type="submit" style="flex:1;">Save karo</button>
+    <span class="small muted">Badlav save kiye bina bahar gaye to chetaavni milegi.</span>
+  </div>
+</form>
+
+<div class="card">
+  <h2>Staff</h2>
+  {% if staff %}
+    {% for st in staff %}
+    <div class="row-item">
+      <div class="row-main"><div class="row-name">{{ st.name }}</div></div>
+      <div class="row-side">{% if st.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}</div>
+    </div>
+    {% endfor %}
+  {% else %}
+    <div class="empty-state"><div class="big">Abhi koi staff nahi hai</div></div>
+  {% endif %}
+  <form method="post" action="/dashboard/settings/staff" style="margin-top:12px;">
+    <label for="staff-name">Naya staff jodo</label>
+    <div class="price-input-row">
+      <input id="staff-name" name="name" type="text" required maxlength="80" placeholder="Staff ka naam" />
+      <button class="btn btn-primary" type="submit">Jodo</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>WhatsApp Connection</h2>
+  {% if wa_connected %}
+  <div class="row-item"><span>Status</span><span class="badge badge-confirmed">Connected</span></div>
+  <div class="row-item"><span>Number ID</span><strong>{{ wa_number_masked }}</strong></div>
+  <p class="small muted">Suraksha ke liye poora number aur token yahan kabhi nahi dikhta. 24-hour window aur template status ka live view Step 3/7 me judega.</p>
+  {% else %}
+  <div class="empty-state"><div class="big">WhatsApp abhi connected nahi hai</div><div>Number jodna onboarding (Step 4) ke saath hoga.</div></div>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Sound &amp; Animation</h2>
+  <div class="toggle-row">
+    <div><div class="t-label">Sound</div><div class="t-sub">Dashboard ke important event par sound baje</div></div>
+    <label class="switch"><input type="checkbox" id="sound-toggle" /><span class="track"></span></label>
+  </div>
+  <label for="sound-volume" style="margin-top:12px;">Volume</label>
+  <input id="sound-volume" type="range" min="0" max="100" value="70" />
+  <div class="toggle-row">
+    <div><div class="t-label">Motion kam karo</div><div class="t-sub">Animation lagbhag turant ho jayegi</div></div>
+    <label class="switch"><input type="checkbox" id="motion-toggle" /><span class="track"></span></label>
+  </div>
+  <h3 style="margin-top:14px;">Sound suno</h3>
+  <div class="btn-row">
+    <button class="btn btn-sm" type="button" data-sound-test="booking">Booking</button>
+    <button class="btn btn-sm" type="button" data-sound-test="approval">Approval</button>
+    <button class="btn btn-sm" type="button" data-sound-test="handoff">Handoff</button>
+    <button class="btn btn-sm" type="button" data-sound-test="success">Success</button>
+  </div>
+  <p class="small muted" style="margin-top:10px;">Sound sirf is dashboard me bajega. WhatsApp chat ke sound WhatsApp ke apne hote hain. Sound band ho tab bhi badge, toast aur card har event par dikhega. Default abhi OFF hai — pehle sun kar faisla karo, phir chalu karo.</p>
+</div>
+
+<div class="card">
+  <h2>Data &amp; Safety</h2>
+  <p>Customer ka data sirf tumhare business ke liye hai — doosre business ka data kabhi nahi dikhta. Dashboard me customer ka phone number sirf Admin ko dikhta hai; customer ko doosre customer ki jaankari kabhi nahi jati.</p>
+  <p class="small muted">Demo data reset ka asal raasta abhi nahi bana hai, isliye yahan reset button nahi rakha (dead button mana hai). Reset Step 7 hardening ke saath aayega.</p>
+  <div class="btn-row" style="margin-top:10px;">
+    <a class="btn" href="/dashboard/chat">Test Chat kholo</a>
+    <a class="btn" href="/dashboard/onboarding">Onboarding dekho</a>
+  </div>
+</div>
+{% endblock %}

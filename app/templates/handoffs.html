@@ -1,25 +1,46 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Conversations & Handoff</h1>
+<h1>Handoff Queue</h1>
+<p class="muted">Ye customer insaan ka jawab maang rahe hain. Handoff ke dauraan bot pause rehta hai — Resolve karte hi bot phir jawab dega.</p>
+
 {% if handoffs %}
+<div class="card-stagger">
   {% for h in handoffs %}
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>{{ h.customer_name }} ({{ h.customer_wa_id }})</strong>
-      <span class="badge badge-open">{{ h.reason }}</span>
+  <div class="card card-handoff">
+    <div class="row-item" style="border:none;padding:0;">
+      <div class="row-main">
+        <div class="row-name">{{ h.customer_name }}</div>
+        <div class="row-sub">Reason: {{ h.reason }} · {{ h.when }}</div>
+        {% if h.summary %}<div class="row-sub">{{ h.summary }}</div>{% endif %}
+      </div>
+      <div class="row-side"><span class="badge badge-open">Handoff</span></div>
     </div>
-    <p style="color:var(--muted);font-size:14px;margin:8px 0;">{{ h.summary or "Customer waiting for reply" }}</p>
+    <div class="msg-thread">
+      {% for m in h.messages %}
+      <div class="msg-line {{ m.direction }}">
+        <span class="who">{% if m.direction == "in" %}Customer{% else %}Bot/Admin{% endif %}:</span>
+        {{ m.body }} <span class="when">· {{ m.when }}</span>
+      </div>
+      {% else %}
+      <div class="muted">Koi message nahi mila.</div>
+      {% endfor %}
+    </div>
     <form method="post" action="/dashboard/handoffs/{{ h.id }}/reply">
-      <input type="text" name="message" required placeholder="Customer ko jawab likhein..." />
-      <button type="submit" class="btn btn-primary" style="padding:8px 14px;">Reply Bhejo</button>
+      <label for="reply-{{ h.id }}">Customer ko reply bhejo (WhatsApp par jayega)</label>
+      <textarea id="reply-{{ h.id }}" name="message" rows="3" required placeholder="Apna jawab likho…"></textarea>
+      <button class="btn btn-primary" type="submit">Reply bhejo</button>
     </form>
-    <form method="post" action="/dashboard/handoffs/{{ h.id }}/resolve" style="margin-top:8px;">
+    <form method="post" action="/dashboard/handoffs/{{ h.id }}/resolve" data-confirm="Pakka? Resolve karte hi bot phir se jawab dene lagega." style="margin-top:10px;">
       <input type="hidden" name="resolution_note" value="Resolved from dashboard" />
-      <button type="submit" class="btn btn-approve" style="padding:8px 14px;">Resolve (Bot Resume)</button>
+      <button class="btn btn-approve" type="submit">Resolve — bot resume karo</button>
     </form>
   </div>
   {% endfor %}
+</div>
 {% else %}
-  <div class="card empty-state">Koi open handoff nahi hai. Sab AI sambhal raha hai!</div>
+<div class="card"><div class="empty-state">
+  <div class="big">Koi open handoff nahi hai</div>
+  <div>Sab customer ko bot jawab de raha hai. Jab koi insaan maangega, yahan dikhega.</div>
+</div></div>
 {% endif %}
 {% endblock %}

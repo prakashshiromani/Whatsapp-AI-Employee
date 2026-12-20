@@ -1,37 +1,44 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Documents</h1>
-{% if message %}
-<div class="alert-ok">{{ message }}</div>
-{% endif %}
+<p class="muted">AI inhi documents ko padh kar jawab deta hai. Price ka sach hamesha {{ tpl.item_label }} table hai — document se price kabhi auto-live nahi hota.</p>
+
 <div class="card">
+  <h2>Document dalo</h2>
   <form method="post" action="/dashboard/documents/upload" enctype="multipart/form-data">
-    <label>Document chuno (PDF / TXT / MD)</label>
-    <input type="file" name="file" required />
-    <label>Category</label>
-    <select name="kind">
-      <option value="policy">Policy</option>
-      <option value="faq">FAQ</option>
-      <option value="price_list">Price list</option>
-      <option value="menu">Menu</option>
-    </select>
-    <button type="submit" class="btn btn-primary">Upload Karein</button>
+    <label>Document ki kism chuno</label>
+    <div class="chips" role="radiogroup" aria-label="Document kind">
+      <label class="chip"><input type="radio" name="kind" value="price_list" style="width:auto;margin:0 6px 0 0;" />Price list</label>
+      <label class="chip"><input type="radio" name="kind" value="policy" checked style="width:auto;margin:0 6px 0 0;" />Policy</label>
+      <label class="chip"><input type="radio" name="kind" value="faq" style="width:auto;margin:0 6px 0 0;" />FAQ</label>
+      <label class="chip"><input type="radio" name="kind" value="menu" style="width:auto;margin:0 6px 0 0;" />Menu</label>
+    </div>
+    <label for="doc-file">File chuno (PDF / text)</label>
+    <input id="doc-file" type="file" name="file" required />
+    <button class="btn btn-primary btn-block" type="submit">Upload karo</button>
   </form>
+  <p class="small muted">Upload ke baad AI padhega — status "Padh raha hai" se "Taiyaar hai" ho jayega. Price list se draft price table banana Step 4 me aayega; tab tak price sirf {{ tpl.item_label }} se badlega.</p>
 </div>
 
-{% if documents %}
-  {% for d in documents %}
-  <div class="card">
-    <div style="display:flex;justify-content:space-between;align-items:center;">
-      <strong>{{ d.filename }}</strong>
-      <span class="badge badge-{{ d.status }}">
-        {{ "Taiyaar hai (AI ne padh liya)" if d.status == "indexed" else ("Padh raha hai" if d.status == "pending_index" else "Fail") }}
-      </span>
+<div class="card">
+  <h2>Tumhare documents</h2>
+  {% if documents %}
+    {% for d in documents %}
+    <div class="row-item">
+      <div class="row-main">
+        <div class="row-name">{{ d.filename }}</div>
+        <div class="row-sub">{{ d.kind_label }} · {{ d.when }}</div>
+        {% if d.status == "superseded" %}<div class="row-sub">Band hai — AI isse jawab nahi deta</div>{% endif %}
+        {% if d.status == "indexed" %}<div class="row-sub">AI ne padh liya hai</div>{% endif %}
+      </div>
+      <div class="row-side"><span class="badge badge-{{ d.status }}">{{ d.status_label }}</span></div>
     </div>
-    <div style="color:var(--muted);font-size:14px;margin-top:4px;">{{ d.kind }} · v{{ d.version }}</div>
-  </div>
-  {% endfor %}
-{% else %}
-  <div class="card empty-state">Abhi koi document upload nahi hua hai.</div>
-{% endif %}
+    {% endfor %}
+  {% else %}
+    <div class="empty-state">
+      <div class="big">Abhi koi document nahi hai</div>
+      <div>Upar se apni price list ya policy dalo — AI usi se jawab dega.</div>
+    </div>
+  {% endif %}
+</div>
 {% endblock %}

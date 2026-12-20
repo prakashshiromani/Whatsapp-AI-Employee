@@ -220,7 +220,7 @@ def test_dashboard_jinja_pages_auth_and_render(monkeypatch):
             for path, expected_text in [
                 ("/dashboard/bookings", "Bookings"),
                 ("/dashboard/handoffs", "Handoff"),
-                ("/dashboard/services", "Services & Price"),
+                ("/dashboard/services", "Services &amp; Price"),
                 ("/dashboard/documents", "Documents"),
                 ("/dashboard/chat", "Test Chat"),
             ]:
