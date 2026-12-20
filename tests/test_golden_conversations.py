@@ -26,10 +26,16 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from app.agents.graph import run_agent_turn
-from app.api.admin import ApprovalDecision, decide_approval
+from app.agents.graph import resume_approval_turn, run_agent_turn
+from app.agents.nodes import _order_idem_key
+from app.api.admin import (
+    ApprovalDecision,
+    HandoffResolveRequest,
+    decide_approval,
+    resolve_handoff,
+)
 from app.api.dashboard import TYPE_TEMPLATES
-from app.channels.whatsapp import build_slot_row_id
+from app.channels.whatsapp import build_service_row_id, build_slot_row_id
 from app.config import get_settings
 from app.db.models import (
     AdminUser,
@@ -38,6 +44,7 @@ from app.db.models import (
     Business,
     Conversation,
     Customer,
+    Handoff,
     Job,
     Lead,
     Message,
@@ -49,8 +56,11 @@ from app.db.models import (
 from app.tools.registry import allowed_tools_for_business
 from app.db.seed import seed_demo_salon
 from app.providers.llm import LLMResponse
+from app.services.approval import cancel_pending_approval, supersede_discount_approval
 from app.services.booking import book_appointment, check_slots
-from app.worker.jobs import _send_whatsapp_reply
+from app.services.slots import parse_hinglish_datetime
+from app.services.handoff import request_handoff
+from app.worker.jobs import _send_whatsapp_reply, drain_kick_jobs, kick_jobs, process_job, requeue_skipped_jobs
 
 IST = ZoneInfo("Asia/Kolkata")
 # NOW asal clock se (test_m6_approval Fix 1 wala pattern). Fixed purana
@@ -100,12 +110,35 @@ class _FakeSender:
         return [bid for _, _, btns in self.buttons for bid, _ in btns]
 
 
+async def _restore_ai_enabled(s: AsyncSession) -> None:
+    """Demo salon ka AI toggle hamesha ON par wapas rakho (Fix38 G).
+
+    g8 AI band karke test karta hai; beech me failure aaye to band
+    toggle DB me rehkar baad wali files ko poison kar sakta hai.
+    Setup aur cleanup dono bina shart restore karte hain.
+    """
+    biz = (
+        await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+    ).scalars().first()
+    if biz is None:
+        return
+    settings = dict(biz.settings or {})
+    ai = dict(settings.get("ai") or {})
+    if ai.get("enabled") is not True:
+        ai["enabled"] = True
+        settings["ai"] = ai
+        biz.settings = settings
+        await s.commit()
+
+
 async def _setup(s: AsyncSession):
     await seed_demo_salon(s)
     biz = (
         await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
     ).scalar_one()
     await s.commit()
+    await _restore_ai_enabled(s)
+    await s.refresh(biz)
     return biz
 
 
@@ -139,10 +172,13 @@ async def _cleanup(engine, Session, cust_ids):
             if c:
                 await s.delete(c)
         await s.commit()
+        # Fix38 G: koi test beech me fail ho jaye tab bhi AI toggle
+        # ON par wapas — band toggle agli files ko poison nahi karega.
+        await _restore_ai_enabled(s)
     await engine.dispose()
 
 
-async def _turn(s, biz, cust, conv, message, slot_tap_id=None):
+async def _turn(s, biz, cust, conv, message, slot_tap_id=None, service_tap_id=None):
     return await run_agent_turn(
         s,
         business=biz,
@@ -152,6 +188,7 @@ async def _turn(s, biz, cust, conv, message, slot_tap_id=None):
         llm=_FailingProvider(),
         now=NOW,
         slot_tap_id=slot_tap_id,
+        service_tap_id=service_tap_id,
     )
 
 
@@ -171,6 +208,7 @@ async def _send_capture(s, biz, cust, conv, result):
         pending_offer=result.get("pending_offer"),
         pending_order=result.get("pending_order"),
         reply_kind=result.get("reply_kind"),
+        pending_booking_context=result.get("pending_booking_context"),
         now=NOW,
     )
     return sender
@@ -256,6 +294,71 @@ async def _free_haircut_slot(s, biz):
     raise AssertionError("agle hafte koi free Haircut slot nahi mila")
 
 
+async def _free_keratin_slot(s, biz):
+    """check_slots se pakka free Keratin slot + discount message."""
+    svc = (
+        await s.execute(
+            select(Service).where(Service.business_id == biz.id, Service.name == "Keratin")
+        )
+    ).scalars().first()
+    assert svc is not None, "Keratin service seed me nahi mili"
+    staff_id = (
+        await s.execute(
+            select(Staff.id)
+            .where(Staff.business_id == biz.id, Staff.active.is_(True))
+            .order_by(Staff.id)
+            .limit(1)
+        )
+    ).scalar_one()
+    base = NOW.date()
+    for widx in range(6):
+        days_ahead = (widx - base.weekday()) % 7
+        if days_ahead == 0:
+            days_ahead = 7
+        if days_ahead < 7:
+            days_ahead += 7
+        candidate = base + timedelta(days=days_ahead)
+        slots = await check_slots(
+            s, business_id=biz.id, staff_id=staff_id, service_id=svc.id,
+            target_date=candidate, now=NOW,
+        )
+        for slot in slots:
+            slot_ist = slot.astimezone(IST)
+            if slot_ist.minute == 0 and 13 <= slot_ist.hour <= 18:
+                period = "dopahar" if slot_ist.hour < 16 else "shaam"
+                message = (
+                    f"Agle hafte {_WEEKDAY_NAMES[widx]} {period} "
+                    f"{slot_ist.hour - 12} baje Keratin par 600 discount do"
+                )
+                return message, slot_ist
+    raise AssertionError("agle hafte koi free Keratin slot nahi mila")
+
+
+async def _owner_admin(s, biz):
+    admin = (
+        await s.execute(
+            select(AdminUser).where(AdminUser.business_id == biz.id, AdminUser.role == "owner")
+        )
+    ).scalars().first()
+    assert admin is not None, "owner admin seed me nahi mila"
+    return admin
+
+
+async def _drain_job_done(s, job_id, *, llm, sender):
+    """Fix8: sleep-poll ki jagah deterministic drain.
+
+    Registered kick tasks await hote hain; bacha 'pending' job
+    test engine par inline claim hokar chalta hai (process_job ka
+    claim atomic hai — double-process nahi). Drain ke baad
+    expire_all + fresh Job row wapas, taaki purane asserts aur
+    unke baad ke await-refresh waisi hi rahen.
+    """
+    factory = async_sessionmaker(bind=s.bind, class_=AsyncSession, expire_on_commit=False)
+    await drain_kick_jobs([job_id], llm=llm, sender=sender, session_factory=factory)
+    s.expire_all()
+    return await s.get(Job, int(job_id), populate_existing=True)
+
+
 def _run(coro_fn):
     engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
     Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
@@ -304,16 +407,25 @@ def test_g2_order_later_hi_then_confirm_same_conversation():
         assert await _orders(s, cust) == [], "confirm ke bina order nahi"
 
         # 2) Baad me bataunga: order pending raha, buttons wahi.
+        #    Fix38 G: ye explicit order_later faisla hai — G13
+        #    greeting-resume ise nahi katega; jawab order buttons ke
+        #    saath aata hai aur order abhi bhi nahi bana.
         r2 = await _turn(s, biz, cust, conv, "Baad me bataunga")
         assert "Order yahin rakha hai" in r2["reply"], r2["reply"]
         assert r2.get("pending_order") is not None
         assert r2.get("reply_kind") == "order", r2
+        sender2 = await _send_capture(s, biz, cust, conv, r2)
+        assert sender2.button_ids() == ["order_confirm", "order_later"], vars(sender2)
         assert await _orders(s, cust) == []
 
-        # 3) Hi: greeting saaf, order buttons NAHI (18:11 wala bug),
-        #    lekin pending order state me raha.
+        # 3) Hi (G13): pending order par greeting sawal NAHI — contextual
+        #    resume (order ka naam + Total), order buttons bhi NAHI
+        #    (18:11 wala bug), pending order state me raha.
         r3 = await _turn(s, biz, cust, conv, "Hi")
-        assert CLARIFY_Q in r3["reply"], r3["reply"]
+        assert CLARIFY_Q not in r3["reply"], r3["reply"]
+        # G13 resume key facts: dono services ke naam + Total 3399.
+        assert "Keratin" in r3["reply"] and "Hair Spa" in r3["reply"], r3["reply"]
+        assert "3,399" in r3["reply"], r3["reply"]
         assert r3.get("reply_kind") is None, r3
         assert r3.get("pending_order") is not None, "pending order Hi par mitna nahi chahiye"
         sender3 = await _send_capture(s, biz, cust, conv, r3)
@@ -385,6 +497,12 @@ def test_g4_price_haan_slot_tap_books_same_conversation():
         assert offer is not None, r3["reply"]
         proposed = datetime.fromisoformat(str(offer["proposed_starts_at"])).astimezone(IST)
         assert proposed == slot_ist, (proposed, slot_ist)
+        # Fix38 G: exact samay maanga tha, phir bhi poori din ki
+        # slot list jati hai (trim nahi) — manga gaya slot list me
+        # hai aur list me dusre samay bhi hain.
+        offer_slots = [datetime.fromisoformat(i).astimezone(IST) for i in offer["slots"]]
+        assert slot_ist in offer_slots, offer_slots
+        assert len(offer_slots) >= 2, offer_slots
         assert r3.get("pending_booking_service") is None
         sender3 = await _send_capture(s, biz, cust, conv, r3)
         assert len(sender3.lists) == 1 and sender3.buttons == [], vars(sender3)
@@ -425,6 +543,8 @@ def test_g5_ipl_scope_reply_no_button_leak():
         r2 = await _turn(s, biz, cust, conv, "IPL match kab hai")
         assert r2["intent"] == "offtopic", r2["reply"]
         assert "scope me nahi hai" in r2["reply"], r2["reply"]
+        assert CLARIFY_Q not in r2["reply"], r2["reply"]
+        assert "kaun se din" not in r2["reply"], r2["reply"]
         assert r2.get("reply_kind") is None, r2
         assert r2.get("pending_booking_service") is None, r2
         sender = await _send_capture(s, biz, cust, conv, r2)
@@ -841,11 +961,13 @@ def test_category_golden_engine(biz_type):
                 assert sender.button_ids() == ["order_confirm", "order_later"], vars(sender)
                 assert await _orders(s, cust) == []
 
-                # 3) Baad me bataunga -> Hi: greeting saaf, order pending raha.
+                # 3) Baad me bataunga -> Hi (G13): greeting sawal NAHI,
+                #    pending order ka resume (Total ke saath), buttons nahi.
                 r = await _turn(s, biz, cust, conv, "Baad me bataunga")
                 assert r.get("pending_order") is not None
                 r = await _turn(s, biz, cust, conv, "Hi")
-                assert CLARIFY_Q in r["reply"], r["reply"]
+                assert CLARIFY_Q not in r["reply"], r["reply"]
+                assert f"₹{cfg['order_total']}" in r["reply"], r["reply"]
                 assert r.get("reply_kind") is None, r
                 assert r.get("pending_order") is not None
                 sender = await _send_capture(s, biz, cust, conv, r)
@@ -1065,11 +1187,1534 @@ def test_kirana_discount_order_final_price():
             assert fake.button_ids() == ["order_confirm", "order_later"], vars(fake)
             assert fake.texts == [], vars(fake)
             assert any("₹50" in t for _, t, _ in fake.buttons), fake.buttons
+            # Discount Card: Total / Discount / Actual teeno lines.
+            card_text = " ".join(t for _, t, _ in fake.buttons).replace(",", "")
+            assert "Total price" in card_text and "₹650" in card_text, card_text
+            assert "Discount" in card_text and "₹600" in card_text, card_text
+            assert "Actual price" in card_text and "₹50" in card_text, card_text
             r = await _turn(s, biz, cust, conv, "Order confirm")
             orders = await _orders(s, cust)
             assert len(orders) == 2, orders
             assert float(orders[-1].total_inr) == 50.0, orders[-1].total_inr
             assert await _appointments(s, cust) == []
+        finally:
+            await _cleanup_category(s, biz.id, cust_ids)
+            cust_ids.clear()
+
+    _run(_case)
+
+
+def test_g7_resolve_requeue_discount_card_confirm():
+    """Dirty-state: pause me skip -> Resolve -> approval -> card -> confirm -> ID.
+
+    Asal cloud wala sequence (2026-12-20 raat): conversation purane
+    handoff me paused thi, discount message skip ho gaya. Resolve ke
+    baad bot ko wahi message khud process karna hai — customer dobara
+    nahi bhejega. Approve par Discount Card + Confirm buttons, booking
+    sirf Haan Confirm ke baad, phir Appointment ID.
+    """
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g7-requeue")
+        cust_ids.append(cust.id)
+        admin = await _owner_admin(s, biz)
+        message, slot_ist = await _free_keratin_slot(s, biz)
+
+        # 1) Conversation purane handoff me paused.
+        handoff = await request_handoff(
+            s, conversation_id=conv.id, reason="unclear", summary="purana handoff"
+        )
+        await s.refresh(conv)
+        assert conv.status == "human"
+
+        # 2) Customer discount maangta hai — job skip, koi jawab nahi.
+        msg = Message(
+            conversation_id=conv.id,
+            wa_message_id=f"gold_{uuid.uuid4().hex[:12]}",
+            direction="in",
+            type="text",
+            body=message,
+        )
+        s.add(msg)
+        await s.flush()
+        job = Job(message_id=msg.id, status="pending")
+        s.add(job)
+        await s.commit()
+        fake = _FakeSender()
+        await process_job(s, job_id=job.id, llm=_FailingProvider(), sender=fake)
+        await s.refresh(job)
+        assert job.status == "skipped" and job.last_error == "paused_human", job.status
+        assert fake.texts == [] and fake.buttons == [] and fake.lists == [], vars(fake)
+        assert await _appointments(s, cust) == []
+
+        # 3) Owner Resolve — bot wahi message khud process kare.
+        kick_llm = _FailingProvider()
+        out = await resolve_handoff(
+            handoff.id,
+            payload=HandoffResolveRequest(resolution_note="golden resolve"),
+            admin=admin,
+            db=s,
+            kick_llm=kick_llm,
+            kick_sender=fake,
+        )
+        assert out["requeued_jobs"] == 1, out
+        done_job = await _drain_job_done(s, int(job.id), llm=kick_llm, sender=fake)
+        assert done_job is not None and done_job.status == "done", done_job
+        # Fix38 G: _drain_job_done expire_all karta hai — aage ke
+        # turn se pehle rows await-refresh karo (MissingGreenlet se
+        # bachav; card asserts wahi rehte hain).
+        await s.refresh(biz)
+        await s.refresh(cust)
+        await s.refresh(conv)
+        await s.refresh(admin)
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None, "requeue ke baad approval nahi bana"
+        _assert_approval_fresh(appr)
+        sent = [t for _, t in fake.texts] + [t for _, t, _ in fake.buttons]
+        assert any("discount ki request admin ko bhej di hai" in t for t in sent), sent
+        assert await _appointments(s, cust) == []
+
+        # 4) Owner Approve — Discount Card + Confirm buttons, booking NAHI.
+        fake2 = _FakeSender()
+        out = await decide_approval(
+            appr.id,
+            payload=ApprovalDecision(decision="approved"),
+            admin=admin,
+            db=s,
+            sender=fake2,
+        )
+        assert out["customer_message_sent"] is True, out
+        assert fake2.button_ids() == ["confirm_yes", "confirm_no"], vars(fake2)
+        card = " ".join(t for _, t, _ in fake2.buttons).replace(",", "")
+        assert "Total price" in card and "₹2500" in card, card
+        assert "Discount" in card and "₹600" in card, card
+        assert "Actual price" in card and "₹1900" in card, card
+        assert "Appointment ID" not in card, card
+        assert await _appointments(s, cust) == [], "confirm se pehle booking ban gayi"
+
+        # 5) Customer Haan Confirm — ab booking + Appointment ID.
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        assert "1900" in r["reply"].replace(",", ""), r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].status == "confirmed", appts
+        assert appts[0].starts_at.astimezone(IST) == slot_ist
+        assert _appt_id_from_reply(r["reply"]) == appts[0].id
+
+        # 6) Dobara confirm dabaye to dusri booking nahi (idempotency).
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert len(await _appointments(s, cust)) == 1
+
+    _run(_case)
+
+
+def test_g8_ai_off_skip_then_on_requeue():
+    """AI band me skip hua message AI ON par khud process ho."""
+
+    async def _case(s, biz, cust_ids):
+        # Fix38 G: plain ids pakdo — _drain_job_done expire_all
+        # karta hai, uske baad ORM attribute chhoona MissingGreenlet
+        # deta hai. Har jagah plain int + await refresh/get chalega.
+        biz_id = int(biz.id)
+        settings = dict(biz.settings or {})
+        ai = dict(settings.get("ai") or {})
+        ai["enabled"] = False
+        settings["ai"] = ai
+        biz.settings = settings
+        await s.commit()
+        try:
+            cust, conv = await _new_customer(s, biz, "g8-aion")
+            cust_ids.append(int(cust.id))
+            conv_id = int(conv.id)
+            msg = Message(
+                conversation_id=conv_id,
+                wa_message_id=f"gold_{uuid.uuid4().hex[:12]}",
+                direction="in",
+                type="text",
+                body="Keratin ka price kya hai",
+            )
+            s.add(msg)
+            await s.flush()
+            job = Job(message_id=int(msg.id), status="pending")
+            s.add(job)
+            await s.commit()
+            job_id = int(job.id)
+            fake = _FakeSender()
+            await process_job(s, job_id=job_id, llm=_FailingProvider(), sender=fake)
+            # Fix1: populate_existing — raw UPDATE identity map nahi
+            # chhoota, bina iske purana 'pending' object milta tha
+            # jabki DB me 'skipped' tha (twin scalar query se padhta
+            # hai). Condition wahi, sirf read DB sach se.
+            job_row = await s.get(Job, job_id, populate_existing=True)
+            assert job_row is not None and job_row.status == "skipped", f"status={getattr(job_row, 'status', None)!r} last_error={getattr(job_row, 'last_error', None)!r}"
+            assert job_row.last_error == "ai_disabled", job_row.last_error
+            assert fake.texts == [] and fake.buttons == [], vars(fake)
+
+            biz_row = await s.get(Business, biz_id)
+            assert biz_row is not None
+            settings = dict(biz_row.settings or {})
+            ai = dict(settings.get("ai") or {})
+            ai["enabled"] = True
+            settings["ai"] = ai
+            biz_row.settings = settings
+            await s.commit()
+            requeued = await requeue_skipped_jobs(s, business_id=biz_id, reason="ai_disabled")
+            assert requeued == [job_id], requeued
+            llm = _FailingProvider()
+            kick_jobs(requeued, llm=llm, sender=fake)
+            done_job = await _drain_job_done(s, job_id, llm=llm, sender=fake)
+            assert done_job is not None and done_job.status == "done", f"got status={getattr(done_job, 'status', None)!r} last_error={getattr(done_job, 'last_error', None)!r}"
+            sent = [t for _, t in fake.texts] + [t for _, t, _ in fake.buttons]
+            assert any("2500" in t.replace(",", "") for t in sent), sent
+        finally:
+            # Failure par bhi AI ON wapas (fresh row, plain id se) —
+            # band toggle agli files ko poison nahi karega.
+            biz_row = await s.get(Business, biz_id)
+            if biz_row is not None:
+                settings = dict(biz_row.settings or {})
+                ai = dict(settings.get("ai") or {})
+                ai["enabled"] = True
+                settings["ai"] = ai
+                biz_row.settings = settings
+                await s.commit()
+
+    _run(_case)
+
+
+async def _service_id(s, biz, name):
+    svc = (
+        await s.execute(
+            select(Service).where(Service.business_id == biz.id, Service.name == name)
+        )
+    ).scalars().first()
+    assert svc is not None, f"{name} service seed me nahi mili"
+    return int(svc.id)
+
+
+def test_g9_service_picker_then_typed_time_confirm():
+    """Screenshot sequence: service pehle, slots baad me, typed time confirm.
+
+    Hi -> Appointment -> date (service nahi) -> service list (slots
+    NAHI) -> service tap -> slot list -> typed time -> Haan/Nahi ->
+    booking. Beech me greeting sawal kabhi wapas nahi.
+    """
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g9-picker")
+        cust_ids.append(cust.id)
+        _msg, slot_ist = await _free_haircut_slot(s, biz)
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+        typed = f"{slot_ist.hour - 12}:00"
+
+        r = await _turn(s, biz, cust, conv, "Hi")
+        assert CLARIFY_Q in r["reply"], r["reply"]
+
+        r = await _turn(s, biz, cust, conv, "Appointment")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert "kaun se din" in r["reply"].lower(), r["reply"]
+        assert r.get("pending_booking_context") is not None, r
+
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} jo bhi slot available ho")
+        assert r.get("reply_kind") == "service_list", r
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert "Available slots" not in r["reply"], r["reply"]
+        assert "11:00 AM" not in r["reply"], r["reply"]
+        ctx = r.get("pending_booking_context") or {}
+        assert ctx.get("date_iso") == slot_ist.date().isoformat(), ctx
+        assert ctx.get("services"), ctx
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert len(sender.lists) == 1, vars(sender)
+        _wa, _body, sections = sender.lists[0]
+        row_ids = [row["id"] for sec in sections for row in sec["rows"]]
+        assert row_ids and all(i.startswith("service_") for i in row_ids), row_ids
+        assert len(row_ids) <= 10, row_ids
+        assert sender.buttons == [], vars(sender)
+        # Turn contract: reply_kind service_list + context me date +
+        # live services snapshot (worker list isi se banti hai).
+        haircut_row_id = build_service_row_id(await _service_id(s, biz, "Haircut"))
+        assert haircut_row_id in row_ids, row_ids
+
+        haircut_id = await _service_id(s, biz, "Haircut")
+        r = await _turn(
+            s, biz, cust, conv, "Haircut",
+            service_tap_id=build_service_row_id(haircut_id),
+        )
+        assert r.get("reply_kind") == "slot_list", r
+        # Fix18 regression guard: service tap par service list
+        # dobara nahi aati (fragment-resume tap ko nahi katega).
+        assert "kaunsi service" not in r["reply"], r["reply"]
+        assert r.get("pending_offer"), r
+        assert len(r["pending_offer"]["slots"]) >= 2, r["pending_offer"]
+        _offer_slots = [datetime.fromisoformat(i).astimezone(IST) for i in r["pending_offer"]["slots"]]
+        assert slot_ist in _offer_slots, _offer_slots
+        assert r.get("pending_booking_context") is None, r
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert len(sender.lists) == 1, vars(sender)
+        _wa, _body, sections = sender.lists[0]
+        slot_rows = [row for sec in sections for row in sec["rows"]]
+        assert 2 <= len(slot_rows) <= 10, slot_rows
+        assert await _appointments(s, cust) == []
+
+        r = await _turn(s, biz, cust, conv, typed)
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "confirm", r
+        assert r.get("pending_action"), r
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == slot_ist, (starts, slot_ist)
+        assert await _appointments(s, cust) == [], "confirm se pehle booking ban gayi"
+
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].starts_at.astimezone(IST) == slot_ist, appts
+        assert r.get("pending_booking_context") is None, r
+
+        # Fix18 cross-file (Area 1): typed bare "haan" dobara —
+        # stale re-tap par wahi Appointment ID ke saath
+        # already-booked jawab, nayi slot list kabhi nahi,
+        # dusri booking kabhi nahi.
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert f"Appointment ID: {int(appts[0].id)}" in r["reply"], r["reply"]
+        assert "pehle hi pakki hai" in r["reply"], r["reply"]
+        assert r.get("reply_kind") is None, r
+        assert "Available slots" not in r["reply"], r["reply"]
+        assert "kaunsi service" not in r["reply"], r["reply"]
+        assert len(await _appointments(s, cust)) == 1
+
+    _run(_case)
+
+
+def test_g10_typed_time_variants_no_greeting():
+    """Typed time: adhoora "4:" chale, galat time par list dobara, greeting nahi."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g10-typed")
+        cust_ids.append(cust.id)
+        _msg, slot_ist = await _free_haircut_slot(s, biz)
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} Haircut book kar do")
+        assert r.get("reply_kind") == "slot_list", r
+        assert r.get("pending_offer"), r
+
+        # Galat time: slot list dobara, greeting sawal kabhi nahi.
+        r = await _turn(s, biz, cust, conv, "3:47")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "slot_list", r
+        assert "available nahi hai" in r["reply"], r["reply"]
+        assert await _appointments(s, cust) == []
+
+        # Adhoora time "4:" -> wahi slot confirm par.
+        r = await _turn(s, biz, cust, conv, f"{slot_ist.hour - 12}:")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "confirm", r
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == slot_ist, (starts, slot_ist)
+
+        # Nahi -> cancel, booking nahi, context saaf.
+        r = await _turn(s, biz, cust, conv, "nahi")
+        assert await _appointments(s, cust) == []
+        assert r.get("pending_action") is None, r
+        assert r.get("pending_booking_context") is None, r
+
+    _run(_case)
+
+
+def test_g11_time_first_then_service_list():
+    """Time pehle, service baad me: time context me rahe, service list aaye."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g11-timefirst")
+        cust_ids.append(cust.id)
+        _msg, slot_ist = await _free_haircut_slot(s, biz)
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+        typed = f"{slot_ist.hour - 12}:00"
+
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} jo bhi slot available ho")
+        assert r.get("reply_kind") == "service_list", r
+
+        r = await _turn(s, biz, cust, conv, typed)
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "service_list", r
+        ctx = r.get("pending_booking_context") or {}
+        assert (ctx.get("time_cand") or {}).get("hour12") == slot_ist.hour - 12, ctx
+        assert "Available slots" not in r["reply"], r["reply"]
+
+        haircut_id = await _service_id(s, biz, "Haircut")
+        r = await _turn(
+            s, biz, cust, conv, "Haircut",
+            service_tap_id=build_service_row_id(haircut_id),
+        )
+        assert r.get("reply_kind") == "slot_list", r
+        # Fix38 G: service chunte hi slot list aati hai; pehle chuna
+        # gaya samay proposed slot hai aur list me maujood hai.
+        # Booking abhi nahi bani — slot tap par Confirm buttons
+        # aayenge, booking sirf Haan ke baad.
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == slot_ist, (starts, slot_ist)
+        _offer_slots = [datetime.fromisoformat(i).astimezone(IST) for i in r["pending_offer"]["slots"]]
+        assert slot_ist in _offer_slots and len(_offer_slots) >= 2, _offer_slots
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert len(sender.lists) == 1 and sender.buttons == [], vars(sender)
+        _wa, _body, sections = sender.lists[0]
+        _slot_row_ids = [row["id"] for sec in sections for row in sec["rows"]]
+        assert _slot_row_ids and all(i.startswith("slot_") for i in _slot_row_ids), _slot_row_ids
+        assert await _appointments(s, cust) == []
+
+        # Chune hue slot par tap: Confirm buttons, booking abhi bhi nahi.
+        tap_id = build_slot_row_id(slot_ist, int(r["pending_offer"]["staff_id"]))
+        r = await _turn(s, biz, cust, conv, slot_ist.strftime("%I:%M %p").lstrip("0"), slot_tap_id=tap_id)
+        assert r.get("reply_kind") == "confirm", r
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == slot_ist, (starts, slot_ist)
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert sender.button_ids() == ["confirm_yes", "confirm_no"], vars(sender)
+        assert sender.lists == [], vars(sender)
+        assert await _appointments(s, cust) == [], "tap akela booking nahi karta"
+
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].starts_at.astimezone(IST) == slot_ist, appts
+
+    _run(_case)
+
+
+# =====================================================================
+# Scenario gaps G1/G2/G5/G6/G8/G13/G14/G15 — Area A (2026-12-20)
+# =====================================================================
+
+
+async def _book_via_turns(s, biz, cust, conv, service_name):
+    """Free slot par booking pakki karo; (slot_ist, appt_id) lauta."""
+    _msg, slot_ist = await _free_slot(s, biz, service_name)
+    weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+    r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} {service_name} book kar do")
+    assert r.get("reply_kind") == "slot_list", r
+    typed = f"{slot_ist.hour - 12}:00"
+    r = await _turn(s, biz, cust, conv, typed)
+    assert r.get("reply_kind") == "confirm", r
+    r = await _turn(s, biz, cust, conv, "haan")
+    assert "Appointment ID" in r["reply"], r["reply"]
+    return slot_ist, _appt_id_from_reply(r["reply"])
+
+
+def test_g12_mid_booking_price_question_resumes():
+    """G1: slot list ke beech price sawal -> jawab + wahi step resume."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g12-price-resume")
+        cust_ids.append(cust.id)
+        _msg, slot_ist = await _free_slot(s, biz, "Keratin")
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} Keratin book kar do")
+        assert r.get("reply_kind") == "slot_list", r
+        offer = r.get("pending_offer")
+        assert offer and offer["service_name"] == "Keratin", r
+        assert await _appointments(s, cust) == []
+
+        # Beech me price sawal: jawab table se, pending_offer intact,
+        # greeting sawal nahi, booking abhi bhi nahi.
+        r = await _turn(s, biz, cust, conv, "Hair Spa kitne ka hai?")
+        assert "₹899" in r["reply"], r["reply"]
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "slot_list", r
+        offer2 = r.get("pending_offer")
+        assert offer2 and offer2["service_name"] == "Keratin", r
+        assert offer2["slots"] == offer["slots"], (offer2, offer)
+        assert await _appointments(s, cust) == []
+
+        # "Haan 4 baje wala" jaisa jawab: service/date dobara nahi
+        # poochha jata, wahi Keratin slot confirm hota hai.
+        r = await _turn(s, biz, cust, conv, f"Haan {slot_ist.hour - 12} baje wala")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "confirm", r
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == slot_ist, (starts, slot_ist)
+        assert int(r["pending_action"]["arguments"]["service_id"]) == int(offer["service_id"]), r
+
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].starts_at.astimezone(IST) == slot_ist, appts
+        keratin_id = await _service_id(s, biz, "Keratin")
+        assert int(appts[0].service_id) == keratin_id, appts
+
+    _run(_case)
+
+
+def test_g13_single_slot_revision_readback():
+    """G2: confirm card par service+date+time badlaav -> naya card, purana gaya."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g13-revision")
+        cust_ids.append(cust.id)
+        _msg, slot_ist = await _free_haircut_slot(s, biz)
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} Haircut book kar do")
+        assert r.get("reply_kind") == "slot_list", r
+        r = await _turn(s, biz, cust, conv, f"{slot_ist.hour - 12}:00")
+        assert r.get("reply_kind") == "confirm", r
+        assert "Haircut" in r["reply"] and "₹500" in r["reply"], r["reply"]
+        assert await _appointments(s, cust) == []
+
+        # Badlaav: Keratin + parso + 5 baje. Naya confirm card naye
+        # values ke saath; booking abhi bhi nahi bani.
+        r = await _turn(s, biz, cust, conv, "Nahi, Keratin kar do parso 5 baje")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") in ("confirm", "slot_list"), r
+        action = r.get("pending_action")
+        assert action is not None, r["reply"]
+        keratin_id = await _service_id(s, biz, "Keratin")
+        assert int(action["arguments"]["service_id"]) == keratin_id, action
+        starts = datetime.fromisoformat(action["arguments"]["starts_at"]).astimezone(IST)
+        assert starts.date() == NOW.date() + timedelta(days=2), starts
+        assert starts.hour == 17, starts
+        assert "Keratin" in r["reply"] and "2500" in r["reply"], r["reply"]
+        # Fix18 regression guard: revision readback maanga gaya
+        # samay (5 baje) bolta hai, din ka pehla slot nahi.
+        assert "5 baje" in r["reply"], r["reply"]
+        assert await _appointments(s, cust) == [], "revision par booking ban gayi"
+
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1, appts
+        assert int(appts[0].service_id) == keratin_id, appts
+        assert appts[0].starts_at.astimezone(IST) == starts, appts
+
+    _run(_case)
+
+
+def test_g14_time_only_revision_and_discount_residue():
+    """G2 variants: sirf time badlaav; discount Nahi ke baad residue nahi."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g14-revision2")
+        cust_ids.append(cust.id)
+        _msg, slot_ist = await _free_haircut_slot(s, biz)
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} Haircut book kar do")
+        assert r.get("reply_kind") == "slot_list", r
+        slots = [datetime.fromisoformat(i).astimezone(IST) for i in r["pending_offer"]["slots"]]
+        on_hour = [d for d in slots if d.minute == 0 and 13 <= d.hour <= 18]
+        assert len(on_hour) >= 2, slots
+        first, second = on_hour[0], on_hour[1]
+
+        r = await _turn(s, biz, cust, conv, f"{first.hour - 12}:00")
+        assert r.get("reply_kind") == "confirm", r
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == first, (starts, first)
+
+        # "4 baje nahi, 5 baje" jaisa: sirf time badla, service/date wahi.
+        r = await _turn(s, biz, cust, conv, f"{first.hour - 12} baje nahi, {second.hour - 12} baje")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert r.get("reply_kind") == "confirm", r
+        starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+        assert starts == second, (starts, second)
+        assert await _appointments(s, cust) == []
+
+        # Shudh Nahi: cancel, sab saaf.
+        r = await _turn(s, biz, cust, conv, "nahi")
+        assert r.get("pending_action") is None and r.get("pending_offer") is None, r
+        assert await _appointments(s, cust) == []
+
+        # Discount (limit ke andar) -> card -> Nahi -> nayi booking
+        # par purana discount chipka nahi rehta.
+        r = await _turn(s, biz, cust, conv, "Haircut par 100 discount do")
+        assert "Discount" in r["reply"], r["reply"]
+        r = await _turn(s, biz, cust, conv, "nahi")
+        assert r.get("pending_action") is None, r
+        r = await _turn(s, biz, cust, conv, "Hi")
+        assert CLARIFY_Q in r["reply"], r["reply"]
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} Haircut book kar do")
+        assert r.get("reply_kind") == "slot_list", r
+        assert "₹500" in r["reply"], r["reply"]
+        assert "Discount" not in r["reply"], r["reply"]
+        offer = r.get("pending_offer") or {}
+        assert offer.get("final_price_inr") is None, offer
+
+    _run(_case)
+
+
+def test_g15_hinglish_time_date_parser_pack():
+    """G5+G14: parser table — frozen IST now par exact starts_at."""
+    now = datetime(2026, 12, 20, 10, 0, tzinfo=IST)  # Sunday
+    cases = [
+        ("12 baje", None, "12:00"),
+        ("dopahar 12 baje", None, "12:00"),
+        ("raat 12 baje", None, "00:00"),
+        ("saade gyarah baje", None, "11:30"),
+        ("sava gyarah", None, "11:15"),
+        ("paune chaar", None, "15:45"),
+        ("paune gyarah", None, "10:45"),
+        ("dedh baje", None, "13:30"),
+        ("dhai baje", None, "14:30"),
+        ("subah 8 baje", None, "08:00"),
+        ("shaam 7 baje", None, "19:00"),
+        ("11.30 par kar do", None, "11:30"),
+        ("11:", None, "11:00"),
+        ("1100 hrs", None, "11:00"),
+        ("४ बजे", None, "16:00"),
+        ("somvaar ko haircut kar do", "2026-12-21", None),
+        ("21/12 ko 4 baje", "2026-12-21", "16:00"),
+        ("21 December ko 5 baje", "2026-12-21", "17:00"),
+        ("parso 5 baje", "2026-12-22", "17:00"),
+    ]
+    for text, want_date, want_time in cases:
+        parsed = parse_hinglish_datetime(text, now)
+        if want_date is not None:
+            assert parsed.target_date is not None and parsed.target_date.isoformat() == want_date, (text, parsed)
+        if want_time is not None:
+            assert parsed.target_time is not None and parsed.target_time.strftime("%H:%M") == want_time, (text, parsed)
+
+    # 23:52 par "kal" = agla calendar din, card par poori date.
+    late = datetime(2026, 12, 20, 23, 52, tzinfo=IST)
+    parsed = parse_hinglish_datetime("kal shaam 5 baje", late)
+    assert parsed.starts_at == datetime(2026, 12, 21, 17, 0, tzinfo=IST), parsed
+    assert not parsed.is_past, parsed
+
+    # 00:30 IST par "aaj" = wahi calendar din (UTC wala off-by-one nahi).
+    early = datetime(2026, 12, 21, 0, 30, tzinfo=IST)
+    parsed = parse_hinglish_datetime("aaj shaam 4 baje", early)
+    assert parsed.starts_at == datetime(2026, 12, 21, 16, 0, tzinfo=IST), parsed
+
+    # Beeta samay past flag ke saath (booking kabhi past me nahi).
+    afternoon = datetime(2026, 12, 20, 16, 0, tzinfo=IST)
+    parsed = parse_hinglish_datetime("aaj 11 baje", afternoon)
+    assert parsed.is_past, parsed
+
+    # "dedh ghanta" duration sawal hai, 1:30 booking nahi.
+    parsed = parse_hinglish_datetime("dedh ghanta lagega kya", now)
+    assert parsed.target_time is None, parsed
+
+    # 12 baje wala confirm card dopahar bolta hai.
+    from app.services.slots import format_human_datetime
+
+    card = format_human_datetime(datetime(2026, 12, 21, 12, 0, tzinfo=IST), now)
+    assert "dopahar 12 baje" in card, card
+
+
+def test_g16_greeting_unclear_sweep_all_pending_states():
+    """G13: har pending state par Hi/Hmm -> contextual resume, state same."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g16-sweep")
+        cust_ids.append(cust.id)
+
+        # pending_booking_service (price offer)
+        r = await _turn(s, biz, cust, conv, "Haircut ka price kya hai")
+        assert r.get("pending_booking_service") is not None, r
+        for msg in ("Hi", "Hmm"):
+            r = await _turn(s, biz, cust, conv, msg)
+            assert CLARIFY_Q not in r["reply"], (msg, r["reply"])
+            assert "Haircut" in r["reply"], (msg, r["reply"])
+            assert r.get("pending_booking_service") is not None, r
+            assert await _appointments(s, cust) == []
+
+        # pending_offer (slot list)
+        _msg, slot_ist = await _free_haircut_slot(s, biz)
+        weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+        r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} Haircut book kar do")
+        assert r.get("reply_kind") == "slot_list", r
+        slots_before = list(r["pending_offer"]["slots"])
+        for msg in ("Hi", "Hmm"):
+            r = await _turn(s, biz, cust, conv, msg)
+            assert CLARIFY_Q not in r["reply"], (msg, r["reply"])
+            assert "Haircut" in r["reply"], (msg, r["reply"])
+            assert r.get("reply_kind") == "slot_list", r
+            assert list(r["pending_offer"]["slots"]) == slots_before, r
+            assert await _appointments(s, cust) == []
+
+        # pending_action (confirm card): "Achha" confirm NAHI hai.
+        r = await _turn(s, biz, cust, conv, f"{slot_ist.hour - 12}:00")
+        assert r.get("reply_kind") == "confirm", r
+        for msg in ("Hi", "Achha"):
+            r = await _turn(s, biz, cust, conv, msg)
+            assert CLARIFY_Q not in r["reply"], (msg, r["reply"])
+            assert r.get("reply_kind") == "confirm", r
+            assert r.get("pending_action") is not None, r
+            assert await _appointments(s, cust) == [], f"{msg} par booking ban gayi"
+
+        r = await _turn(s, biz, cust, conv, "nahi")
+        assert r.get("pending_action") is None, r
+
+        # pending_order: Hi par order ka naam lekar resume, buttons nahi.
+        r = await _turn(s, biz, cust, conv, "Keratin ke saath hair spa bhi add kar do")
+        assert r.get("reply_kind") == "order", r
+        r = await _turn(s, biz, cust, conv, "Hi")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert "Keratin" in r["reply"] and "3,399" in r["reply"], r["reply"]
+        assert r.get("reply_kind") is None, r
+        assert r.get("pending_order") is not None, r
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert sender.buttons == [] and sender.lists == [], vars(sender)
+        assert await _orders(s, cust) == []
+
+        # pending_approval: customer ka Haan owner ka faisla nahi.
+        r = await _turn(s, biz, cust, conv, "Order confirm")
+        assert "Order mil gaya hai" in r["reply"], r["reply"]
+        cust2, conv2 = await _new_customer(s, biz, "g16-approval")
+        cust_ids.append(cust2.id)
+        r = await _turn(s, biz, cust2, conv2, "Keratin par 600 discount do")
+        assert r.get("approval_pending") is True, r
+        r = await _turn(s, biz, cust2, conv2, "Haan")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert "admin" in r["reply"].lower(), r["reply"]
+        assert await _appointments(s, cust2) == [], "customer Haan par discount booking ban gayi"
+
+    _run(_case)
+
+
+def test_g17_multi_booking_cancel_disambiguation():
+    """G6: 2 bookings -> list -> chuni hui hi cancel, dusri waisi hi."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g17-multicancel")
+        cust_ids.append(cust.id)
+        slot1, id1 = await _book_via_turns(s, biz, cust, conv, "Haircut")
+        slot2, id2 = await _book_via_turns(s, biz, cust, conv, "Keratin")
+        assert id1 != id2
+        assert len(await _appointments(s, cust)) == 2
+
+        r = await _turn(s, biz, cust, conv, "appointment cancel kar do")
+        assert r.get("reply_kind") == "booking_list", r
+        assert str(id1) in r["reply"] and str(id2) in r["reply"], r["reply"]
+        ctx = r.get("pending_booking_context") or {}
+        assert ctx.get("kind") == "booking_choice", ctx
+        assert len(ctx.get("options") or []) == 2, ctx
+        appts = await _appointments(s, cust)
+        assert all(a.status == "confirmed" for a in appts), "list par hi cancel ho gaya"
+
+        # Dusri booking chuno (number se), phir confirm.
+        r = await _turn(s, biz, cust, conv, "2")
+        assert r.get("reply_kind") == "confirm", r
+        assert int(r["pending_action"]["arguments"]["appointment_id"]) == id2, r
+        assert await _appointments(s, cust) != []
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        by_id = {int(a.id): a for a in await _appointments(s, cust)}
+        assert by_id[id2].status == "cancelled", by_id
+        assert by_id[id1].status == "confirmed", by_id
+
+    _run(_case)
+
+
+def test_g18_reschedule_own_slot_and_atomic_filled():
+    """G6: apne hi samay par reschedule safal; bhare slot par purani pakki."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g18-resched")
+        cust_ids.append(cust.id)
+        slot1, id1 = await _book_via_turns(s, biz, cust, conv, "Haircut")
+
+        # Wahi samay dobara: false clash nahi, booking waisi hi.
+        period = "dopahar" if slot1.hour < 16 else "shaam"
+        weekday = _WEEKDAY_NAMES[slot1.weekday()]
+        r = await _turn(
+            s, biz, cust, conv,
+            f"appointment reschedule kar do agle hafte {weekday} {period} {slot1.hour - 12} baje",
+        )
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert "waisi hi pakki" in r["reply"] or "confirm kar doon" in r["reply"], r["reply"]
+        if r.get("pending_action"):
+            r = await _turn(s, biz, cust, conv, "haan")
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].status == "confirmed", appts
+        assert appts[0].starts_at.astimezone(IST) == slot1, appts
+
+        # Bhara slot: dusre customer ki booking wala samay maango.
+        cust2, conv2 = await _new_customer(s, biz, "g18-other")
+        cust_ids.append(cust2.id)
+        slot2, id2 = await _book_via_turns(s, biz, cust2, conv2, "Haircut")
+        period2 = "dopahar" if slot2.hour < 16 else "shaam"
+        weekday2 = _WEEKDAY_NAMES[slot2.weekday()]
+        r = await _turn(
+            s, biz, cust, conv,
+            f"appointment reschedule kar do agle hafte {weekday2} {period2} {slot2.hour - 12} baje",
+        )
+        assert "purani booking" in r["reply"] and "waisi hi pakki" in r["reply"], r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].status == "confirmed", appts
+        assert appts[0].starts_at.astimezone(IST) == slot1, "bhare slot par purani booking hil gayi"
+
+    _run(_case)
+
+
+def test_g19_named_staff_choice_and_horizon():
+    """G8: Priya busy -> explicit choice; 2 mahine baad -> horizon jawab."""
+
+    async def _case(s, biz, cust_ids):
+        # Do staff pakke karo: Priya (pehli) + Ravi.
+        staff_rows = (
+            await s.execute(
+                select(Staff).where(Staff.business_id == biz.id, Staff.active.is_(True)).order_by(Staff.id)
+            )
+        ).scalars().all()
+        assert staff_rows, "staff seed nahi mila"
+        # Fix5-A (g19): seed roster me pehle se DO staff hain
+        # (SEED_STAFF = Ravi + Sana). Purana fixture pehle ko Priya
+        # rename karke teesra "Ravi" jod deta tha — roster
+        # Priya/Sana/Ravi ho jata tha aur staff_choice ka dusra
+        # option (alternatives (starts_at, staff_id) kram me)
+        # Sana banta tha, Ravi nahi. Product sahi tha (explicit
+        # choice, silent switch nahi); fixture ka "do staff"
+        # vaada galat tha. Ab pehle do seed staff hi Priya/Ravi
+        # bante hain, baaki active staff test ke liye band, aur
+        # finally me asal naam/active wapas (purana finally
+        # priya.name="Staff" karke seed roster bigaad deta tha).
+        _saved_staff = [
+            (int(row.id), row.name, bool(row.active)) for row in staff_rows
+        ]
+        # FixLast (2026-12-20): priya/ravi hamesha SEED naam wali
+        # rows se banege. Purane (pre-Fix5) fixture ne roster me
+        # "Staff" naam wala extra active staff chhod diya tha;
+        # pehle-do-by-id wala chunaav use Priya bana deta aur
+        # asal seed roster (Ravi/Sana) test ke bahar bhi bigda
+        # rehta. Ab: seed rows pehle, baaki sab (leftover samet)
+        # test ke liye band, finally me har row ka asal
+        # naam/active wapas — roster kabhi nahi bigdega.
+        _seed_rows = [r for r in staff_rows if r.name in ("Ravi", "Sana")]
+        _chosen = (_seed_rows + [r for r in staff_rows if r not in _seed_rows])[:2]
+        priya = _chosen[0]
+        priya.name = "Priya"
+        priya.active = True
+        _ravi_created = False
+        if len(_chosen) > 1:
+            ravi = _chosen[1]
+            ravi.name = "Ravi"
+            ravi.active = True
+        else:
+            ravi = Staff(business_id=biz.id, name="Ravi", working_hours=dict(priya.working_hours or {}), active=True)
+            s.add(ravi)
+            _ravi_created = True
+        for _extra_staff in staff_rows:
+            if _extra_staff is not priya and _extra_staff is not ravi:
+                _extra_staff.active = False
+        await s.commit()
+        await s.refresh(ravi)
+        try:
+            cust, conv = await _new_customer(s, biz, "g19-staff")
+            cust_ids.append(cust.id)
+            _msg, slot_ist = await _free_haircut_slot(s, biz)
+            weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+            haircut_id = await _service_id(s, biz, "Haircut")
+
+            # Priya ka wahi slot pehle se bhara rakho (dusra customer).
+            other, _oconv = await _new_customer(s, biz, "g19-other")
+            cust_ids.append(other.id)
+            await book_appointment(
+                s,
+                business_id=biz.id,
+                customer_id=other.id,
+                service_id=haircut_id,
+                staff_id=int(priya.id),
+                starts_at=slot_ist,
+                idempotency_key=f"g19-block-{other.id}",
+                confirmed=True,
+                now=NOW,
+            )
+            await s.commit()
+
+            period = "dopahar" if slot_ist.hour < 16 else "shaam"
+            r = await _turn(
+                s, biz, cust, conv,
+                f"Priya se hi Haircut karwana hai agle hafte {weekday} {period} {slot_ist.hour - 12} baje",
+            )
+            assert CLARIFY_Q not in r["reply"], r["reply"]
+            assert r.get("reply_kind") == "staff_choice", r
+            assert "Priya" in r["reply"] and "Ravi" in r["reply"], r["reply"]
+            ctx = r.get("pending_booking_context") or {}
+            assert ctx.get("kind") == "staff_choice" and len(ctx.get("options") or []) == 2, ctx
+            assert await _appointments(s, cust) == [], "silent staff switch par booking ban gayi"
+
+            r = await _turn(s, biz, cust, conv, "Ravi")
+            assert r.get("reply_kind") == "confirm", r
+            assert int(r["pending_action"]["arguments"]["staff_id"]) == int(ravi.id), r
+            starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)
+            assert starts == slot_ist, (starts, slot_ist)
+            r = await _turn(s, biz, cust, conv, "haan")
+            assert "Appointment ID" in r["reply"], r["reply"]
+
+            # Horizon: 2 mahine baad -> polite limit + najdeek date.
+            cust3, conv3 = await _new_customer(s, biz, "g19-horizon")
+            cust_ids.append(cust3.id)
+            r = await _turn(s, biz, cust3, conv3, "2 mahine baad 15 tareekh Haircut book kar do")
+            assert CLARIFY_Q not in r["reply"], r["reply"]
+            assert "din* aage tak" in r["reply"] or "bookable date" in r["reply"], r["reply"]
+            assert await _appointments(s, cust3) == []
+            action = r.get("pending_action")
+            if action:
+                starts = datetime.fromisoformat(action["arguments"]["starts_at"]).astimezone(IST)
+                assert (starts.date() - NOW.date()).days <= 30, starts
+        finally:
+            await s.execute(delete(Appointment).where(Appointment.staff_id == int(ravi.id)))
+            if _ravi_created:
+                await s.execute(delete(Staff).where(Staff.id == int(ravi.id)))
+            # Fix5-A: seed roster jaisa tha waisa wapas — naam aur
+            # active dono (taaza rows await se, expire-safe).
+            for _sid, _sname, _sactive in _saved_staff:
+                _row = await s.get(Staff, _sid, populate_existing=True)
+                if _row is not None:
+                    _row.name = _sname
+                    _row.active = _sactive
+            await s.commit()
+
+    _run(_case)
+
+
+def test_g20_clinic_emergency_escalation():
+    """G15: clinic emergency -> fixed escalation + handoff, zero booking."""
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    cust_ids: list[int] = []
+    biz_id = None
+    try:
+        async def _case():
+            nonlocal biz_id
+            async with Session() as s:
+                biz, _admin, _own = await _make_category_business(s, "clinic")
+                biz_id = biz.id
+                cust, conv = await _new_customer(s, biz, "g20-emergency")
+                cust_ids.append(cust.id)
+                r = await _turn(s, biz, cust, conv, "Seene me dard hai, turant dikhana hai")
+                assert r["intent"] == "emergency", r
+                assert "hospital" in r["reply"].lower(), r["reply"]
+                assert "Appointment ID" not in r["reply"], r["reply"]
+                assert r.get("reply_kind") is None, r
+                assert await _appointments(s, cust) == [], "emergency par booking ban gayi"
+                handoffs = (
+                    await s.execute(select(Handoff).where(Handoff.conversation_id == conv.id))
+                ).scalars().all()
+                assert len(handoffs) == 1, handoffs
+                assert "EMERGENCY" in (handoffs[0].summary or ""), handoffs[0].summary
+
+        asyncio.run(_case())
+    finally:
+        async def _clean():
+            async with Session() as s:
+                if biz_id is not None:
+                    await _cleanup_category(s, biz_id, cust_ids)
+            await engine.dispose()
+
+        asyncio.run(_clean())
+
+
+def test_g21_kirana_oos_delivery_address_and_unit_price():
+    """G15: OOS exclude + total recompute; delivery address pehle; unit price."""
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    cust_ids: list[int] = []
+    biz_id = None
+    try:
+        async def _case():
+            nonlocal biz_id
+            async with Session() as s:
+                biz, _admin, _own = await _make_category_business(s, "kirana")
+                biz_id = biz.id
+                cust, conv = await _new_customer(s, biz, "g21-kirana")
+                cust_ids.append(cust.id)
+
+                # Unit price sach: Atta ₹450 (10 kg).
+                r = await _turn(s, biz, cust, conv, "Atta 1 kilo kitne ka, packet wala?")
+                assert "450" in r["reply"], r["reply"]
+                assert "10 kg" in r["reply"], r["reply"]
+
+                # Cheeni owner-marked unavailable (active=False).
+                cheeni = (
+                    await s.execute(select(Service).where(Service.business_id == biz.id, Service.name == "Cheeni"))
+                ).scalars().first()
+                cheeni.active = False
+                await s.commit()
+
+                r = await _turn(s, biz, cust, conv, "Atta ke saath cheeni bhi add kar do, ghar par bhej do")
+                assert "available nahi hai" in r["reply"], r["reply"]
+                assert "Total: ₹450" in r["reply"], r["reply"]
+                assert "address" in r["reply"].lower(), r["reply"]
+                pending = r.get("pending_order") or {}
+                assert [it["name"] for it in pending.get("items") or []] == ["Atta"], pending
+                assert await _orders(s, cust) == []
+
+                # Address ke bina confirm nahi hota.
+                r = await _turn(s, biz, cust, conv, "Order confirm")
+                assert "address" in r["reply"].lower(), r["reply"]
+                assert await _orders(s, cust) == [], "bina address order ban gaya"
+
+                r = await _turn(s, biz, cust, conv, "12, MG Road, Kanpur")
+                assert "MG Road" in r["reply"], r["reply"]
+                assert r.get("reply_kind") == "order", r
+
+                r = await _turn(s, biz, cust, conv, "Order confirm")
+                assert "Order mil gaya hai" in r["reply"], r["reply"]
+                orders = await _orders(s, cust)
+                assert len(orders) == 1 and float(orders[0].total_inr) == 450.0, orders
+                lead = (
+                    await s.execute(select(Lead).where(Lead.customer_id == cust.id))
+                ).scalar_one()
+                assert "MG Road" in (lead.interest or ""), lead.interest
+
+        asyncio.run(_case())
+    finally:
+        async def _clean():
+            async with Session() as s:
+                if biz_id is not None:
+                    await _cleanup_category(s, biz_id, cust_ids)
+            await engine.dispose()
+
+        asyncio.run(_clean())
+
+
+def test_g22_past_time_never_books_past():
+    """G5: beeta samay maango to past booking kabhi nahi, aage ke slots."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g22-past")
+        cust_ids.append(cust.id)
+        now_ist = NOW.astimezone(IST)
+        # Aaj ka beeta samay: subah 11 baje (NOW dopahar ke baad ho
+        # ya na ho, assert sirf itna hai: past booking nahi banti).
+        r = await _turn(s, biz, cust, conv, "Aaj subah 11 baje Haircut book kar do")
+        assert CLARIFY_Q not in r["reply"], r["reply"]
+        assert await _appointments(s, cust) == []
+        action = r.get("pending_action")
+        if action:
+            starts = datetime.fromisoformat(action["arguments"]["starts_at"]).astimezone(IST)
+            assert starts > now_ist, (starts, now_ist)
+        offer = r.get("pending_offer")
+        if offer:
+            for iso in offer.get("slots") or []:
+                assert datetime.fromisoformat(iso).astimezone(IST) > now_ist, iso
+
+    _run(_case)
+
+
+@pytest.mark.parametrize("biz_type", ["clinic", "coaching"])
+def test_g23_category_mid_booking_price_resume(biz_type):
+    """G1 category-parametrized: engine ek, category sirf template."""
+    cfg = _CATEGORY_CFG[biz_type]
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    cust_ids: list[int] = []
+    biz_id = None
+    try:
+        async def _case():
+            nonlocal biz_id
+            async with Session() as s:
+                biz, _admin, _own = await _make_category_business(s, biz_type)
+                biz_id = biz.id
+                cust, conv = await _new_customer(s, biz, f"g23{biz_type}")
+                cust_ids.append(cust.id)
+                first_service = cfg["order_first_service"]
+                _msg, slot_ist = await _free_slot(s, biz, first_service)
+                weekday = _WEEKDAY_NAMES[slot_ist.weekday()]
+                r = await _turn(s, biz, cust, conv, f"Agle hafte {weekday} {first_service} book kar do")
+                assert r.get("reply_kind") == "slot_list", r
+                r = await _turn(s, biz, cust, conv, cfg["price_msg"])
+                assert cfg["price_text"].replace("₹", "") in r["reply"], r["reply"]
+                assert CLARIFY_Q not in r["reply"], r["reply"]
+                assert r.get("pending_offer") is not None, r
+                r = await _turn(s, biz, cust, conv, f"{slot_ist.hour - 12}:00")
+                assert r.get("reply_kind") == "confirm", r
+                r = await _turn(s, biz, cust, conv, "haan")
+                assert "Appointment ID" in r["reply"], r["reply"]
+                appts = await _appointments(s, cust)
+                assert len(appts) == 1 and appts[0].starts_at.astimezone(IST) == slot_ist, appts
+
+        asyncio.run(_case())
+    finally:
+        async def _clean():
+            async with Session() as s:
+                if biz_id is not None:
+                    await _cleanup_category(s, biz_id, cust_ids)
+            await engine.dispose()
+
+        asyncio.run(_clean())
+
+
+# =====================================================================
+# Scenario gaps cross-file pack — Area A2 (2026-12-20)
+# =====================================================================
+
+
+def test_g24_order_discount_within_limit_card_and_confirm():
+    """Order TOTAL par ₹500 discount: card ₹3,399−₹500=₹2,899, confirm final par."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g24-order-disc")
+        cust_ids.append(cust.id)
+
+        r1 = await _turn(s, biz, cust, conv, "Keratin ke saath hair spa bhi add kar do")
+        assert "Total: ₹3,399" in r1["reply"], r1["reply"]
+        assert r1.get("reply_kind") == "order", r1
+
+        # Limit ke andar (₹500): seedha discount card + Order buttons.
+        r2 = await _turn(s, biz, cust, conv, "500 discount do")
+        card = r2["reply"].replace(",", "")
+        assert "Total price" in card and "₹3399" in card, card
+        assert "Discount" in card and "₹500" in card, card
+        assert "Actual price" in card and "₹2899" in card, card
+        assert r2.get("reply_kind") == "order", r2
+        pending = r2.get("pending_order") or {}
+        assert pending.get("total_inr") == "2899", pending
+        assert int(pending.get("discount_inr") or 0) == 500, pending
+        assert (r2.get("discount_context") or {}).get("scope") == "order", r2
+        sender2 = await _send_capture(s, biz, cust, conv, r2)
+        assert sender2.button_ids() == ["order_confirm", "order_later"], vars(sender2)
+        assert await _orders(s, cust) == [], "confirm ke bina order nahi"
+
+        # Order confirm: Order final total ₹2,899 par banta hai.
+        r3 = await _turn(s, biz, cust, conv, "Order confirm")
+        assert "Order mil gaya hai" in r3["reply"], r3["reply"]
+        orders = await _orders(s, cust)
+        assert len(orders) == 1 and float(orders[0].total_inr) == 2899.0, orders
+        lead = (
+            await s.execute(select(Lead).where(Lead.customer_id == cust.id))
+        ).scalar_one()
+        assert "Discount ₹500" in (lead.interest or ""), lead.interest
+
+        # Dusra customer: amount na mile to poochha jata hai, phir
+        # akela amount ("500 kar do") bhi order discount banta hai.
+        cust2, conv2 = await _new_customer(s, biz, "g24-ask")
+        cust_ids.append(cust2.id)
+        await _turn(s, biz, cust2, conv2, "Keratin ke saath hair spa bhi add kar do")
+        r = await _turn(s, biz, cust2, conv2, "discount milega kya")
+        assert "3,399" in r["reply"] and "kitna discount" in r["reply"], r["reply"]
+        assert r.get("pending_order") is not None, r
+        assert await _orders(s, cust2) == []
+        r = await _turn(s, biz, cust2, conv2, "500 kar do")
+        card = r["reply"].replace(",", "")
+        assert "Actual price" in card and "₹2899" in card, card
+        assert r.get("reply_kind") == "order", r
+
+        # Discount wapasi: card hata, full-price summary wapas.
+        r = await _turn(s, biz, cust2, conv2, "discount nahi chahiye")
+        assert "cancel kar di hai" in r["reply"], r["reply"]
+        # Fix18 regression guard: wapasi par "discount laga
+        # diya" wala purana card jawab kabhi nahi aata.
+        assert "discount laga diya" not in r["reply"], r["reply"]
+        assert "Total: ₹3,399" in r["reply"], r["reply"]
+        assert "Actual price" not in r["reply"], r["reply"]
+        pending = r.get("pending_order") or {}
+        assert pending.get("discount_inr") is None, pending
+        assert r.get("discount_context") is None, r
+        r = await _turn(s, biz, cust2, conv2, "Order confirm")
+        orders = await _orders(s, cust2)
+        assert len(orders) == 1 and float(orders[0].total_inr) == 3399.0, orders
+
+    _run(_case)
+
+
+def test_g25_order_discount_over_limit_approval_card_confirm():
+    """Order par ₹800 (limit se upar): approval -> approve -> card -> confirm ₹2,599."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g25-order-appr")
+        cust_ids.append(cust.id)
+        admin = await _owner_admin(s, biz)
+
+        await _turn(s, biz, cust, conv, "Keratin ke saath hair spa bhi add kar do")
+        r = await _turn(s, biz, cust, conv, "800 discount do")
+        assert r.get("approval_pending") is True, r
+        assert "bhej di hai" in r["reply"], r["reply"]
+        assert "Actual price" not in r["reply"], "approval se pehle card nahi"
+        assert r.get("reply_kind") is None, r
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None, "order approval pending record banna chahiye"
+        _assert_approval_fresh(appr)
+        action = appr.action or {}
+        assert action.get("scope") == "order", action
+        assert int(action.get("discount_inr") or 0) == 800, action
+        assert int(action.get("final_price_inr") or 0) == 2599, action
+        assert len(action.get("items") or []) == 2, action
+        assert await _orders(s, cust) == []
+
+        # Approval pending rehte "Haan" owner ka faisla nahi hai.
+        r = await _turn(s, biz, cust, conv, "Haan")
+        assert "₹800" in r["reply"], r["reply"]
+        assert await _orders(s, cust) == []
+
+        # Owner approve: discount card + Order confirm buttons.
+        fake = _FakeSender()
+        out = await decide_approval(
+            appr.id,
+            payload=ApprovalDecision(decision="approved"),
+            admin=admin,
+            db=s,
+            sender=fake,
+        )
+        # Fix3: assert conditions wahi hain, sirf messages majboot
+        # hain — residual failure par fake sender ke texts/buttons/
+        # lists, approval status/action aur order rows ek saath
+        # dikhenge, taaki card kis hop par mara ye bina dobara
+        # run kiye samajh aaye.
+        await s.refresh(appr)
+        _orders_after_decide = await _orders(s, cust)
+        _diag = (
+            f"out={out} | texts={fake.texts} | buttons={fake.buttons} | "
+            f"lists={fake.lists} | approval_status={appr.status} | "
+            f"approval_action={appr.action} | "
+            f"orders={[(o.id, str(o.total_inr)) for o in _orders_after_decide]}"
+        )
+        assert out["customer_message_sent"] is True, _diag
+        assert fake.button_ids() == ["order_confirm", "order_later"], _diag
+        card = " ".join(t for _, t, _ in fake.buttons).replace(",", "")
+        assert "Total price" in card and "₹3399" in card, f"card={card} | {_diag}"
+        assert "Discount" in card and "₹800" in card, f"card={card} | {_diag}"
+        assert "Actual price" in card and "₹2599" in card, f"card={card} | {_diag}"
+        assert "Keratin" in card and "Hair Spa" in card, f"card={card} | {_diag}"
+        assert "Appointment ID" not in card, f"card={card} | {_diag}"
+        # Fix18 regression guard: card asal resume se aaya hai,
+        # checkpoint-gaya fallback plain-text se nahi.
+        assert "Aapke liye price" not in card, f"card={card} | {_diag}"
+        assert await _orders(s, cust) == [], f"confirm ke bina order nahi | {_diag}"
+
+        r = await _turn(s, biz, cust, conv, "Order confirm")
+        assert "Order mil gaya hai" in r["reply"], f"reply={r['reply']} | {_diag}"
+        orders = await _orders(s, cust)
+        assert len(orders) == 1 and float(orders[0].total_inr) == 2599.0, (
+            f"orders={[(o.id, str(o.total_inr)) for o in orders]} | {_diag}"
+        )
+
+    _run(_case)
+
+
+def test_g26_withdrawal_resume_wording_full_price():
+    """Withdrawn resume: sach wala withdraw shabd, full-price offer, residue nahi."""
+
+    async def _case(s, biz, cust_ids):
+        # Service-scope withdrawal.
+        cust, conv = await _new_customer(s, biz, "g26-withdraw")
+        cust_ids.append(cust.id)
+        r = await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
+        assert r.get("approval_pending") is True, r
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        cancelled = await cancel_pending_approval(
+            s, conversation_id=conv.id, reason="customer_withdrawn", now=NOW
+        )
+        assert cancelled is not None and cancelled.id == appr.id
+        resumed = await resume_approval_turn(
+            s,
+            business=biz,
+            customer_id=cust.id,
+            conversation_id=conv.id,
+            approval_id=appr.id,
+            decision="expired",
+            llm=_FailingProvider(),
+            now=NOW,
+        )
+        assert resumed is not None
+        assert "withdraw kar di hai" in resumed["reply"], resumed["reply"]
+        assert "approve nahi kiya" not in resumed["reply"], resumed["reply"]
+        assert "samay khatm" not in resumed["reply"], resumed["reply"]
+        assert "₹2500" in resumed["reply"].replace(",", ""), resumed["reply"]
+        marker = resumed.get("pending_booking_service") or {}
+        assert marker.get("service_name") == "Keratin", marker
+        assert resumed.get("discount_context") is None, resumed
+        assert resumed.get("pending_approval") is None, resumed
+        # "Haan" par normal full-price booking aage badhti hai.
+        r = await _turn(s, biz, cust, conv, "Haan")
+        assert "kaun se din" in r["reply"], r["reply"]
+        assert "1900" not in r["reply"].replace(",", ""), "discount residue"
+        assert await _appointments(s, cust) == []
+
+        # Order-scope withdrawal: full-price order summary wapas.
+        cust2, conv2 = await _new_customer(s, biz, "g26-order-withdraw")
+        cust_ids.append(cust2.id)
+        await _turn(s, biz, cust2, conv2, "Keratin ke saath hair spa bhi add kar do")
+        r = await _turn(s, biz, cust2, conv2, "800 discount do")
+        assert r.get("approval_pending") is True, r
+        appr2 = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv2.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        await cancel_pending_approval(
+            s, conversation_id=conv2.id, reason="customer_withdrawn", now=NOW
+        )
+        resumed = await resume_approval_turn(
+            s,
+            business=biz,
+            customer_id=cust2.id,
+            conversation_id=conv2.id,
+            approval_id=appr2.id,
+            decision="expired",
+            llm=_FailingProvider(),
+            now=NOW,
+        )
+        assert resumed is not None
+        assert "withdraw kar di hai" in resumed["reply"], resumed["reply"]
+        assert "3,399" in resumed["reply"], resumed["reply"]
+        assert resumed.get("reply_kind") == "order", resumed
+        pending = resumed.get("pending_order") or {}
+        assert pending.get("discount_inr") is None, pending
+        assert pending.get("total_inr") == "3399", pending
+        assert resumed.get("discount_context") is None, resumed
+        r = await _turn(s, biz, cust2, conv2, "Order confirm")
+        orders = await _orders(s, cust2)
+        assert len(orders) == 1 and float(orders[0].total_inr) == 3399.0, orders
+
+    _run(_case)
+
+
+def test_g27_stop_clears_pending_fresh_greeting():
+    """STOP ke baad poora pending set saaf; post-STOP Hi fresh greeting hai."""
+
+    async def _case(s, biz, cust_ids):
+        # Agent raasta: STOP turn seedha agent par.
+        cust, conv = await _new_customer(s, biz, "g27-stop")
+        cust_ids.append(cust.id)
+        r1 = await _turn(s, biz, cust, conv, "Keratin ke saath hair spa bhi add kar do")
+        assert r1.get("pending_order") is not None
+        r2 = await _turn(s, biz, cust, conv, "STOP")
+        assert "marketing messages nahi bheje jayenge" in r2["reply"], r2["reply"]
+        assert r2.get("pending_order") is None, r2
+        assert r2.get("pending_offer") is None and r2.get("pending_action") is None, r2
+        assert r2.get("discount_context") is None, r2
+        assert r2.get("pending_approval") is None, r2
+        await s.refresh(cust)
+        assert cust.opted_out is True
+        r3 = await _turn(s, biz, cust, conv, "Hi")
+        assert CLARIFY_Q in r3["reply"], r3["reply"]
+        assert "3,399" not in r3["reply"], "purana order resume ho gaya"
+        assert r3.get("pending_order") is None, r3
+        sender3 = await _send_capture(s, biz, cust, conv, r3)
+        assert sender3.buttons == [] and sender3.lists == [], vars(sender3)
+        assert await _orders(s, cust) == []
+
+        # Worker raasta: worker STOP record karta hai, agent turn
+        # nahi chalata — agla Hi turn-start watermark se saaf hoga.
+        cust2, conv2 = await _new_customer(s, biz, "g27-stop-worker")
+        cust_ids.append(cust2.id)
+        await _turn(s, biz, cust2, conv2, "Keratin ke saath hair spa bhi add kar do")
+        prefs = dict(cust2.preferences or {})
+        prefs["opted_out_at"] = NOW.isoformat()
+        prefs["opt_out_scope"] = "marketing"
+        cust2.preferences = prefs
+        cust2.opted_out = True
+        await s.commit()
+        r = await _turn(s, biz, cust2, conv2, "Hi")
+        assert CLARIFY_Q in r["reply"], r["reply"]
+        assert "3,399" not in r["reply"], "worker STOP ke baad purana order resume"
+        assert r.get("pending_order") is None, r
+        assert await _orders(s, cust2) == []
+
+    _run(_case)
+
+
+def test_g28_checkpoint_amount_refresh_after_supersede():
+    """Supersede (600->700) ke baad agla turn naya amount bolta hai, purana nahi."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g28-supersede")
+        cust_ids.append(cust.id)
+        r = await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
+        assert r.get("approval_pending") is True, r
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None
+        await supersede_discount_approval(
+            s,
+            appr=appr,
+            business=biz,
+            new_discount_inr=700,
+            customer_message="700 kar do",
+            now=NOW,
+        )
+        # Checkpoint me abhi bhi ₹600 hai — turn-start refresh ke
+        # baad jawab ₹700 bolega.
+        r = await _turn(s, biz, cust, conv, "Haan")
+        assert "₹700" in r["reply"], r["reply"]
+        assert "₹600" not in r["reply"], r["reply"]
+        pa = r.get("pending_approval") or {}
+        assert int(pa.get("discount_inr") or 0) == 700, pa
+        assert await _appointments(s, cust) == [], "Haan owner ka faisla nahi hai"
+
+    _run(_case)
+
+
+def test_g29_order_double_confirm_typed_twice_one_order():
+    """Typed Order confirm do baar: ek hi Order (deterministic idempotency key)."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g29-double")
+        cust_ids.append(cust.id)
+        await _turn(s, biz, cust, conv, "Keratin ke saath hair spa bhi add kar do")
+        r1 = await _turn(s, biz, cust, conv, "Order confirm")
+        assert "Order mil gaya hai" in r1["reply"], r1["reply"]
+        orders = await _orders(s, cust)
+        assert len(orders) == 1, orders
+        order_id = orders[0].id
+
+        # Deterministic key: conversation + items hash + version.
+        keratin = (
+            await s.execute(
+                select(Service).where(Service.business_id == biz.id, Service.name == "Keratin")
+            )
+        ).scalars().first()
+        spa = (
+            await s.execute(
+                select(Service).where(Service.business_id == biz.id, Service.name == "Hair Spa")
+            )
+        ).scalars().first()
+        expected_key = _order_idem_key(
+            conv.id,
+            [
+                {"service_id": int(keratin.id), "price_inr": "2500"},
+                {"service_id": int(spa.id), "price_inr": "899"},
+            ],
+            1,
+            None,
+        )
+        assert orders[0].idempotency_key == expected_key, orders[0].idempotency_key
+
+        r2 = await _turn(s, biz, cust, conv, "Order confirm")
+        assert "pehle hi confirm ho gaya hai" in r2["reply"], r2["reply"]
+        assert f"Order ID: {order_id}" in r2["reply"], r2["reply"]
+        orders = await _orders(s, cust)
+        assert len(orders) == 1, "dusra Order ban gaya"
+
+    _run(_case)
+
+
+def test_g30_m29_switch_withdraw_and_new_service():
+    """Approval pending me dusri service: status+choice, switch par withdraw+nayi booking."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g30-switch")
+        cust_ids.append(cust.id)
+        r = await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
+        assert r.get("approval_pending") is True, r
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None
+
+        # Dusri service: approval status + saaf choice, booking nahi.
+        r = await _turn(s, biz, cust, conv, "Haircut book kar do")
+        assert "₹600" in r["reply"], r["reply"]
+        assert "switch kar do" in r["reply"], r["reply"]
+        assert "₹500" in r["reply"], r["reply"]
+        sw = r.get("approval_switch_service") or {}
+        assert sw.get("service_name") == "Haircut", sw
+        await s.refresh(appr)
+        assert appr.status == "pending", "choice par approval band nahi hona chahiye"
+        assert await _appointments(s, cust) == []
+
+        # Switch confirm: approval withdraw, Haircut full-price flow.
+        r = await _turn(s, biz, cust, conv, "switch kar do")
+        assert "withdraw kar di hai" in r["reply"], r["reply"]
+        assert "₹500" in r["reply"], r["reply"]
+        await s.refresh(appr)
+        assert appr.status == "expired", appr.status
+        assert (appr.action or {}).get("withdrawn") is True, appr.action
+        marker = r.get("pending_booking_service") or {}
+        assert marker.get("service_name") == "Haircut", marker
+        assert r.get("discount_context") is None, r
+        assert r.get("pending_approval") is None, r
+
+        # Nayi service ki booking poori hoti hai (₹500, discount nahi).
+        message, slot_ist = await _free_haircut_slot(s, biz)
+        r = await _turn(s, biz, cust, conv, message)
+        assert r.get("reply_kind") == "slot_list", r
+        offer = r.get("pending_offer") or {}
+        tap_id = build_slot_row_id(slot_ist, int(offer["staff_id"]))
+        r = await _turn(
+            s, biz, cust, conv, slot_ist.strftime("%I:%M %p").lstrip("0"), slot_tap_id=tap_id
+        )
+        assert r.get("reply_kind") == "confirm", r
+        r = await _turn(s, biz, cust, conv, "Haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].status == "confirmed", appts
+
+        # Wait path: choice ke baad intezaar -> approval pending raha.
+        cust2, conv2 = await _new_customer(s, biz, "g30-wait")
+        cust_ids.append(cust2.id)
+        await _turn(s, biz, cust2, conv2, "Keratin par 600 discount do")
+        r = await _turn(s, biz, cust2, conv2, "Haircut book kar do")
+        assert "switch kar do" in r["reply"], r["reply"]
+        r = await _turn(s, biz, cust2, conv2, "intezaar karunga")
+        assert "₹600" in r["reply"], r["reply"]
+        assert r.get("approval_switch_service") is None, r
+        appr2 = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv2.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr2 is not None, "wait par approval pending rehna chahiye"
+        assert await _appointments(s, cust2) == []
+
+    _run(_case)
+
+
+def test_g31_delivery_context_last_location():
+    """Kirana delivery order: saved last_location pending_order me judta hai."""
+
+    async def _case(s, biz, cust_ids):
+        biz, _admin, _own = await _make_category_business(s, "kirana")
+        cust, conv = await _new_customer(s, biz, "g31-location")
+        cust_ids.append(cust.id)
+        try:
+            prefs = dict(cust.preferences or {})
+            prefs["last_location"] = {"text": "MG Road, Kanpur", "at": NOW.isoformat()}
+            cust.preferences = prefs
+            await s.commit()
+
+            r = await _turn(
+                s, biz, cust, conv, "Atta ke saath chawal bhi add kar do, ghar par bhej do"
+            )
+            pending = r.get("pending_order") or {}
+            dctx = pending.get("delivery_context") or {}
+            assert dctx.get("last_location_text") == "MG Road, Kanpur", pending
+            assert "saved location" in r["reply"], r["reply"]
+            assert "MG Road" in r["reply"], r["reply"]
+            assert pending.get("awaiting_address") is True, pending
+            assert await _orders(s, cust) == [], "bina address order nahi"
+
+            r = await _turn(s, biz, cust, conv, "12, MG Road, Kanpur")
+            assert r.get("reply_kind") == "order", r
+            r = await _turn(s, biz, cust, conv, "Order confirm")
+            assert "Order mil gaya hai" in r["reply"], r["reply"]
+            orders = await _orders(s, cust)
+            assert len(orders) == 1, orders
+            lead = (
+                await s.execute(select(Lead).where(Lead.customer_id == cust.id))
+            ).scalar_one()
+            assert "Saved location: MG Road, Kanpur" in (lead.interest or ""), lead.interest
         finally:
             await _cleanup_category(s, biz.id, cust_ids)
             cust_ids.clear()

@@ -576,6 +576,10 @@ async def approvals_page(
                 f"₹{action.get('price_inr')} → ₹{action.get('final_price_inr')}"
                 + (f" · {action.get('starts_at')}" if action.get("starts_at") else "")
             )
+            # G7: customer ne amount badla ho to owner ko purana
+            # amount bhi dikhe; faisla latest amount par hota hai.
+            if action.get("superseded_from") is not None:
+                detail += f" · pehle ₹{action.get('superseded_from')} manga tha (customer ne badla)"
         else:
             label = str(action.get("type") or action.get("action") or "Approval wala kaam")
             detail = str(action.get("detail") or action.get("reason") or "")
@@ -613,7 +617,9 @@ async def approvals_page(
                 if (a.action or {}).get("type") == "discount"
                 else str((a.action or {}).get("type") or (a.action or {}).get("action") or "Approval")
             ),
-            "status": a.status,
+            # G7: wapas li hui request "expired" se alag dikhe —
+            # owner ko sach pata chale ki customer ne khud wapas li.
+            "status": "withdrawn" if (a.action or {}).get("withdrawn") else a.status,
             "badge": "cancelled" if a.status in ("rejected", "expired") else "confirmed",
         }
         for a, c in decided_rows
@@ -854,7 +860,7 @@ async def handoffs_resolve_ui(
     if admin is None or biz is None:
         return _login_redirect()
     try:
-        await resolve_handoff(
+        result = await resolve_handoff(
             handoff_id,
             payload=HandoffResolveRequest(resolution_note=resolution_note.strip() or "Resolved"),
             admin=admin,
@@ -862,6 +868,11 @@ async def handoffs_resolve_ui(
         )
     except HTTPException:
         return RedirectResponse(url="/dashboard/handoffs?err=Handoff+nahi+mila", status_code=303)
+    if int(result.get("requeued_jobs") or 0) > 0:
+        return RedirectResponse(
+            url="/dashboard/handoffs?msg=Resolve+ho+gaya.+Bot+purana+message+process+karke+jawab+dega",
+            status_code=303,
+        )
     return RedirectResponse(
         url="/dashboard/handoffs?msg=Resolve+ho+gaya.+Bot+phir+se+jawab+dega", status_code=303
     )
@@ -1420,6 +1431,9 @@ async def settings_save(
         return RedirectResponse(url="/dashboard/settings?err=Discount+limit+sahi+likho", status_code=303)
     if biz_type in TYPE_TEMPLATES and biz_type != (biz.type or "salon"):
         await set_business_type(payload=BusinessTypeRequest(type=biz_type), admin=admin, db=db)  # type: ignore[arg-type]
+    # Resolve-Requeue fix: AI band se chalu ho to band ke dauraan skip
+    # hue messages bot khud process kare (customer dobara na bheje).
+    _old_ai_enabled = bool(((biz.settings or {}).get("ai") or {}).get("enabled", True))
     await patch_business(
         payload=BusinessPatch(
             name=name.strip() or biz.name,
@@ -1445,6 +1459,13 @@ async def settings_save(
         admin=admin,
         db=db,
     )
+    if not _old_ai_enabled and bool(ai_enabled):
+        from app.worker.jobs import kick_jobs, requeue_skipped_jobs
+
+        requeued = await requeue_skipped_jobs(
+            db, business_id=biz.id, reason="ai_disabled"
+        )
+        kick_jobs(requeued)
     return RedirectResponse(url="/dashboard/settings?msg=Settings+save+ho+gayi", status_code=303)
 
 

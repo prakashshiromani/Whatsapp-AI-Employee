@@ -113,7 +113,17 @@ def test_classify_service_detection_unit():
     # booking hai, greeting sawal nahi; "Nahi" offer band karta hai.
     assert classify_intent("haan", False, service_names=services, has_booking_offer=True) == "booking"
     assert classify_intent("nahi", False, service_names=services, has_booking_offer=True) == "cancel_pending"
-    assert classify_intent("hi", False, service_names=services, has_booking_offer=True) == "unclear"
+    # G13 (2026-12-20 scenario catalog): price-offer khula ho to
+    # greeting/fragment bhi booking ka contextual resume hai —
+    # greeting sawal dobara nahi aata, booking node offer ka naam
+    # lekar aage badhta hai. Isliye "hi" + offer = booking
+    # (purani unclear expectation G13 se pehle ki thi).
+    assert classify_intent("hi", False, service_names=services, has_booking_offer=True) == "booking"
+    # True unclear coverage bachi rehti hai: koi pending
+    # state/offer nahi aur koi service naam nahi — greeting
+    # clarify raasta (unclear) hi sahi hai.
+    assert classify_intent("hi", False, service_names=services) == "unclear"
+    assert classify_intent("hello", False, service_names=services) == "unclear"
 
 
 def test_exact_input_order_summary_with_hair_spa():

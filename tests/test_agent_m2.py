@@ -27,6 +27,7 @@ from app.db.models import (
     ToolCall,
 )
 from app.db.seed import seed_demo_salon
+from app.services.booking import NotFoundError, book_appointment, check_slots_detailed
 from app.main import app
 from app.providers.llm import AllProvidersFailedError, LLMResponse, ResilientLLM, ToolCallRequest
 
@@ -207,6 +208,12 @@ def test_grounding_blocks_unverified_price_in_support():
                 # warna unknown_price pre-guard LLM se pehle hi
                 # handoff kar deta aur block test hi nahi hota
                 # (Fix 5 me yahi pakda gaya tha). Invention jawab me hai.
+                # Full-suite F1 (2026-12-20): part A ke price-offer
+                # marker ke baad ye sawal _is_fragment me phas kar
+                # booking-resume par chala gaya tha (tool_events []).
+                # Fragment ab support hint / info pattern wale sawal
+                # ko fragment nahi manta — ye turn support LLM loop
+                # tak jana hi chahiye, intent assert usi ka saboot hai.
                 hallucinating_llm = _StaticProvider(
                     [
                         LLMResponse(
@@ -233,6 +240,7 @@ def test_grounding_blocks_unverified_price_in_support():
                 )
                 # LLM loop sach me chala (search_kb tool event) — handoff
                 # kisi deterministic pre-guard se nahi aaya.
+                assert res_b["intent"] == "support", res_b["reply"]
                 assert "search_kb" in [e["tool"] for e in res_b["tool_events"]]
                 assert res_b["handoff"] is True
                 assert "47" not in res_b["reply"]
@@ -280,21 +288,75 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
     engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
     Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
 
+    # Full-suite F2 (2026-12-20): purana fixed slot 2031-03-10 ab
+    # product contract se bahar hai — deterministic prefetch user
+    # text ("10 March") ko parser se 2027-03-10 padhta hai aur G8c
+    # booking horizon (default 30 din) use horizon_exceeded karke
+    # nearest bookable date par offer bana deta tha; booking asal
+    # me ho jati thi, lekin verify 2031 par appt None deta tha.
+    # Isliye target slot aaj se 7 din aage (horizon ke andar),
+    # Sunday (band) skip karke — message ka mahina-naam parser ko
+    # wahi date deta hai jo test verify karta hai.
+    today_ist = datetime.now(IST).date()
+    target_date = today_ist + timedelta(days=7)
+    while target_date.weekday() == 6:  # 6 = Sunday (closed)
+        target_date += timedelta(days=1)
+    slot_dt = datetime(target_date.year, target_date.month, target_date.day, 11, 0, tzinfo=IST)
+    slot_iso = slot_dt.isoformat()
+    expected_date_str = slot_dt.strftime("%d %b").lstrip("0")
+    # Mahina-naam fixed English tuple se (strftime %B locale par
+    # nirbhar hai; parser ke _MONTHS English naam hi padhte hain).
+    _month_names = (
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+    )
+    book_message = (
+        f"{target_date.day} {_month_names[target_date.month - 1]} ko "
+        "11 baje haircut book kar do"
+    )
+
     async def _prep():
         async with Session() as s:
             await seed_demo_salon(s)
             await s.execute(delete(RateLimitCounter).where(RateLimitCounter.key.like("login_ip:%")))
             await s.execute(delete(RateLimitCounter).where(RateLimitCounter.key.like("chat_admin:%")))
             await s.execute(
-                delete(Appointment).where(
-                    Appointment.starts_at == datetime(2031, 3, 10, 11, 0, tzinfo=IST)
-                )
+                delete(Appointment).where(Appointment.starts_at == slot_dt)
             )
             biz = (
                 await s.execute(
                     select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id")
                 )
             ).scalar_one()
+            # FixLast (2026-12-20): purane g19 fixture (pre-Fix5) ne
+            # demo roster me ek extra active staff ("Staff" naam
+            # wala id=1) chhod diya tha; seed ne Ravi dobara bana
+            # diya (id=38) aur roster 3 active staff ka ho gaya.
+            # Product sahi tha (booking usi business ke pehle free
+            # staff se bani, cross-business leak nahi), lekin is
+            # test ka vaada seeded roster (Ravi+Sana) hai. Isliye
+            # seed ke bahar ke demo staff yahan band — wahi
+            # isolation pattern jo closed_day tests slot saaf
+            # karke istemal karte hain.
+            _seed_staff_names = {"Ravi", "Sana"}
+            _all_staff = (
+                await s.execute(select(Staff).where(Staff.business_id == biz.id))
+            ).scalars().all()
+            for _st in _all_staff:
+                if _st.name not in _seed_staff_names and _st.active:
+                    _st.active = False
+            await s.flush()
+            _active_names = {
+                _st.name
+                for _st in (
+                    await s.execute(
+                        select(Staff).where(
+                            Staff.business_id == biz.id, Staff.active.is_(True)
+                        )
+                    )
+                ).scalars().all()
+            }
+            assert _active_names == _seed_staff_names, _active_names
             svc = (
                 await s.execute(
                     select(Service).where(Service.business_id == biz.id, Service.name == "Haircut")
@@ -305,18 +367,25 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
                     select(Staff).where(Staff.business_id == biz.id, Staff.name == "Ravi")
                 )
             ).scalar_one()
+            sana = (
+                await s.execute(
+                    select(Staff).where(Staff.business_id == biz.id, Staff.name == "Sana")
+                )
+            ).scalar_one()
             await s.commit()
-            return biz.id, svc.id, staff.id
+            return biz.id, svc.id, staff.id, sana.id
 
-    biz_id, svc_id, staff_id = asyncio.run(_prep())
-    slot_dt = datetime(2031, 3, 10, 11, 0, tzinfo=IST)
-    slot_iso = slot_dt.isoformat()
+    biz_id, svc_id, staff_id, sana_id = asyncio.run(_prep())
     # Fake LLM apna idempotency_key bhejega, lekin server use kabhi
     # nahi chalata: F1 ke baad booking ki pehchan server banata hai
     # (chat-{conv}-{service}-{staff}-{slot}). Isliye verify LLM wale
     # key se nahi, server wale key + freed slot se hoga.
     idem = f"chat-e2e-{uuid.uuid4().hex[:10]}"
 
+    # Deterministic prefetch (parser + check_slots) is message par
+    # LLM se pehle hi confirm offer bana deta hai; fake LLM sequence
+    # wahi slot mirror karti hai taaki routing kabhi LLM raaste par
+    # jaye to bhi booking wahi slot par bane jo verify hota hai.
     fake_llm = _StaticProvider(
         [
             LLMResponse(
@@ -324,7 +393,7 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
                 tool_calls=[
                     ToolCallRequest(
                         name="check_slots",
-                        arguments={"service_id": svc_id, "target_date": "2031-03-10", "staff_id": staff_id},
+                        arguments={"service_id": svc_id, "target_date": target_date.isoformat(), "staff_id": staff_id},
                     )
                 ],
                 provider="fake",
@@ -370,13 +439,15 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
             r1 = client.post(
                 "/chat/stream",
                 headers=headers,
-                json={"message": "10 March ko 11 baje haircut book kar do"},
+                json={"message": book_message},
             )
             assert r1.status_code == 200
             ev1 = _parse_sse(r1.text)
             final1 = [d for name, d in ev1 if name == "final"][0]
             conv_id = final1["conversation_id"]
             assert "confirm" in final1["reply"].lower()
+            assert expected_date_str in final1["reply"], final1["reply"]
+            assert "subah 11 baje" in final1["reply"], final1["reply"]
 
             # Turn 2: confirm -> Postgres checkpointer restores pending_action and books!
             r2 = client.post(
@@ -388,23 +459,29 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
             ev2 = _parse_sse(r2.text)
             final2 = [d for name, d in ev2 if name == "final"][0]
             assert "booking confirm ho gayi" in final2["reply"].lower()
+            assert expected_date_str in final2["reply"], final2["reply"]
+            assert "subah 11 baje" in final2["reply"], final2["reply"]
             assert final2["handoff"] is False
 
         async def _verify_db():
             async with Session() as s:
                 # Slot _prep me saaf kiya gaya tha, isliye is slot par
                 # confirmed row sirf isi test ki booking ho sakti hai.
-                # Key server wala hona chahiye (LLM wala nahi) — F1 guard
-                # ka seedha saboot; derived "-r<id>" form bhi chalega
-                # agar kabhi key takraaye.
-                expected_key = f"chat-{conv_id}-{svc_id}-{staff_id}-203103101100"
+                # Offer staff check_slots ke primary staff (sabse
+                # pehla free slot wala) se banta hai — aam taur par
+                # Ravi, lekin Ravi ka pehla slot kisi purani booking
+                # se bhara ho to Sana bhi ho sakta hai. Isliye staff
+                # filter nahi: booking seeded staff (Ravi/Sana) me
+                # se kisi ek ke saath honi chahiye, aur key usi asal
+                # staff se bandha server key hona chahiye (LLM wala
+                # nahi) — F1 guard ka seedha saboot; derived "-r<id>"
+                # form bhi chalega agar kabhi key takraaye.
                 appt = (
                     await s.execute(
                         select(Appointment).where(
                             Appointment.starts_at == slot_dt,
                             Appointment.business_id == biz_id,
                             Appointment.service_id == svc_id,
-                            Appointment.staff_id == staff_id,
                             Appointment.status == "confirmed",
                         )
                     )
@@ -413,7 +490,10 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
                 assert appt.status == "confirmed"
                 assert appt.business_id == biz_id
                 assert appt.service_id == svc_id
-                assert appt.staff_id == staff_id
+                assert appt.staff_id in (staff_id, sana_id)
+                expected_key = (
+                    f"chat-{conv_id}-{svc_id}-{appt.staff_id}-{slot_dt:%Y%m%d%H%M}"
+                )
                 assert appt.starts_at.astimezone(IST) == slot_dt
                 assert appt.idempotency_key != idem
                 assert appt.idempotency_key == expected_key or appt.idempotency_key.startswith(
@@ -440,6 +520,18 @@ def test_chat_stream_e2e_booking_with_postgres_checkpointer(monkeypatch):
                     a = await s.get(Appointment, created_appt_id)
                     if a:
                         await s.delete(a)
+                # Verify fail ho jaye to bhi is test ki booking DB me
+                # na bache — shared local DB par bachi confirmed row
+                # baad wale tests ka slot poison karti hai (F3/F4).
+                # Slot _prep me saaf hua tha, isliye is slot ki row
+                # sirf isi test ki ho sakti hai.
+                await s.execute(
+                    delete(Appointment).where(
+                        Appointment.starts_at == slot_dt,
+                        Appointment.business_id == biz_id,
+                        Appointment.service_id == svc_id,
+                    )
+                )
                 if conv_id is not None:
                     cv = await s.get(Conversation, conv_id)
                     if cv:
@@ -666,6 +758,29 @@ def test_closed_day_karo_and_haan_continue_booking():
                 # Saturday 19 Dec 2026 17:51 IST: 'kal' = Sunday 20 Dec (closed), next open Mon 21 Dec.
                 now = datetime(2026, 12, 19, 17, 51, tzinfo=IST)
 
+                async def _free_21dec():
+                    # Full-suite F3/F4 (2026-12-20): ye test fixed
+                    # date 2026-12-21 ka malik hai, lekin shared
+                    # local DB par us din ki purani confirmed
+                    # bookings (eval/manual/golden leftovers) bachi
+                    # rehti hain. Offer ka proposed slot union list
+                    # se aata hai aur staff primary (Ravi) rehta
+                    # hai — Ravi ka woh slot pehle se booked ho to
+                    # confirm par sahi slot-taken jawab aata hai aur
+                    # closed-day booking kabhi banti hi nahi. Isliye
+                    # har variant se pehle 21 Dec demo-salon ke
+                    # appointments saaf karo (e2e _prep wala hi
+                    # pattern); product ka slot-taken jawab sahi
+                    # hai, use force-book nahi karna.
+                    await s.execute(
+                        delete(Appointment).where(
+                            Appointment.business_id == biz.id,
+                            Appointment.starts_at >= datetime(2026, 12, 21, 0, 0, tzinfo=IST),
+                            Appointment.starts_at < datetime(2026, 12, 22, 0, 0, tzinfo=IST),
+                        )
+                    )
+                    await s.commit()
+
                 for reply_word in ("Karo", "Haan"):
                     cust = Customer(
                         business_id=biz.id,
@@ -701,6 +816,7 @@ def test_closed_day_karo_and_haan_continue_booking():
                             ),
                         ]
                     )
+                    await _free_21dec()
                     r1 = await run_agent_turn(
                         s,
                         business=biz,
@@ -711,6 +827,7 @@ def test_closed_day_karo_and_haan_continue_booking():
                         now=now,
                     )
                     assert "band hai" in r1["reply"]
+                    assert "21 Dec" in r1["reply"], r1["reply"]
                     assert "jaankari chahiye" not in r1["reply"]
                     assert "check karun" not in r1["reply"].lower()
                     assert "500" in r1["reply"]
@@ -778,6 +895,19 @@ def test_closed_day_prefetch_when_llm_skips_check_slots():
                 await s.commit()
                 # Saturday 19 Dec 2026 18:09 IST: 'kal' = Sunday 20 Dec (closed).
                 now = datetime(2026, 12, 19, 18, 9, tzinfo=IST)
+                # F3/F4 isolation (upar wale karo test wala hi
+                # kaaran): 2026-12-21 demo-salon appointments pehle
+                # saaf karo, warna shared DB ki purani confirmed
+                # booking offer ke proposed slot ko slot-taken bana
+                # deti hai aur closed-day booking banti hi nahi.
+                await s.execute(
+                    delete(Appointment).where(
+                        Appointment.business_id == biz.id,
+                        Appointment.starts_at >= datetime(2026, 12, 21, 0, 0, tzinfo=IST),
+                        Appointment.starts_at < datetime(2026, 12, 22, 0, 0, tzinfo=IST),
+                    )
+                )
+                await s.commit()
 
                 cust = Customer(
                     business_id=biz.id,
@@ -983,5 +1113,120 @@ def test_offtopic_scope_reply_and_greeting_unchanged():
                             await s.delete(c)
                     await s.commit()
             await engine.dispose()
+
+    asyncio.run(_run())
+
+
+def test_cross_business_staff_rejected():
+    """FixLast: dusre business ka staff_id booking/slots me kabhi nahi chalega.
+
+    Multi-tenant guard ka regression saboot: book_appointment aur
+    check_slots_detailed dono foreign staff ko NotFoundError se
+    rokten hain, aur koi appointment nahi banti.
+    """
+    engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
+    Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
+    today_ist = datetime.now(IST).date()
+    target_date = today_ist + timedelta(days=7)
+    while target_date.weekday() == 6:
+        target_date += timedelta(days=1)
+    slot_dt = datetime(target_date.year, target_date.month, target_date.day, 11, 0, tzinfo=IST)
+    now_ist = datetime.now(IST)
+
+    async def _run():
+        foreign_biz_id = None
+        cust_id = None
+        try:
+            async with Session() as s:
+                await seed_demo_salon(s)
+                biz = (
+                    await s.execute(
+                        select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id")
+                    )
+                ).scalar_one()
+                svc = (
+                    await s.execute(
+                        select(Service).where(Service.business_id == biz.id, Service.name == "Haircut")
+                    )
+                ).scalar_one()
+                foreign = Business(
+                    name="FixLast Foreign Salon",
+                    type="salon",
+                    timezone="Asia/Kolkata",
+                    wa_phone_number_id=f"fixlast_foreign_{uuid.uuid4().hex[:8]}",
+                    owner_wa_id="919999999998",
+                    opening_hours={},
+                    settings={"demo": True},
+                    onboarding_status="completed",
+                )
+                s.add(foreign)
+                await s.flush()
+                foreign_biz_id = foreign.id
+                foreign_staff = Staff(
+                    business_id=foreign.id,
+                    name="ForeignStaff",
+                    working_hours={
+                        "mon": ["10:00", "19:00"], "tue": ["10:00", "19:00"],
+                        "wed": ["10:00", "19:00"], "thu": ["10:00", "19:00"],
+                        "fri": ["10:00", "19:00"], "sat": ["10:00", "19:00"],
+                        "sun": None,
+                    },
+                    active=True,
+                )
+                s.add(foreign_staff)
+                cust = Customer(
+                    business_id=biz.id,
+                    wa_id=f"fixlast-{uuid.uuid4().hex[:10]}",
+                    name="FixLast Customer",
+                )
+                s.add(cust)
+                await s.commit()
+                cust_id = cust.id
+                foreign_staff_id = foreign_staff.id
+                biz_id, svc_id = biz.id, svc.id
+
+            async with Session() as s:
+                try:
+                    await book_appointment(
+                        s,
+                        business_id=biz_id,
+                        customer_id=cust_id,
+                        service_id=svc_id,
+                        staff_id=foreign_staff_id,
+                        starts_at=slot_dt,
+                        idempotency_key=f"fixlast-foreign-{uuid.uuid4().hex[:10]}",
+                        confirmed=True,
+                        now=now_ist,
+                    )
+                    assert False, "foreign staff se booking ban gayi"
+                except NotFoundError:
+                    await s.rollback()
+                try:
+                    await check_slots_detailed(
+                        s,
+                        business_id=biz_id,
+                        service_id=svc_id,
+                        target_date=target_date,
+                        now=now_ist,
+                        staff_id=foreign_staff_id,
+                    )
+                    assert False, "foreign staff ke slots mil gaye"
+                except NotFoundError:
+                    await s.rollback()
+                leaked = (
+                    await s.execute(
+                        select(Appointment).where(Appointment.staff_id == foreign_staff_id)
+                    )
+                ).scalars().all()
+                assert leaked == [], "foreign staff par appointment ban gayi"
+        finally:
+            async with Session() as s:
+                if cust_id is not None:
+                    await s.execute(delete(Appointment).where(Appointment.customer_id == cust_id))
+                    await s.execute(delete(Customer).where(Customer.id == cust_id))
+                if foreign_biz_id is not None:
+                    await s.execute(delete(Staff).where(Staff.business_id == foreign_biz_id))
+                    await s.execute(delete(Business).where(Business.id == foreign_biz_id))
+                await s.commit()
 
     asyncio.run(_run())

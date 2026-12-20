@@ -11,7 +11,7 @@ from sqlalchemy.pool import NullPool
 
 from app.config import get_settings
 from app.db.models import Appointment, Business, Customer, Service, Staff
-from app.db.seed import seed_demo_salon
+from app.db.seed import SEED_SERVICES, SEED_STAFF, seed_demo_salon
 from app.security.grounding import grounding_check
 from app.services.booking import (
     BookingError,
@@ -71,7 +71,46 @@ def test_seed_is_idempotent():
         try:
             async with Session() as s:
                 await seed_demo_salon(s)
-                svc_before = (await s.execute(select(func.count(Service.id)))).scalar_one()
+                biz = (
+                    await s.execute(
+                        select(Business).where(
+                            Business.wa_phone_number_id == "demo_salon_phone_id"
+                        )
+                    )
+                ).scalar_one()
+
+                async def _demo_counts():
+                    # Naam sirf demo business ke — global count
+                    # shared DB ke dusre businesses (golden category
+                    # businesses ke "Mehta" staff jaise leftovers)
+                    # se poison ho jata tha (full-suite F5: staff
+                    # 3 == 2). Expected seed definitions se banta
+                    # hai, stale literal se nahi (Hair Spa judne par
+                    # bhi test sach rehta hai). List (set nahi) taaki
+                    # duplicate seed row bhi pakdi jaye.
+                    svc_names = sorted(
+                        row[0]
+                        for row in (
+                            await s.execute(
+                                select(Service.name).where(
+                                    Service.business_id == biz.id
+                                )
+                            )
+                        ).all()
+                    )
+                    staff_names = sorted(
+                        row[0]
+                        for row in (
+                            await s.execute(
+                                select(Staff.name).where(
+                                    Staff.business_id == biz.id
+                                )
+                            )
+                        ).all()
+                    )
+                    return svc_names, staff_names
+
+                svc_before, staff_before = await _demo_counts()
                 await seed_demo_salon(s)
                 biz_count = (
                     await s.execute(
@@ -80,11 +119,23 @@ def test_seed_is_idempotent():
                         )
                     )
                 ).scalar_one()
-                svc_count = (await s.execute(select(func.count(Service.id)))).scalar_one()
-                staff_count = (await s.execute(select(func.count(Staff.id)))).scalar_one()
+                svc_after, staff_after = await _demo_counts()
                 assert biz_count == 1
-                assert svc_count == svc_before >= 4
-                assert staff_count == 2
+                # Idempotency exact: dusra seed kuch nahi jodta.
+                assert svc_after == svc_before
+                assert staff_after == staff_before
+                # Seed rows exact definitions se: har seed naam
+                # ek hi baar (duplicate nahi, missing nahi). Demo
+                # business par koi aur test-row bachi ho to wo is
+                # seed sach ko nahi badalti, isliye subset + seed
+                # count exact hai, poora set literal nahi.
+                seed_svc_names = [name for name, _, _ in SEED_SERVICES]
+                assert [n for n in svc_after if n in seed_svc_names] == sorted(
+                    seed_svc_names
+                )
+                assert [n for n in staff_after if n in SEED_STAFF] == sorted(
+                    SEED_STAFF
+                )
         finally:
             await engine.dispose()
 
@@ -320,11 +371,24 @@ def test_hinglish_variants_and_ambiguous_weekday():
     assert p_next_mon.target_date.weekday() == 0
     assert p_next_mon.target_date > now.date() + timedelta(days=7)
 
-    # 6. "Friday" -> ambiguous, asks confirmation with full date
+    # 6. "Friday" -> G14 (2026-12-20 scenario pack): weekday ab
+    # ambiguous clarification nahi deta — agla occurrence seedha
+    # resolve hota hai aur confirm card poori date dikhata hai
+    # (slots.py module docstring). now = Sat 19 Dec 2026, isliye
+    # agla Friday = 25 Dec 2026. Samay nahi bola gaya, isliye
+    # starts_at None rehta hai (time baad me pakka hoga).
     p4 = parse_hinglish_datetime("Friday ko slot hai?", now)
-    assert p4.ambiguous is True
-    assert p4.clarification_prompt is not None
-    assert "confirm" in p4.clarification_prompt.lower()
+    assert p4.ambiguous is False
+    assert p4.clarification_prompt is None
+    assert p4.target_date == date(2026, 12, 25)
+    assert p4.target_date.weekday() == 4  # Friday
+    assert p4.starts_at is None
+
+    # 6b. Weekday + samay -> wahi agla Friday, pakka starts_at.
+    p4b = parse_hinglish_datetime("Friday 5 baje slot hai?", now)
+    assert p4b.ambiguous is False
+    assert p4b.target_date == date(2026, 12, 25)
+    assert p4b.starts_at == datetime(2026, 12, 25, 17, 0, tzinfo=IST)
 
 
 def test_book_rejects_past_closed_and_outside_hours():

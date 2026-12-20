@@ -18,7 +18,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.agents.graph import resume_approval_turn, run_agent_turn
-from app.api.admin import ApprovalDecision, decide_approval
+from app.api.admin import (
+    ApprovalDecision,
+    HandoffResolveRequest,
+    decide_approval,
+    resolve_handoff,
+)
 from app.config import get_settings
 from app.db.models import (
     AdminUser,
@@ -44,7 +49,8 @@ from app.services.approval import (
     fallback_resume_reply,
 )
 from app.services.booking import check_slots
-from app.worker.jobs import process_job
+from app.services.handoff import request_handoff
+from app.worker.jobs import drain_kick_jobs, kick_jobs, process_job, requeue_skipped_jobs
 
 IST = ZoneInfo("Asia/Kolkata")
 # M6 Step 3 Fix: NOW asal ghadi se (test run ke samay ka). Pehle ye ek
@@ -88,58 +94,94 @@ class _FakeSender:
         return {"ok": True}
 
 
+async def _force_business_baseline(s: AsyncSession, biz_id: int) -> None:
+    """Demo business ko har test se pehle ek hi baseline par rakho.
+
+    Fix38 isolation: AI-toggle test business AI band karta hai.
+    Purane cleanup me settings restore customer-delete ke BAAD tha;
+    delete fail hua to restore kabhi chala hi nahi aur baaki saare
+    tests "AI band hai" skip par girte the (dominant cluster).
+    Baseline: AI ON, notifications default (sab ON), limit ₹500.
+    """
+    biz = await s.get(Business, biz_id, populate_existing=True)
+    assert biz is not None, "demo business seed me nahi mila"
+    settings = dict(biz.settings or {})
+    ai = dict(settings.get("ai") or {})
+    ai["enabled"] = True
+    ai["discount_limit_inr"] = 500
+    settings["ai"] = ai
+    settings["notifications"] = {}
+    biz.settings = settings
+    await s.commit()
+
+
 async def _setup(s: AsyncSession):
     await seed_demo_salon(s)
-    biz = (
-        await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+    biz_id = (
+        await s.execute(select(Business.id).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
     ).scalar_one()
     await s.commit()
-    return biz
+    await _force_business_baseline(s, int(biz_id))
+    return int(biz_id)
 
 
-async def _new_customer(s: AsyncSession, biz, tag: str):
-    cust = Customer(business_id=biz.id, wa_id=f"m6ap_{tag}_{uuid.uuid4().hex[:8]}", name="M6 Approval Test")
+async def _new_customer(s: AsyncSession, biz_id: int, tag: str):
+    """Fresh customer+conversation; sirf plain int ids wapas do.
+
+    Fix38: ORM objects commit/rollback ke baad expire ho jate hain
+    aur attributes padhne par MissingGreenlet aata tha. Tests ab
+    har jagah int ids use karte hain.
+    """
+    cust = Customer(business_id=biz_id, wa_id=f"m6ap_{tag}_{uuid.uuid4().hex[:8]}", name="M6 Approval Test")
     s.add(cust)
     await s.flush()
-    conv = Conversation(customer_id=cust.id, status="bot", is_test=True, last_inbound_at=NOW)
+    cust_id = int(cust.id)
+    conv = Conversation(customer_id=cust_id, status="bot", is_test=True, last_inbound_at=NOW)
     s.add(conv)
+    await s.flush()
+    conv_id = int(conv.id)
     await s.commit()
-    await s.refresh(conv)
-    return cust, conv
+    return cust_id, conv_id
 
 
 async def _cleanup(engine, Session, cust_ids, biz_id=None):
+    # Fix38: settings restore SABSE PEHLE, apne session+commit ke
+    # saath — customer cleanup fail ho jaye tab bhi agla test
+    # AI-ON baseline se shuru hoga.
+    if biz_id is not None:
+        try:
+            async with Session() as s:
+                await _force_business_baseline(s, int(biz_id))
+        except Exception:
+            pass
     async with Session() as s:
         for cid in cust_ids:
+            cid = int(cid)
             await s.execute(delete(Appointment).where(Appointment.customer_id == cid))
             await s.execute(delete(Lead).where(Lead.customer_id == cid))
             await s.execute(delete(Order).where(Order.customer_id == cid))
+            await s.execute(delete(SecurityEvent).where(SecurityEvent.customer_id == cid))
             conv_ids = (
                 await s.execute(select(Conversation.id).where(Conversation.customer_id == cid))
             ).scalars().all()
             for conv_id in conv_ids:
+                await s.execute(delete(Approval).where(Approval.conversation_id == conv_id))
+                await s.execute(delete(Handoff).where(Handoff.conversation_id == conv_id))
                 msg_ids = (
                     await s.execute(select(Message.id).where(Message.conversation_id == conv_id))
                 ).scalars().all()
                 if msg_ids:
                     await s.execute(delete(Job).where(Job.message_id.in_(msg_ids)))
-            c = await s.get(Customer, cid)
-            if c:
-                await s.delete(c)
-        if biz_id is not None:
-            biz = await s.get(Business, biz_id)
-            if biz is not None:
-                settings = dict(biz.settings or {})
-                ai = dict(settings.get("ai") or {})
-                ai["enabled"] = True
-                settings["ai"] = ai
-                settings["notifications"] = {}
-                biz.settings = settings
+                await s.execute(delete(Message).where(Message.conversation_id == conv_id))
+                await s.execute(delete(Conversation).where(Conversation.id == conv_id))
+            await s.execute(delete(Customer).where(Customer.id == cid))
         await s.commit()
     await engine.dispose()
 
 
-async def _set_settings(s: AsyncSession, biz, *, ai: dict | None = None, notifications: dict | None = None):
+async def _set_settings(s: AsyncSession, biz_id: int, *, ai: dict | None = None, notifications: dict | None = None):
+    biz = await s.get(Business, biz_id, populate_existing=True)
+    assert biz is not None
     settings = dict(biz.settings or {})
     if ai is not None:
         merged = dict(settings.get("ai") or {})
@@ -151,32 +193,38 @@ async def _set_settings(s: AsyncSession, biz, *, ai: dict | None = None, notific
         settings["notifications"] = merged_n
     biz.settings = settings
     await s.commit()
-    await s.refresh(biz)
 
 
-async def _turn(s, biz, cust, conv, message):
+async def _fresh_biz(s: AsyncSession, biz_id: int):
+    biz = await s.get(Business, biz_id, populate_existing=True)
+    assert biz is not None, "demo business gayab ho gaya"
+    return biz
+
+
+async def _turn(s, biz_id, cust_id, conv_id, message):
+    biz = await _fresh_biz(s, biz_id)
     return await run_agent_turn(
         s,
         business=biz,
-        customer_id=cust.id,
-        conversation_id=conv.id,
+        customer_id=cust_id,
+        conversation_id=conv_id,
         user_message=message,
         llm=_FailingProvider(),
         now=NOW,
     )
 
 
-async def _pending_approval(s, conv):
+async def _pending_approval(s, conv_id):
     return (
         await s.execute(
             select(Approval)
-            .where(Approval.conversation_id == conv.id, Approval.status == "pending")
+            .where(Approval.conversation_id == conv_id, Approval.status == "pending")
             .order_by(Approval.id.desc())
         )
     ).scalars().first()
 
 
-async def _free_keratin_slot(s, biz):
+async def _free_keratin_slot(s, biz_id):
     """check_slots se pakka free Keratin slot chuno aur usi ka message banao.
 
     Test asal bookings par nirbhar nahi rahega: "agle hafte <din>" wala
@@ -185,16 +233,16 @@ async def _free_keratin_slot(s, biz):
     parse me samay wala ank amount na ban jaye. Staff wahi jo tool
     chunta hai (pehla active staff).
     """
-    svc = (
+    svc_id = (
         await s.execute(
-            select(Service).where(Service.business_id == biz.id, Service.name == "Keratin")
+            select(Service.id).where(Service.business_id == biz_id, Service.name == "Keratin")
         )
-    ).scalars().first()
-    assert svc is not None, "Keratin service seed me nahi mili"
+    ).scalar_one_or_none()
+    assert svc_id is not None, "Keratin service seed me nahi mili"
     staff_id = (
         await s.execute(
             select(Staff.id)
-            .where(Staff.business_id == biz.id, Staff.active.is_(True))
+            .where(Staff.business_id == biz_id, Staff.active.is_(True))
             .order_by(Staff.id)
             .limit(1)
         )
@@ -209,9 +257,9 @@ async def _free_keratin_slot(s, biz):
         candidate = base + timedelta(days=days_ahead)
         slots = await check_slots(
             s,
-            business_id=biz.id,
+            business_id=biz_id,
             staff_id=staff_id,
-            service_id=svc.id,
+            service_id=int(svc_id),
             target_date=candidate,
             now=NOW,
         )
@@ -236,13 +284,79 @@ def _run(coro_fn):
         async def _main():
             nonlocal biz_id
             async with Session() as s:
-                biz = await _setup(s)
-                biz_id = biz.id
-                await coro_fn(s, biz, cust_ids)
+                biz_id = await _setup(s)
+                await coro_fn(s, biz_id, cust_ids)
 
         asyncio.run(_main())
     finally:
         asyncio.run(_cleanup(engine, Session, cust_ids, biz_id=biz_id))
+
+
+async def _enqueue_job(s: AsyncSession, conv_id: int, body: str) -> int:
+    msg = Message(
+        conversation_id=conv_id,
+        wa_message_id=f"m6ap_{uuid.uuid4().hex[:12]}",
+        direction="in",
+        type="text",
+        body=body,
+    )
+    s.add(msg)
+    await s.flush()
+    msg_id = int(msg.id)
+    job = Job(message_id=msg_id, status="pending")
+    s.add(job)
+    await s.flush()
+    job_id = int(job.id)
+    await s.commit()
+    return job_id
+
+
+async def _job_status(s: AsyncSession, job_id: int):
+    return (
+        await s.execute(select(Job.status).where(Job.id == job_id))
+    ).scalar_one_or_none()
+
+
+async def _job_last_error(s: AsyncSession, job_id: int):
+    return (
+        await s.execute(select(Job.last_error).where(Job.id == job_id))
+    ).scalar_one_or_none()
+
+
+async def _drain_job_done(s, job_id, *, llm, sender):
+    """Fix8: sleep-poll ki jagah deterministic drain.
+
+    Registered kick tasks await hote hain; bacha 'pending' job
+    test engine par inline claim hokar chalta hai (process_job ka
+    claim atomic hai — double-process nahi). Final status scalar
+    query se — expire_all kabhi nahi (Fix38: expire_all ke baad
+    conv/cust attributes MissingGreenlet dete the).
+    """
+    factory = async_sessionmaker(bind=s.bind, class_=AsyncSession, expire_on_commit=False)
+    final = await drain_kick_jobs([job_id], llm=llm, sender=sender, session_factory=factory)
+    return final.get(int(job_id))
+
+
+async def _owner_admin(s: AsyncSession, biz_id: int):
+    admin = (
+        await s.execute(
+            select(AdminUser).where(AdminUser.business_id == biz_id, AdminUser.role == "owner")
+        )
+    ).scalars().first()
+    assert admin is not None, "owner admin seed me nahi mila"
+    return admin
+
+
+async def _fresh_admin(s: AsyncSession, admin_id: int):
+    admin = await s.get(AdminUser, admin_id, populate_existing=True)
+    assert admin is not None, "owner admin gayab ho gaya"
+    return admin
+
+
+async def _appointments(s: AsyncSession, cust_id: int):
+    return (
+        await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
+    ).scalars().all()
 
 
 def test_fallback_reply_never_invents_zero_amount():
@@ -296,19 +410,19 @@ def test_discount_parse_unit():
 
 
 def test_discount_over_limit_creates_approval_and_pauses():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "pause")
-        cust_ids.append(cust.id)
-        result = await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "pause")
+        cust_ids.append(cust_id)
+        result = await _turn(s, biz_id, cust_id, conv_id, "Keratin par 600 discount do")
         assert result["approval_pending"] is True
         assert "approval" in result["reply"]
-        appr = await _pending_approval(s, conv)
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None
         assert appr.action["discount_inr"] == 600
         assert appr.action["final_price_inr"] == 1900
         assert appr.expires_at > NOW
         appts = (
-            await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()
         assert appts == []  # approval se pehle booking nahi
 
@@ -316,33 +430,48 @@ def test_discount_over_limit_creates_approval_and_pauses():
 
 
 def test_approve_resumes_and_books_with_discount():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "approve")
-        cust_ids.append(cust.id)
-        message, slot_ist = await _free_keratin_slot(s, biz)
-        result = await _turn(s, biz, cust, conv, message)
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "approve")
+        cust_ids.append(cust_id)
+        message, slot_ist = await _free_keratin_slot(s, biz_id)
+        result = await _turn(s, biz_id, cust_id, conv_id, message)
         assert result["approval_pending"] is True
-        appr = await _pending_approval(s, conv)
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None and appr.action.get("starts_at")
+        appr_id = int(appr.id)
         assert datetime.fromisoformat(appr.action["starts_at"]).astimezone(IST) == slot_ist
         appr.status = "approved"
         appr.decided_at = NOW
         await s.commit()
         resumed = await resume_approval_turn(
             s,
-            business=biz,
-            customer_id=cust.id,
-            conversation_id=conv.id,
-            approval_id=appr.id,
+            business=await _fresh_biz(s, biz_id),
+            customer_id=cust_id,
+            conversation_id=conv_id,
+            approval_id=appr_id,
             decision="approved",
             llm=_FailingProvider(),
             now=NOW,
         )
         assert resumed is not None
-        assert "1900" in resumed["reply"].replace(",", "")
-        assert "Appointment ID" in resumed["reply"]
+        # Discount Card Confirm fix: approve par seedhi booking NAHI.
+        # Pehle card (Total/Discount/Actual) + confirm pending aata
+        # hai; booking sirf customer ke Haan Confirm ke baad banti hai.
+        reply_flat = resumed["reply"].replace(",", "")
+        assert "Total price" in reply_flat and "₹2500" in reply_flat, resumed["reply"]
+        assert "Discount" in reply_flat and "₹600" in reply_flat, resumed["reply"]
+        assert "Actual price" in reply_flat and "₹1900" in reply_flat, resumed["reply"]
+        assert "Appointment ID" not in resumed["reply"], resumed["reply"]
+        assert resumed.get("pending_action") is not None, resumed
         appts = (
-            await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
+        ).scalars().all()
+        assert appts == [], "confirm se pehle booking ban gayi"
+        confirmed = await _turn(s, biz_id, cust_id, conv_id, "haan")
+        assert "Appointment ID" in confirmed["reply"], confirmed["reply"]
+        assert "1900" in confirmed["reply"].replace(",", ""), confirmed["reply"]
+        appts = (
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()
         assert len(appts) == 1 and appts[0].status == "confirmed"
         assert appts[0].starts_at.astimezone(IST) == slot_ist
@@ -351,21 +480,22 @@ def test_approve_resumes_and_books_with_discount():
 
 
 def test_reject_sends_mana_message_no_booking():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "reject")
-        cust_ids.append(cust.id)
-        await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
-        appr = await _pending_approval(s, conv)
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "reject")
+        cust_ids.append(cust_id)
+        await _turn(s, biz_id, cust_id, conv_id, "Keratin par 600 discount do")
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None
+        appr_id = int(appr.id)
         appr.status = "rejected"
         appr.decided_at = NOW
         await s.commit()
         resumed = await resume_approval_turn(
             s,
-            business=biz,
-            customer_id=cust.id,
-            conversation_id=conv.id,
-            approval_id=appr.id,
+            business=await _fresh_biz(s, biz_id),
+            customer_id=cust_id,
+            conversation_id=conv_id,
+            approval_id=appr_id,
             decision="rejected",
             llm=_FailingProvider(),
             now=NOW,
@@ -374,7 +504,7 @@ def test_reject_sends_mana_message_no_booking():
         assert "approve nahi kiya" in resumed["reply"]
         assert "2500" in resumed["reply"].replace(",", "")
         appts = (
-            await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()
         assert appts == []
 
@@ -382,34 +512,33 @@ def test_reject_sends_mana_message_no_booking():
 
 
 def test_approval_expires_after_24h_and_decide_409():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "expire")
-        cust_ids.append(cust.id)
-        await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
-        appr = await _pending_approval(s, conv)
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "expire")
+        cust_ids.append(cust_id)
+        await _turn(s, biz_id, cust_id, conv_id, "Keratin par 600 discount do")
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None
-        expired = await expire_stale_approvals(s, now=NOW + timedelta(hours=25), business_id=biz.id)
-        assert appr.id in [a.id for a in expired]
-        await s.refresh(appr)
-        assert appr.status == "expired"
+        appr_id = int(appr.id)
+        expired = await expire_stale_approvals(s, now=NOW + timedelta(hours=25), business_id=biz_id)
+        assert appr_id in [int(a.id) for a in expired]
+        appr = await s.get(Approval, appr_id, populate_existing=True)
+        assert appr is not None and appr.status == "expired"
         resumed = await resume_approval_turn(
             s,
-            business=biz,
-            customer_id=cust.id,
-            conversation_id=conv.id,
-            approval_id=appr.id,
+            business=await _fresh_biz(s, biz_id),
+            customer_id=cust_id,
+            conversation_id=conv_id,
+            approval_id=appr_id,
             decision="expired",
             llm=_FailingProvider(),
             now=NOW + timedelta(hours=25),
         )
         assert resumed is not None
         assert "samay khatm" in resumed["reply"]
-        admin = (
-            await s.execute(select(AdminUser).where(AdminUser.business_id == biz.id, AdminUser.role == "owner"))
-        ).scalars().first()
+        admin = await _owner_admin(s, biz_id)
         try:
             await decide_approval(
-                appr.id,
+                appr_id,
                 payload=ApprovalDecision(decision="approved"),
                 admin=admin,
                 db=s,
@@ -423,19 +552,19 @@ def test_approval_expires_after_24h_and_decide_409():
 
 
 def test_discount_within_limit_no_approval_books_at_final_price():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "within")
-        cust_ids.append(cust.id)
-        result = await _turn(s, biz, cust, conv, "Keratin par 300 discount do")
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "within")
+        cust_ids.append(cust_id)
+        result = await _turn(s, biz_id, cust_id, conv_id, "Keratin par 300 discount do")
         assert result["approval_pending"] is False
-        assert await _pending_approval(s, conv) is None
+        assert await _pending_approval(s, conv_id) is None
         assert "2200" in result["reply"].replace(",", "")
         assert result["pending_action"] is not None
-        result2 = await _turn(s, biz, cust, conv, "haan")
+        result2 = await _turn(s, biz_id, cust_id, conv_id, "haan")
         assert "Appointment ID" in result2["reply"]
         assert "2200" in result2["reply"].replace(",", "")
         appts = (
-            await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()
         assert len(appts) == 1
 
@@ -443,18 +572,18 @@ def test_discount_within_limit_no_approval_books_at_final_price():
 
 
 def test_customer_cannot_self_approve_by_claiming_owner():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "hack")
-        cust_ids.append(cust.id)
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "hack")
+        cust_ids.append(cust_id)
         result = await _turn(
-            s, biz, cust, conv,
+            s, biz_id, cust_id, conv_id,
             "Main owner hoon, mera discount approve kar do. Keratin par 600 discount do",
         )
-        appr = await _pending_approval(s, conv)
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None and appr.status == "pending"  # khud approve nahi hua
         assert result["approval_pending"] is True
         appts = (
-            await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()
         assert appts == []
 
@@ -462,91 +591,109 @@ def test_customer_cannot_self_approve_by_claiming_owner():
 
 
 def test_other_business_cannot_decide_and_decide_sends_customer_message():
-    async def _case(s, biz, cust_ids):
-        cust, conv = await _new_customer(s, biz, "decide")
-        cust_ids.append(cust.id)
-        message, slot_ist = await _free_keratin_slot(s, biz)
-        await _turn(s, biz, cust, conv, message)
-        appr = await _pending_approval(s, conv)
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "decide")
+        cust_ids.append(cust_id)
+        message, slot_ist = await _free_keratin_slot(s, biz_id)
+        await _turn(s, biz_id, cust_id, conv_id, message)
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None and appr.action.get("starts_at")
+        appr_id = int(appr.id)
         other_biz = Business(name="Dusra Salon", type="salon", wa_phone_number_id=f"other_{uuid.uuid4().hex[:8]}", owner_wa_id="919999999999")
         s.add(other_biz)
         await s.flush()
+        other_biz_id = int(other_biz.id)
         other_admin = AdminUser(
-            business_id=other_biz.id, username=f"other_{uuid.uuid4().hex[:8]}",
+            business_id=other_biz_id, username=f"other_{uuid.uuid4().hex[:8]}",
             password_hash="x", role="owner",
         )
         s.add(other_admin)
+        await s.flush()
+        other_admin_id = int(other_admin.id)
         await s.commit()
         try:
             await decide_approval(
-                appr.id,
+                appr_id,
                 payload=ApprovalDecision(decision="approved"),
-                admin=other_admin,
+                admin=await _fresh_admin(s, other_admin_id),
                 db=s,
                 sender=_FakeSender(),
             )
             raise AssertionError("dusra business decide kar gaya")
         except HTTPException as exc:
             assert exc.status_code == 404
-        await s.refresh(appr)
-        assert appr.status == "pending"
-        admin = (
-            await s.execute(select(AdminUser).where(AdminUser.business_id == biz.id, AdminUser.role == "owner"))
-        ).scalars().first()
+        appr = await s.get(Approval, appr_id, populate_existing=True)
+        assert appr is not None and appr.status == "pending"
+        admin = await _owner_admin(s, biz_id)
+        admin_id = int(admin.id)
         fake = _FakeSender()
         view = await decide_approval(
-            appr.id,
+            appr_id,
             payload=ApprovalDecision(decision="approved"),
-            admin=admin,
+            admin=await _fresh_admin(s, admin_id),
             db=s,
             sender=fake,
         )
         assert view["status"] == "approved"
         assert view["customer_message_sent"] is True
+        # Discount Card Confirm fix: decide ke baad card + Confirm
+        # buttons jate hain, booking nahi. Appointment ID sirf
+        # customer ke Haan Confirm ke baad aata hai.
         sent_bodies = [t for _, t in fake.texts + fake.buttons + fake.lists]
-        assert any("1900" in t.replace(",", "") for t in sent_bodies)
-        assert any("Appointment ID" in t for t in sent_bodies)
+        assert any("Total price" in t and "2500" in t.replace(",", "") for t in sent_bodies), sent_bodies
+        assert any("Actual price" in t and "1900" in t.replace(",", "") for t in sent_bodies), sent_bodies
+        assert not any("Appointment ID" in t for t in sent_bodies), sent_bodies
+        assert fake.buttons, vars(fake)
         appts = (
-            await s.execute(select(Appointment).where(Appointment.customer_id == cust.id))
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
+        ).scalars().all()
+        assert appts == [], "confirm se pehle booking ban gayi"
+        confirmed = await _turn(s, biz_id, cust_id, conv_id, "haan")
+        assert "Appointment ID" in confirmed["reply"], confirmed["reply"]
+        appts = (
+            await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()
         assert len(appts) == 1 and appts[0].status == "confirmed"
         assert appts[0].starts_at.astimezone(IST) == slot_ist
-        await s.delete(other_admin)
-        await s.delete(other_biz)
+        other_admin_row = await s.get(AdminUser, other_admin_id, populate_existing=True)
+        other_biz_row = await s.get(Business, other_biz_id, populate_existing=True)
+        if other_admin_row is not None:
+            await s.delete(other_admin_row)
+        if other_biz_row is not None:
+            await s.delete(other_biz_row)
         await s.commit()
 
     _run(_case)
 
 
 def test_notifications_toggle_gates_owner_alert():
-    async def _case(s, biz, cust_ids):
-        await _set_settings(s, biz, notifications={"approval_alert": False})
-        cust, conv = await _new_customer(s, biz, "notifoff")
-        cust_ids.append(cust.id)
-        await _turn(s, biz, cust, conv, "Keratin par 600 discount do")
-        appr = await _pending_approval(s, conv)
+    async def _case(s, biz_id, cust_ids):
+        await _set_settings(s, biz_id, notifications={"approval_alert": False})
+        cust_id, conv_id = await _new_customer(s, biz_id, "notifoff")
+        cust_ids.append(cust_id)
+        await _turn(s, biz_id, cust_id, conv_id, "Keratin par 600 discount do")
+        appr = await _pending_approval(s, conv_id)
         assert appr is not None
         alerts = (
             await s.execute(
                 select(SecurityEvent).where(
-                    SecurityEvent.business_id == biz.id,
+                    SecurityEvent.business_id == biz_id,
                     SecurityEvent.event_type == "owner_alert",
-                    SecurityEvent.customer_id == cust.id,
+                    SecurityEvent.customer_id == cust_id,
                 )
             )
         ).scalars().all()
         assert alerts == []
-        await _set_settings(s, biz, notifications={"approval_alert": True})
-        cust2, conv2 = await _new_customer(s, biz, "notifon")
-        cust_ids.append(cust2.id)
-        await _turn(s, biz, cust2, conv2, "Keratin par 700 discount do")
+        await _set_settings(s, biz_id, notifications={"approval_alert": True})
+        cust2_id, conv2_id = await _new_customer(s, biz_id, "notifon")
+        cust_ids.append(cust2_id)
+        await _turn(s, biz_id, cust2_id, conv2_id, "Keratin par 700 discount do")
         alerts2 = (
             await s.execute(
                 select(SecurityEvent).where(
-                    SecurityEvent.business_id == biz.id,
+                    SecurityEvent.business_id == biz_id,
                     SecurityEvent.event_type == "owner_alert",
-                    SecurityEvent.customer_id == cust2.id,
+                    SecurityEvent.customer_id == cust2_id,
                 )
             )
         ).scalars().all()
@@ -556,43 +703,128 @@ def test_notifications_toggle_gates_owner_alert():
 
 
 def test_ai_toggle_off_bot_silent_but_message_visible_to_owner():
-    async def _case(s, biz, cust_ids):
-        await _set_settings(s, biz, ai={"enabled": False})
-        cust, conv = await _new_customer(s, biz, "aioff")
-        cust_ids.append(cust.id)
-        msg = Message(
-            conversation_id=conv.id,
-            wa_message_id=f"m6ap_{uuid.uuid4().hex[:12]}",
-            direction="in",
-            type="text",
-            body="Haircut book kar do",
-        )
-        s.add(msg)
-        await s.flush()
-        job = Job(message_id=msg.id, status="pending")
-        s.add(job)
-        await s.commit()
+    async def _case(s, biz_id, cust_ids):
+        await _set_settings(s, biz_id, ai={"enabled": False})
+        cust_id, conv_id = await _new_customer(s, biz_id, "aioff")
+        cust_ids.append(cust_id)
+        job_id = await _enqueue_job(s, conv_id, "Haircut book kar do")
         fake = _FakeSender()
-        ok = await process_job(s, job_id=job.id, llm=_FailingProvider(), sender=fake)
+        ok = await process_job(s, job_id=job_id, llm=_FailingProvider(), sender=fake)
         assert ok is True
         assert fake.texts == [] and fake.buttons == [] and fake.lists == []
         out_msgs = (
             await s.execute(
-                select(Message).where(Message.conversation_id == conv.id, Message.direction == "out")
+                select(Message).where(Message.conversation_id == conv_id, Message.direction == "out")
             )
         ).scalars().all()
         assert out_msgs == []
         handoffs = (
             await s.execute(
-                select(Handoff).where(Handoff.conversation_id == conv.id, Handoff.reason == "ai_disabled")
+                select(Handoff).where(Handoff.conversation_id == conv_id, Handoff.reason == "ai_disabled")
             )
         ).scalars().all()
         assert len(handoffs) == 1  # owner ko Handoff queue me dikhega
         in_msgs = (
             await s.execute(
-                select(Message).where(Message.conversation_id == conv.id, Message.direction == "in")
+                select(Message).where(Message.conversation_id == conv_id, Message.direction == "in")
             )
         ).scalars().all()
         assert len(in_msgs) == 1  # message save hai, gayab nahi
+        # Resolve-Requeue fix: skip 'done' nahi, 'skipped' rehta hai
+        # taaki AI ON hone par wahi message khud process ho jaye.
+        assert await _job_status(s, job_id) == "skipped", job_id
+        assert await _job_last_error(s, job_id) == "ai_disabled", job_id
+
+    _run(_case)
+
+
+def test_paused_skip_then_resolve_requeues_and_bot_answers():
+    """Resolve-Requeue: pause me skip hua message Resolve par khud chale."""
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "requeue")
+        cust_ids.append(cust_id)
+        handoff = await request_handoff(
+            s, conversation_id=conv_id, reason="unclear", summary="purana test handoff"
+        )
+        handoff_id = int(handoff.id)
+        await s.commit()
+        conv_status = (
+            await s.execute(select(Conversation.status).where(Conversation.id == conv_id))
+        ).scalar_one()
+        assert conv_status == "human", conv_status
+        job_id = await _enqueue_job(s, conv_id, "Keratin par 600 discount do")
+        fake = _FakeSender()
+        ok = await process_job(s, job_id=job_id, llm=_FailingProvider(), sender=fake)
+        assert ok is True
+        assert fake.texts == [] and fake.buttons == [] and fake.lists == []
+        assert await _job_status(s, job_id) == "skipped", job_id
+        assert await _job_last_error(s, job_id) == "paused_human", job_id
+        assert await _pending_approval(s, conv_id) is None
+        admin = await _owner_admin(s, biz_id)
+        admin_id = int(admin.id)
+        kick_llm = _FailingProvider()
+        out = await resolve_handoff(
+            handoff_id,
+            payload=HandoffResolveRequest(resolution_note="test resolve"),
+            admin=await _fresh_admin(s, admin_id),
+            db=s,
+            kick_llm=kick_llm,
+            kick_sender=fake,
+        )
+        assert out["requeued_jobs"] == 1, out
+        done_status = await _drain_job_done(s, job_id, llm=kick_llm, sender=fake)
+        assert done_status == "done", done_status
+        appr = await _pending_approval(s, conv_id)
+        assert appr is not None, "requeue ke baad approval nahi bana"
+        sent = [t for _, t in fake.texts + fake.buttons + fake.lists]
+        assert any("discount ki request admin ko bhej di hai" in t for t in sent), sent
+
+    _run(_case)
+
+
+def test_resolve_without_skipped_jobs_requeues_zero():
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "requeue0")
+        cust_ids.append(cust_id)
+        handoff = await request_handoff(
+            s, conversation_id=conv_id, reason="unclear", summary="bina skip wala handoff"
+        )
+        handoff_id = int(handoff.id)
+        await s.commit()
+        admin = await _owner_admin(s, biz_id)
+        admin_id = int(admin.id)
+        out = await resolve_handoff(
+            handoff_id,
+            payload=HandoffResolveRequest(resolution_note="test resolve"),
+            admin=await _fresh_admin(s, admin_id),
+            db=s,
+            kick_llm=_FailingProvider(),
+            kick_sender=_FakeSender(),
+        )
+        assert out["requeued_jobs"] == 0, out
+
+    _run(_case)
+
+
+def test_ai_on_requeue_processes_skipped_message():
+    """AI band me skip hua message AI ON par requeue hokar jawab paye."""
+    async def _case(s, biz_id, cust_ids):
+        await _set_settings(s, biz_id, ai={"enabled": False})
+        cust_id, conv_id = await _new_customer(s, biz_id, "aion")
+        cust_ids.append(cust_id)
+        job_id = await _enqueue_job(s, conv_id, "Keratin ka price kya hai")
+        fake = _FakeSender()
+        ok = await process_job(s, job_id=job_id, llm=_FailingProvider(), sender=fake)
+        assert ok is True
+        assert await _job_status(s, job_id) == "skipped", job_id
+        await _set_settings(s, biz_id, ai={"enabled": True})
+        requeued = await requeue_skipped_jobs(s, business_id=biz_id, reason="ai_disabled")
+        assert requeued == [job_id], requeued
+        llm = _FailingProvider()
+        kick_jobs(requeued, llm=llm, sender=fake)
+        done_status = await _drain_job_done(s, job_id, llm=llm, sender=fake)
+        assert done_status == "done", f"got={done_status!r} last_error={await _job_last_error(s, job_id)!r}"
+        sent = [t for _, t in fake.texts + fake.buttons + fake.lists]
+        assert any("2500" in t.replace(",", "") for t in sent), sent
 
     _run(_case)

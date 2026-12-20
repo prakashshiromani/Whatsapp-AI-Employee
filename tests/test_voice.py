@@ -366,11 +366,24 @@ def test_voice_gate_text_inbound_no_tts():
     from app.worker.jobs import _send_whatsapp_reply
 
     class FakeDB:
+        # _send_whatsapp_reply pehle _refresh_rows bulata hai
+        # (Fix38: expired ORM attributes par MissingGreenlet rokne
+        # ke liye) — wo db.flush() + db.get(..., populate_existing=
+        # True) karta hai. Fake ko wahi session surface dena hoga
+        # jo product is raaste par asal me istemal karta hai:
+        # add/commit ke saath flush/get. get None deta hai (row
+        # missing) — _refresh_rows use skip karke aage badhta hai.
         def __init__(self):
             self.added = []
 
         def add(self, obj):
             self.added.append(obj)
+
+        async def flush(self):
+            return None
+
+        async def get(self, model, ident, **kwargs):
+            return None
 
         async def commit(self):
             return None
@@ -411,7 +424,11 @@ def test_voice_gate_text_inbound_no_tts():
             return TTSResult(audio_bytes=OGG_BYTES, cache_key="k", latency_ms=5, chars=len(text))
 
     now = datetime.now(timezone.utc)
-    cust = SimpleNamespace(id=1, wa_id="917309772423")
+    # preferences: _send_whatsapp_reply non-list jawab par
+    # _clear_last_list(customer) bulata hai (G11) jo
+    # customer.preferences padhta hai — fake customer ko wo
+    # attribute bhi chahiye.
+    cust = SimpleNamespace(id=1, wa_id="917309772423", preferences={})
     conv = SimpleNamespace(id=1, last_inbound_at=now)
 
     async def run(reply_with_voice: bool):

@@ -14,13 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from app.agents.graph import run_agent_turn
+from app.agents.nodes import _match_typed_time, _parse_typed_time
 from app.channels.whatsapp import (
     MetaWhatsAppClient,
     WebhookPayload,
+    build_service_row_id,
     build_slot_row_id,
+    parse_service_row_id,
     parse_slot_row_id,
     parse_webhook_events,
 )
+from app.worker.jobs import _service_list_payload, _slot_list_payload
 from app.config import get_settings
 from app.db.models import Appointment, Business, Conversation, Customer, Service, Staff
 from app.db.seed import seed_demo_salon
@@ -425,3 +429,57 @@ def test_slot_tap_invalid_or_forged_id_never_books():
             await _cleanup(engine, Session, cust_ids)
 
     asyncio.run(_run())
+
+
+def test_typed_time_parse_and_match():
+    assert _parse_typed_time("11:") == {"hour12": 11, "minute": 0, "ampm": None}
+    assert _parse_typed_time("11:00") == {"hour12": 11, "minute": 0, "ampm": None}
+    assert _parse_typed_time("11 baje") == {"hour12": 11, "minute": 0, "ampm": None}
+    assert _parse_typed_time("gyarah baje") == {"hour12": 11, "minute": 0, "ampm": None}
+    assert _parse_typed_time("1:30 pm") == {"hour12": 1, "minute": 30, "ampm": "pm"}
+    assert _parse_typed_time("Keratin par 600 discount do") is None
+    slots = ["2026-12-21T11:00:00+05:30", "2026-12-21T23:00:00+05:30", "2026-12-21T13:30:00+05:30"]
+    cand = _parse_typed_time("11:00")
+    assert len(_match_typed_time(slots, cand)) == 2  # AM/PM dono: ambiguous
+    cand_pm = _parse_typed_time("11:00 pm")
+    assert _match_typed_time(slots, cand_pm) == ["2026-12-21T23:00:00+05:30"]
+    assert _match_typed_time(slots, _parse_typed_time("3:47")) == []
+
+
+def test_slot_list_payload_caps_10_and_notes_more():
+    slots = [f"2026-12-21T{10 + i // 2:02d}:{'00' if i % 2 == 0 else '30'}:00+05:30" for i in range(12)]
+    payload = _slot_list_payload({
+        "slots": slots,
+        "staff_id": 1,
+        "human_date": "kal, 21 Dec",
+        "service_name": "Haircut",
+        "price_inr": "500",
+    })
+    assert payload is not None
+    body, sections = payload
+    rows = [r for sec in sections for r in sec["rows"]]
+    assert len(rows) == 10
+    assert "likh kar bhej dijiye" in body
+
+
+def test_service_list_payload_and_row_id():
+    assert parse_service_row_id(build_service_row_id(7)) == 7
+    assert parse_service_row_id("service_garbage") is None
+    assert parse_service_row_id("slot_20261221_1100_1") is None
+    payload = _service_list_payload(
+        {
+            "human_date": "kal, 21 Dec",
+            "services": [
+                {"id": 1, "name": "Haircut", "price_inr": 500, "duration_min": 30},
+                {"id": 2, "name": "Keratin", "price_inr": 2500, "duration_min": 90},
+            ],
+        },
+        "Kaunsi service chahiye?",
+    )
+    assert payload is not None
+    body, sections = payload
+    rows = [r for sec in sections for r in sec["rows"]]
+    assert [r["id"] for r in rows] == ["service_1", "service_2"]
+    assert rows[0]["description"] == "₹500 · 30 min"
+    assert _service_list_payload(None, "x") is None
+    assert _service_list_payload({"services": []}, "x") is None

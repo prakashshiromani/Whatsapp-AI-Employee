@@ -1,4 +1,17 @@
-"""Slot logic & Hinglish relative date/time parser — pure functions, testable without DB."""
+"""Slot logic & Hinglish relative date/time parser — pure functions, testable without DB.
+
+Scenario pack G5+G14 (2026-12-20): poora Hinglish time/date parser.
+- Fractions: saade (+30), sava (+15), paune (-15, agle ghante se pehle),
+  dedh = 1:30, dhai = 2:30.
+- Day-parts: subah/dopahar/shaam/raat AM/PM ki jagah lete hain;
+  "12 baje" bina marker ke dopahar (noon) hai, "raat 12 baje" = 00:00.
+- Dates: kal/parso/aaj (IST anchor — 23:52 par "kal" agla calendar
+  din, 00:30 IST par "aaj" wahi calendar din), weekday naam
+  (somvaar.../Monday...), numeric DD/MM, "21 December", "15 tareekh",
+  Devanagari digits, dot-times ("11.30"), "1100 hrs".
+- Weekday ab ambiguous clarification nahi deta: agla occurrence seedha
+  resolve hota hai aur confirm card poori date dikhata hai (G14).
+"""
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -6,14 +19,50 @@ from zoneinfo import ZoneInfo
 
 IST = ZoneInfo("Asia/Kolkata")
 _WEEKDAYS = {
-    "monday": 0, "mon": 0, "somwar": 0, "somvaar": 0,
-    "tuesday": 1, "tue": 1, "mangalwar": 1, "mangalvaar": 1,
-    "wednesday": 2, "wed": 2, "budhwar": 2, "budhvaar": 2,
-    "thursday": 3, "thu": 3, "guruwar": 3, "guruvaar": 3,
-    "friday": 4, "fri": 4, "shukrawar": 4, "shukravaar": 4,
-    "saturday": 5, "sat": 5, "shaniwar": 5, "shanivaar": 5,
-    "sunday": 6, "sun": 6, "raviwar": 6, "ravivaar": 6,
+    "monday": 0, "mon": 0, "somwar": 0, "somvaar": 0, "somvar": 0,
+    "tuesday": 1, "tue": 1, "mangalwar": 1, "mangalvaar": 1, "mangalvar": 1,
+    "wednesday": 2, "wed": 2, "budhwar": 2, "budhvaar": 2, "budhvar": 2,
+    "thursday": 3, "thu": 3, "guruwar": 3, "guruvaar": 3, "guruvar": 3,
+    "friday": 4, "fri": 4, "shukrawar": 4, "shukravaar": 4, "shukravar": 4,
+    "saturday": 5, "sat": 5, "shaniwar": 5, "shanivaar": 5, "shanivar": 5,
+    "sunday": 6, "sun": 6, "raviwar": 6, "ravivaar": 6, "ravivar": 6,
 }
+_MONTHS = {
+    "january": 1, "jan": 1, "janvari": 1, "janwari": 1,
+    "february": 2, "feb": 2, "farvari": 2, "february": 2,
+    "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "may": 5, "mai": 5,
+    "june": 6, "jun": 6,
+    "july": 7, "jul": 7, "julai": 7,
+    "august": 8, "aug": 8, "agast": 8,
+    "september": 9, "sep": 9, "sept": 9, "sitambar": 9,
+    "october": 10, "oct": 10, "aktubar": 10,
+    "november": 11, "nov": 11, "navambar": 11,
+    "december": 12, "dec": 12, "disambar": 12,
+}
+_HOUR_WORDS = {
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4, "paanch": 5,
+    "panch": 5, "chhe": 6, "chhah": 6, "saat": 7, "aath": 8, "nau": 9,
+    "das": 10, "gyarah": 11, "barah": 12,
+}
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+_DEVANAGARI_WORDS = {
+    "बजे": "baje", "कल": "kal", "आज": "aaj", "परसो": "parso",
+    "परसों": "parso", "सुबह": "subah", "शाम": "shaam", "रात": "raat",
+    "दोपहर": "dopahar", "साढ़े": "saade", "साढे": "saade",
+    "सवा": "sava", "पौने": "paune", "डेढ़": "dedh", "ढाई": "dhai",
+}
+
+
+def normalize_digits(text: str) -> str:
+    """Devanagari digits + aam samay-shabd Hinglish me badlo (G14)."""
+    out = (text or "").translate(_DEVANAGARI_DIGITS)
+    for dev, hin in _DEVANAGARI_WORDS.items():
+        out = out.replace(dev, hin)
+    return out
 
 
 @dataclass(frozen=True)
@@ -23,74 +72,267 @@ class ParsedDateTime:
     starts_at: datetime | None
     ambiguous: bool = False
     clarification_prompt: str | None = None
+    # G5/G14: din ka hissa jo customer ne bola (subah/dopahar/shaam/
+    # raat) ya jo parse se nikla; confirm card isi se sach bolta hai.
+    daypart: str | None = None
+    # True jab manga gaya samay IST now se peeche hai (past-time offer
+    # ke liye; booking kabhi past me nahi banti).
+    is_past: bool = False
+
+
+def _daypart_of(low: str) -> str | None:
+    for part in ("subah", "dopahar", "shaam", "raat"):
+        if part in low:
+            return part
+    if re.search(r"\bpm\b", low):
+        return "shaam"
+    if re.search(r"\bam\b", low):
+        return "subah"
+    return None
+
+
+def _apply_daypart(hour12: int, minute: int, daypart: str | None) -> time | None:
+    """12-hour ghante ko day-part se 24-hour me badlo.
+
+    Bina marker: 12 = dopahar (noon), 1..7 = PM (salon hours wala
+    purana niyam), 8..11 = AM. Marker ke saath: subah 12 = 00:00,
+    dopahar 12 = 12:00, raat 12 = 00:00, shaam 7 = 19:00.
+    """
+    if not (1 <= hour12 <= 12) or not (0 <= minute <= 59):
+        return None
+    if daypart == "subah":
+        hour = 0 if hour12 == 12 else hour12
+    elif daypart == "dopahar":
+        hour = 12 if hour12 == 12 else hour12 + 12
+        if hour > 15 and hour12 > 3:
+            # "dopahar 5 baje" asal me shaam hai; 17:00 hi sach hai.
+            hour = hour12 + 12 if hour12 <= 11 else 12
+    elif daypart == "shaam":
+        hour = 12 if hour12 == 12 else hour12 + 12
+    elif daypart == "raat":
+        hour = 0 if hour12 == 12 else hour12 + 12
+    else:
+        if hour12 == 12:
+            hour = 12
+        elif 1 <= hour12 <= 7:
+            hour = hour12 + 12
+        else:
+            hour = hour12
+    if 0 <= hour <= 23:
+        return time(hour, minute)
+    return None
+
+
+def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
+    """Sirf samay parse karo: (time, daypart). Date yahan nahi banti.
+
+    Fractions: saade gyarah = 11:30, sava gyarah = 11:15,
+    paune chaar = 3:45, dedh = 1:30, dhai = 2:30. Dot-time
+    "11.30" aur "11:" bhi chalte hain. Bare number ("600 discount")
+    time nahi banta — colon/baje/am/pm/day-part/fraction chahiye.
+    """
+    low = " ".join(normalize_digits(text or "").lower().split())
+    if not low:
+        return None, None
+    daypart = _daypart_of(low)
+
+    # dedh / dhai (ghanta sawal "dedh ghanta lagega" time nahi hai).
+    if re.search(r"\bdedh\b", low) and "ghanta" not in low and "ghante" not in low:
+        return _apply_daypart(1, 30, daypart), daypart
+    if re.search(r"\bdhai\b", low) and "ghanta" not in low and "ghante" not in low:
+        return _apply_daypart(2, 30, daypart), daypart
+
+    # saade / sava / paune + hour (word ya digit).
+    frac = re.search(
+        r"\b(saade|sade|sava|paune|pauna)\s+"
+        r"(ek|do|teen|chaar|char|paanch|panch|chhe|chhah|saat|aath|nau|das|gyarah|barah|\d{1,2})\b",
+        low,
+    )
+    if frac:
+        kind = frac.group(1)
+        raw_h = frac.group(2)
+        hour12 = _HOUR_WORDS.get(raw_h, int(raw_h) if raw_h.isdigit() else None)
+        if hour12 is not None and 1 <= hour12 <= 12:
+            if kind in ("saade", "sade"):
+                return _apply_daypart(hour12, 30, daypart), daypart
+            if kind == "sava":
+                return _apply_daypart(hour12, 15, daypart), daypart
+            # paune: agle ghante se 15 minute pehle (paune chaar = 3:45).
+            prev_h = 12 if hour12 == 1 else hour12 - 1
+            return _apply_daypart(prev_h, 45, daypart), daypart
+
+    # Hour word + baje ("gyarah baje", "chaar baje shaam").
+    m = re.search(
+        r"\b(ek|do|teen|chaar|char|paanch|panch|chhe|chhah|saat|aath|nau|das|gyarah|barah)\s*baje\b",
+        low,
+    )
+    if m:
+        return _apply_daypart(_HOUR_WORDS[m.group(1)], 0, daypart), daypart
+
+    # Military "1100 hrs" / "1100 hours".
+    m = re.search(r"\b([01]\d|2[0-3])([0-5]\d)\s*(?:hrs|hours|hr)\b", low)
+    if m:
+        return time(int(m.group(1)), int(m.group(2))), daypart
+
+    # Numeric HH:MM / HH.MM / "11:" pehle (colon pakka khaya jaye).
+    m = re.search(r"\b(\d{1,2})[:.](\d{0,2})(?!\d)", low)
+    if m:
+        hour = int(m.group(1))
+        minute = int(m.group(2)) if m.group(2) else 0
+        if minute > 59:
+            return None, daypart
+        if hour > 12:
+            return (time(hour, minute) if hour <= 23 else None), daypart
+        if hour == 0:
+            return time(0, minute), daypart
+        return _apply_daypart(hour, minute, daypart), daypart
+    # Numeric "11 baje" / "4 pm": date ke number ("21/12", "21 december")
+    # time nahi hain — unhe chhod kar aage badho.
+    for m in re.finditer(r"\b(\d{1,2})\s*(am|pm|baje)?\b", low):
+        before = low[: m.start()]
+        after = low[m.end():]
+        if before.rstrip().endswith("/") or after.lstrip().startswith("/"):
+            continue
+        if re.match(r"\s*(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\b", after):
+            continue
+        hour = int(m.group(1))
+        suffix = m.group(2)
+        if suffix is None and daypart is None and low != m.group(0).strip():
+            continue
+        if suffix in ("am", "pm"):
+            return _apply_daypart(hour, 0, "subah" if suffix == "am" else "shaam"), daypart
+        if hour > 12 or hour == 0:
+            continue
+        return _apply_daypart(hour, 0, daypart), daypart
+    return None, daypart
+
+
+def _add_months(d: date, months: int) -> date:
+    total = (d.year * 12 + (d.month - 1)) + months
+    year, month = divmod(total, 12)
+    month += 1
+    # Mahine ke dinon se zyada din ho to mahine ka aakhri din.
+    day = d.day
+    while True:
+        try:
+            return date(year, month, day)
+        except ValueError:
+            day -= 1
 
 
 def parse_hinglish_datetime(text: str, now: datetime) -> ParsedDateTime:
     """Parse Hinglish relative date/time phrases like 'kal 1 baje dopahar', 'parso shaam 5 baje'."""
-    low = text.lower().strip()
+    low = " ".join(normalize_digits(text or "").lower().split())
     now_ist = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
     base_date = now_ist.date()
 
     target_date: date | None = None
-    ambiguous = False
 
-    if "parso" in low:
+    # "2 mahine baad" / "agle mahine" / "next month": horizon nodes
+    # me lagta hai; parser sach wali door ki date deta hai.
+    m_months = re.search(r"\b(\d{1,2})\s*mahine?\s*baad\b", low)
+    if m_months:
+        target_date = _add_months(base_date, int(m_months.group(1)))
+        m_tar0 = re.search(r"\b(\d{1,2})\s*(?:tareekh|tarikh|taareekh)\b", low)
+        if m_tar0:
+            try:
+                target_date = target_date.replace(day=int(m_tar0.group(1)))
+            except ValueError:
+                pass
+    elif "agle mahine" in low or "next month" in low or "mahine baad" in low:
+        target_date = _add_months(base_date, 1)
+
+    if target_date is None and "parso" in low:
         target_date = base_date + timedelta(days=2)
-    elif "kal" in low:
-        target_date = base_date + timedelta(days=1)
-    elif "aaj" in low or "today" in low:
+    if target_date is None and re.search(r"\bkal\b", low):
+        # "kal aaya tha" wala past-reference booking date nahi hai:
+        # aaya/gaya/tha ke saath kal = beeta kal, aage ka din nahi.
+        if not (
+            re.search(r"\bkal\b[^.]{0,20}\b(aaya|aayi|gaya|gayi|tha|thi)\b", low)
+            or re.search(r"\b(aaya|aayi|gaya|gayi|tha|thi)\b[^.]{0,20}\bkal\b", low)
+        ):
+            target_date = base_date + timedelta(days=1)
+    if target_date is None and ("aaj" in low or "today" in low):
         target_date = base_date
-    else:
+    if target_date is None and "day after tomorrow" in low:
+        target_date = base_date + timedelta(days=2)
+    if target_date is None and "tomorrow" in low:
+        target_date = base_date + timedelta(days=1)
+
+    if target_date is None:
+        # Numeric date: DD/MM, DD-MM, DD.MM (saal ke saath ya bina).
+        m_num = re.search(r"\b(\d{1,2})[/\-.](\d{1,2})(?:[/\-.](\d{2,4}))?\b", low)
+        # Dot-time "11.30" date nahi hai: dot wala pattern tabhi date
+        # jab slash/dash ho ya saal saath ho.
+        if m_num and ("/" in m_num.group(0) or "-" in m_num.group(0) or m_num.group(3)):
+            dd, mm = int(m_num.group(1)), int(m_num.group(2))
+            yy = int(m_num.group(3)) if m_num.group(3) else None
+            if yy is not None and yy < 100:
+                yy += 2000
+            try:
+                cand = date(yy or base_date.year, mm, dd)
+                if yy is None and cand < base_date:
+                    cand = date(base_date.year + 1, mm, dd)
+                target_date = cand
+            except ValueError:
+                target_date = None
+    if target_date is None:
+        # "21 December" / "December 21" / "21 dec ko".
+        month_alt = "|".join(sorted(_MONTHS, key=len, reverse=True))
+        m_mon = re.search(rf"\b(\d{{1,2}})\s*(?:{month_alt})\b", low) or re.search(
+            rf"\b(?:{month_alt})\s+(\d{{1,2}})\b", low
+        )
+        if m_mon:
+            mon_name = next((k for k in _MONTHS if re.search(rf"\b{k}\b", low)), None)
+            if mon_name:
+                try:
+                    cand = date(base_date.year, _MONTHS[mon_name], int(m_mon.group(1)))
+                    if cand < base_date:
+                        cand = date(base_date.year + 1, _MONTHS[mon_name], int(m_mon.group(1)))
+                    target_date = cand
+                except ValueError:
+                    target_date = None
+    if target_date is None:
+        # "15 tareekh" / "15 tarikh": is mahine ki 15, beet gayi ho to
+        # agle mahine ki.
+        m_tar = re.search(r"\b(\d{1,2})\s*(?:tareekh|tarikh|taareekh)\b", low)
+        if m_tar:
+            dd = int(m_tar.group(1))
+            try:
+                cand = date(base_date.year, base_date.month, dd)
+                if cand < base_date:
+                    cand = _add_months(cand, 1)
+                target_date = cand
+            except ValueError:
+                target_date = None
+    if target_date is None:
         is_next_week = "agle hafte" in low or "next week" in low
         for wname, widx in _WEEKDAYS.items():
             if re.search(rf"\b{wname}\b", low):
                 days_ahead = (widx - base_date.weekday()) % 7
-                if days_ahead == 0:
-                    days_ahead = 7
-                if is_next_week and days_ahead < 7:
-                    days_ahead += 7
-                candidate = base_date + timedelta(days=days_ahead)
+                # Wahi weekday aaj ho to aaj hi (samay beet gaya ho to
+                # past-time raasta aage ke slots dega); "agle hafte"
+                # par poora hafta aage.
                 if is_next_week:
-                    target_date = candidate
-                    break
-                ambiguous = True
-                return ParsedDateTime(
-                    target_date=candidate,
-                    target_time=None,
-                    starts_at=None,
-                    ambiguous=True,
-                    clarification_prompt=(
-                        f"Kya aap aane wale {wname.title()} ({candidate.strftime('%d %b %Y')}) ki baat kar rahe hain? "
-                        "Kripya poori date aur time confirm karein."
-                    ),
-                )
+                    days_ahead = days_ahead + 7 if days_ahead else 7
+                target_date = base_date + timedelta(days=days_ahead)
+                break
 
-    # Parse hour/minute: e.g. "1 baje dopahar", "shaam 5 baje", "11:30", "13:00"
-    target_time: time | None = None
-    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(?:baje|am|pm)?\b", low)
-    if m:
-        hour = int(m.group(1))
-        minute = int(m.group(2) or 0)
-        is_pm = any(k in low for k in ("dopahar", "shaam", "raat", "pm"))
-        is_am = any(k in low for k in ("subah", "am"))
-        if is_pm and 1 <= hour <= 11:
-            hour += 12
-        elif not is_am and not is_pm and 1 <= hour <= 7:
-            # Salon hours 10:00-19:00: 1..7 without qualifier means afternoon/evening
-            hour += 12
-        if 0 <= hour <= 23 and 0 <= minute <= 59:
-            target_time = time(hour, minute)
+    target_time, daypart = parse_time_phrase(low)
 
     starts_at = (
         datetime.combine(target_date, target_time, tzinfo=IST)
         if target_date and target_time
         else None
     )
+    is_past = bool(starts_at is not None and starts_at <= now_ist)
     return ParsedDateTime(
         target_date=target_date,
         target_time=target_time,
         starts_at=starts_at,
-        ambiguous=ambiguous,
+        ambiguous=False,
+        daypart=daypart,
+        is_past=is_past,
     )
 
 
@@ -153,14 +395,102 @@ def generate_slots(
     duration_min: int,
     booked: list[tuple[datetime, datetime]],
     now: datetime,
+    breaks: list[tuple[datetime, datetime]] | None = None,
 ) -> list[datetime]:
-    """Return open slot start times within working hours; never past slots."""
+    """Return open slot start times within working hours; never past slots.
+
+    Service-fit (G8a): a start time is offered only when the full service
+    duration ends by closing time (``cursor + step <= day_end``), so e.g. a
+    60-min service is never offered at 18:30 when the salon closes 19:00.
+    Half-open intervals: a slot starting exactly when another ends (or a
+    break ends) is allowed. Slots overlapping a staff break are excluded.
+    """
+    blocked = list(booked) + list(breaks or [])
     slots: list[datetime] = []
     cursor = day_start
     step = timedelta(minutes=duration_min)
     while cursor + step <= day_end:
         end = cursor + step
-        if cursor > now and not any(overlaps(cursor, end, bs, be) for bs, be in booked):
+        if cursor > now and not any(overlaps(cursor, end, bs, be) for bs, be in blocked):
             slots.append(cursor)
         cursor = end
     return slots
+
+
+def last_valid_start(
+    day_start: datetime, day_end: datetime, duration_min: int
+) -> datetime | None:
+    """Latest start time whose full service duration still ends by closing.
+
+    Returns None when the service is longer than the whole working window.
+    """
+    candidate = day_end - timedelta(minutes=duration_min)
+    return candidate if candidate >= day_start else None
+
+
+def _parse_hm(value: object) -> time | None:
+    if not isinstance(value, str):
+        return None
+    parts = value.strip().split(":")
+    if len(parts) != 2:
+        return None
+    try:
+        return time(int(parts[0]), int(parts[1]))
+    except ValueError:
+        return None
+
+
+def parse_day_window(
+    working_hours: dict | None,
+    target_date: date,
+    tz_name: str = "Asia/Kolkata",
+) -> tuple[datetime, datetime, list[tuple[datetime, datetime]]] | None:
+    """Parse one day's working window + breaks from staff.working_hours JSON.
+
+    Supported shapes (no migration needed; breaks are optional):
+    - ``{"mon": ["10:00", "19:00"]}`` (current seed shape)
+    - ``{"mon": {"open": "10:00", "close": "19:00", "breaks": [["13:00", "14:00"]]}}``
+    - ``{"mon": [...], "breaks": {"mon": [["13:00", "14:00"]]}}``
+    - ``{"mon": [...], "breaks": [["13:00", "14:00"]]}`` (same break daily)
+
+    Returns None when the day is closed / unparseable.
+    """
+    if not working_hours or not isinstance(working_hours, dict):
+        return None
+    day_key = target_date.strftime("%a").lower()[:3]
+    window = working_hours.get(day_key)
+    breaks_raw: object = []
+    open_raw: object = None
+    close_raw: object = None
+    if isinstance(window, dict):
+        open_raw = window.get("open") or window.get("start")
+        close_raw = window.get("close") or window.get("end")
+        breaks_raw = window.get("breaks") or []
+    elif isinstance(window, (list, tuple)) and len(window) == 2:
+        open_raw, close_raw = window[0], window[1]
+        top_breaks = working_hours.get("breaks")
+        if isinstance(top_breaks, dict):
+            breaks_raw = top_breaks.get(day_key) or []
+        elif isinstance(top_breaks, (list, tuple)):
+            breaks_raw = top_breaks
+    open_t = _parse_hm(open_raw)
+    close_t = _parse_hm(close_raw)
+    if open_t is None or close_t is None or close_t <= open_t:
+        return None
+    tz = ZoneInfo(tz_name)
+    day_start = datetime.combine(target_date, open_t, tzinfo=tz)
+    day_end = datetime.combine(target_date, close_t, tzinfo=tz)
+    breaks: list[tuple[datetime, datetime]] = []
+    if isinstance(breaks_raw, (list, tuple)):
+        for entry in breaks_raw:
+            if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                b_start_t = _parse_hm(entry[0])
+                b_end_t = _parse_hm(entry[1])
+                if b_start_t is not None and b_end_t is not None and b_end_t > b_start_t:
+                    breaks.append(
+                        (
+                            datetime.combine(target_date, b_start_t, tzinfo=tz),
+                            datetime.combine(target_date, b_end_t, tzinfo=tz),
+                        )
+                    )
+    return day_start, day_end, breaks

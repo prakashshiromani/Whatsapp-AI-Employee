@@ -15,6 +15,9 @@ class CheckSlotsInput(BaseModel):
     service_id: int = Field(gt=0)
     target_date: date
     staff_id: int | None = Field(default=None, gt=0)
+    # Named-staff constraint (G8b): "Priya se hi karwana hai". Resolved
+    # server-side against active staff; staff_id wins when both are given.
+    staff_name: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class BookAppointmentInput(BaseModel):

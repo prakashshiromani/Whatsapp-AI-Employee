@@ -255,9 +255,19 @@ def test_per_customer_ordering_interactive_and_window_guard():
                     )
 
             # 3 concurrent jobs for the same customer serialized by pg_advisory_xact_lock
+            # G3 contract: har interactive tap apna alag turn hai —
+            # 3 interactive messages = 3 turns = 3 replies, aur koi
+            # job pending me atka nahi rehna chahiye (fixfull
+            # 2026-12-20 failure 10: deferral jobs ko pending chhod
+            # deta tha aur sirf 1 reply jata tha).
             results = await asyncio.gather(*[_run_job(jid) for jid in job_ids])
             assert results == [True, True, True]
             assert len(sender.sent_texts) == 3
+            async with Session() as s:
+                statuses = [
+                    (await s.get(Job, jid)).status for jid in job_ids
+                ]
+                assert statuses == ["done", "done", "done"]
 
             # Verify 24h window guard blocks outbound message when window > 24h old
             async with Session() as s:

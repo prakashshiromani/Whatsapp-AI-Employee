@@ -10,11 +10,21 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.agents.nodes import approval_node, booking_node, confirm_node, support_node
+from app.agents.nodes import (
+    _full_price_pending_order,
+    _load_live_services,
+    _order_discount_sources,
+    _order_summary_text,
+    _svc_price_str,
+    approval_node,
+    booking_node,
+    confirm_node,
+    support_node,
+)
 from app.agents.state import MAX_HISTORY_TURNS, AgentState
 from app.agents.supervisor import supervisor_node
 from app.config import get_settings
-from app.db.models import Business, SecurityEvent, UsageLog
+from app.db.models import Approval, Business, Customer, SecurityEvent, UsageLog
 from app.providers.llm import LLMProvider, get_llm_client
 from app.security.grounding import extract_numbers, grounding_check, price_guard_check
 from app.services.handoff import request_handoff
@@ -86,13 +96,231 @@ async def _cancel_pending_node(state: AgentState) -> AgentState:
     return {
         "pending_action": None,
         "pending_offer": None,
+        "approval_switch_service": None,
         # Cancel par discount/price-offer context bhi khatm — purana
         # discount agli booking par apne aap nahi lagega.
         "discount_context": None,
+        "pending_booking_context": None,
         "pending_booking_service": None,
         "reply_kind": None,
         "no_change_reason": "USER_CANCELLED",
         "reply": "Theek hai, maine ye request cancel kar di hai. Aur koi madad chahiye?",
+    }
+
+
+async def _emergency_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
+    # G15: medical emergency par fixed escalation reply + handoff.
+    # LLM free-text diagnosis/ilaaj kabhi nahi; routine booking band.
+    # Handoff reason ck_handoffs_reason ke andar ka hai
+    # (customer_request) — 'emergency' reason ke liye migration
+    # alag se lagega (coordinator note).
+    handoff = await request_handoff(
+        ctx.db,
+        conversation_id=ctx.conversation_id,
+        reason="customer_request",
+        summary=("EMERGENCY: " + (state.get("user_message", "") or ""))[:300],
+    )
+    return {
+        "handoff": True,
+        "handoff_reason": "customer_request",
+        "writes_attempted": int(state.get("writes_attempted", 0)) + 1,
+        "changes_made": int(state.get("changes_made", 0)) + 1,
+        "tools_ran": list(state.get("tools_ran", [])) + ["request_handoff"],
+        "tool_events": list(state.get("tool_events", []))
+        + [{"tool": "request_handoff", "status": "done", "summary": f"emergency handoff_id={handoff.id}"}],
+        "pending_action": None,
+        "pending_offer": None,
+        "reply_kind": None,
+        "reply": (
+            "Ye emergency lagti hai — kripya turant najdeeki hospital "
+            "jayein ya ambulance bulayein. Maine hamari team ko bhi "
+            "turant suchit kar diya hai, wo aapse jald sampark karegi."
+        ),
+    }
+
+
+async def _approval_wait_node(state: AgentState) -> AgentState:
+    # G13/M28: owner approval pending hai to customer ka "Haan" owner
+    # ka faisla nahi hai. Waiting-status sach ke saath, pending
+    # state waisa ka waisa, koi write nahi.
+    pa = state.get("pending_approval") or {}
+    svc_name = str(pa.get("service_name") or "aapki service")
+    discount = pa.get("discount_inr")
+    price_outputs = list(state.get("price_outputs", []))
+    if discount:
+        reply = (
+            f"*{svc_name}* par *₹{discount}* discount ki request admin "
+            "ke paas hai — unka faisla aate hi main aapko bata dunga. "
+            "Tab tak koi booking pakki nahi hai."
+        )
+        price_outputs.append(f"{svc_name} discount {discount}")
+        price_outputs.append(reply)
+    else:
+        reply = (
+            "Aapki discount request admin ke paas hai — unka faisla "
+            "aate hi main aapko bata dunga. Tab tak koi booking "
+            "pakki nahi hai."
+        )
+    return {
+        "reply": reply,
+        "reply_kind": None,
+        "price_outputs": price_outputs,
+        "tool_outputs": list(state.get("tool_outputs", [])) + price_outputs,
+    }
+
+
+async def _approval_switch_node(state: AgentState) -> AgentState:
+    # A2/M29: approval pending rehte dusri service maangi gayi.
+    # Jawab: DB-sach wala approval status (turn-start refresh ke
+    # baad amount taaza hai) + saaf choice — faisle ka intezaar ya
+    # discount request withdraw karke nayi service. Koi write nahi,
+    # approval waisa ka waisa pending rehta hai.
+    pa = state.get("pending_approval") or {}
+    sw = state.get("approval_switch_service") or {}
+    svc_name = str(pa.get("service_name") or "aapki service")
+    discount = pa.get("discount_inr")
+    sw_name = str(sw.get("service_name") or "nayi service")
+    sw_price = str(sw.get("price_inr") or "")
+    price_outputs = list(state.get("price_outputs", []))
+    if discount:
+        status_line = (
+            f"*{svc_name}* par *₹{discount}* discount ki request admin "
+            "ke paas hai — unka faisla abhi baki hai."
+        )
+        price_outputs.append(f"{svc_name} discount {discount}")
+    else:
+        status_line = "Aapki discount request admin ke paas hai — unka faisla abhi baki hai."
+    reply = status_line
+    if sw_price:
+        reply += f" *{sw_name}* ka price *₹{sw_price}* hai."
+        price_outputs.append(f"{sw_name} {sw_price}")
+    reply += (
+        " Aap chahein to admin ke faisle ka intezaar karein, ya discount "
+        f"request withdraw karke *{sw_name}* ki booking shuru kar dein — "
+        "uske liye 'switch kar do' likh dijiye."
+    )
+    price_outputs.append(reply)
+    return {
+        "reply": reply,
+        "reply_kind": None,
+        "approval_switch_service": sw or None,
+        "price_outputs": price_outputs,
+        "tool_outputs": list(state.get("tool_outputs", [])) + price_outputs,
+    }
+
+
+async def _approval_switch_confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
+    # A2/M29: customer ne switch chuna — pending approval DB me
+    # withdraw karo (status expired + action.withdrawn, owner baad
+    # me approve karke surprise card nahi bhej sakta) aur parked
+    # interrupt ko resume-clear ke liye nishan do. Asal resume
+    # run_agent_turn karta hai (approval_node withdrawn branch nayi
+    # service ka marker set karta hai); resume na chale to yahan ka
+    # fallback jawab + marker hi sach hai.
+    from app.services.approval import cancel_pending_approval
+
+    sw = state.get("approval_switch_service") or {}
+    sw_name = str(sw.get("service_name") or "Service")
+    sw_price = str(sw.get("price_inr") or "")
+    cancelled = await cancel_pending_approval(
+        ctx.db, conversation_id=ctx.conversation_id, reason="customer_withdrawn", now=ctx.now
+    )
+    booking_type = ctx.business_type in ("salon", "clinic", "coaching")
+    reply = "Discount ki request withdraw kar di hai."
+    if sw_price:
+        reply += f" *{sw_name}* ka price *₹{sw_price}* hai — "
+    reply += (
+        "kaun se din aur kitne baje appointment book karoon?"
+        if booking_type
+        else "kya main is price par order bana doon?"
+    )
+    price_outputs = list(state.get("price_outputs", []))
+    if sw_price:
+        price_outputs.append(f"{sw_name} {sw_price}")
+    price_outputs.append(reply)
+    return {
+        "reply": reply,
+        "reply_kind": None,
+        "pending_approval": None,
+        "discount_context": None,
+        "pending_order": None,
+        "pending_offer": None,
+        "pending_action": None,
+        "pending_booking_context": None,
+        "pending_booking_service": (
+            {
+                "service_id": int(sw["service_id"]),
+                "service_name": sw_name,
+                "price_inr": sw_price,
+            }
+            if sw.get("service_id")
+            else None
+        ),
+        "approval_resume_clear_id": int(cancelled.id) if cancelled is not None else None,
+        "writes_attempted": int(state.get("writes_attempted", 0)) + (1 if cancelled is not None else 0),
+        "changes_made": int(state.get("changes_made", 0)) + (1 if cancelled is not None else 0),
+        "tools_ran": list(state.get("tools_ran", [])) + (["cancel_pending_approval"] if cancelled is not None else []),
+        "tool_events": list(state.get("tool_events", []))
+        + (
+            [{"tool": "cancel_pending_approval", "status": "done", "summary": f"approval_id={cancelled.id} switch"}]
+            if cancelled is not None
+            else []
+        ),
+        "price_outputs": price_outputs,
+        "tool_outputs": list(state.get("tool_outputs", [])) + price_outputs,
+    }
+
+
+async def _opt_out_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
+    # A2: STOP/opt-out (belt-and-braces agent raasta; WhatsApp par
+    # worker pehle hi sambhalta hai). DB record worker jaisa hi:
+    # opted_out + opted_out_at, pending approval band, owner alert.
+    # Poora pending set saaf — post-STOP "Hi" par purana order/
+    # offer/approval kabhi resume nahi hoga. Parked approval
+    # interrupt resume-clear se band hota hai.
+    from app.services.approval import cancel_pending_approval, record_owner_alert
+
+    cust = await ctx.db.get(Customer, ctx.customer_id)
+    opted_at = ctx.now.isoformat()
+    if cust is not None:
+        prefs = dict(cust.preferences or {})
+        prefs["opted_out_at"] = opted_at
+        prefs["opt_out_scope"] = "marketing"
+        cust.preferences = prefs
+        cust.opted_out = True
+        await ctx.db.commit()
+    cancelled = await cancel_pending_approval(
+        ctx.db, conversation_id=ctx.conversation_id, reason="opt_out", now=ctx.now
+    )
+    biz = await ctx.db.get(Business, ctx.business_id)
+    if biz is not None:
+        await record_owner_alert(
+            ctx.db, business=biz, kind="handoff", details={"opt_out": True}, customer_id=ctx.customer_id
+        )
+        await ctx.db.commit()
+    reply = (
+        "Theek hai, aapko marketing messages nahi bheje jayenge. "
+        "Booking ya service ke liye kabhi bhi message kar sakte hain."
+    )
+    return {
+        "reply": reply,
+        "reply_kind": None,
+        "pending_offer": None,
+        "pending_action": None,
+        "pending_order": None,
+        "pending_booking_context": None,
+        "pending_booking_service": None,
+        "discount_context": None,
+        "pending_approval": None,
+        "approval_request": None,
+        "approval_switch_service": None,
+        "opt_out_cleared_at": opted_at,
+        "approval_resume_clear_id": int(cancelled.id) if cancelled is not None else None,
+        "writes_attempted": int(state.get("writes_attempted", 0)) + 1,
+        "changes_made": int(state.get("changes_made", 0)) + 1,
+        "tools_ran": list(state.get("tools_ran", [])) + ["opt_out"],
+        "tool_events": list(state.get("tool_events", []))
+        + [{"tool": "opt_out", "status": "done", "summary": f"customer_id={ctx.customer_id}"}],
     }
 
 
@@ -126,9 +354,19 @@ def _route_from_supervisor(state: AgentState) -> str:
     # M6 Step 3: discount approval interrupt node par jayega.
     if intent == "approval":
         return "approval"
+    if intent == "emergency":
+        return "emergency"
+    if intent == "approval_wait":
+        return "approval_wait"
+    if intent == "approval_switch":
+        return "approval_switch"
+    if intent == "approval_switch_confirm":
+        return "approval_switch_confirm"
+    if intent == "opt_out":
+        return "opt_out"
     if intent in ("booking", "support", "confirm", "cancel_pending", "handoff", "offtopic"):
         return intent
-    return "clarify" 
+    return "clarify"
 
 
 def build_agent_graph(
@@ -154,6 +392,15 @@ def build_agent_graph(
     async def _approval(state: AgentState) -> AgentState:
         return await approval_node(state, ctx=ctx)
 
+    async def _emergency(state: AgentState) -> AgentState:
+        return await _emergency_node(state, ctx=ctx)
+
+    async def _approval_switch_confirm(state: AgentState) -> AgentState:
+        return await _approval_switch_confirm_node(state, ctx=ctx)
+
+    async def _opt_out(state: AgentState) -> AgentState:
+        return await _opt_out_node(state, ctx=ctx)
+
     async def _supervisor(state: AgentState) -> AgentState:
         # M6 Step 1 Fix 2: supervisor ko ctx milta hai taaki service
         # detection live services table se ho (naam hardcode nahi).
@@ -168,6 +415,11 @@ def build_agent_graph(
     builder.add_node("handoff", _handoff)
     builder.add_node("clarify", _clarify_node)
     builder.add_node("offtopic", _offtopic_node)
+    builder.add_node("emergency", _emergency)
+    builder.add_node("approval_wait", _approval_wait_node)
+    builder.add_node("approval_switch", _approval_switch_node)
+    builder.add_node("approval_switch_confirm", _approval_switch_confirm)
+    builder.add_node("opt_out", _opt_out)
 
     builder.add_edge(START, "supervisor")
     builder.add_conditional_edges(
@@ -182,9 +434,14 @@ def build_agent_graph(
             "handoff": "handoff",
             "clarify": "clarify",
             "offtopic": "offtopic",
+            "emergency": "emergency",
+            "approval_wait": "approval_wait",
+            "approval_switch": "approval_switch",
+            "approval_switch_confirm": "approval_switch_confirm",
+            "opt_out": "opt_out",
         },
     )
-    for node_name in ("booking", "support", "confirm", "cancel_pending", "approval", "handoff", "clarify", "offtopic"):
+    for node_name in ("booking", "support", "confirm", "cancel_pending", "approval", "handoff", "clarify", "offtopic", "emergency", "approval_wait", "approval_switch", "approval_switch_confirm", "opt_out"):
         builder.add_edge(node_name, END)
 
     return builder.compile(checkpointer=checkpointer)
@@ -205,15 +462,23 @@ async def run_agent_turn(
     qdrant: Any = None,
     embedder: Any = None,
     slot_tap_id: str | None = None,
+    service_tap_id: str | None = None,
+    booking_tap_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute one conversation turn through LangGraph with grounding and Zero-Work Guard."""
     run_id = f"run_{uuid.uuid4().hex[:12]}"
     llm_client = llm or get_llm_client()
     turn_now = now or datetime.now(timezone.utc)
+    # Fix38: business fields plain values me pakdo — turn ke andar
+    # node commits/rollbacks ORM row ko expire kar sakte hain aur
+    # baad ka business.* read MissingGreenlet de sakta hai.
+    business_id = int(business.id)
+    business_name = business.name
+    business_type = business.type
     ctx = ToolContext(
         db=db,
-        business_id=business.id,
-        business_type=business.type,
+        business_id=business_id,
+        business_type=business_type,
         customer_id=customer_id,
         conversation_id=conversation_id,
         run_id=run_id,
@@ -234,21 +499,84 @@ async def run_agent_turn(
         history.append({"role": "user", "content": user_message})
         history = history[-MAX_HISTORY_TURNS:]
 
+        # A2 turn-start refresh (DB sach checkpoint se aage hai):
+        # 1) pending_approval: worker supersede/withdrawal ke baad
+        #    checkpoint wala purana amount kabhi na dikhe — pending
+        #    approval DB se taaza bharo; decided/withdrawn ho to
+        #    checkpoint pending saaf (resume raasta uska malik hai).
+        # 2) opt-out watermark: worker STOP par agent turn nahi
+        #    chalata, isliye naya opted_out_at milte hi poora
+        #    pending set saaf — post-STOP "Hi" fresh greeting hai,
+        #    purana order/offer resume kabhi nahi.
+        _refresh: dict[str, Any] = {}
+        _pa_prev = prev_values.get("pending_approval") or {}
+        if _pa_prev.get("approval_id"):
+            _appr_row = await db.get(Approval, int(_pa_prev["approval_id"]))
+            if _appr_row is None:
+                _refresh["pending_approval"] = None
+            if _appr_row is not None:
+                await db.refresh(_appr_row)
+                if _appr_row.status == "pending":
+                    _act = dict(_appr_row.action or {})
+                    _refresh["pending_approval"] = {
+                        "approval_id": int(_appr_row.id),
+                        "service_id": int(_act.get("service_id") or 0),
+                        "service_name": str(_act.get("service_name") or ""),
+                        "discount_inr": _act.get("discount_inr"),
+                        "final_price_inr": _act.get("final_price_inr"),
+                        "price_inr": _act.get("price_inr"),
+                        "scope": "order" if _act.get("scope") == "order" else "service",
+                        "status": "pending",
+                        "items": list(_act.get("items") or []),
+                    }
+                else:
+                    _refresh["pending_approval"] = None
+        _cust_row = await db.get(Customer, customer_id)
+        _opted_at = str(((_cust_row.preferences or {}).get("opted_out_at") or "")) if _cust_row is not None else ""
+        if _opted_at and _opted_at != str(prev_values.get("opt_out_cleared_at") or ""):
+            _refresh.update(
+                {
+                    "pending_offer": None,
+                    "pending_action": None,
+                    "pending_order": None,
+                    "pending_booking_context": None,
+                    "pending_booking_service": None,
+                    "discount_context": None,
+                    "pending_approval": None,
+                    "approval_request": None,
+                    "approval_switch_service": None,
+                    "opt_out_cleared_at": _opted_at,
+                }
+            )
+            print(f"{jtag}opt_out_clear opted_out_at={_opted_at}", flush=True)
+
         initial_input: AgentState = {
-            "business_id": business.id,
-            "business_name": business.name,
-            "business_type": business.type,
+            "business_id": business_id,
+            "business_name": business_name,
+            "business_type": business_type,
             "customer_id": customer_id,
             "conversation_id": conversation_id,
             "run_id": run_id,
             "user_message": user_message,
             # M6 Step 1: fresh every turn so a stale tap never persists.
             "slot_tap_id": slot_tap_id,
+            "service_tap_id": service_tap_id,
+            "booking_tap_id": booking_tap_id,
             # Greeting-button fix: reply_kind har turn fresh None se
             # shuru hota hai; sirf interactive jawab dene wala node ise
             # set karta hai. Purana turn ka kind agle jawab par buttons
             # nahi laga sakta.
             "reply_kind": None,
+            # Fix3 (g25): approval_request bhi har customer turn
+            # fresh None se shuru hota hai (supervisor use har turn
+            # bharta hai). Resume-rebuild ka seeded request
+            # checkpoint me reh jaye to agla customer turn (jaise
+            # card ke baad "Order confirm") seeded override se
+            # approval node par ghum jata tha aur naya pending
+            # approval ban jata tha — order kabhi banta hi nahi
+            # tha. Rebuild invoke apna seed khud deta hai, isliye
+            # customer turn par purana seed kabhi nahi chalega.
+            "approval_request": None,
             "messages": history,
             "tool_outputs": [],
             # price_outputs / kb_price_amounts carry across turns via the
@@ -265,6 +593,8 @@ async def run_agent_turn(
             "handoff": False,
             "llm_usage": [],
         }
+        if _refresh:
+            initial_input.update(_refresh)  # type: ignore[typeddict-item]
         result = await graph.ainvoke(initial_input, config=config)
         # M6 Step 3: approval interrupt par turn ruka hai — customer ko
         # pending wala sach jawab jayega, asal kaam resume par hoga.
@@ -277,15 +607,69 @@ async def run_agent_turn(
             result["reply_kind"] = None
             result["approval_pending"] = True
             result["approval_id"] = payload.get("approval_id")
-            result["pending_approval"] = {"approval_id": payload.get("approval_id")}
+            result["pending_approval"] = {
+                "approval_id": payload.get("approval_id"),
+                "service_id": payload.get("service_id"),
+                "service_name": payload.get("service_name"),
+                "discount_inr": payload.get("discount_inr"),
+                "final_price_inr": payload.get("final_price_inr"),
+                "price_inr": payload.get("price_inr"),
+                "scope": payload.get("scope") or "service",
+                "status": "pending",
+                "items": list(payload.get("items") or []),
+            }
             result["price_outputs"] = list(result.get("price_outputs", [])) + list(
                 payload.get("price_sources", [])
             )
             result["tool_outputs"] = list(result.get("tool_outputs", [])) + list(
                 payload.get("price_sources", [])
             )
+            # pending_approval checkpoint me bhi rakho taaki agle
+            # customer turn par approval_wait resume kaam kare.
+            await graph.aupdate_state(config, {"pending_approval": result["pending_approval"]})
             print(f"{jtag}approval_interrupt approval_id={payload.get('approval_id')}", flush=True)
             return result
+        # A2: switch-confirm / opt-out node ne approval DB me band
+        # kar diya hai — parked interrupt ko yahin resume-clear karo
+        # taaki approval_node withdrawn branch se final sach (nayi
+        # service marker / opt-out saafai) checkpoint me pakka ho.
+        # Resume na chale (checkpoint gaya) to node ka fallback
+        # jawab + marker hi rehta hai.
+        _clear_id = result.get("approval_resume_clear_id")
+        if _clear_id:
+            try:
+                from langgraph.types import Command as _ResumeCommand
+
+                _snap = await graph.aget_state(config)
+                if _snap is not None and _snap.next:
+                    _resumed = await graph.ainvoke(
+                        _ResumeCommand(resume={"decision": "expired", "approval_id": int(_clear_id)}),
+                        config=config,
+                    )
+                    if isinstance(_resumed, dict) and not _resumed.get("__interrupt__"):
+                        _keep_reply = str(_resumed.get("reply") or result.get("reply") or "")
+                        result = {**_resumed, "reply": _keep_reply}
+                        # Fix8-C: resumed_at ab caller safal resume
+                        # ke baad lagata hai (approval_node nahi) —
+                        # clear resume safal hua hai, nishan lagao
+                        # taaki withdrawn record taaza maang par
+                        # dobara reuse na ho.
+                        _clear_row = await db.get(
+                            Approval, int(_clear_id), populate_existing=True
+                        )
+                        if _clear_row is not None:
+                            _clear_action = dict(_clear_row.action or {})
+                            if not _clear_action.get("resumed_at"):
+                                _clear_action["resumed_at"] = turn_now.isoformat()
+                                _clear_row.action = _clear_action
+                                await db.commit()
+                        print(f"{jtag}approval_resume_clear approval_id={_clear_id}", flush=True)
+            except Exception as _exc:
+                print(
+                    f"{jtag}approval_resume_clear fail approval_id={_clear_id} "
+                    f"error_class={type(_exc).__name__}",
+                    flush=True,
+                )
         updated_history = list(result.get("messages", history))
         updated_history.append({"role": "assistant", "content": result.get("reply", "")})
         await graph.aupdate_state(config, {"messages": updated_history[-MAX_HISTORY_TURNS:]})
@@ -353,7 +737,7 @@ async def run_agent_turn(
             print(f"{jtag}grounding_check=block invented={sorted(invented_all)}", flush=True)
             db.add(
                 SecurityEvent(
-                    business_id=business.id,
+                    business_id=business_id,
                     customer_id=customer_id,
                     event_type="grounding_fail",
                     severity="high",
@@ -386,7 +770,7 @@ async def run_agent_turn(
         if u.get("provider"):
             db.add(
                 UsageLog(
-                    business_id=business.id,
+                    business_id=business_id,
                     conversation_id=conversation_id,
                     provider=u["provider"],
                     operation="llm",
@@ -421,13 +805,312 @@ async def run_agent_turn(
         "pending_action": final_state.get("pending_action"),
         "pending_offer": final_state.get("pending_offer"),
         "pending_order": final_state.get("pending_order"),
+        "pending_booking_context": final_state.get("pending_booking_context"),
         "reply_kind": final_state.get("reply_kind"),
         "pending_booking_service": final_state.get("pending_booking_service"),
+        "pending_approval": final_state.get("pending_approval"),
+        "discount_context": final_state.get("discount_context"),
+        "approval_switch_service": final_state.get("approval_switch_service"),
         # M6 Step 3: approval interrupt par ruka turn.
         "approval_pending": bool(final_state.get("approval_pending")),
         "approval_id": final_state.get("approval_id"),
         "tool_events": final_state.get("tool_events", []),
         "run_summary": summary,
+    }
+
+
+def _resume_result_problem(result: Any, action: dict[str, Any], status: str) -> str | None:
+    """Resume result asal me faisle wala jawab hai ya nahi (Fix3 g25).
+
+    Return None = result sahi hai; warna problem ka chhota naam.
+    Decided approval ke baad waiting/pending text, Maafi fail text,
+    khali reply, ya order-scope par card ke bina wala jawab safal
+    resume NAHI hai — pehle aisa result bhi "safal" mankar
+    resumed_at lag jata tha aur customer ko approve ke baad bhi
+    wahi pending text milta tha, discount card kabhi banta hi
+    nahi tha. Order-scope approved par card ki poori pehchan
+    jaancho: reply_kind="order", pending_order, Actual price
+    line, aur pending_order ka discount/total DB action se match.
+    """
+    if not isinstance(result, dict):
+        return "result_missing"
+    reply = str(result.get("reply") or "")
+    if not reply.strip():
+        return "reply_empty"
+    if reply.startswith("Maafi, ye request abhi poori nahi ho paayi"):
+        return "generic_fail_reply"
+    _pa = result.get("pending_approval") or {}
+    if str(_pa.get("status") or "") == "pending":
+        return "stale_waiting"
+    if "discount ki request admin" in reply and (
+        "bhej di hai" in reply or "ke paas hai" in reply
+    ):
+        return "waiting_reply"
+    if action.get("scope") == "order":
+        pending = result.get("pending_order") or {}
+        if result.get("reply_kind") != "order" or not pending:
+            return "order_card_missing"
+        if status == "approved" and not action.get("withdrawn"):
+            if "Actual price" not in reply or "Total price" not in reply:
+                return "order_card_missing"
+            _disc = int(action.get("discount_inr") or 0)
+            _final = int(action.get("final_price_inr") or 0)
+            if int(pending.get("discount_inr") or 0) != _disc:
+                return "order_card_discount_mismatch"
+            if _final and int(float(pending.get("total_inr") or 0)) != _final:
+                return "order_card_total_mismatch"
+    return None
+
+
+async def _build_db_order_resume_card(
+    db: AsyncSession,
+    *,
+    ctx: ToolContext,
+    business_name: str,
+    approval_id: int,
+    prev_order: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Order-scope faisle ka card seedha DB sach se banao (Fix3 g25).
+
+    Last-resort raasta: graph resume (Command/rebuild) card na de
+    to bhi customer ko approve ke baad card milega — numbers live
+    services table se (service gayab ho to DB action ke items
+    snapshot se, approval_node wala hi fallback), discount/final
+    DB action se. Customer/client ke bole number yahan kabhi
+    nahi aate (hack pass: faisla + amount dono server-side DB
+    record se hain; pending approval par ye kabhi nahi chalta).
+    Return ainvoke-result jaisa dict (reply/reply_kind/
+    pending_order/discount_context/sources) ya None jab record
+    order-scope decided na ho ya items hi na hon.
+    """
+    from app.services.approval import approval_expired_reply
+
+    appr = await db.get(Approval, int(approval_id), populate_existing=True)
+    if appr is None or appr.status == "pending":
+        return None
+    action = dict(appr.action or {})
+    if action.get("scope") != "order":
+        return None
+    _item_ids = [
+        int(it.get("service_id") or 0)
+        for it in list(action.get("items") or [])
+        if int(it.get("service_id") or 0)
+    ]
+    if not _item_ids:
+        return None
+    _services = await _load_live_services(ctx, _item_ids)
+    if _services:
+        order_items = [
+            {
+                "service_id": int(s.id),
+                "name": s.name,
+                "price_inr": _svc_price_str(s),
+                "unit_label": (s.unit_label or "").strip() or None,
+            }
+            for s in _services
+        ]
+        live_price = sum(int(float(it["price_inr"])) for it in order_items)
+        svc_name = " + ".join(it["name"] for it in order_items)
+    else:
+        order_items = [
+            {
+                "service_id": int(it.get("service_id") or 0),
+                "name": str(it.get("name") or "Service"),
+                "price_inr": str(it.get("price_inr") or 0),
+            }
+            for it in list(action.get("items") or [])
+        ]
+        live_price = int(action.get("price_inr") or 0)
+        svc_name = str(action.get("service_name") or "Service")
+    if live_price <= 0:
+        return None
+    discount = max(0, min(int(action.get("discount_inr") or 0), live_price))
+    final_price = max(0, live_price - discount)
+    prev = prev_order or {}
+    sources = _order_discount_sources(order_items, live_price, discount, final_price)
+    discount_context: dict[str, Any] | None = None
+    if action.get("withdrawn"):
+        pending_card = _full_price_pending_order(
+            order_items, prev, live_total_str=str(live_price)
+        )
+        reply = (
+            "Discount ki request withdraw kar di hai. Aapka order poore price par ye raha:\n"
+            + _order_summary_text(
+                business_name or "Salon",
+                order_items,
+                prev.get("unknown_addon"),
+                str(live_price),
+                None,
+            )
+        )
+    elif appr.status == "approved":
+        _prev_version = int(prev.get("summary_version") or 0)
+        _same_summary = (
+            int(prev.get("discount_inr") or 0) == discount
+            and [int(it.get("service_id") or 0) for it in list(prev.get("items") or [])]
+            == [int(it["service_id"]) for it in order_items]
+        )
+        pending_card = {
+            "items": order_items,
+            "unknown_addon": prev.get("unknown_addon"),
+            "total_inr": str(final_price),
+            "live_total_inr": str(live_price),
+            "discount_inr": discount,
+            "summary_version": _prev_version if _same_summary and _prev_version else _prev_version + 1,
+            "requested_date": prev.get("requested_date"),
+            "order_id": None,
+            "out_of_stock_names": list(prev.get("out_of_stock_names") or []),
+            "delivery_requested": bool(prev.get("delivery_requested")),
+            "delivery_address": prev.get("delivery_address"),
+            "awaiting_address": bool(prev.get("awaiting_address")),
+            "delivery_context": prev.get("delivery_context"),
+        }
+        reply = (
+            f"Badhaai ho! Admin ne *₹{discount}* discount approve kar diya hai.\n"
+            + _order_summary_text(
+                business_name or "Salon",
+                order_items,
+                prev.get("unknown_addon"),
+                str(final_price),
+                None,
+                discount_inr=discount,
+                live_total_str=str(live_price),
+            )
+        )
+        discount_context = {
+            "scope": "order",
+            "service_id": 0,
+            "service_name": svc_name,
+            "price_inr": live_price,
+            "discount_inr": discount,
+            "final_price_inr": final_price,
+            "source": "approved",
+            "approval_id": int(appr.id),
+        }
+    elif appr.status == "expired":
+        pending_card = _full_price_pending_order(
+            order_items, prev, live_total_str=str(live_price)
+        )
+        reply = approval_expired_reply(svc_name, live_price, booking_type=False)
+    else:  # rejected
+        pending_card = _full_price_pending_order(
+            order_items, prev, live_total_str=str(live_price)
+        )
+        reply = (
+            f"Maafi, admin ne is discount ko approve nahi kiya. "
+            f"*{svc_name}* ka price *₹{live_price}* hai — "
+            "kya main is price par order bana doon?"
+        )
+    return {
+        "reply": reply,
+        "reply_kind": "order",
+        "pending_order": pending_card,
+        "pending_approval": None,
+        "pending_offer": None,
+        "pending_action": None,
+        "pending_booking_context": None,
+        "pending_booking_service": None,
+        "approval_switch_service": None,
+        "discount_context": discount_context,
+        "tool_outputs": sources + [reply],
+        "price_outputs": sources + [reply],
+        "tools_ran": [],
+        "tool_events": [],
+        "writes_attempted": 0,
+        "changes_made": 0,
+        "messages": [],
+    }
+
+
+async def write_db_resume_card_state(
+    db: AsyncSession,
+    *,
+    business: Business,
+    customer_id: int,
+    conversation_id: int,
+    approval_id: int,
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """DB card banao + checkpoint pending_order wahi card rakho.
+
+    Admin fallback ke liye (resume exception par bhi card +
+    sahi confirm-state mile): card DB sach se banta hai aur
+    checkpoint me pending_order=card likha jata hai, taaki
+    customer ka Order confirm final total par hi bane (purana
+    full-price pending_order confirm par galat total bana deta).
+    Saver best-effort hai (PG -> MemorySaver fallback, resume
+    wala hi kram); state likhna fail ho to bhi card lautta hai
+    (send ho sakta hai, confirm-state purana rahega — aakhri
+    raasta). Return resume-dict jaisa {reply, reply_kind,
+    pending_order, discount_context, pending_approval} ya None.
+    """
+    turn_now = now or datetime.now(timezone.utc)
+    ctx = ToolContext(
+        db=db,
+        business_id=int(business.id),
+        business_type=business.type,
+        customer_id=customer_id,
+        conversation_id=conversation_id,
+        run_id=f"run_{uuid.uuid4().hex[:12]}",
+        now=turn_now,
+    )
+    card = await _build_db_order_resume_card(
+        db,
+        ctx=ctx,
+        business_name=business.name,
+        approval_id=int(approval_id),
+        prev_order=None,
+    )
+    if card is None:
+        return None
+    config = {"configurable": {"thread_id": f"conv:{conversation_id}"}}
+    state_write = {
+        "reply": card["reply"],
+        "reply_kind": "order",
+        "pending_order": card["pending_order"],
+        "pending_approval": None,
+        "pending_offer": None,
+        "pending_action": None,
+        "pending_booking_context": None,
+        "pending_booking_service": None,
+        "approval_switch_service": None,
+        "discount_context": card.get("discount_context"),
+        "approval_request": None,
+    }
+
+    async def _write(cp: Any) -> None:
+        graph = build_agent_graph(llm=None, ctx=ctx, checkpointer=cp)  # type: ignore[arg-type]
+        snap = await graph.aget_state(config)
+        history = list((snap.values or {}).get("messages", [])) if snap is not None else []
+        history.append({"role": "assistant", "content": card["reply"]})
+        await graph.aupdate_state(
+            config, {**state_write, "messages": history[-MAX_HISTORY_TURNS:]}
+        )
+
+    try:
+        async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as saver:
+            await asyncio.wait_for(_write(saver), timeout=30.0)
+    except Exception as exc:
+        print(
+            f"approval_resume card_state PG fail ({type(exc).__name__}) -> MemorySaver",
+            flush=True,
+        )
+        try:
+            await _write(_get_fallback_memory_saver())
+        except Exception as exc2:
+            print(
+                f"approval_resume card_state write fail ({type(exc2).__name__})",
+                flush=True,
+            )
+    return {
+        "reply": card["reply"],
+        "reply_kind": "order",
+        "pending_order": card["pending_order"],
+        "pending_approval": None,
+        "pending_offer": None,
+        "pending_action": None,
+        "pending_booking_context": None,
+        "discount_context": card.get("discount_context"),
     }
 
 
@@ -464,10 +1147,14 @@ async def resume_approval_turn(
         except Exception:
             llm_client = None
     turn_now = now or datetime.now(timezone.utc)
+    # Fix38: plain values (rollback-safe) — upar run_agent_turn wala note.
+    business_id = int(business.id)
+    business_type = business.type
+    business_name = business.name
     ctx = ToolContext(
         db=db,
-        business_id=business.id,
-        business_type=business.type,
+        business_id=business_id,
+        business_type=business_type,
         customer_id=customer_id,
         conversation_id=conversation_id,
         run_id=run_id,
@@ -475,23 +1162,351 @@ async def resume_approval_turn(
     )
     config = {"configurable": {"thread_id": f"conv:{conversation_id}"}}
 
+    async def _expire_phantom_interrupt(interrupts: Any) -> None:
+        # Fix8-C: resume invoke dobara interrupt de to matlab ek
+        # NAYA pending approval ban gaya hai (decided record reuse
+        # nahi hua). Wo phantom pending owner ke pending count ko
+        # wapas badha deta hai aur customer ko dusri baar pending
+        # jaal me phansa sakta hai — use yahin band karo
+        # (expired + resumed_at + resume_failed: find_reusable aur
+        # rebuild guard dono use dobara nahi uthayenge, expiry
+        # notify bhi nahi jayegi kyunki row pehle se expired hai).
+        try:
+            payload = (
+                interrupts[0].value
+                if interrupts and hasattr(interrupts[0], "value")
+                else {}
+            )
+            phantom_id = int((payload or {}).get("approval_id") or 0)
+        except Exception:
+            phantom_id = 0
+        if not phantom_id or phantom_id == int(approval_id):
+            return
+        try:
+            row = await db.get(Approval, phantom_id, populate_existing=True)
+            if row is not None and row.status == "pending":
+                act = dict(row.action or {})
+                act["resume_failed"] = True
+                act["resumed_at"] = turn_now.isoformat()
+                row.action = act
+                row.status = "expired"
+                await db.commit()
+                print(
+                    f"approval_resume phantom_expired approval_id={phantom_id} "
+                    f"decided_id={approval_id}",
+                    flush=True,
+                )
+        except Exception as exc:
+            await db.rollback()
+            print(
+                f"approval_resume phantom_cleanup fail approval_id={phantom_id} "
+                f"error_class={type(exc).__name__}",
+                flush=True,
+            )
+
     async def _invoke_resume(cp: Any) -> dict[str, Any] | None:
         graph = build_agent_graph(llm=llm_client, ctx=ctx, checkpointer=cp)
         snap = await graph.aget_state(config)
-        if snap is None or not snap.next:
-            return None
-        result = await graph.ainvoke(
-            Command(resume={"decision": decision, "approval_id": approval_id}),
-            config=config,
-        )
+
+        async def _rebuild_from_db(snap: Any) -> dict[str, Any] | None:
+            # Fix5-B (g25): DB-rebuild ab sirf "next khali" par
+            # nahi bandha hai. Parked interrupt asal me approval
+            # node par na ho (beech wala customer turn checkpoint
+            # ka next badal chuka ho, ya Command resume stale
+            # waiting state lauta de) to faisla DB se rebuild
+            # hoga — checkpoint gaya/badla ho tab bhi card
+            # banta hai, customer pending text par atka nahi
+            # rehta. Guard wahi purane hain (decided record,
+            # resumed_at nahi, asal resume data).
+            # Fix18 (g25): parked interrupt checkpoint me nahi hai
+            # (beech wala customer turn — approval_wait — poora
+            # graph invoke chalakar checkpoint ka next badal deta
+            # hai). Faisla DB me pakka hai, isliye resume fresh
+            # invoke se rebuild hota hai: DB action se wahi
+            # discount maang dobara chalti hai, supervisor use
+            # approval intent banata hai, aur approval_node
+            # decided record dekhkar interrupt skip karke seedha
+            # card/resume handling deta hai. Checkpoint gaya ho
+            # tab bhi customer ko fallback plain-text nahi, asal
+            # card + buttons milte hain.
+            appr_row = await db.get(Approval, int(approval_id))
+            if appr_row is None or appr_row.status == "pending":
+                return None
+            action = dict(appr_row.action or {})
+            if action.get("resumed_at"):
+                return None
+            _discount = int(action.get("discount_inr") or action.get("amount_inr") or 0)
+            if not _discount:
+                return None
+            # Fix8-C: rebuild tabhi chalega jab DB action me asal
+            # resume data ho (service scope: service_id; order
+            # scope: items). Seeded/legacy action (sirf amount_inr,
+            # service_id nahi) par rebuild approval_node ko
+            # service_id=0 dekar "Maafi, ye request abhi poori
+            # nahi ho paayi" customer tak leak karta tha, jabki
+            # faisla approve ho chuka tha. Aise record par None
+            # do — caller DB fallback se sach wala ₹amount jawab
+            # bhejega aur faisla DB me waisa hi rahega.
+            if action.get("scope") == "order":
+                if not list(action.get("items") or []):
+                    return None
+            elif not int(action.get("service_id") or 0):
+                return None
+            if action.get("scope") == "order":
+                _resume_msg = f"{_discount} discount do"
+            else:
+                _resume_msg = (
+                    f"{str(action.get('service_name') or 'Service')} par "
+                    f"{_discount} discount do"
+                )
+            _prev_values = dict(snap.values) if snap is not None and snap.values else {}
+            _history = list(_prev_values.get("messages", []))
+            _history.append({"role": "user", "content": _resume_msg})
+            # Fix5-B: checkpoint gaya ho (restart / saver badla)
+            # to pending_order checkpoint me nahi milega — DB
+            # action ke items snapshot se wahi pending_order
+            # dobara banao taaki rebuild poori tarah DB-sach par
+            # chale (card ke items/Total approval_node DB action
+            # se hi banata hai; ye carry sirf prev_order ki
+            # pehchan — summary_version/unknown_addon — sach
+            # rakhta hai).
+            _pending_order_carry = _prev_values.get("pending_order")
+            if not _pending_order_carry and action.get("scope") == "order":
+                _carry_items = [
+                    {
+                        "service_id": int(it.get("service_id") or 0),
+                        "name": str(it.get("name") or "Service"),
+                        "price_inr": str(int(float(it.get("price_inr") or 0))),
+                    }
+                    for it in list(action.get("items") or [])
+                    if int(it.get("service_id") or 0)
+                ]
+                if _carry_items:
+                    _carry_total = str(int(action.get("price_inr") or 0))
+                    _pending_order_carry = {
+                        "items": _carry_items,
+                        "unknown_addon": None,
+                        "total_inr": _carry_total,
+                        "live_total_inr": _carry_total,
+                        "discount_inr": None,
+                        "summary_version": 1,
+                        "requested_date": None,
+                        "order_id": None,
+                        "out_of_stock_names": [],
+                        "delivery_requested": False,
+                        "delivery_address": None,
+                        "awaiting_address": False,
+                        "delivery_context": None,
+                    }
+            _rebuild_input: AgentState = {
+                "business_id": business_id,
+                "business_name": business_name,
+                "business_type": business_type,
+                "customer_id": customer_id,
+                "conversation_id": conversation_id,
+                "run_id": run_id,
+                "user_message": _resume_msg,
+                "slot_tap_id": None,
+                "service_tap_id": None,
+                "booking_tap_id": None,
+                "reply_kind": None,
+                # Fix8-C: faisla DB me ho chuka hai, isliye
+                # checkpoint ka pending_approval ab stale hai —
+                # use saaf karke bhejo taaki supervisor rebuild ko
+                # approval_wait par na ghumaye (resume_rebuild
+                # override ke saath belt-and-braces). pending_order
+                # spasht roop se carry karo: saver badalne (PG ->
+                # MemorySaver fallback) par checkpoint values
+                # adhoore hon to bhi order card ka pending_order
+                # resume tak pahunche.
+                "pending_approval": None,
+                "pending_order": _pending_order_carry,
+                # Fix3 (g25): rebuild checkpoint residue par nirbhar
+                # nahi rahega — baaki pending channels spasht roop
+                # se saaf bhejo (purana offer/action/context/marker
+                # rebuild ko booking/waiting raaste par nahi
+                # ghumayega; supervisor ka seeded early-return
+                # routing pakki karta hai, ye uski belt-and-braces
+                # hai). approval_node card par apna pending set
+                # khud likhta hai.
+                "pending_offer": None,
+                "pending_action": None,
+                "pending_booking_context": None,
+                "pending_booking_service": None,
+                "approval_switch_service": None,
+                "discount_context": None,
+                "approval_resume_clear_id": None,
+                "messages": _history[-MAX_HISTORY_TURNS:],
+                "tool_outputs": [],
+                "kb_sources": [],
+                "tools_ran": [],
+                "tool_events": [],
+                "writes_attempted": 0,
+                "changes_made": 0,
+                "no_change_reason": None,
+                "handoff": False,
+                "llm_usage": [],
+                "approval_request": {
+                    "scope": "order" if action.get("scope") == "order" else "service",
+                    "service_id": int(action.get("service_id") or 0),
+                    "service_name": str(action.get("service_name") or ""),
+                    "price_inr": int(action.get("price_inr") or 0),
+                    "discount_inr": _discount,
+                    "final_price_inr": int(action.get("final_price_inr") or 0),
+                    "needs_approval": True,
+                    "ask_amount": False,
+                    "items": list(action.get("items") or []),
+                    # Supervisor is nishan se rebuild invoke pehchanta
+                    # hai (aam customer turn par ye kabhi nahi hota).
+                    "resume_rebuild": True,
+                },
+            }
+            print(
+                f"approval_resume rebuild approval_id={approval_id} "
+                f"status={appr_row.status}",
+                flush=True,
+            )
+            result = await graph.ainvoke(_rebuild_input, config=config)
+            interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
+            if interrupts:
+                await _expire_phantom_interrupt(interrupts)
+                result = None
+            # Fix3 (g25): rebuild result bhi jaancho — pehle
+            # rebuild jo bhi lauta de (waiting text / galat
+            # routing ka jawab) wahi "safal resume" man liya jata
+            # tha, resumed_at lag jata tha aur card hamesha ke
+            # liye kho jata tha. Card na bane to ek baar taaza
+            # snapshot se dobara rebuild karo; phir bhi na bane
+            # to order-scope par DB sach se card banao aur
+            # checkpoint pending_order wahi rakho (confirm final
+            # total par hi bane). Service-scope par None —
+            # caller DB fallback bhejega (g7 raasta waisa hi).
+            _problem = _resume_result_problem(result, action, str(appr_row.status))
+            if _problem is not None:
+                print(
+                    f"approval_resume rebuild_invalid approval_id={approval_id} "
+                    f"problem={_problem} -> retry",
+                    flush=True,
+                )
+                _snap2 = await graph.aget_state(config)
+                # Retry yahin (recursion nahi): wahi input, taaza
+                # snapshot ke pending_order carry ke saath.
+                _prev2 = dict(_snap2.values) if _snap2 is not None and _snap2.values else {}
+                _retry_input = dict(_rebuild_input)
+                if _prev2.get("pending_order"):
+                    _retry_input["pending_order"] = _prev2.get("pending_order")
+                _retry_input["run_id"] = f"run_{uuid.uuid4().hex[:12]}"
+                result = await graph.ainvoke(_retry_input, config=config)
+                interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
+                if interrupts:
+                    await _expire_phantom_interrupt(interrupts)
+                    result = None
+                _problem = _resume_result_problem(result, action, str(appr_row.status))
+                if _problem is not None:
+                    print(
+                        f"approval_resume rebuild_invalid approval_id={approval_id} "
+                        f"problem={_problem} -> db_card",
+                        flush=True,
+                    )
+                    _card = await _build_db_order_resume_card(
+                        db,
+                        ctx=ctx,
+                        business_name=business_name,
+                        approval_id=int(approval_id),
+                        prev_order=_pending_order_carry,
+                    )
+                    if _card is None:
+                        return None
+                    _hist = list(_prev2.get("messages", []))
+                    _hist.append({"role": "assistant", "content": _card["reply"]})
+                    await graph.aupdate_state(
+                        config,
+                        {
+                            "reply": _card["reply"],
+                            "reply_kind": "order",
+                            "pending_order": _card["pending_order"],
+                            "pending_approval": None,
+                            "pending_offer": None,
+                            "pending_action": None,
+                            "pending_booking_context": None,
+                            "pending_booking_service": None,
+                            "approval_switch_service": None,
+                            "discount_context": _card.get("discount_context"),
+                            "approval_request": None,
+                            "messages": _hist[-MAX_HISTORY_TURNS:],
+                        },
+                    )
+                    _card["messages"] = _hist[-MAX_HISTORY_TURNS:]
+                    return _card
+            history = list(result.get("messages", []))
+            history.append({"role": "assistant", "content": result.get("reply", "")})
+            await graph.aupdate_state(
+                config,
+                {"messages": history[-MAX_HISTORY_TURNS:], "approval_request": None},
+            )
+            return result
+
+        # Fix5-B (g25): Command resume sirf tab jab parked
+        # interrupt asal me approval node par ho. Checkpoint ka
+        # next kisi aur node par ho (beech wala approval_wait
+        # turn next badal chuka ho) to Command resume bina koi
+        # node chalaye stale waiting state lauta deta hai —
+        # customer ko pending text dobara jata tha, discount
+        # card kabhi banta hi nahi tha. Aise me DB rebuild hi
+        # sach hai. Parked ho tab bhi resume result jaancho:
+        # order-scope faisle par card (reply_kind="order" +
+        # pending_order) na bane, ya pending_approval abhi bhi
+        # pending dikhe, to wo resume asal me hua hi nahi —
+        # rebuild karo. Resume invoke fail ho to bhi rebuild
+        # (faisla DB me pakka hai; checkpoint ki galti card
+        # nahi rokegi).
+        _parked = bool(snap is not None and snap.next and "approval" in snap.next)
+        if not _parked:
+            return await _rebuild_from_db(snap)
+        try:
+            result = await graph.ainvoke(
+                Command(resume={"decision": decision, "approval_id": approval_id}),
+                config=config,
+            )
+        except Exception as exc:
+            print(
+                f"approval_resume command fail approval_id={approval_id} "
+                f"error_class={type(exc).__name__} -> rebuild",
+                flush=True,
+            )
+            return await _rebuild_from_db(snap)
         interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
         if interrupts:
-            # Dobara interrupt matlab naya approval bana — caller ko None
-            # do taaki wo fallback se dohra kaam na kare.
-            return None
+            # Dobara interrupt matlab naya approval bana — naya
+            # pending phantom band karo (Fix8-C) taaki pending
+            # count aur customer dono sach par rahen, phir
+            # decided record se rebuild karo (caller ko None
+            # dekar fallback plain-text par girna ab aakhri
+            # raasta hai, pehla nahi).
+            await _expire_phantom_interrupt(interrupts)
+            return await _rebuild_from_db(snap)
+        # Fix3 (g25): Command result ki jaanch wahi helper se jo
+        # rebuild par lagta hai — stale waiting, Maafi fail text,
+        # waiting reply, ya order-scope par card/discount/total
+        # mismatch: kuch bhi mile to resume asal me hua hi nahi,
+        # DB rebuild karo (faisla DB me pakka hai).
+        _appr_check = await db.get(Approval, int(approval_id), populate_existing=True)
+        _action_check = dict(_appr_check.action or {}) if _appr_check is not None else {}
+        _status_check = str(_appr_check.status) if _appr_check is not None else ""
+        _problem = _resume_result_problem(result, _action_check, _status_check)
+        if _problem is not None:
+            print(
+                f"approval_resume stale_result approval_id={approval_id} "
+                f"problem={_problem} -> rebuild",
+                flush=True,
+            )
+            return await _rebuild_from_db(snap)
         history = list(result.get("messages", []))
         history.append({"role": "assistant", "content": result.get("reply", "")})
-        await graph.aupdate_state(config, {"messages": history[-MAX_HISTORY_TURNS:]})
+        await graph.aupdate_state(
+                config,
+                {"messages": history[-MAX_HISTORY_TURNS:], "approval_request": None},
+            )
         return result
 
     global _checkpointer_setup_done
@@ -521,6 +1536,31 @@ async def resume_approval_turn(
         return None
 
     reply = final_state.get("reply", "")
+    if not str(reply or "").strip():
+        # Fix8-C: resume node ne khali jawab diya (resume data
+        # adhoora tha) — ye safal resume nahi hai. Caller DB
+        # fallback bhejega; resumed_at yahan nahi lagega taaki
+        # fallback wala nishan hi sach rahe.
+        return None
+    # Fix3 (g25): aakhri jaanch resumed_at se PEHLE — waiting/
+    # Maafi/card-bina wala result safal resume nahi hai. Aisa
+    # result resumed_at ke saath laut jaye to card hamesha ke
+    # liye kho jata hai (find_reusable + rebuild guard dono
+    # resumed_at dekhkar band ho jate hain). Problem mile to
+    # None do: caller DB fallback (order-scope par DB card)
+    # bhejega aur nishan wahi lagayega.
+    _appr_guard = await db.get(Approval, int(approval_id), populate_existing=True)
+    if _appr_guard is not None:
+        _guard_problem = _resume_result_problem(
+            final_state, dict(_appr_guard.action or {}), str(_appr_guard.status)
+        )
+        if _guard_problem is not None:
+            print(
+                f"approval_resume final_invalid approval_id={approval_id} "
+                f"problem={_guard_problem} -> fallback",
+                flush=True,
+            )
+            return None
     tool_outputs = list(final_state.get("tool_outputs", []))
     # Resume wala jawab deterministic hai (DB numbers), phir bhi grounding
     # + price guard chalega — niyam har customer jawab par ek jaisa.
@@ -536,7 +1576,7 @@ async def resume_approval_turn(
             print(f"approval_resume grounding_check=block invented={sorted(invented_all)}", flush=True)
             db.add(
                 SecurityEvent(
-                    business_id=business.id,
+                    business_id=business_id,
                     customer_id=customer_id,
                     event_type="grounding_fail",
                     severity="high",
@@ -552,6 +1592,20 @@ async def resume_approval_turn(
             )
             reply = "Main aapko exact details ke liye hamari team se connect kar raha hoon."
             final_state = {**final_state, "reply_kind": None}
+    # Fix8-C: resumed_at nishan sirf safal resume ke BAAD lagta
+    # hai (pehle approval_node card banne se pehle hi stamp +
+    # commit kar deta tha; beech me checkpoint/send fail ho to
+    # find_reusable aur rebuild guard dono resumed_at dekhkar
+    # resume hamesha ke liye band kar dete the aur discount card
+    # kabhi nahi aata tha). Ab invoke fail ho to nishan nahi
+    # lagta — saver fallback (PG -> MemorySaver) par rebuild
+    # dobara card bana sakta hai.
+    _appr_done = await db.get(Approval, int(approval_id), populate_existing=True)
+    if _appr_done is not None:
+        _done_action = dict(_appr_done.action or {})
+        if not _done_action.get("resumed_at"):
+            _done_action["resumed_at"] = turn_now.isoformat()
+            _appr_done.action = _done_action
     await db.commit()
     return {
         "conversation_id": conversation_id,
@@ -564,7 +1618,15 @@ async def resume_approval_turn(
         # Pehle ye field yahan gayab tha, isliye approved kirana
         # order summary plain text me gaya, buttons nahi aaye.
         "pending_order": final_state.get("pending_order"),
+        "pending_booking_context": final_state.get("pending_booking_context"),
         "reply_kind": final_state.get("reply_kind"),
+        # A2: resume ke baad ka poora pending sach caller ko mile —
+        # worker isi se buttons/marker bhejta hai (withdrawn resume
+        # par pending_booking_service, approved par discount_context).
+        "pending_approval": final_state.get("pending_approval"),
+        "discount_context": final_state.get("discount_context"),
+        "pending_booking_service": final_state.get("pending_booking_service"),
+        "approval_switch_service": final_state.get("approval_switch_service"),
         "approval_id": approval_id,
         "decision": decision,
     }

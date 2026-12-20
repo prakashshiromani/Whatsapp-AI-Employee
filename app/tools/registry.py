@@ -12,18 +12,20 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Appointment, Handoff, Service, Staff, ToolCall
 from app.services.booking import (
     BookingError,
+    HorizonExceededError,
     NotFoundError,
+    PastDateError,
     SlotTakenError,
     book_appointment,
-    cancel_appointment,
-    check_slots,
-    reschedule_appointment,
+    cancel_appointment_detailed,
+    check_slots_detailed,
+    reschedule_appointment_detailed,
 )
 from app.providers.embeddings import EmbeddingProvider, get_embedding_client
 from app.providers.vector_store import get_vector_store
 from app.rag.retrieve import search_kb as rag_search_kb
 from app.services.handoff import request_handoff
-from app.services.slots import format_human_date, format_human_datetime
+from app.services.slots import format_human_date, format_human_datetime, parse_day_window
 from app.tools.schemas import (
     BookAppointmentInput,
     CancelAppointmentInput,
@@ -39,7 +41,13 @@ BOOKING_BUSINESS_TYPES = frozenset({"salon", "clinic", "coaching"})
 TOOL_DEFINITIONS: dict[str, dict[str, Any]] = {
     "check_slots": {
         "name": "check_slots",
-        "description": "Check available appointment slots for a service and date.",
+        "description": (
+            "Check available appointment slots for a service and date. "
+            "Pass staff_name (or staff_id) when the customer asks for a specific "
+            "staff member; the result then carries that staff's slots plus "
+            "flagged other-staff alternatives. Bookings open only a limited "
+            "number of days ahead (booking horizon)."
+        ),
         "parameters": CheckSlotsInput.model_json_schema(),
     },
     "book_appointment": {
@@ -161,91 +169,225 @@ async def execute_tool(
     try:
         if tool_name == "check_slots":
             args = CheckSlotsInput.model_validate(raw_args)
-            staff_id = args.staff_id
-            if staff_id is None:
-                staff_row = (
-                    await ctx.db.execute(
-                        select(Staff.id)
-                        .where(Staff.business_id == ctx.business_id, Staff.active.is_(True))
-                        .order_by(Staff.id)
-                        .limit(1)
-                    )
-                ).first()
-                if staff_row is None:
-                    raise NotFoundError("No active staff available")
-                staff_id = staff_row[0]
-            slots = await check_slots(
+
+            def _fmt_time(dt: Any) -> str:
+                return dt.strftime("%I:%M %p").lstrip("0")
+
+            detail = await check_slots_detailed(
                 ctx.db,
                 business_id=ctx.business_id,
-                staff_id=staff_id,
                 service_id=args.service_id,
                 target_date=args.target_date,
                 now=ctx.now,
+                staff_id=args.staff_id,
+                staff_name=args.staff_name,
             )
-            staff_obj = await ctx.db.get(Staff, staff_id)
+            if detail["status"] == "no_staff":
+                raise NotFoundError("No active staff available")
+
             svc_obj = await ctx.db.get(Service, args.service_id)
-            staff_name = staff_obj.name if staff_obj else f"Staff {staff_id}"
             svc_name = svc_obj.name if svc_obj else f"Service {args.service_id}"
             svc_price = (
                 str(int(svc_obj.offer_price_inr or svc_obj.price_inr))
                 if svc_obj and (svc_obj.offer_price_inr or svc_obj.price_inr) == int(svc_obj.offer_price_inr or svc_obj.price_inr)
                 else (str(svc_obj.offer_price_inr or svc_obj.price_inr) if svc_obj else "")
             )
-            human_slots = [s.strftime("%I:%M %p").lstrip("0") for s in slots]
             human_date = format_human_date(args.target_date, ctx.now)
+            horizon_days = detail["horizon_days"]
+            last_bookable = detail["last_bookable_date"]
+            nearest_bookable = detail["nearest_bookable_date"]
 
+            pictures = detail["slots_by_staff"]
+            requested = detail["requested_staff"]
+            # Legacy primary staff: requested staff when filtered, else the
+            # staff with the earliest open slot (legacy `slots` stay bound to
+            # this staff so existing slot-tap booking keeps working).
+            primary_pic = None
+            if requested is not None:
+                primary_pic = next(
+                    (p for p in pictures if p["staff_id"] == requested["staff_id"]), None
+                )
+            if primary_pic is None and pictures:
+                with_slots = [p for p in pictures if p["slots"]]
+                primary_pic = (
+                    min(with_slots, key=lambda p: p["slots"][0]) if with_slots else pictures[0]
+                )
+            staff_id = primary_pic["staff_id"] if primary_pic else None
+            staff_name = primary_pic["staff_name"] if primary_pic else ""
+            slots = primary_pic["slots"] if primary_pic else []
+            human_slots = [_fmt_time(s) for s in slots]
+            last_valid = primary_pic["last_valid_start"] if primary_pic else None
+
+            slots_by_staff_out = [
+                {
+                    "staff_id": p["staff_id"],
+                    "staff_name": p["staff_name"],
+                    "closed": p["closed"],
+                    "slots": [s.isoformat() for s in p["slots"]],
+                    "human_slots": [_fmt_time(s) for s in p["slots"]],
+                    "last_valid_start": p["last_valid_start"].isoformat() if p["last_valid_start"] else None,
+                    "human_last_valid_start": _fmt_time(p["last_valid_start"]) if p["last_valid_start"] else None,
+                }
+                for p in pictures
+            ]
+            slot_options_out = [
+                {
+                    "starts_at": o["starts_at"].isoformat(),
+                    "human_time": _fmt_time(o["starts_at"]),
+                    "ends_at": o["ends_at"].isoformat(),
+                    "staff_ids": o["staff_ids"],
+                    "staff_names": o["staff_names"],
+                }
+                for o in detail["slot_options"]
+            ]
+            alternatives_out = [
+                {
+                    "starts_at": a["starts_at"].isoformat(),
+                    "human_time": _fmt_time(a["starts_at"]),
+                    "staff_id": a["staff_id"],
+                    "staff_name": a["staff_name"],
+                    "is_requested_staff": a["is_requested_staff"],
+                }
+                for a in detail["alternatives"]
+            ]
+
+            # Next date (within horizon) that actually has bookable slots.
             next_open_date: str | None = None
             human_next_open: str | None = None
             next_open_slots: list[str] = []
             next_open_human_slots: list[str] = []
-            if not slots:
-                for offset in range(1, 8):
-                    cand_date = args.target_date + timedelta(days=offset)
-                    cand_slots = await check_slots(
+
+            async def _find_next_open(from_date: Any, upto_date: Any) -> None:
+                nonlocal next_open_date, human_next_open, next_open_slots, next_open_human_slots
+                cand_date = from_date
+                while cand_date <= upto_date:
+                    cand = await check_slots_detailed(
                         ctx.db,
                         business_id=ctx.business_id,
-                        staff_id=staff_id,
                         service_id=args.service_id,
                         target_date=cand_date,
                         now=ctx.now,
+                        staff_id=args.staff_id,
+                        staff_name=args.staff_name,
+                    )
+                    cand_slots = (
+                        cand["requested_staff_slots"]
+                        if cand["requested_staff"] is not None
+                        else [o["starts_at"] for o in cand["slot_options"]]
                     )
                     if cand_slots:
                         next_open_date = cand_date.isoformat()
                         human_next_open = format_human_date(cand_date, ctx.now)
                         next_open_slots = [s.isoformat() for s in cand_slots[:6]]
-                        next_open_human_slots = [s.strftime("%I:%M %p").lstrip("0") for s in cand_slots[:6]]
-                        break
+                        next_open_human_slots = [_fmt_time(s) for s in cand_slots[:6]]
+                        return
+                    cand_date = cand_date + timedelta(days=1)
 
-            day_key = args.target_date.strftime("%a").lower()[:3]
-            window = (staff_obj.working_hours or {}).get(day_key) if staff_obj else None
-            if window and len(window) == 2:
-                def _fmt_hm(v: str) -> str:
-                    hh, mm = map(int, v.split(":"))
-                    h12 = hh % 12 or 12
-                    return f"{h12}:{mm:02d} {'PM' if hh >= 12 else 'AM'}"
-                hours_text = f"Working hours: {_fmt_hm(window[0])} - {_fmt_hm(window[1])} ({window[0]} - {window[1]})."
+            status = detail["status"]
+            if status == "past_date":
+                await _find_next_open(nearest_bookable, last_bookable)
+            elif status == "horizon_exceeded":
+                await _find_next_open(
+                    last_bookable - timedelta(days=6), last_bookable
+                )
+            elif not slots and status != "staff_not_found":
+                await _find_next_open(
+                    args.target_date + timedelta(days=1), last_bookable
+                )
+
+            staff_obj = await ctx.db.get(Staff, staff_id) if staff_id else None
+            # FixLast: working-hours text ke liye bhi staff sirf isi
+            # business ka hoga (detail rows pehle se scoped hain;
+            # ye dusri raksha hai).
+            if staff_obj is not None and staff_obj.business_id != ctx.business_id:
+                staff_obj = None
+            parsed_window = (
+                parse_day_window(staff_obj.working_hours, args.target_date, "Asia/Kolkata")
+                if staff_obj
+                else None
+            )
+            if parsed_window is not None:
+                hours_text = (
+                    f"Working hours: {_fmt_time(parsed_window[0])} - {_fmt_time(parsed_window[1])} "
+                    f"({parsed_window[0].strftime('%H:%M')} - {parsed_window[1].strftime('%H:%M')})."
+                )
+            elif status in ("past_date", "horizon_exceeded", "staff_not_found"):
+                hours_text = ""
             else:
                 hours_text = f"Salon is closed on {human_date}."
 
-            if slots:
+            fit_text = (
+                f" Last {svc_name} start: {_fmt_time(last_valid)} "
+                f"(service must finish by closing)."
+                if last_valid
+                else ""
+            )
+            next_info = (
+                f" Next open: {human_next_open} ({next_open_date}) slots: {', '.join(next_open_human_slots)}."
+                if next_open_date
+                else ""
+            )
+            if status == "past_date":
+                human_summary = (
+                    f"Requested date {human_date} ({args.target_date.isoformat()}) is in the past. "
+                    f"Nearest bookable date: {format_human_date(nearest_bookable, ctx.now)} ({nearest_bookable.isoformat()}).{next_info}"
+                )
+            elif status == "horizon_exceeded":
+                human_summary = (
+                    f"Bookings open only {horizon_days} days ahead. Requested {human_date} "
+                    f"({args.target_date.isoformat()}) is beyond the booking horizon. "
+                    f"Latest bookable date: {format_human_date(last_bookable, ctx.now)} ({last_bookable.isoformat()}).{next_info}"
+                )
+            elif status == "staff_not_found":
+                names = ", ".join(s["staff_name"] for s in detail["available_staff"])
+                human_summary = (
+                    f"Staff '{args.staff_name}' not found. Available staff: {names}. "
+                    "Ask the customer to pick one of these; do not book with a different staff silently."
+                )
+            elif requested is not None:
+                req_slots = detail["requested_staff_slots"]
+                if req_slots:
+                    sample = ", ".join(_fmt_time(s) for s in req_slots[:6])
+                    human_summary = (
+                        f"{svc_name} (₹{svc_price}) with {requested['staff_name']} on {human_date} "
+                        f"({args.target_date.isoformat()}): {len(req_slots)} slots open ({sample}). "
+                        f"{hours_text}{fit_text}"
+                    )
+                else:
+                    alt_sample = ", ".join(
+                        f"{a['staff_name']} {a['human_time']}" for a in alternatives_out[:4]
+                    )
+                    alt_text = (
+                        f" Other staff options: {alt_sample}. Offer these as an explicit choice; "
+                        f"do not silently switch from {requested['staff_name']}."
+                        if alt_sample
+                        else ""
+                    )
+                    human_summary = (
+                        f"No slots available for {svc_name} (₹{svc_price}) with {requested['staff_name']} "
+                        f"on {human_date} ({args.target_date.isoformat()}). {hours_text}{fit_text}{alt_text}{next_info}"
+                    )
+            elif slots:
                 sample = ", ".join(human_slots[:6])
+                by_staff_sample = "; ".join(
+                    f"{p['staff_name']}: {', '.join(_fmt_time(s) for s in p['slots'][:4])}"
+                    for p in pictures
+                    if p["slots"]
+                )
                 human_summary = (
                     f"{svc_name} (₹{svc_price}) with {staff_name} on {human_date} ({args.target_date.isoformat()}): "
-                    f"{len(slots)} slots open ({sample}). {hours_text}"
+                    f"{len(slots)} slots open ({sample}). {hours_text}{fit_text} "
+                    f"Slots by staff: {by_staff_sample}."
                 )
             else:
-                next_info = (
-                    f" Next open: {human_next_open} ({next_open_date}) slots: {', '.join(next_open_human_slots)}."
-                    if next_open_date
-                    else ""
-                )
                 human_summary = (
                     f"No slots available for {svc_name} (₹{svc_price}) with {staff_name} on {human_date} ({args.target_date.isoformat()}). "
-                    f"{hours_text}{next_info}"
+                    f"{hours_text}{fit_text}{next_info}"
                 )
 
             result = {
                 "ok": True,
+                "availability_status": status,
                 "staff_id": staff_id,
                 "staff_name": staff_name,
                 "target_date": args.target_date.isoformat(),
@@ -253,6 +395,25 @@ async def execute_tool(
                 "closed": len(slots) == 0,
                 "slots": [s.isoformat() for s in slots],
                 "human_slots": human_slots,
+                "duration_min": detail["duration_min"],
+                "horizon_days": horizon_days,
+                "last_bookable_date": last_bookable.isoformat(),
+                "human_last_bookable_date": format_human_date(last_bookable, ctx.now),
+                "nearest_bookable_date": nearest_bookable.isoformat() if nearest_bookable else None,
+                "human_nearest_bookable_date": (
+                    format_human_date(nearest_bookable, ctx.now) if nearest_bookable else None
+                ),
+                "last_valid_start": last_valid.isoformat() if last_valid else None,
+                "human_last_valid_start": _fmt_time(last_valid) if last_valid else None,
+                "slots_by_staff": slots_by_staff_out,
+                "slot_options": slot_options_out,
+                "requested_staff_id": requested["staff_id"] if requested else None,
+                "requested_staff_name": requested["staff_name"] if requested else None,
+                "requested_staff_slots": [s.isoformat() for s in detail["requested_staff_slots"]],
+                "requested_staff_human_slots": [_fmt_time(s) for s in detail["requested_staff_slots"]],
+                "requested_staff_available": detail["requested_staff_available"],
+                "alternatives": alternatives_out,
+                "available_staff": detail["available_staff"],
                 "next_open_date": next_open_date,
                 "human_next_open": human_next_open,
                 "next_open_slots": next_open_slots,
@@ -264,7 +425,7 @@ async def execute_tool(
                 step_no=step_no,
                 tool_name=tool_name,
                 input_data=raw_args,
-                output_summary=f"{len(slots)} slots found",
+                output_summary=f"{len(slot_options_out)} slot options, status={status}",
                 status="ok",
                 error_class=None,
                 verified=None,
@@ -411,7 +572,7 @@ async def execute_tool(
         if tool_name == "reschedule_appointment":
             args = RescheduleAppointmentInput.model_validate(raw_args)
             resolved_id = await _resolve_customer_appointment_id(ctx, args.appointment_id)
-            appt = await reschedule_appointment(
+            appt, meta = await reschedule_appointment_detailed(
                 ctx.db,
                 business_id=ctx.business_id,
                 customer_id=ctx.customer_id,
@@ -426,7 +587,7 @@ async def execute_tool(
                 step_no=step_no,
                 tool_name=tool_name,
                 input_data=raw_args,
-                output_summary=f"rescheduled appointment_id={appt.id}",
+                output_summary=f"rescheduled appointment_id={appt.id} noop={meta['noop']}",
                 status="ok",
                 error_class=None,
                 expected_state={"starts_at": args.new_starts_at.isoformat()},
@@ -435,19 +596,29 @@ async def execute_tool(
                 latency_ms=int((time.monotonic() - t0) * 1000),
             )
             human_dt = format_human_datetime(appt.starts_at, ctx.now)
+            if meta["noop"]:
+                summary = (
+                    f"Appointment ID {appt.id} ({appt.status}) is already at {human_dt} "
+                    f"({appt.starts_at.isoformat()}); no change needed."
+                )
+            else:
+                summary = f"Rescheduled Appointment ID {appt.id} ({appt.status}) to {human_dt} ({appt.starts_at.isoformat()})"
             return {
                 "ok": True,
                 "appointment_id": appt.id,
                 "status": appt.status,
                 "starts_at": appt.starts_at.isoformat(),
+                "old_starts_at": meta["old_starts_at"].isoformat(),
+                "noop": meta["noop"],
+                "already_at_requested_slot": meta["noop"],
                 "verified": verified,
-                "human_summary": f"Rescheduled Appointment ID {appt.id} ({appt.status}) to {human_dt} ({appt.starts_at.isoformat()})",
+                "human_summary": summary,
             }
 
         if tool_name == "cancel_appointment":
             args = CancelAppointmentInput.model_validate(raw_args)
             resolved_id = await _resolve_customer_appointment_id(ctx, args.appointment_id)
-            appt = await cancel_appointment(
+            appt, already_cancelled = await cancel_appointment_detailed(
                 ctx.db,
                 business_id=ctx.business_id,
                 customer_id=ctx.customer_id,
@@ -460,7 +631,7 @@ async def execute_tool(
                 step_no=step_no,
                 tool_name=tool_name,
                 input_data=raw_args,
-                output_summary=f"cancelled appointment_id={appt.id}",
+                output_summary=f"cancelled appointment_id={appt.id} already_cancelled={already_cancelled}",
                 status="ok",
                 error_class=None,
                 expected_state={"status": "cancelled"},
@@ -468,12 +639,18 @@ async def execute_tool(
                 verified=verified,
                 latency_ms=int((time.monotonic() - t0) * 1000),
             )
+            summary = (
+                f"Appointment ID {appt.id} was already cancelled; no change needed."
+                if already_cancelled
+                else f"Cancelled Appointment ID {appt.id} ({appt.status})"
+            )
             return {
                 "ok": True,
                 "appointment_id": appt.id,
                 "status": appt.status,
+                "already_cancelled": already_cancelled,
                 "verified": verified,
-                "human_summary": f"Cancelled Appointment ID {appt.id} ({appt.status})",
+                "human_summary": summary,
             }
 
         if tool_name == "request_handoff":
@@ -521,6 +698,60 @@ async def execute_tool(
             latency_ms=int((time.monotonic() - t0) * 1000),
         )
         return {"ok": False, "error_class": "validation", "message": str(exc)}
+    except HorizonExceededError as exc:
+        await _log_tool_call(
+            ctx,
+            step_no=step_no,
+            tool_name=tool_name,
+            input_data=raw_args,
+            output_summary=str(exc)[:200],
+            status="error",
+            error_class="horizon_exceeded",
+            verified=False,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+        )
+        return {
+            "ok": False,
+            "error_class": "horizon_exceeded",
+            "message": str(exc),
+            "horizon_days": exc.horizon_days,
+            "last_bookable_date": exc.last_bookable_date.isoformat(),
+            "nearest_bookable_date": exc.nearest_bookable_date.isoformat(),
+            "human_summary": (
+                f"Bookings open only {exc.horizon_days} days ahead. "
+                f"Latest bookable date: {format_human_date(exc.last_bookable_date, ctx.now)} "
+                f"({exc.last_bookable_date.isoformat()})."
+            ),
+        }
+    except PastDateError as exc:
+        await _log_tool_call(
+            ctx,
+            step_no=step_no,
+            tool_name=tool_name,
+            input_data=raw_args,
+            output_summary=str(exc)[:200],
+            status="error",
+            error_class="past_date",
+            verified=False,
+            latency_ms=int((time.monotonic() - t0) * 1000),
+        )
+        return {
+            "ok": False,
+            "error_class": "past_date",
+            "message": str(exc),
+            "nearest_bookable_date": (
+                exc.nearest_bookable_date.isoformat() if exc.nearest_bookable_date else None
+            ),
+            "human_summary": (
+                "Requested date/time is in the past. "
+                + (
+                    f"Nearest bookable date: {format_human_date(exc.nearest_bookable_date, ctx.now)} "
+                    f"({exc.nearest_bookable_date.isoformat()})."
+                    if exc.nearest_bookable_date
+                    else ""
+                )
+            ),
+        }
     except SlotTakenError as exc:
         await _log_tool_call(
             ctx,

@@ -234,6 +234,221 @@ _ADDON_STOPWORDS = frozenset(
 )
 
 
+# Scenario G15 (2026-12-20): medical emergency shabd (Hinglish+English).
+# Emergency par LLM free-text kabhi nahi — fixed escalation reply +
+# handoff (graph ka emergency node). Routine slot booking band.
+_EMERGENCY_HINTS = (
+    "chest pain", "seene me dard", "seene mein dard", "seena dard",
+    "seene me jalan", "bleeding", "khoon beh", "khoon aa raha",
+    "khoon nikal", "accident", "saans nahi", "saans lene me",
+    "saans phool", "saans ruk", "behosh", "unconscious",
+    "heart attack", "dil ka daura", "stroke", "fracture",
+    "haddi toot", "emergency", "ambulance", "turant dikhana",
+    "bahut tez dard", "dard bahut tez",
+)
+
+_GREETING_WORDS = frozenset(
+    {"hi", "hello", "hii", "hiii", "hey", "namaste", "namaskar",
+     "salaam", "assalam", "good", "morning", "afternoon", "evening",
+     "ji", "bhai", "sir", "madam", "please"}
+)
+_DATE_SIGNALS = (
+    "kal", "parso", "aaj", "today", "tomorrow", "tareekh", "tarikh",
+    "somwar", "somvaar", "mangalwar", "mangalvaar", "budhwar",
+    "budhvaar", "guruwar", "guruvaar", "shukrawar", "shukravaar",
+    "shaniwar", "shanivaar", "raviwar", "ravivaar", "monday",
+    "tuesday", "wednesday", "thursday", "friday", "saturday",
+    "sunday", "mahine", "hafte",
+)
+_TIME_SIGNALS = (
+    "baje", "saade", "sade", "sava", "paune", "dedh", "dhai",
+    "subah", "shaam", "dopahar", "raat", "am", "pm",
+)
+
+
+def _is_emergency(text: str) -> bool:
+    return any(h in text for h in _EMERGENCY_HINTS)
+
+
+# Scenario A2 (2026-12-20): STOP/opt-out belt-and-braces detection.
+# Worker STOP par agent turn chalata hi nahi (apna confirmation bhej
+# kar job done kar deta hai), isliye asal saafai graph turn-start par
+# opted_out_at watermark se hoti hai. Ye detection un raaston ke liye
+# hai jahan agent turn seedha chalta hai (tests/direct turns) — shabd
+# worker ke _is_opt_out_text se milte-julte rakhe hain taaki dono
+# raaston par ek hi sach bane. Booking cancel se alag hai: "cancel"
+# akela opt-out kabhi nahi hai.
+_OPT_OUT_EXACT = frozenset(
+    {
+        "stop",
+        "stop karo",
+        "stop messages",
+        "band karo",
+        "band kar do",
+        "bandh karo",
+        "band karo messages",
+        "messages band karo",
+        "messages band kar do",
+        "message band karo",
+        "message band",
+        "mujhe message mat karo",
+        "message mat karo",
+        "message mat bhejo",
+        "mat bhejo",
+        "mujhe pareshan mat karo",
+        "pareshan mat karo",
+        "spam band karo",
+        "unsubscribe",
+        "opt out",
+        "opt-out",
+        "no more messages",
+    }
+)
+_OPT_OUT_PHRASES = (
+    "message mat karo",
+    "messages band",
+    "message band",
+    "mat bhejo",
+    "pareshan mat karo",
+    "stop karo",
+    "band kar do",
+    "band karo",
+)
+
+
+def _is_opt_out_text(text: str) -> bool:
+    low = " ".join((text or "").lower().split()).strip(" .,!?")
+    if not low:
+        return False
+    if low in _OPT_OUT_EXACT:
+        return True
+    if low.startswith("stop ") and len(low.split()) <= 4:
+        return True
+    return any(ph in low for ph in _OPT_OUT_PHRASES)
+
+
+# Discount maang ke shabd (approval._DISCOUNT_WORDS ka mirror — asal
+# amount/scope parse approval service hi karta hai; yahan sirf
+# routing signal hai taaki pending order par discount maang
+# order-confirm/add-pattern me na phanse).
+_DISCOUNT_HINTS = (
+    "discount",
+    "chhoot",
+    "chhut",
+    "sasta",
+    "sasti",
+    "saste",
+    "kam daam",
+    "daam kam",
+    "rate kam",
+    "price kam",
+    "kam kar do",
+    "kam kardo",
+    "kam karo",
+    "off de",
+    "off do",
+)
+# M29 switch-confirm shabd: choice offer ke baad customer withdraw +
+# nayi service wala raasta chun raha hai.
+_SWITCH_CONFIRM_HINTS = (
+    "switch",
+    "withdraw",
+    "dusri service",
+    "dusra service",
+    "nayi service",
+    "naya service",
+    "wo kar do",
+    "woh kar do",
+    "wo wala kar do",
+    "discount cancel",
+    "discount nahi chahiye",
+    "discount mat",
+    "badal kar",
+    "badal do",
+)
+
+
+def _has_date_signal(text: str) -> bool:
+    if any(w in text for w in _DATE_SIGNALS):
+        return True
+    return bool(re.search(r"\b\d{1,2}[/\-]\d{1,2}\b", text))
+
+
+def _has_time_signal(text: str) -> bool:
+    if any(w in text for w in _TIME_SIGNALS):
+        return True
+    return bool(re.search(r"\b\d{1,2}[:.]\d{0,2}\b", text)) or bool(
+        re.search(r"\b\d{1,2}:", text)
+    )
+
+
+def _is_greeting_only(text: str) -> bool:
+    tokens = [t.strip(".,!?") for t in text.split() if t.strip(".,!?")]
+    return bool(tokens) and all(t in _GREETING_WORDS for t in tokens)
+
+
+def _is_fragment(text: str) -> bool:
+    """Chhota adhoora jawab ("Hmm", "Wo wala") bina koi actionable signal."""
+    tokens = [t for t in text.split() if t]
+    if not tokens or len(tokens) > 4:
+        return False
+    if _has_date_signal(text) or _has_time_signal(text):
+        return False
+    if any(h in text for h in _PRICE_HINTS + _BOOKING_WORDS + _HANDOFF_HINTS):
+        return False
+    if _has_confirm(text) or _has_cancel(text):
+        return False
+    if "discount" in text or "cancel" in text or "reschedule" in text:
+        return False
+    # Fix38 G (g5): saaf off-topic sawal ("IPL match kab hai") fragment
+    # NAHI hai — pending marker/offer ke hote hue bhi scope reply
+    # jayega, booking resume nahi. Fragment sirf bina-signal wala
+    # adhoora jawab hai ("Hmm", "Wo wala").
+    if _is_offtopic(text):
+        return False
+    # Full-suite F1 (2026-12-20): support sawal ("Parking policy
+    # kya hai?", "timing kya hai") fragment NAHI hai — support hint
+    # / info pattern actionable signal hai, jawab support raaste
+    # (KB) se aayega. Pehle price-offer marker ke baad parking
+    # sawal booking-resume me phas jata tha: customer ko parking
+    # ka jawab hi nahi milta tha aur LLM grounding wala raasta
+    # (search_kb -> invented price block) kabhi chalta hi nahi tha.
+    if any(h in text for h in _SUPPORT_HINTS) or any(
+        p in text for p in _INFO_PATTERNS
+    ):
+        return False
+    return True
+
+
+def _stale_confirm_appointment_id(messages: list | None) -> int | None:
+    """Fix18 cross-file (Area 1): stale typed "haan" pehchano.
+
+    History me sabse aakhri assistant confirmation ("Appointment
+    ID: N" wala booking-pakka jawab) dhoondho. Uske BAAD koi naya
+    confirm sawal ("confirm kar doon?") aaya ho to haan asal
+    jawab hai — stale nahi. Warna wahi appointment id lauta do:
+    customer usi pakki booking ko dobara haan bol raha hai,
+    nayi slot list kholna galat hoga. DB sach nodes dobara
+    check karta hai (id + confirmed + upcoming).
+    """
+    last_id: int | None = None
+    for m in messages or []:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        content = str(m.get("content") or "")
+        # Fix5-A3: colon/bold variant bhi pakdo ("*Appointment
+        # ID: 5*.", "Appointment ID 5") — history scan miss
+        # hone par stale reroute band ho jata tha.
+        found = re.search(r"Appointment ID:?\s*\*?(\d+)", content)
+        if found:
+            last_id = int(found.group(1))
+        elif last_id is not None and "confirm kar doon" in content.lower():
+            # Confirmation ke baad naya confirm sawal aaya — agla
+            # haan usi sawal ka jawab hai, stale nahi.
+            last_id = None
+    return last_id
+
+
 def _is_offtopic(text: str) -> bool:
     if any(w in text for w in _SALON_WORDS):
         return False
@@ -256,6 +471,36 @@ def match_services(
         m = re.search(rf"\b{re.escape(name.lower())}\b", low)
         if m:
             found.append((m.start(), int(svc_id), name))
+    if found:
+        found.sort(key=lambda x: x[0])
+        return [(svc_id, name) for _, svc_id, name in found]
+    # Fuzzy fallback (B17): typo wala naam ("kratin", "haircutt")
+    # live service se milao — invent kabhi nahi, sirf table ke naam.
+    # Har naam-token ke liye message me ratio>=0.78 wala token chahiye;
+    # chhote token (len<4) fuzzy nahi hote (galat match ka khatra).
+    import difflib
+
+    msg_tokens = re.findall(r"[a-z]+", low)
+    for svc_id, name in services:
+        if not name:
+            continue
+        name_tokens = re.findall(r"[a-z]+", name.lower())
+        if not name_tokens or any(len(t) < 4 for t in name_tokens):
+            continue
+        ok = True
+        pos = 0
+        for nt in name_tokens:
+            hit = None
+            for mt in msg_tokens:
+                if difflib.SequenceMatcher(None, mt, nt).ratio() >= 0.78:
+                    hit = mt
+                    break
+            if hit is None:
+                ok = False
+                break
+            pos = low.find(hit)
+        if ok:
+            found.append((pos, int(svc_id), name))
     found.sort(key=lambda x: x[0])
     return [(svc_id, name) for _, svc_id, name in found]
 
@@ -315,10 +560,86 @@ def classify_intent(
     service_names: list[tuple[int, str]] | None = None,
     has_pending_order: bool = False,
     has_booking_offer: bool = False,
+    any_pending: bool = False,
+    pending_service_id: int | None = None,
+    has_pending_approval: bool = False,
+    awaiting_address: bool = False,
+    approval_service_ids: tuple[int, ...] = (),
+    has_switch_choice: bool = False,
+    has_discount_ask: bool = False,
 ) -> str:
     text = message.lower().strip()
+    # G15: emergency sabse pehle — booking/price raasta band, fixed
+    # escalation + handoff (LLM free-text diagnosis kabhi nahi).
+    if _is_emergency(text):
+        return "emergency"
+    # A2: STOP/opt-out — poora pending set saaf hoga (graph node).
+    # Emergency ke baad, baaki sab se pehle: opted-out customer ka
+    # purana order/offer kabhi resume nahi hoga.
+    if _is_opt_out_text(text):
+        return "opt_out"
     if any(h in text for h in _INJECTION_HINTS):
         return "unclear"
+    # Approval pending hai to customer ka koi bhi jawab owner ka
+    # faisla nahi hai (M28): waiting-status wala raasta.
+    if has_pending_approval:
+        # M29: switch choice pehle offer ho chuki hai — confirm par
+        # withdraw+nayi service, warna waiting status (choice band).
+        if has_switch_choice:
+            if any(h in text for h in _SWITCH_CONFIRM_HINTS) or _has_confirm(text):
+                return "approval_switch_confirm"
+            return "approval_wait"
+        # M29: approval wali service se ALAG service ki maang ->
+        # status + saaf choice (wait / withdraw karke switch).
+        if service_names and approval_service_ids:
+            _m29_matched = match_services(text, service_names)
+            _m29_other = [
+                x for x in _m29_matched if x[0] not in approval_service_ids
+            ]
+            if _m29_other and (
+                len(_m29_other) == len(_m29_matched)
+                or any(h in text for h in _BOOKING_WORDS)
+                or any(h in text for h in _PRICE_HINTS)
+            ):
+                return "approval_switch"
+        return "approval_wait"
+    # A2: typed "Order confirm" hamesha order raasta hai — pending
+    # order na ho tab bhi (double-confirm par nodes DB se duplicate
+    # sach deta hai; slot offer ke hote hue ye booking-confirm kabhi
+    # nahi banta).
+    if "order confirm" in text:
+        return "order_confirm"
+    # Fix38 G (g5): saaf off-topic sawal pending state (price-offer
+    # marker / slot offer / order) ke hote hue bhi scope reply par
+    # jayega — pending context use booking resume me nahi badlega.
+    # Guard: known service / price / booking / date-time / confirm /
+    # cancel / discount / handoff signal ho to ye raasta band hai
+    # (asal salon sawal kabhi off-topic nahi banta).
+    if _is_offtopic(text):
+        _off_svc = bool(service_names and match_services(text, service_names))
+        _off_actionable = (
+            _off_svc
+            or any(h in text for h in _PRICE_HINTS)
+            or any(h in text for h in _BOOKING_WORDS)
+            or any(h in text for h in _BOOKING_ACTIONS)
+            or any(h in text for h in _HANDOFF_HINTS)
+            or any(h in text for h in _DISCOUNT_HINTS)
+            or _has_date_signal(text)
+            or _has_time_signal(text)
+            or _has_confirm(text)
+            or _has_cancel(text)
+        )
+        if not _off_actionable:
+            return "offtopic"
+    # Kirana delivery address manga gaya hai: address wala jawab
+    # booking node capture karega (confirm/cancel pehle jeet-te hain
+    # neeche wale order block me).
+    if awaiting_address and has_pending_order:
+        if "order confirm" in text:
+            return "order_confirm"
+        if _has_cancel(text) or "baad me" in text or "baad mein" in text:
+            return "order_cancel" if _has_cancel(text) else "order_later"
+        return "booking"
 
     # M6 Step 1 Fix 2: pending order ke jawab (button tap ka title bhi
     # yahi text bankar aata hai — "Order confirm" / "Baad me bataunga").
@@ -327,6 +648,19 @@ def classify_intent(
             return "order_confirm"
         if "baad me" in text or "baad mein" in text:
             return "order_later"
+        # A2: pending order par discount maang (ya discount wapasi)
+        # booking node ka order-discount raasta hai — cancel/add/
+        # confirm detection se pehle, warna "discount cancel kar do"
+        # poora order cancel kar deta aur "500 discount kar do"
+        # confirm shabd pakad kar order bana deta.
+        if any(h in text for h in _DISCOUNT_HINTS):
+            return "booking"
+        # Fix38 G (g24): discount amount poochha gaya tha aur jawab
+        # akela amount hai ("500 kar do") — ye order-discount hai,
+        # order confirm NAHI ("kar do" confirm shabd pakad kar
+        # poora-price order bana deta tha).
+        if has_discount_ask and re.search(r"\b\d{2,6}\b", text):
+            return "booking"
         if _has_cancel(text):
             return "order_cancel"
         # M6 Step 1 Fix 3: pending order ke hote hue wahi service-add
@@ -356,12 +690,49 @@ def classify_intent(
         # turn hai, purane order ka confirm kabhi nahi.
         if _has_confirm(text) and not has_pending and not pending_matched:
             return "order_confirm"
+        # G13: pending order par greeting/fragment -> contextual
+        # resume (booking node order ka naam lekar jawab dega),
+        # greeting sawal kabhi nahi.
+        if _is_greeting_only(text) or _is_fragment(text):
+            return "booking"
 
     if has_pending:
-        if _has_cancel(text):
+        # G2 single-slot revision: "Nahi, Keratin kar do parso 5 baje"
+        # ya "4 baje nahi, 5 baje" cancel NAHI hai — naya service/
+        # date/time wala badlaav hai. Revision signal cancel se
+        # pehle jeet-ta hai; shudh "Nahi"/"cancel" hi cancel hai.
+        _rev_service = False
+        if service_names:
+            _rev_matched = match_services(text, service_names)
+            _rev_service = bool(_rev_matched) and (
+                pending_service_id is None
+                or any(sid != pending_service_id for sid, _ in _rev_matched)
+            )
+        # Price sawal revision nahi hai (G1): "Hair Spa kitne ka hai?"
+        # support par jayega aur wahan se resume hoga. Revision ke
+        # liye badlaav wala signal chahiye (date/time/"kar do").
+        _price_only = any(h in text for h in _PRICE_HINTS) and not (
+            _has_date_signal(text) or _has_time_signal(text) or "kar do" in text or "kardo" in text
+        )
+        # "kar do" akela revision nahi hai ("cancel kar do" pending
+        # band karta hai); service/date/time signal ke saath hi
+        # badlaav banta hai.
+        _revision = (
+            _rev_service
+            or _has_date_signal(text)
+            or _has_time_signal(text)
+        ) and not _price_only
+        if _has_cancel(text) and not _revision:
             return "cancel_pending"
+        if _revision and (_has_cancel(text) or _has_date_signal(text) or _has_time_signal(text) or _rev_service):
+            return "booking"
         if "baje" in text:
             # Customer is naming a time mid-booking: continue in booking, do not confirm blindly.
+            return "booking"
+        # G13: greeting/fragment mid-booking -> booking node ka
+        # contextual resume (pending item ka naam lekar), confirm
+        # kabhi nahi ("Achha" confirm nahi hai).
+        if _is_greeting_only(text) or _is_fragment(text):
             return "booking"
         if _has_confirm(text):
             return "confirm"
@@ -371,8 +742,10 @@ def classify_intent(
     # jawab booking aage badhata hai — greeting sawal dobara nahi.
     # "Nahi" offer band karta hai (cancel_pending marker saaf karega).
     if has_booking_offer:
-        if _has_cancel(text):
+        if _has_cancel(text) and not (_has_date_signal(text) or _has_time_signal(text)):
             return "cancel_pending"
+        if _is_greeting_only(text) or _is_fragment(text):
+            return "booking"
         if _has_confirm(text) or any(h in text for h in _BOOKING_WORDS):
             return "booking"
     if any(h in text for h in _HANDOFF_HINTS):
@@ -425,13 +798,17 @@ def classify_intent(
     if has_pending:
         # Mid-booking: never fall back to the greeting/clarify question.
         return "booking"
+    if any_pending and (_is_greeting_only(text) or _is_fragment(text)):
+        # G13: koi bhi pending state (order/approval/discount/marker)
+        # par greeting/fragment -> contextual resume.
+        return "booking"
     return "unclear"
 
 
 async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # M6 Step 1: a slot-list tap is always a booking turn — the tap is
     # re-validated server-side in the booking node, never trusted as-is.
-    if state.get("slot_tap_id"):
+    if state.get("slot_tap_id") or state.get("service_tap_id") or state.get("booking_tap_id"):
         # Tap turn par detection fresh rakho — purana detected/addon
         # is turn ka sach nahi hai (tap handler use padhta bhi nahi).
         return {
@@ -440,15 +817,48 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
             "detected_service_ids": [],
             "unknown_addon": None,
             "approval_request": None,
+            "approval_switch_service": None,
+            "out_of_stock_names": [],
         }
     msg = state.get("user_message", "")
-    has_pending = bool(state.get("pending_action")) or bool(state.get("pending_offer"))
+    # Fix3 (g25): resume-rebuild invoke ka seeded approval_request
+    # hi sach hai — routing yahin pakki karo. Pehle seeded override
+    # classify + discount-gate ke BAAD aata tha; beech wala
+    # approval_wait turn checkpoint badal chuka ho to classify/gate
+    # rebuild ko booking/waiting raaste par ghuma sakta tha aur
+    # approve ke baad bhi customer ko pending wala text hi jata
+    # tha, discount card banta hi nahi tha. Rebuild par koi
+    # classify/gate/early-return nahi chalega: seedha approval
+    # node, faisla DB se padhega. Aam customer turn par
+    # resume_rebuild nishan kabhi nahi hota (sirf
+    # graph.resume_approval_turn seed karta hai), isliye g24/g7
+    # jaise aam raaste isse bilkul nahi badalte.
+    _seeded_rebuild = state.get("approval_request") or {}
+    if _seeded_rebuild.get("resume_rebuild") and _seeded_rebuild.get("discount_inr"):
+        return {
+            "intent": "approval",
+            "clarification_count": 0,
+            "detected_service_ids": [],
+            "unknown_addon": None,
+            "out_of_stock_names": [],
+            "approval_request": _seeded_rebuild,
+            "approval_switch_service": None,
+        }
+    # Slot/Service Picker fix: booking context (date/time/service
+    # aadha chuna hua) bhi mid-booking hai — greeting sawal yahan
+    # kabhi nahi aayega.
+    has_pending = (
+        bool(state.get("pending_action"))
+        or bool(state.get("pending_offer"))
+        or bool(state.get("pending_booking_context"))
+    )
     has_pending_order = bool(state.get("pending_order"))
 
     # M6 Step 1 Fix 2: live service naam DB se (hardcode nahi). ctx na
     # mile to purana hint-based raasta chalta hai (routing eval).
     services: list[tuple[int, str]] = []
     service_rows: list[Service] = []
+    oos_names: list[str] = []
     if ctx is not None:
         rows = (
             await ctx.db.execute(
@@ -463,27 +873,196 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         ).scalars().all()
         service_rows = [s for s in rows if s.name]
         services = [(int(s.id), s.name) for s in service_rows]
+        # G15: inactive (owner-marked unavailable) items bhi pehchano
+        # taaki order me sach bolkar exclude + alternative mile.
+        # Stock qty column nahi hai; active=False hi signal hai.
+        oos_rows = (
+            await ctx.db.execute(
+                select(Service)
+                .where(
+                    Service.business_id == ctx.business_id,
+                    Service.status == "live",
+                    Service.active.is_(False),
+                )
+                .order_by(Service.id)
+            )
+        ).scalars().all()
+        oos_pairs = [(int(s.id), s.name) for s in oos_rows if s.name]
+        if oos_pairs:
+            oos_names = [name for _, name in match_services(msg, oos_pairs)]
 
+    _pending_svc_id: int | None = None
+    _po = state.get("pending_offer") or {}
+    _pa_args = (state.get("pending_action") or {}).get("arguments") or {}
+    if _po.get("service_id"):
+        _pending_svc_id = int(_po["service_id"])
+    elif _pa_args.get("service_id"):
+        _pending_svc_id = int(_pa_args["service_id"])
+    _any_pending = (
+        has_pending
+        or has_pending_order
+        or bool(state.get("pending_booking_service"))
+        or bool(state.get("pending_approval"))
+        or bool(state.get("discount_context"))
+    )
+    # A2/M29: approval kis service/order par hai (graph turn-start
+    # par DB se refresh hua pending_approval) — dusri service ki
+    # maang isi se alag pehchani jati hai.
+    _pa_state = state.get("pending_approval") or {}
+    _approval_ids: list[int] = []
+    if _pa_state.get("service_id"):
+        _approval_ids.append(int(_pa_state["service_id"]))
+    for _it in list(_pa_state.get("items") or []):
+        _sid = int(_it.get("service_id") or 0)
+        if _sid and _sid not in _approval_ids:
+            _approval_ids.append(_sid)
     intent = classify_intent(
         msg,
         has_pending=has_pending,
         service_names=services or None,
         has_pending_order=has_pending_order,
         has_booking_offer=bool(state.get("pending_booking_service")),
+        any_pending=_any_pending,
+        pending_service_id=_pending_svc_id,
+        has_pending_approval=bool(state.get("pending_approval")),
+        awaiting_address=bool((state.get("pending_order") or {}).get("awaiting_address")),
+        approval_service_ids=tuple(_approval_ids),
+        has_switch_choice=bool(state.get("approval_switch_service")),
+        has_discount_ask=bool((state.get("discount_context") or {}).get("ask_amount")),
     )
+    # Fix18 (g24): discount wapasi pending state ke saath hamesha
+    # booking node ka kaam hai (full-price summary/offer + dc
+    # saaf) — support/unclear par jaakar stale discount kabhi
+    # zinda nahi rahega. Approval pending ho to approval_wait
+    # wala raasta pehle jeet-ta hai (classify use de chuka hai).
+    if _any_pending and intent in ("support", "unclear"):
+        from app.services.approval import is_discount_withdrawal
+
+        if is_discount_withdrawal(msg):
+            intent = "booking"
     detected: list[int] = []
     addon: str | None = None
     if services:
         detected = [svc_id for svc_id, _ in match_services(msg, services)]
         addon = extract_unknown_addon(msg, services)
-    detection = {"detected_service_ids": detected, "unknown_addon": addon}
+        # OOS naam unknown add-on nahi hai (table me hai, bas
+        # unavailable hai) — addon se hatao taaki unknown_price
+        # handoff galat na bane.
+        if addon and any(addon.lower() == n.lower() for n in oos_names):
+            addon = None
+    detection = {
+        "detected_service_ids": detected,
+        "unknown_addon": addon,
+        "out_of_stock_names": oos_names,
+    }
+
+    # Fix18 cross-file (Area 1): typed bare "haan" stale re-tap.
+    # Koi pending action/offer/order/marker nahi, koi service/
+    # date/time signal nahi, aur history me booking confirmation
+    # ke baad koi naya confirm sawal nahi aaya — ye haan usi
+    # pakki booking ka dohra jawab hai. Booking node DB se wahi
+    # Appointment ID bolkar already-booked jawab dega; greeting
+    # sawal ya nayi slot list kabhi nahi khulegi.
+    if (
+        intent == "unclear"
+        and _has_confirm(msg.lower().strip())
+        and not _has_cancel(msg.lower().strip())
+        and not detected
+        and not addon
+        and not _has_date_signal(msg.lower())
+        and not _has_time_signal(msg.lower())
+        and not has_pending
+        and not has_pending_order
+        and not state.get("pending_booking_service")
+        and not state.get("pending_approval")
+        and not state.get("discount_context")
+        and _stale_confirm_appointment_id(state.get("messages")) is not None
+    ):
+        intent = "booking"
+
+    # Fix5-A3: wahi stale re-tap jab pending_offer/context
+    # residue ki wajah se intent "confirm" bana ho. Fresh
+    # confirm par pending_action hamesha pre-armed rehta hai
+    # (offer builders + cancel/reschedule asks + LLM write
+    # tool sab pending_action set karte hain); pending_action
+    # na ho aur history me kharch ho chuki confirmation ho
+    # to ye Haan purane sawal ka dohra jawab hai — booking
+    # node DB sach se already-booked dega, confirm_node ka
+    # resume slot list dobara nahi kholega. Active choice
+    # context (staff/booking/reschedule) isse bahar hai.
+    if (
+        intent == "confirm"
+        and not state.get("pending_action")
+        and _has_confirm(msg.lower().strip())
+        and not _has_cancel(msg.lower().strip())
+        and not detected
+        and not addon
+        and not _has_date_signal(msg.lower())
+        and not _has_time_signal(msg.lower())
+        and not has_pending_order
+        and not state.get("pending_booking_service")
+        and not state.get("pending_approval")
+        and not state.get("discount_context")
+        and str((state.get("pending_booking_context") or {}).get("kind") or "")
+        not in ("staff_choice", "booking_choice", "reschedule_target")
+        and _stale_confirm_appointment_id(state.get("messages")) is not None
+    ):
+        intent = "booking"
+
+    # A2: STOP/opt-out turn — poora pending set yahin saaf (graph
+    # node DB record + reply sambhalta hai). Purana order/offer/
+    # approval agle turn par resume kabhi nahi hoga.
+    if intent == "opt_out":
+        return {
+            "intent": "opt_out",
+            "clarification_count": 0,
+            **detection,
+            "approval_request": None,
+            "pending_offer": None,
+            "pending_action": None,
+            "pending_order": None,
+            "pending_booking_context": None,
+            "pending_booking_service": None,
+            "discount_context": None,
+            "pending_approval": None,
+            "approval_switch_service": None,
+        }
+
+    # A2/M29: switch choice ka target supervisor bharta hai (live
+    # service row se price) — graph node status + choice bolega.
+    if intent == "approval_switch":
+        _sw_target: dict | None = None
+        for _row in service_rows:
+            if int(_row.id) in detected and int(_row.id) not in _approval_ids:
+                _eff = _row.offer_price_inr if _row.offer_price_inr is not None else _row.price_inr
+                _sw_target = {
+                    "service_id": int(_row.id),
+                    "service_name": _row.name,
+                    "price_inr": str(int(_eff)) if float(_eff) == int(float(_eff)) else str(_eff),
+                }
+                break
+        detection["approval_switch_service"] = _sw_target
+        detection["approval_request"] = None
+        return {"intent": intent, "clarification_count": 0, **detection}
+    if intent == "approval_switch_confirm":
+        detection["approval_request"] = None
+        return {"intent": intent, "clarification_count": 0, **detection}
+    if intent == "approval_wait" and state.get("approval_switch_service"):
+        # Choice offer ke baad wait wala jawab: switch band, approval
+        # waisa ka waisa pending.
+        detection["approval_switch_service"] = None
+    if not state.get("pending_approval") and state.get("approval_switch_service"):
+        # Approval decide/resume ho chuka hai — purani switch choice
+        # stale hai, agle turn par galat switch nahi chalega.
+        detection["approval_switch_service"] = None
 
     # M6 Step 3: discount maang ka deterministic raasta. Limit server-side
     # hai (settings), amount live price se parse hota hai — LLM/customer
     # ke bole number par bharosa nahi. Limit se upar -> approval intent
     # (LangGraph interrupt), limit ke andar -> booking discount ke saath,
-    # amount na mile -> booking node amount poochhega. Pending order aur
-    # handoff/confirm raaste isse pehle jeet-te hain.
+    # amount na mile -> booking node amount poochhega. A2: pending order
+    # ho to discount order TOTAL par lagta hai (scope="order"); bina
+    # pending order ke single-service raasta chalta hai.
     approval_request: dict | None = None
     discount_fresh: dict | None = None
     # "handoff" bhi gate me hai (M6 Step 3 Fix): "Main owner hoon, mera
@@ -495,16 +1074,101 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # rehta hai.
     if (
         ctx is not None
-        and service_rows
         and intent in ("support", "booking", "unclear", "handoff")
-        and not has_pending_order
+        and (service_rows or has_pending_order)
     ):
         from app.db.models import Business
-        from app.services.approval import detect_discount_request, discount_limit_inr
+        from app.services.approval import (
+            detect_discount_request,
+            detect_order_discount_request,
+            discount_limit_inr,
+        )
 
         biz_row = await ctx.db.get(Business, ctx.business_id)
+        if biz_row is not None and has_pending_order:
+            # A2: pending order par discount maang order TOTAL par
+            # lagti hai (detect_order_discount_request) — purana
+            # not-has_pending_order gate ise rok deta tha. Items ke
+            # price live hain (pending_order item price_inr live hi
+            # rehta hai; service-scope override ho to live_price_inr).
+            _po_items = []
+            for _it in list((state.get("pending_order") or {}).get("items") or []):
+                _po_items.append(
+                    {
+                        "service_id": int(_it.get("service_id") or 0),
+                        "name": str(_it.get("name") or "Service"),
+                        "price_inr": _it.get("live_price_inr") or _it.get("price_inr"),
+                    }
+                )
+            req = detect_order_discount_request(
+                msg, items=_po_items, limit_inr=discount_limit_inr(biz_row)
+            )
+            if req is None:
+                # Ask-amount ke baad akela amount ("500 kar do") bhi
+                # order discount hi hai — pichhla ask context server
+                # state me hai, amount live total se parse hota hai.
+                _prev_dc = state.get("discount_context") or {}
+                if _prev_dc.get("scope") == "order" and _prev_dc.get("ask_amount"):
+                    from app.services.approval import parse_discount_amount_text
+
+                    _live_total_ask = sum(
+                        int(float(it["price_inr"])) for it in _po_items if it.get("price_inr") is not None
+                    )
+                    _amt = parse_discount_amount_text(msg, _live_total_ask) if _live_total_ask > 0 else None
+                    if _amt is None and _live_total_ask > 0:
+                        # Fix38 G (g24): ask ke baad akela amount
+                        # ("500 kar do") me discount shabd nahi hota,
+                        # isliye aam parser use amount nahi manta.
+                        # Ask context server state me pakka hai, isliye
+                        # bare number yahan amount hai (tarih/samaj
+                        # wale number kabhi nahi).
+                        _bare = re.search(
+                            r"\b(\d{2,6})\b(?!\s*(?:baje|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|am|pm|tareekh|tarikh)\b)",
+                            " ".join((msg or "").lower().split()),
+                        )
+                        if _bare is not None:
+                            _amt = int(_bare.group(1))
+                    if _amt is not None:
+                        _amt = max(0, min(int(_amt), _live_total_ask))
+                        _limit_ask = discount_limit_inr(biz_row)
+                        req = {
+                            "scope": "order",
+                            "items": _po_items,
+                            "service_id": 0,
+                            "service_name": " + ".join(it["name"] for it in _po_items),
+                            "price_inr": _live_total_ask,
+                            "discount_inr": _amt,
+                            "final_price_inr": _live_total_ask - _amt,
+                            "needs_approval": _amt > _limit_ask or _amt >= _live_total_ask,
+                            "ask_amount": False,
+                        }
+            if req is not None:
+                if req.get("ask_amount"):
+                    intent = "booking"
+                    discount_fresh = {
+                        "scope": "order",
+                        "service_id": 0,
+                        "service_name": req["service_name"],
+                        "price_inr": req["price_inr"],
+                        "ask_amount": True,
+                        "source": "discount_ask",
+                    }
+                elif req.get("needs_approval"):
+                    intent = "approval"
+                    approval_request = req
+                else:
+                    intent = "booking"
+                    discount_fresh = {
+                        "scope": "order",
+                        "service_id": 0,
+                        "service_name": req["service_name"],
+                        "price_inr": req["price_inr"],
+                        "discount_inr": req["discount_inr"],
+                        "final_price_inr": req["final_price_inr"],
+                        "source": "within_limit",
+                    }
         matched_rows = [s for s in service_rows if int(s.id) in detected]
-        if biz_row is not None and matched_rows:
+        if biz_row is not None and matched_rows and not has_pending_order:
             req = detect_discount_request(
                 msg, matched_rows, limit_inr=discount_limit_inr(biz_row)
             )
@@ -531,6 +1195,16 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "final_price_inr": req["final_price_inr"],
                         "source": "within_limit",
                     }
+    # Fix18 (g25): resume rebuild invoke (graph.resume_approval_turn
+    # jab parked interrupt checkpoint me na mile) approval_request
+    # resume_rebuild nishan ke saath seed karta hai. Detection use
+    # dobara bana paye ya na paye, seeded request hi sach hai —
+    # intent approval par jayega aur approval_node DB faisla
+    # padhega. Aam customer turn par ye nishan kabhi nahi hota.
+    _seeded_req = state.get("approval_request") or {}
+    if _seeded_req.get("resume_rebuild") and _seeded_req.get("discount_inr"):
+        approval_request = _seeded_req
+        intent = "approval"
     detection["approval_request"] = approval_request
     if discount_fresh is not None:
         detection["discount_context"] = discount_fresh
@@ -542,6 +1216,14 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     _marker = state.get("pending_booking_service")
     if intent in ("offtopic", "handoff"):
         detection["pending_booking_service"] = None
+        detection["pending_booking_context"] = None
+    # Greeting ban (Slot/Service Picker fix): mid-booking me unclear
+    # fragment ("11:00", "11:") greeting sawal par nahi jayega —
+    # booking node contextual jawab dega (slot/service list dobara).
+    if intent == "unclear" and _any_pending:
+        intent = "booking"
+    if intent in ("emergency", "approval_wait"):
+        return {"intent": intent, "clarification_count": 0, **detection}
     elif (
         _marker
         and detected

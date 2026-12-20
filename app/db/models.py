@@ -173,7 +173,7 @@ class Job(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "status IN ('pending','processing','done','failed')", name="ck_jobs_status"
+            "status IN ('pending','processing','done','failed','skipped')", name="ck_jobs_status"
         ),
         CheckConstraint("attempts >= 0", name="ck_jobs_attempts"),
         Index("idx_jobs_pending", "available_at", postgresql_where=text("status = 'pending'")),

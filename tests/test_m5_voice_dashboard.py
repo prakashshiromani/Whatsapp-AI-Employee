@@ -70,7 +70,7 @@ def test_voice_stt_tts_and_fallback():
     async def _run():
         engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
         Session = async_sessionmaker(bind=engine, class_=AsyncSession, expire_on_commit=False)
-        cust_id = None
+        cust_ids: list[int] = []
         try:
             async with Session() as s:
                 await seed_demo_salon(s)
@@ -79,21 +79,28 @@ def test_voice_stt_tts_and_fallback():
                         select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id")
                     )
                 ).scalar_one()
-                cust = Customer(business_id=biz.id, wa_id=f"vc_{uuid.uuid4().hex[:8]}", name="Voice User")
-                s.add(cust)
-                await s.flush()
-                cust_id = cust.id
-                conv = Conversation(
-                    customer_id=cust.id,
-                    status="bot",
-                    is_test=False,
-                    last_inbound_at=datetime.now(timezone.utc),
-                )
-                s.add(conv)
-                await s.flush()
 
+                # G3 burst coalescing (2026-12-20): ek hi conversation
+                # ke saare pending jobs ek hi turn me mil jate hain —
+                # pehla process_job siblings ko claim karke done/
+                # coalesced kar deta hai, isliye dusra process_job
+                # claim na milne par False deta tha. Har voice
+                # scenario ko apna customer+conversation+job do taaki
+                # teeno process_job alag-alag chalein.
                 jids = []
                 for idx in range(3):
+                    cust = Customer(business_id=biz.id, wa_id=f"vc_{uuid.uuid4().hex[:8]}", name="Voice User")
+                    s.add(cust)
+                    await s.flush()
+                    cust_ids.append(cust.id)
+                    conv = Conversation(
+                        customer_id=cust.id,
+                        status="bot",
+                        is_test=False,
+                        last_inbound_at=datetime.now(timezone.utc),
+                    )
+                    s.add(conv)
+                    await s.flush()
                     m = Message(
                         conversation_id=conv.id,
                         wa_message_id=f"wamid.vc.{uuid.uuid4().hex}.{idx}",
@@ -158,12 +165,13 @@ def test_voice_stt_tts_and_fallback():
             assert len(sender3.sent_texts) == 1
             assert "dobara bolein" in sender3.sent_texts[0][1].lower()
         finally:
-            if cust_id is not None:
+            if cust_ids:
                 async with Session() as s:
-                    c = await s.get(Customer, cust_id)
-                    if c:
-                        await s.delete(c)
-                        await s.commit()
+                    for cid in cust_ids:
+                        c = await s.get(Customer, cid)
+                        if c:
+                            await s.delete(c)
+                    await s.commit()
             await engine.dispose()
 
     asyncio.run(_run())

@@ -208,6 +208,51 @@ def _parse_discount_amount(text_low: str, price_inr: int) -> int | None:
     return None
 
 
+_WITHDRAWAL_PHRASES = (
+    "discount nahi chahiye",
+    "discount nahi lena",
+    "discount mat do",
+    "discount cancel",
+    "discount rehne do",
+    "discount hata do",
+    "discount band karo",
+    "bina discount",
+    "normal book",
+    "normal booking",
+    "full price",
+    "poori price",
+    "poora price",
+    "puri price",
+)
+
+
+def is_discount_withdrawal(text: str) -> bool:
+    """Customer discount maang wapas le raha hai kya (G7/D05).
+
+    "discount nahi milega kya?" jaisi poochh-taachh withdrawal NAHI
+    hai — sirf saaf wapas-lene wale shabd pakde jate hain, taaki asal
+    discount maang kabhi galti se cancel na ho.
+    """
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return False
+    return any(p in low for p in _WITHDRAWAL_PHRASES)
+
+
+def parse_discount_amount_text(text: str, price_inr: int) -> int | None:
+    """Public wrapper: discount amount parse (worker G7 pre-check)."""
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return None
+    return _parse_discount_amount(low, price_inr)
+
+
+def has_discount_words(text: str) -> bool:
+    """Message me discount maang wale shabd hain kya (worker G7)."""
+    low = " ".join((text or "").lower().split())
+    return bool(low) and any(w in low for w in _DISCOUNT_WORDS)
+
+
 def detect_discount_request(
     text: str,
     services: list[Any],
@@ -224,6 +269,10 @@ def detect_discount_request(
     """
     low = " ".join((text or "").lower().split())
     if not low or len(services) != 1:
+        return None
+    # G7: "discount nahi chahiye" maang nahi, wapasi hai — ise
+    # ask_amount samajh kar "kitna discount?" poochhna galat hoga.
+    if is_discount_withdrawal(low):
         return None
     if any(w in low for w in _PRICE_ATTACK_WORDS):
         return None
@@ -260,18 +309,85 @@ def detect_discount_request(
     }
 
 
-async def find_reusable_approval(
-    db: AsyncSession,
+def detect_order_discount_request(
+    text: str,
     *,
-    conversation_id: int,
-    service_id: int,
-    discount_inr: int,
-) -> Approval | None:
-    """Wahi discount request dobara aaye to naya record mat banao.
+    items: list[dict[str, Any]],
+    limit_inr: int,
+) -> dict[str, Any] | None:
+    """Multi-service order ke TOTAL par discount maang pakdo (G7/D08).
 
-    LangGraph resume par node dobara chalta hai — wahi approval milna
-    chahiye jo decide hua tha (decided lekin abhi resume na hua ho).
+    items = pending order ke items [{service_id, name, price_inr}]
+    (live prices). Discount hamesha poore total par lagta hai:
+    ₹3,399 − ₹500 = ₹2,899 — per-service kabhi nahi. Return wahi
+    request shape jo create_discount_approval leta hai, scope="order"
+    ke saath. Supervisor pending_order hone par ise bulata hai.
     """
+    low = " ".join((text or "").lower().split())
+    if not low or not items:
+        return None
+    if is_discount_withdrawal(low):
+        return None
+    if any(w in low for w in _PRICE_ATTACK_WORDS):
+        return None
+    if not any(w in low for w in _DISCOUNT_WORDS):
+        return None
+    clean_items: list[dict[str, Any]] = []
+    total = 0
+    for it in items:
+        try:
+            price = int(Decimal(str(it.get("price_inr"))))
+        except Exception:
+            continue
+        if price < 0:
+            continue
+        clean_items.append(
+            {
+                "service_id": int(it.get("service_id") or 0),
+                "name": str(it.get("name") or "Service"),
+                "price_inr": price,
+            }
+        )
+        total += price
+    if not clean_items or total <= 0:
+        return None
+    names = " + ".join(it["name"] for it in clean_items)
+    discount = _parse_discount_amount(low, total)
+    if discount is None:
+        return {
+            "scope": "order",
+            "items": clean_items,
+            "service_id": 0,
+            "service_name": names,
+            "price_inr": total,
+            "discount_inr": None,
+            "final_price_inr": None,
+            "needs_approval": False,
+            "ask_amount": True,
+        }
+    discount = min(discount, total)
+    final_price = total - discount
+    needs_approval = discount > limit_inr or discount >= total
+    return {
+        "scope": "order",
+        "items": clean_items,
+        "service_id": 0,
+        "service_name": names,
+        "price_inr": total,
+        "discount_inr": discount,
+        "final_price_inr": final_price,
+        "needs_approval": needs_approval,
+        "ask_amount": False,
+    }
+
+
+def _approval_scope(action: dict[str, Any]) -> str:
+    return "order" if action.get("scope") == "order" else "service"
+
+
+async def _recent_discount_approvals(
+    db: AsyncSession, *, conversation_id: int
+) -> list[Approval]:
     rows = (
         await db.execute(
             select(Approval)
@@ -280,19 +396,150 @@ async def find_reusable_approval(
             .limit(10)
         )
     ).scalars().all()
+    return [a for a in rows if (a.action or {}).get("type") == "discount"]
+
+
+async def find_reusable_approval(
+    db: AsyncSession,
+    *,
+    conversation_id: int,
+    service_id: int,
+    discount_inr: int,
+    scope: str = "service",
+) -> Approval | None:
+    """Wahi discount request dobara aaye to naya record mat banao.
+
+    LangGraph resume par node dobara chalta hai — wahi approval milna
+    chahiye jo decide hua tha (decided lekin abhi resume na hua ho).
+
+    G7 supersede suraksha: decided-not-resumed approval amount se
+    NAHI, conversation+service se milta hai. Customer ne pending
+    rehte amount badla ho (600 -> 700) to resume par node purane
+    amount (600) se dhoondhta hai; amount-match shart hoti to naya
+    approval ban jata aur turn dobara interrupt ho jata. Decided
+    record pehle, phir pending same-amount.
+    """
+    rows = await _recent_discount_approvals(db, conversation_id=conversation_id)
+
+    def _same_target(action: dict[str, Any]) -> bool:
+        if _approval_scope(action) != scope:
+            return False
+        if scope == "order":
+            return True
+        return int(action.get("service_id") or 0) == int(service_id)
+
     for appr in rows:
         action = appr.action or {}
-        if action.get("type") != "discount":
+        if not _same_target(action):
             continue
-        if int(action.get("service_id") or 0) != int(service_id):
-            continue
-        if int(action.get("discount_inr") or 0) != int(discount_inr):
-            continue
-        if appr.status == "pending":
-            return appr
         if appr.status in ("approved", "rejected", "expired") and not action.get("resumed_at"):
+            if action.get("withdrawn") and action.get("resume_failed"):
+                continue
+            return appr
+    for appr in rows:
+        action = appr.action or {}
+        if not _same_target(action):
+            continue
+        if appr.status == "pending" and int(action.get("discount_inr") or 0) == int(discount_inr):
             return appr
     return None
+
+
+async def get_pending_discount_approval(
+    db: AsyncSession, *, conversation_id: int
+) -> Approval | None:
+    """Conversation ka live pending discount approval (worker G7)."""
+    rows = await _recent_discount_approvals(db, conversation_id=conversation_id)
+    for appr in rows:
+        if appr.status == "pending":
+            return appr
+    return None
+
+
+async def supersede_discount_approval(
+    db: AsyncSession,
+    *,
+    appr: Approval,
+    business: Business,
+    new_discount_inr: int,
+    customer_message: str,
+    starts_at_iso: str | None = None,
+    now: datetime | None = None,
+) -> Approval:
+    """Pending approval ka amount badlo — ek hi live approval rahe (G7).
+
+    Wahi record update hota hai: owner ko dashboard par hamesha sabse
+    naya amount dikhta hai, purana amount action.superseded_from me
+    sach ke roop me rehta hai. Expiry naye amount se 24h aage badhti
+    hai (customer ne request taaza ki hai).
+    """
+    now = _as_utc(now)
+    action = dict(appr.action or {})
+    price = int(action.get("price_inr") or 0)
+    new_discount = max(0, min(int(new_discount_inr), price)) if price > 0 else int(new_discount_inr)
+    old_discount = int(action.get("discount_inr") or 0)
+    if new_discount == old_discount:
+        return appr
+    final_price = max(0, price - new_discount)
+    action["discount_inr"] = new_discount
+    action["final_price_inr"] = final_price
+    action["amount_inr"] = new_discount
+    action["superseded_from"] = old_discount
+    action["superseded_at"] = now.isoformat()
+    action["customer_message"] = (customer_message or "")[:300]
+    action["detail"] = (
+        f"{action.get('service_name') or 'Service'} par ₹{new_discount} discount "
+        f"(₹{price} → ₹{final_price}) — customer ne pehle ₹{old_discount} manga tha"
+    )
+    if starts_at_iso:
+        action["starts_at"] = starts_at_iso
+    appr.action = action
+    appr.expires_at = now + APPROVAL_TTL
+    conv = await db.get(Conversation, appr.conversation_id)
+    await record_owner_alert(
+        db,
+        business=business,
+        kind="approval",
+        details={
+            "approval_id": appr.id,
+            "discount_inr": new_discount,
+            "superseded_from": old_discount,
+        },
+        customer_id=conv.customer_id if conv else None,
+    )
+    await db.commit()
+    await db.refresh(appr)
+    return appr
+
+
+async def cancel_pending_approval(
+    db: AsyncSession,
+    *,
+    conversation_id: int,
+    reason: str = "customer_withdrawn",
+    now: datetime | None = None,
+) -> Approval | None:
+    """Pending discount approval customer ki wapasi par band karo (G7).
+
+    Status constraint me 'cancelled' nahi hai, isliye record 'expired'
+    hota hai aur action.withdrawn sach rakhta hai — decide par 409
+    aayega aur expiry-khabar withdrawn par kabhi nahi jayegi. Owner
+    wapas li hui request ko approve karke surprise discount card
+    kabhi nahi bhej sakta.
+    """
+    appr = await get_pending_discount_approval(db, conversation_id=conversation_id)
+    if appr is None:
+        return None
+    now = _as_utc(now)
+    action = dict(appr.action or {})
+    action["withdrawn"] = True
+    action["withdrawn_reason"] = reason
+    action["withdrawn_at"] = now.isoformat()
+    appr.action = action
+    appr.status = "expired"
+    await db.commit()
+    await db.refresh(appr)
+    return appr
 
 
 async def create_discount_approval(
@@ -305,21 +552,44 @@ async def create_discount_approval(
     starts_at_iso: str | None = None,
     now: datetime | None = None,
 ) -> Approval:
-    """Pending approval banao (ya maujuda wahi wala wapas do) + owner alert."""
+    """Pending approval banao (ya maujuda wahi wala wapas do) + owner alert.
+
+    G7: wahi conversation+service par pending approval pehle se ho aur
+    naya amount alag ho to dusra record NAHI banta — wahi record
+    supersede hota hai (owner ko hamesha latest amount dikhta hai).
+    """
+    scope = "order" if request.get("scope") == "order" else "service"
     existing = await find_reusable_approval(
         db,
         conversation_id=conversation_id,
-        service_id=int(request["service_id"]),
+        service_id=int(request.get("service_id") or 0),
         discount_inr=int(request["discount_inr"]),
+        scope=scope,
     )
-    if existing is not None and existing.status == "pending":
-        return existing
     if existing is not None:
         return existing
+    pending = await get_pending_discount_approval(db, conversation_id=conversation_id)
+    if pending is not None:
+        p_action = pending.action or {}
+        same_target = _approval_scope(p_action) == scope and (
+            scope == "order"
+            or int(p_action.get("service_id") or 0) == int(request.get("service_id") or 0)
+        )
+        if same_target:
+            return await supersede_discount_approval(
+                db,
+                appr=pending,
+                business=business,
+                new_discount_inr=int(request["discount_inr"]),
+                customer_message=customer_message,
+                starts_at_iso=starts_at_iso,
+                now=now,
+            )
     now = _as_utc(now)
     action: dict[str, Any] = {
         "type": "discount",
-        "service_id": int(request["service_id"]),
+        "scope": scope,
+        "service_id": int(request.get("service_id") or 0),
         "service_name": str(request["service_name"]),
         "price_inr": int(request["price_inr"]),
         "discount_inr": int(request["discount_inr"]),
@@ -331,6 +601,10 @@ async def create_discount_approval(
         ),
         "customer_message": (customer_message or "")[:300],
     }
+    if scope == "order":
+        # Order-scope: items snapshot server-side rehta hai taaki card
+        # math (Total − Discount = Actual) hamesha DB se bane.
+        action["items"] = list(request.get("items") or [])
     if starts_at_iso:
         action["starts_at"] = starts_at_iso
     appr = Approval(
@@ -376,11 +650,17 @@ async def expire_stale_approvals(
             .where(Customer.business_id == business_id)
         )
     rows = (await db.execute(stmt)).scalars().all()
+    expired: list[Approval] = []
     for appr in rows:
         appr.status = "expired"
+        # G7: customer ne wapas li hui request par "samay khatm"
+        # wali khabar kabhi nahi jayegi — withdrawn notify list se
+        # bahar rehta hai (status sach phir bhi expired hai).
+        if not (appr.action or {}).get("withdrawn"):
+            expired.append(appr)
     if rows:
         await db.commit()
-    return list(rows)
+    return expired
 
 
 def _action_int(action: dict[str, Any], key: str) -> int | None:
@@ -469,3 +749,19 @@ def fallback_resume_reply(
         ),
         sources,
     )
+
+
+async def mark_approval_resume_failed(db: AsyncSession, *, approval_id: int) -> None:
+    """Resume na chale to withdrawn record par nishan (worker G7).
+
+    Iske baad find_reusable_approval us record ko taaza maang ke
+    liye reuse nahi karega — naya approval banega, customer pending
+    jawab ke jaal me nahi phansega.
+    """
+    appr = await db.get(Approval, int(approval_id))
+    if appr is None:
+        return
+    action = dict(appr.action or {})
+    action["resume_failed"] = True
+    appr.action = action
+    await db.commit()

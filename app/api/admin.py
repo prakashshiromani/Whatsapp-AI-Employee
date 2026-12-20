@@ -685,6 +685,8 @@ async def resolve_handoff(
     payload: HandoffResolveRequest,
     admin: AdminUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
+    kick_llm: Any = None,
+    kick_sender: Any = None,
 ) -> dict[str, Any]:
     row = (
         await db.execute(
@@ -698,18 +700,32 @@ async def resolve_handoff(
         raise HTTPException(status_code=404, detail="Handoff not found")
     handoff, conv, _cust = row
 
+    # Fix18: plain values pehle capture karo — commit/requeue ke
+    # baad ORM objects expire ho sakte hain aur sync access
+    # MissingGreenlet dega; return poora plains se banta hai.
+    conv_id = conv.id
+    resolved_note = payload.resolution_note
+
     now = datetime.now(timezone.utc)
     handoff.status = "resolved"
-    handoff.resolution_note = payload.resolution_note
+    handoff.resolution_note = resolved_note
     handoff.resolved_at = now
     conv.status = "bot"
     await db.commit()
-    await db.refresh(handoff)
+    # Resolve-Requeue fix: pause ke dauraan skip hue customer messages
+    # bot khud process kare — customer ko dobara bhejna na pade.
+    # Sirf isi conversation ke skipped jobs uthte hain; claim atomic
+    # hai, isliye double-process nahi hoga.
+    from app.worker.jobs import kick_jobs, requeue_skipped_jobs
+
+    requeued = await requeue_skipped_jobs(db, conversation_id=conv_id)
+    kick_jobs(requeued, llm=kick_llm, sender=kick_sender)
     return {
-        "id": handoff.id,
-        "status": handoff.status,
-        "resolved_at": handoff.resolved_at.isoformat() if handoff.resolved_at else None,
-        "resolution_note": handoff.resolution_note,
+        "id": handoff_id,
+        "status": "resolved",
+        "resolved_at": now.isoformat(),
+        "resolution_note": resolved_note,
+        "requeued_jobs": len(requeued),
     }
 
 
@@ -732,6 +748,12 @@ def _approval_view(appr: Approval, cust: Customer | None) -> dict[str, Any]:
             # Amount record me nahi hai to ₹None/₹0 jaisa invented
             # number kabhi mat dikhao.
             label = f"Discount — {action.get('service_name') or 'Service'}"
+        # G7: customer ne amount badla ho to owner ko purana amount
+        # bhi dikhe — faisla hamesha latest amount par hota hai.
+        if action.get("superseded_from") is not None:
+            label += f" (pehle ₹{action.get('superseded_from')} manga tha)"
+        if action.get("withdrawn"):
+            label += " (customer ne wapas li)"
     else:
         label = str(action.get("type") or action.get("action") or "Approval")
     return {
@@ -766,9 +788,59 @@ async def _send_approval_customer_message(
     fallback jawab banta hai (numbers server-side stored hain). 24h
     window band ho to free-text nahi jata — faisla phir bhi lagu rehta
     hai, message approved template ka intezaar karega (Step 6/7).
+
+    G3/G4: resume+send wahi per-customer lock leta hai jo worker
+    turn leta hai — owner ka faisla aur customer ka naya message ek
+    saath state race nahi kar sakte.
     """
+    from app.worker.jobs import customer_advisory_lock
+
+    # Fix18: plain id pehle capture karo — caller ke commit ke baad
+    # ORM object expire ho sakta hai (MissingGreenlet ki jad).
+    cust_id = cust.id
+    async with customer_advisory_lock(db, cust_id):
+        return await _send_approval_customer_message_locked(
+            db,
+            appr=appr,
+            conv=conv,
+            cust=cust,
+            biz=biz,
+            decision=decision,
+            sender=sender,
+            now=now,
+        )
+
+
+async def _send_approval_customer_message_locked(
+    db: AsyncSession,
+    *,
+    appr: Approval,
+    conv: Conversation,
+    cust: Customer,
+    biz: Business,
+    decision: str,
+    sender: WhatsAppSender | None,
+    now: datetime,
+) -> dict[str, Any]:
     from app.agents.graph import resume_approval_turn
     from app.services.approval import fallback_resume_reply
+
+    # Fix18 (MissingGreenlet): plain ids/values pehle capture karo.
+    # Commit/rollback ke baad ORM objects expire ho jate hain aur
+    # sync attribute access lazy-load maangta hai — async session me
+    # wahi MissingGreenlet crash hai. Isliye is function me aage
+    # har jagah plain values use honge; ORM object chahiye to
+    # await db.get(..., populate_existing=True) se taaza lo.
+    appr_id = appr.id
+    conv_id = conv.id
+    cust_id = cust.id
+    biz_id = biz.id
+    cust_wa_id = cust.wa_id
+    cust_opted_out = bool(cust.opted_out)
+    conv_last_inbound_at = conv.last_inbound_at
+    biz_type = biz.type
+    biz_wa_phone_number_id = biz.wa_phone_number_id
+    appr_action = dict(appr.action or {})
 
     # Sender hamesha asal sender object ho — FastAPI Depends object
     # jaisi galti yahan dobara crash na kare (Step 3 Fix 3).
@@ -778,46 +850,120 @@ async def _send_approval_customer_message(
         resumed = await resume_approval_turn(
             db,
             business=biz,
-            customer_id=cust.id,
-            conversation_id=conv.id,
-            approval_id=appr.id,
+            customer_id=cust_id,
+            conversation_id=conv_id,
+            approval_id=appr_id,
             decision=decision,
             now=now,
         )
     except Exception as exc:
         # Resume fail ho to bhi faisla lagu hai — DB fallback jawab
-        # jayega, decide crash nahi hoga.
-        print(f"approval resume fail approval_id={appr.id} error_class={type(exc).__name__}", flush=True)
+        # jayega, decide crash nahi hoga. Session rollback karke
+        # saaf karo (resume ki aadhi DB haalat aage na ghuse);
+        # faisla pehle hi commit ho chuka hai, wo nahi mitega.
+        await db.rollback()
+        print(f"approval resume fail approval_id={appr_id} error_class={type(exc).__name__}", flush=True)
         resumed = None
     reply_kind = None
     pending_order = None
-    if resumed is not None:
-        reply_text = str(resumed.get("reply") or "")
+    pending_booking_context = None
+    _resumed_reply = str((resumed or {}).get("reply") or "")
+    # Fix8-C: resume ka generic fail text ("Maafi, ye request
+    # abhi poori nahi ho paayi") owner ke faisle ke baad sach
+    # nahi hai — use safal resume mat mano. Khali reply bhi
+    # failure hai. Dono par DB fallback jawab jayega (numbers
+    # server-side action se, ₹0 kabhi nahi).
+    if (
+        resumed is not None
+        and _resumed_reply.strip()
+        and not _resumed_reply.startswith("Maafi, ye request abhi poori nahi ho paayi")
+    ):
+        reply_text = _resumed_reply
         pending_offer = resumed.get("pending_offer")
         pending_action = resumed.get("pending_action")
         # Golden run 2 fix: kirana approved resume ka pending_order
         # worker tak pahunchna chahiye — bina iske Order buttons
         # nahi bante, summary plain text me chali jati hai.
         pending_order = resumed.get("pending_order")
+        pending_booking_context = resumed.get("pending_booking_context")
         reply_kind = resumed.get("reply_kind")
+        # F4 audit rule (Area A): poora pending set worker send tak.
+        resumed_pending_approval = resumed.get("pending_approval")
+        resumed_discount_context = resumed.get("discount_context")
     else:
-        reply_text, _sources = fallback_resume_reply(
-            appr.action or {},
-            decision,
-            booking_type=(biz.type or "salon") in ("salon", "clinic", "coaching"),
-        )
-        pending_offer = None
-        pending_action = None
+        # Fix3 (g25): order-scope faisle par fallback plain text
+        # ("Aapke liye price...") card ki jagah nahi lega — DB
+        # sach se wahi discount card banao (Total/Discount/Actual
+        # + Order buttons) aur checkpoint pending_order bhi wahi
+        # rakho, taaki customer ka Order confirm final total par
+        # hi bane. Card na bane (record/items adhoore) to purana
+        # sach wala plain fallback hi jayega.
+        _db_card = None
+        if appr_action.get("scope") == "order":
+            try:
+                from app.agents.graph import write_db_resume_card_state
+
+                _db_card = await write_db_resume_card_state(
+                    db,
+                    business=biz,
+                    customer_id=cust_id,
+                    conversation_id=conv_id,
+                    approval_id=appr_id,
+                    now=now,
+                )
+            except Exception as exc:
+                await db.rollback()
+                print(
+                    f"approval fallback card fail approval_id={appr_id} "
+                    f"error_class={type(exc).__name__}",
+                    flush=True,
+                )
+                _db_card = None
+        if _db_card is not None:
+            reply_text = str(_db_card.get("reply") or "")
+            pending_offer = None
+            pending_action = None
+            pending_order = _db_card.get("pending_order")
+            reply_kind = _db_card.get("reply_kind")
+            resumed_pending_approval = None
+            resumed_discount_context = _db_card.get("discount_context")
+        else:
+            reply_text, _sources = fallback_resume_reply(
+                appr_action,
+                decision,
+                booking_type=(biz_type or "salon") in ("salon", "clinic", "coaching"),
+            )
+            pending_offer = None
+            pending_action = None
+            resumed_pending_approval = None
+            resumed_discount_context = None
         # Fallback se jawab ja chuka hai — resumed_at nishan lagao taaki
         # customer ki agli wahi discount maang par naya approval bane,
         # purana (khaas kar expired) record dobara reuse na ho.
-        action = dict(appr.action or {})
-        action["resumed_at"] = now.isoformat()
-        appr.action = action
-        await db.commit()
+        # Resume/rollback ke baad appr expire ho sakta hai — taaza
+        # row await se lo, phir nishan lagao (Fix18). Flush pehle,
+        # taaki resume ke pending changes re-fetch me na khoyein.
+        await db.flush()
+        appr_db = await db.get(Approval, appr_id, populate_existing=True)
+        if appr_db is not None:
+            action = dict(appr_db.action or {})
+            action["resumed_at"] = now.isoformat()
+            appr_db.action = action
+            appr_action = action
+            await db.commit()
     if not reply_text:
         return {"customer_message_sent": False, "customer_reply": "", "note": "reply khali"}
-    if not is_window_open(conv.last_inbound_at, now):
+    # G10: customer ne opt-out kiya ho to bot-initiated khabar nahi
+    # jayegi. Faisla DB me lagu rehta hai aur resume se state aage
+    # badh chuka hai — customer khud message kare to service chat
+    # wahi se chalegi.
+    if cust_opted_out:
+        return {
+            "customer_message_sent": False,
+            "customer_reply": reply_text,
+            "note": "customer ne opt-out kiya hai — message nahi bheja",
+        }
+    if not is_window_open(conv_last_inbound_at, now):
         return {
             "customer_message_sent": False,
             "customer_reply": reply_text,
@@ -825,7 +971,7 @@ async def _send_approval_customer_message(
         }
     settings = get_settings()
     wa_sender = sender or MetaWhatsAppClient(
-        (settings.wa_phone_number_id if biz.wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz.wa_phone_number_id)
+        (settings.wa_phone_number_id if biz_wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz_wa_phone_number_id)
         or settings.wa_phone_number_id,
         settings.wa_access_token,
     )
@@ -836,7 +982,19 @@ async def _send_approval_customer_message(
     from app.worker.jobs import _send_whatsapp_reply
 
     try:
-        action = appr.action or {}
+        # Fix18: resume/fallback commit ke baad objects expire ho
+        # sakte hain — send se pehle taaza rows await se lo; expire
+        # hue objects worker send ko kabhi mat do. Flush pehle,
+        # taaki resume ke pending changes re-fetch me na khoyein.
+        # Ye sab try ke andar hai: yahan fail ho to bhi faisla
+        # DB me rehta hai aur SecurityEvent banta hai.
+        await db.flush()
+        appr_db = await db.get(Approval, appr_id, populate_existing=True)
+        if appr_db is not None:
+            appr_action = dict(appr_db.action or {})
+        cust_db = await db.get(Customer, cust_id, populate_existing=True)
+        conv_db = await db.get(Conversation, conv_id, populate_existing=True)
+        action = appr_action
         if (
             decision == "approved"
             and pending_offer
@@ -849,10 +1007,10 @@ async def _send_approval_customer_message(
                 f"kar diya hai. *{action.get('service_name') or 'Service'}* ab "
                 f"*₹{action.get('final_price_inr')}* me milega — apna slot choose karein:"
             )
-            await wa_sender.send_text(cust.wa_id, news)
+            await wa_sender.send_text(cust_wa_id, news)
             db.add(
                 Message(
-                    conversation_id=conv.id,
+                    conversation_id=conv_id,
                     direction="out",
                     type="text",
                     body=news,
@@ -860,18 +1018,25 @@ async def _send_approval_customer_message(
                 )
             )
             await db.commit()
+            # Commit ke baad taaza rows (Fix18) — worker send ko
+            # expire hue objects kabhi mat do.
+            cust_db = await db.get(Customer, cust_id, populate_existing=True)
+            conv_db = await db.get(Conversation, conv_id, populate_existing=True)
 
         await _send_whatsapp_reply(
             db,
             sender=wa_sender,
-            business_id=biz.id,
-            customer=cust,
-            conversation=conv,
+            business_id=biz_id,
+            customer=cust_db if cust_db is not None else cust,
+            conversation=conv_db if conv_db is not None else conv,
             reply_text=reply_text,
             pending_action=pending_action,
             pending_offer=pending_offer,
             pending_order=pending_order,
             reply_kind=reply_kind,
+            pending_booking_context=pending_booking_context,
+            pending_approval=resumed_pending_approval,
+            discount_context=resumed_discount_context,
             now=now,
         )
     except Exception as exc:
@@ -880,21 +1045,25 @@ async def _send_approval_customer_message(
         # hota. Failure ka record SecurityEvent me jata hai taaki
         # owner ko baad me dikhe ki khabar nahi gayi.
         await db.rollback()
+        # Fix18: rollback saare ORM objects expire kar deta hai —
+        # iske baad sirf pehle capture kiye plain ids use karo.
+        # appr.id/biz.id/cust.id yahan sync padhna hi MissingGreenlet
+        # crash tha (test_admin_decide_send_failure...).
         reason = type(exc).__name__
         status_code = getattr(exc, "status_code", None)
         if status_code is None and getattr(exc, "response", None) is not None:
             status_code = getattr(exc.response, "status_code", None)
         if status_code is not None:
             reason = f"{reason} {status_code}"
-        print(f"approval customer message fail approval_id={appr.id} error={reason}", flush=True)
+        print(f"approval customer message fail approval_id={appr_id} error={reason}", flush=True)
         db.add(
             SecurityEvent(
-                business_id=biz.id,
-                customer_id=cust.id,
+                business_id=biz_id,
+                customer_id=cust_id,
                 event_type="provider_fail",
                 severity="medium",
                 details={
-                    "approval_id": appr.id,
+                    "approval_id": appr_id,
                     "decision": decision,
                     "stage": "approval_customer_message",
                     "error": reason,
@@ -926,14 +1095,22 @@ async def notify_expired_approvals(
 
     now = now or datetime.now(timezone.utc)
     expired = await expire_stale_approvals(db, now=now, business_id=business_id)
+    # Fix18: plain (approval_id, conversation_id) jodiyan pehle
+    # capture karo — ek send ka rollback baaki expired objects ko
+    # expire kar deta hai, phir appr.conversation_id sync access
+    # MissingGreenlet dega. Har round me taaza row await se lo.
+    expired_pairs = [(a.id, a.conversation_id) for a in expired]
     sent = 0
-    for appr in expired:
+    for expired_appr_id, expired_conv_id in expired_pairs:
+        appr = await db.get(Approval, expired_appr_id, populate_existing=True)
+        if appr is None:
+            continue
         row = (
             await db.execute(
                 select(Conversation, Customer, Business)
                 .join(Customer, Customer.id == Conversation.customer_id)
                 .join(Business, Business.id == Customer.business_id)
-                .where(Conversation.id == appr.conversation_id)
+                .where(Conversation.id == expired_conv_id)
             )
         ).first()
         if row is None:
@@ -959,18 +1136,21 @@ async def list_approvals(
     # M6 Step 3: 24h purane pending yahan bhi expire dikhen (count sach).
     from app.services.approval import expire_stale_approvals
 
-    await expire_stale_approvals(db, business_id=admin.business_id)
+    # Fix18: plain business id pehle capture karo — expire ka
+    # commit/rollback admin ko expire kar sakta hai.
+    admin_business_id = admin.business_id
+    await expire_stale_approvals(db, business_id=admin_business_id)
     stmt = (
         select(Approval, Customer)
         .join(Conversation, Conversation.id == Approval.conversation_id)
         .join(Customer, Customer.id == Conversation.customer_id)
-        .where(Customer.business_id == admin.business_id)
+        .where(Customer.business_id == admin_business_id)
     )
     count_stmt = (
         select(func.count(Approval.id))
         .join(Conversation, Conversation.id == Approval.conversation_id)
         .join(Customer, Customer.id == Conversation.customer_id)
-        .where(Customer.business_id == admin.business_id)
+        .where(Customer.business_id == admin_business_id)
     )
     if status_filter:
         stmt = stmt.where(Approval.status == status_filter)
@@ -1008,22 +1188,50 @@ async def decide_approval(
     role=owner, sirf apne business ki approval; expired/decided par 409.
     Amount client kabhi nahi badal sakta — payload sirf haan/na hai.
     """
-    if admin.role != "owner":
+    # Fix18: plain role/business id pehle capture karo — neeche
+    # notify/decide ke commit aur send-failure ke rollback ORM
+    # objects expire kar dete hain; uske baad sync attribute access
+    # MissingGreenlet deta hai.
+    admin_role = admin.role
+    admin_business_id = admin.business_id
+    if admin_role != "owner":
         raise HTTPException(status_code=403, detail="Approval sirf owner decide kar sakta hai")
     now = datetime.now(timezone.utc)
-    await notify_expired_approvals(db, business_id=admin.business_id, sender=sender, now=now)
+    # Fix8-C: expiry-khabar best-effort hai — uski koi bhi galti
+    # is faisle ko nahi rokegi. Rollback se session saaf karo
+    # (expire_stale apna commit pehle hi kar chuka hota hai, isliye
+    # stale record expired hi rahega aur neeche 409 sach dega).
+    try:
+        await notify_expired_approvals(db, business_id=admin_business_id, sender=sender, now=now)
+    except Exception as exc:
+        await db.rollback()
+        print(
+            f"approval notify fail business_id={admin_business_id} "
+            f"error_class={type(exc).__name__}",
+            flush=True,
+        )
     row = (
         await db.execute(
             select(Approval, Customer, Conversation, Business)
             .join(Conversation, Conversation.id == Approval.conversation_id)
             .join(Customer, Customer.id == Conversation.customer_id)
             .join(Business, Business.id == Customer.business_id)
-            .where(Approval.id == approval_id, Customer.business_id == admin.business_id)
+            .where(Approval.id == approval_id, Customer.business_id == admin_business_id)
         )
     ).first()
     if row is None:
         raise HTTPException(status_code=404, detail="Approval not found")
     appr, cust, conv, biz = row
+    appr_id = appr.id
+    cust_id = cust.id
+    conv_id = conv.id
+    biz_id = biz.id
+    # G7: customer ne request wapas li ho to faisla band hai — owner
+    # surprise discount card kabhi nahi bhej sakta.
+    if (appr.action or {}).get("withdrawn"):
+        raise HTTPException(
+            status_code=409, detail="Customer ne discount request wapas le li hai"
+        )
     if appr.status == "expired":
         raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")
     if appr.status != "pending":
@@ -1034,37 +1242,99 @@ async def decide_approval(
     if _exp is not None and _exp < now:
         appr.status = "expired"
         await db.commit()
-        await _send_approval_customer_message(
-            db, appr=appr, conv=conv, cust=cust, biz=biz,
-            decision="expired", sender=sender, now=now,
-        )
+        # Fix18/Fix8-C: commit ke baad plain ids se taaza rows
+        # await se lo — send raasta expire hue objects par sync
+        # access nahi karega, aur refresh ki galti faisla nahi
+        # girayegi (faisla commit ho chuka hai).
+        appr = await db.get(Approval, appr_id, populate_existing=True) or appr
+        cust = await db.get(Customer, cust_id, populate_existing=True) or cust
+        conv = await db.get(Conversation, conv_id, populate_existing=True) or conv
+        biz = await db.get(Business, biz_id, populate_existing=True) or biz
+        try:
+            await _send_approval_customer_message(
+                db, appr=appr, conv=conv, cust=cust, biz=biz,
+                decision="expired", sender=sender, now=now,
+            )
+        except Exception as exc:
+            await db.rollback()
+            print(
+                f"approval expired-notify fail approval_id={appr_id} "
+                f"error_class={type(exc).__name__}",
+                flush=True,
+            )
         raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")
     appr.status = payload.decision
     appr.decided_at = now
     db.add(
         SecurityEvent(
-            business_id=admin.business_id,
-            customer_id=cust.id,
+            business_id=admin_business_id,
+            customer_id=cust_id,
             event_type="approval_decided",
             severity="low",
-            details={"approval_id": appr.id, "decision": payload.decision},
+            details={"approval_id": appr_id, "decision": payload.decision},
         )
     )
     await db.commit()
-    await db.refresh(appr)
-    send_out = await _send_approval_customer_message(
-        db, appr=appr, conv=conv, cust=cust, biz=biz,
-        decision=payload.decision, sender=sender, now=now,
-    )
+    # Fix18/Fix8-C: faisla commit ho chuka hai — iske baad ki
+    # koi bhi galti (re-fetch, resume, send) faisle ko wapas
+    # nahi karegi aur pending count DB sach se hi ghatega.
+    # Plain ids se taaza rows await se lo; send poora try ke
+    # andar hai taaki resume/send ki galti decide ko crash na
+    # kare (failure ka SecurityEvent record banta hai).
+    appr = await db.get(Approval, appr_id, populate_existing=True) or appr
+    cust = await db.get(Customer, cust_id, populate_existing=True) or cust
+    conv = await db.get(Conversation, conv_id, populate_existing=True) or conv
+    biz = await db.get(Business, biz_id, populate_existing=True) or biz
+    try:
+        send_out = await _send_approval_customer_message(
+            db, appr=appr, conv=conv, cust=cust, biz=biz,
+            decision=payload.decision, sender=sender, now=now,
+        )
+    except Exception as exc:
+        await db.rollback()
+        reason = type(exc).__name__
+        print(
+            f"approval decide send fail approval_id={appr_id} error={reason}",
+            flush=True,
+        )
+        db.add(
+            SecurityEvent(
+                business_id=admin_business_id,
+                customer_id=cust_id,
+                event_type="provider_fail",
+                severity="medium",
+                details={
+                    "approval_id": appr_id,
+                    "decision": payload.decision,
+                    "stage": "approval_customer_message",
+                    "error": reason,
+                },
+            )
+        )
+        await db.commit()
+        send_out = {
+            "customer_message_sent": False,
+            "customer_reply": "",
+            "note": f"customer message bhejna fail: {reason}",
+        }
     pending = (
         await db.execute(
             select(func.count(Approval.id))
             .join(Conversation, Conversation.id == Approval.conversation_id)
             .join(Customer, Customer.id == Conversation.customer_id)
-            .where(Customer.business_id == admin.business_id, Approval.status == "pending")
+            .where(Customer.business_id == admin_business_id, Approval.status == "pending")
         )
     ).scalar_one()
-    view = _approval_view(appr, cust)
+    # Fix18: send failure ka rollback appr/cust ko expire kar chuka
+    # ho sakta hai — view ke liye taaza rows await se lo. Faisla
+    # commit ho chuka hai, isliye view me approved/rejected hi
+    # dikhega chahe customer message fail hua ho.
+    appr_fresh = await db.get(Approval, appr_id, populate_existing=True)
+    cust_fresh = await db.get(Customer, cust_id, populate_existing=True)
+    view = _approval_view(
+        appr_fresh if appr_fresh is not None else appr,
+        cust_fresh if cust_fresh is not None else cust,
+    )
     view["pending_count"] = pending
     view.update(send_out)
     return view
@@ -1242,9 +1512,25 @@ async def patch_business(
         merged_n = dict(settings.get("notifications") or {})
         merged_n.update(payload.notifications)
         settings["notifications"] = merged_n
+    biz_id = int(biz.id)
+    ai_was_enabled = bool(dict((biz.settings or {}).get("ai") or {}).get("enabled", True))
     biz.settings = settings
     await db.commit()
     await db.refresh(biz)
+    ai_now_enabled = bool(dict(settings.get("ai") or {}).get("enabled", True))
+    if ai_now_enabled and not ai_was_enabled:
+        # Fix1: dashboard se AI ON — band ke dauraan skip hue customer
+        # messages bot khud process kare, customer dobara nahi
+        # bhejega (Resolve-Requeue jaisa hi raasta). requeue pehle
+        # ai_disabled-pause khatm karta hai; claim atomic hai aur
+        # drain claim-safe hai — double-process nahi hoga. Gate ka
+        # AI-ON self-heal (jobs.py) naye jobs ko waise bhi sambhalta
+        # hai; ye purane skipped jobs ko turant uthata hai.
+        from app.worker.jobs import kick_jobs, requeue_skipped_jobs
+
+        requeued = await requeue_skipped_jobs(db, business_id=biz_id, reason="ai_disabled")
+        kick_jobs(requeued)
+        print(f"dashboard AI ON biz={biz_id}: requeued jobs={requeued}", flush=True)
     return _business_view(biz)
 
 

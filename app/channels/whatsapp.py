@@ -17,12 +17,126 @@ IST = ZoneInfo("Asia/Kolkata")
 # pointer — the server re-validates the slot against the DB on tap, so a
 # stale or forged id can never book anything by itself.
 _SLOT_ROW_RE = re.compile(r"^slot_(\d{8})_(\d{4})_(\d+)$")
+_SERVICE_ROW_RE = re.compile(r"^service_(\d+)$")
+# Scenario pack G11 (2026-12-20): list pagination row ids. Meta list cap
+# 10 rows hai; 10 se zyada slots/services hon to page par 9 item rows +
+# ek "Aur ..." row jata hai, uska tap agla page kholta hai. Page id
+# slot_ prefix se shuru hota hai lekin parse_slot_row_id use kabhi slot
+# nahi samjhega (pattern alag hai) — worker page tap pehle pakadta hai.
+_SLOT_PAGE_RE = re.compile(r"^slot_page_(\d+)$")
+_SERVICE_PAGE_RE = re.compile(r"^service_page_(\d+)$")
+
+LIST_PAGE_SIZE = 9  # 9 item rows + 1 pagination row = Meta cap 10
+
+
+def build_slot_page_row_id(page: int) -> str:
+    """Pagination row id for the next slot-list page."""
+    return f"slot_page_{int(page)}"
+
+
+def build_service_page_row_id(page: int) -> str:
+    """Pagination row id for the next service-list page."""
+    return f"service_page_{int(page)}"
+
+
+def parse_slot_page_row_id(row_id: str | None) -> int | None:
+    """Parse a slot pagination row id; None if not a page row."""
+    if not row_id:
+        return None
+    m = _SLOT_PAGE_RE.match(row_id.strip())
+    return int(m.group(1)) if m else None
+
+
+def parse_service_page_row_id(row_id: str | None) -> int | None:
+    """Parse a service pagination row id; None if not a page row."""
+    if not row_id:
+        return None
+    m = _SERVICE_PAGE_RE.match(row_id.strip())
+    return int(m.group(1)) if m else None
+
+
+# Area A contract (2026-12-20): booking disambiguation list rows
+# (booking_<appointment_id>) aur staff-choice rows (staff_<staff_id>).
+# Ids sirf pointer hain — server har tap ko DB/checkpoint se dobara
+# verify karta hai.
+_BOOKING_ROW_RE = re.compile(r"^booking_(\d+)$")
+_STAFF_ROW_RE = re.compile(r"^staff_(\d+)$")
+_BOOKING_PAGE_RE = re.compile(r"^booking_page_(\d+)$")
+_STAFF_PAGE_RE = re.compile(r"^staff_page_(\d+)$")
+
+
+def build_booking_row_id(appointment_id: int) -> str:
+    """List row id for a booking-choice option."""
+    return f"booking_{int(appointment_id)}"
+
+
+def parse_booking_row_id(row_id: str | None) -> int | None:
+    """Parse a booking row id back to appointment_id; None if malformed."""
+    if not row_id:
+        return None
+    m = _BOOKING_ROW_RE.match(row_id.strip())
+    return int(m.group(1)) if m else None
+
+
+def build_staff_row_id(staff_id: int) -> str:
+    """List/button id for a staff-choice option."""
+    return f"staff_{int(staff_id)}"
+
+
+def parse_staff_row_id(row_id: str | None) -> int | None:
+    """Parse a staff row id back to staff_id; None if malformed."""
+    if not row_id:
+        return None
+    m = _STAFF_ROW_RE.match(row_id.strip())
+    return int(m.group(1)) if m else None
+
+
+def parse_booking_page_row_id(row_id: str | None) -> int | None:
+    if not row_id:
+        return None
+    m = _BOOKING_PAGE_RE.match(row_id.strip())
+    return int(m.group(1)) if m else None
+
+
+def parse_staff_page_row_id(row_id: str | None) -> int | None:
+    if not row_id:
+        return None
+    m = _STAFF_PAGE_RE.match(row_id.strip())
+    return int(m.group(1)) if m else None
+
+
+def truncate_list_title(text: str, limit: int = 24) -> str:
+    """Meta list title limit (24) ke andar safe truncation.
+
+    Lamba naam beech me katne ki jagah "…" ke saath kata jata hai taaki
+    customer ko pata chale naam aur lamba hai; row id alag se stable
+    rehta hai, isliye tap ka mapping kabhi nahi tootta.
+    """
+    s = str(text or "")
+    if len(s) <= limit:
+        return s
+    return s[: max(0, limit - 1)].rstrip() + "…"
 
 
 def build_slot_row_id(slot_dt: datetime, staff_id: int) -> str:
     """List row id for a slot (Meta limit: 200 chars)."""
     ist = slot_dt.astimezone(IST)
     return f"slot_{ist.strftime('%Y%m%d')}_{ist.strftime('%H%M')}_{int(staff_id)}"
+
+
+def build_service_row_id(service_id: int) -> str:
+    """List row id for a service (service picker)."""
+    return f"service_{int(service_id)}"
+
+
+def parse_service_row_id(row_id: str | None) -> int | None:
+    """Parse a service row id back to service_id; None if malformed."""
+    if not row_id:
+        return None
+    m = _SERVICE_ROW_RE.match(row_id.strip())
+    if not m:
+        return None
+    return int(m.group(1))
 
 
 def parse_slot_row_id(row_id: str | None) -> tuple[date, time, int] | None:
@@ -56,6 +170,10 @@ class InboundMessage:
     # build_slot_row_id). body stays the human title for history/LLM.
     reply_id: str | None = None
     reply_kind: str | None = None
+    # Scenario pack G3: Meta ka bheja hua message timestamp (epoch
+    # seconds). Webhook arrival order hamesha send order nahi hota;
+    # parser ek payload ke andar messages ko isi se sort karta hai.
+    wa_timestamp: int | None = None
 
 
 @dataclass(frozen=True)
@@ -140,7 +258,26 @@ def parse_webhook_events(
                     caption = media.get("caption")
                     if caption:
                         body = str(caption)
+                elif msg_type == "location":
+                    # Scenario pack G9: location pin ka naam/pata body me
+                    # rakho taaki worker use note kar sake (delivery
+                    # location). Coordinates bhi saath — worker inhe
+                    # customer preferences me note karta hai.
+                    loc = msg.get("location", {})
+                    parts = [
+                        str(loc.get("name") or "").strip(),
+                        str(loc.get("address") or "").strip(),
+                    ]
+                    label = ", ".join(p for p in parts if p)
+                    lat, lng = loc.get("latitude"), loc.get("longitude")
+                    if lat is not None and lng is not None:
+                        label = f"{label} ({lat},{lng})".strip()
+                    body = f"Location: {label}" if label else "Location"
 
+                try:
+                    wa_ts = int(msg.get("timestamp")) if msg.get("timestamp") else None
+                except (TypeError, ValueError):
+                    wa_ts = None
                 inbound.append(
                     InboundMessage(
                         phone_number_id=phone_number_id,
@@ -154,9 +291,15 @@ def parse_webhook_events(
                         media_voice=media_voice,
                         reply_id=reply_id,
                         reply_kind=reply_kind,
+                        wa_timestamp=wa_ts,
                     )
                 )
 
+    # G3: ek payload ke andar messages send-order me rakho (Meta
+    # timestamp). Timestamp na ho to asal kram hi rehta hai (stable
+    # sort). Alag-alag payloads ka kram worker ka per-customer lock +
+    # burst coalescing sambhalta hai.
+    inbound.sort(key=lambda m: (m.wa_id, m.wa_timestamp is None, m.wa_timestamp or 0))
     return inbound, statuses
 
 
@@ -266,7 +409,7 @@ class MetaWhatsAppClient:
                 if rows_total >= 10:
                     break
                 rid = str(row.get("id", ""))[:200]
-                title = str(row.get("title", ""))[:24]
+                title = truncate_list_title(str(row.get("title", "")), 24)
                 if not rid or not title:
                     continue
                 item: dict[str, Any] = {"id": rid, "title": title}
@@ -277,7 +420,7 @@ class MetaWhatsAppClient:
                 rows_total += 1
             if rows:
                 entry: dict[str, Any] = {"rows": rows}
-                stitle = str(sec.get("title", ""))[:24]
+                stitle = truncate_list_title(str(sec.get("title", "")), 24)
                 if stitle:
                     entry["title"] = stitle
                 clean_sections.append(entry)
