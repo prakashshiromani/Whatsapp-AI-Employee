@@ -14,8 +14,17 @@ def _normalize(token: str) -> str:
     return token.lstrip("0") or "0"
 
 
+def _strip_bold(text: str) -> str:
+    """Remove WhatsApp bold markers so *₹500* / ₹*500* / *21* still parse.
+
+    Bold is presentation only (M6 Step 1); numbers inside asterisks must
+    face exactly the same grounding/price checks as plain numbers.
+    """
+    return (text or "").replace("*", "")
+
+
 def extract_numbers(text: str) -> set[str]:
-    return {_normalize(m.group()) for m in _NUMBER_RE.finditer(text)}
+    return {_normalize(m.group()) for m in _NUMBER_RE.finditer(_strip_bold(text))}
 
 
 @dataclass
@@ -42,7 +51,7 @@ _PRICE_RE = re.compile(
 def extract_price_amounts(text: str) -> set[str]:
     """Currency-marked amounts in text, normalized (₹500, 300 rupaye, INR 200)."""
     amounts: set[str] = set()
-    for m in _PRICE_RE.finditer(text or ""):
+    for m in _PRICE_RE.finditer(_strip_bold(text)):
         raw = m.group(1) or m.group(2)
         if raw:
             amounts.add(_normalize(raw))

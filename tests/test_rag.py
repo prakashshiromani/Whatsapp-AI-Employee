@@ -255,7 +255,10 @@ def test_price_truth_is_services_table_and_unknown_price_triggers_handoff():
 def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side():
     """M3: KB me purani price (300) ho, services table 500 — jawab 500 hi jayega.
 
-    Aur agar LLM KB wali purani price bol de to price guard block + handoff karega.
+    M6 Fix 2 ke baad known-service price sawal deterministic guard se
+    services table se seedha jawab pata hai — LLM KB wali purani price
+    bol hi nahi sakta. Price-guard block ki unit coverage
+    test_m6_list_slots::test_bold_numbers_grounding_and_price_guard me hai.
     KB source customer ke jawab me nahi jayega (user ka faisla 2026-12-19) —
     source sirf server-side tool_calls audit me record hoga.
     """
@@ -344,7 +347,11 @@ def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side()
                 assert "500" in res_a["reply"]
                 assert "300" not in res_a["reply"]
 
-                # B) KB wali purani price bolna = price guard block + handoff
+                # B) LLM KB wali purani price (300) bolna chahe to bhi
+                # deterministic guard pehle hi table ka 500 de deta hai —
+                # purani price customer tak jati hi nahi, handoff ki
+                # zaroorat nahi. (Price-guard block ki unit coverage:
+                # test_m6_list_slots::test_bold_numbers_grounding_and_price_guard)
                 res_b = await _turn(
                     "Haircut ka price kya hai?",
                     [
@@ -357,7 +364,8 @@ def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side()
                         LLMResponse(text="Haircut 300 rupaye hai.", provider="fake", model="fake"),
                     ],
                 )
-                assert res_b["handoff"] is True
+                assert res_b["handoff"] is False
+                assert "500" in res_b["reply"]
                 assert "300" not in res_b["reply"]
 
                 # C) KB source customer ke jawab me NAHI, sirf server-side audit me
@@ -408,8 +416,9 @@ def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side()
 
 
 def test_50_eval_cases_pass():
+    # M6 Fix 2 me BK-13 (multi-service order summary) juda — cases ab 51.
     cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))
-    assert len(cases) == 50
+    assert len(cases) == 51
     report = evaluate_cases(cases)
-    assert report["passed"] == 50
-    assert report["total"] == 50
+    assert report["passed"] == 51
+    assert report["total"] == 51

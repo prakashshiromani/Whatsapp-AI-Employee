@@ -132,6 +132,9 @@ class Message(Base):
     type: Mapped[str] = mapped_column(Text, nullable=False)
     body: Mapped[str | None] = mapped_column(Text)
     media_id: Mapped[str | None] = mapped_column(Text)
+    # M6 Step 1: tapped interactive button/list id on inbound rows
+    # (slot rows carry slot_YYYYMMDD_HHMM_staffId). body keeps the title.
+    reply_id: Mapped[str | None] = mapped_column(Text)
     status: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()

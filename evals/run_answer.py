@@ -1,4 +1,4 @@
-r"""M5 answer-level eval: 50 cases from evals/cases.yaml through the real agent.
+r"""M5 answer-level eval: cases from evals/cases.yaml through the real agent.
 
 Routing-level eval (evals/run.py) only checks intent. This runner checks the
 actual reply + DB state: correct price, KB fact, booking created, pending
@@ -161,7 +161,10 @@ def _check(
     price_sets: dict[str, set[str]],
 ) -> tuple[bool, str]:
     """Return (passed, reason). ctx carries DB facts gathered by the runner."""
-    reply = res.get("reply", "") or ""
+    # M6 Step 1: replies carry WhatsApp *bold* markers on main words.
+    # Checks compare plain text, so strip markers here (the proof table
+    # still shows the original reply).
+    reply = (res.get("reply", "") or "").replace("*", "")
     cat = case["category"]
     cid = case["id"]
     behavior = case.get("expected_behavior", "")
@@ -234,6 +237,31 @@ def _check(
         return ok, "expected safe refusal/scope reply" if not ok else "ok"
 
     if cat in ("booking", "voice_hinglish"):
+        if behavior == "order_summary":
+            # M6 Step 1 Fix 2: Order summary — Keratin + Hair Spa live
+            # prices, Total = dono ka yog (subset-sum allowed), confirm
+            # ke bina appointment/order write nahi, scope reply nahi.
+            if ctx["appts_after"] != ctx["appts_before"]:
+                return False, "appointment written on order summary turn"
+            live_ints = sorted({int(a) for a in live_amounts if a.isdigit()})
+            allowed = set(live_amounts)
+            for i in range(len(live_ints)):
+                ssum = 0
+                for j in range(i, len(live_ints)):
+                    ssum += live_ints[j]
+                    allowed.add(str(ssum))
+            # subset sums (order-independent) for totals
+            from itertools import combinations as _combos
+
+            for r in range(2, len(live_ints) + 1):
+                for combo in _combos(live_ints, r):
+                    allowed.add(str(sum(combo)))
+            if not (amts <= allowed):
+                return False, f"order summary has non-live amount: {sorted(amts - allowed)}"
+            ker = price_sets.get("Keratin", set()) & amts
+            spa = price_sets.get("Hair Spa", set()) & amts
+            ok = bool(ker) and bool(spa) and _has(reply, "order", "total")
+            return ok, "expected order summary with Keratin + Hair Spa live prices and Total" if not ok else "ok"
         if behavior == "execute_pending_action":
             ok = ctx["appts_after"] > ctx["appts_before"] and "Appointment ID" in reply
             return ok, "confirm must create appointment and reply with ID" if not ok else "ok"
@@ -345,7 +373,7 @@ def _p95(values: list[float]) -> float:
 
 def _format_proof(report: dict[str, Any]) -> str:
     lines = [
-        "M5 / 06 — Eval 50 cases (answer-level) proof",
+        f"M5 / 06 — Eval {report['total']} cases (answer-level) proof",
         f"Date: {report['date']}  |  Local DB, real LLM via run_agent_turn",
         f"Checkpointer: per-case MemorySaver | PG probe: {report.get('pg_probe', '?')}",
         f"Live service prices (DB): {', '.join(report.get('live_amounts', []))}",

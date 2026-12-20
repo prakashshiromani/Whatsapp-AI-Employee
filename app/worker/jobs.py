@@ -10,7 +10,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.graph import run_agent_turn
-from app.channels.whatsapp import MetaWhatsAppClient, WhatsAppSender
+from app.channels.whatsapp import MetaWhatsAppClient, WhatsAppSender, build_slot_row_id
 from app.channels.window import is_window_open
 from app.config import get_settings
 from app.db.models import Business, Conversation, Customer, Job, Message, SecurityEvent, UsageLog
@@ -157,6 +157,51 @@ async def _send_voice_note(
     return True
 
 
+def _slot_list_payload(
+    pending_offer: dict[str, Any] | None,
+) -> tuple[str, list[dict[str, Any]]] | None:
+    """M6 Step 1: build the interactive-list body+sections for an offer.
+
+    Returns None when the offer should keep the existing presentation
+    (fewer than 2 slots -> Haan/Nahi buttons). Every number shown comes
+    from pending_offer, which the offer builders filled from check_slots
+    + the Service row — never from the LLM — so the list stays
+    grounding/price-safe by construction.
+    """
+    if not pending_offer:
+        return None
+    slots = list(pending_offer.get("slots") or [])
+    staff_id = pending_offer.get("staff_id")
+    if len(slots) < 2 or staff_id is None:
+        return None
+    human_date = str(pending_offer.get("human_date") or "")
+    service_name = str(pending_offer.get("service_name") or "")
+    price = str(pending_offer.get("price_inr") or "")
+    rows: list[dict[str, Any]] = []
+    for iso in slots[:10]:
+        try:
+            dt = datetime.fromisoformat(iso)
+        except ValueError:
+            continue
+        rows.append(
+            {
+                "id": build_slot_row_id(dt, int(staff_id)),
+                "title": dt.strftime("%I:%M %p").lstrip("0"),
+                "description": f"{human_date} · {service_name} · ₹{price}",
+            }
+        )
+    if len(rows) < 2:
+        return None
+    # Bold lives in the body only: Meta renders list row/section titles
+    # as plain text (asterisks would show literally there).
+    body = (
+        f"*{human_date}* ke available slots — *{service_name}* (*₹{price}*). "
+        "Apna slot choose karein:"
+    )
+    sections = [{"title": human_date[:24], "rows": rows}]
+    return body, sections
+
+
 async def _send_whatsapp_reply(
     db: AsyncSession,
     *,
@@ -170,6 +215,8 @@ async def _send_whatsapp_reply(
     voice_client: VoiceProvider | None = None,
     reply_with_voice: bool = False,
     job_id: int | None = None,
+    pending_offer: dict[str, Any] | None = None,
+    pending_order: dict[str, Any] | None = None,
 ) -> None:
     if not is_window_open(conversation.last_inbound_at, now):
         db.add(
@@ -188,28 +235,64 @@ async def _send_whatsapp_reply(
     # Text (or confirm buttons) ALWAYS goes out — booking details such as
     # date/time/price must exist in text (PRD §6.3). Voice is an extra
     # copy when the customer sent a voice note (V-06).
-    if pending_action is not None:
+    #
+    # M6 Step 1: an offer with 2+ slots goes out as a tappable list
+    # instead of a long text block. The grounded reply_text is still what
+    # gets logged (and voiced); if the list send fails we fall back to
+    # the buttons/text path below, so the customer always gets the offer.
+    sent_interactive = False
+    list_payload = _slot_list_payload(pending_offer)
+    send_list = getattr(sender, "send_list_message", None)
+    if list_payload is not None and send_list is not None:
+        list_body, list_sections = list_payload
         try:
-            await sender.send_interactive_buttons(
-                customer.wa_id,
-                reply_text,
-                [("confirm_yes", "Haan, Confirm"), ("confirm_no", "Nahi, Cancel")],
-            )
+            list_res = await send_list(customer.wa_id, list_body, "Slots dekhein", list_sections)
         except Exception as exc:
-            print(f"send fail interactive {type(exc).__name__}", flush=True)
-            raise
-    else:
-        try:
-            await sender.send_text(customer.wa_id, reply_text)
-        except Exception as exc:
-            print(f"send fail text {type(exc).__name__}", flush=True)
-            raise
+            list_res = {"ok": False, "error": type(exc).__name__}
+        if isinstance(list_res, dict) and list_res.get("ok"):
+            sent_interactive = True
+            print(f"job_id={job_id} send list ok rows={len(list_sections[0]['rows'])}", flush=True)
+        else:
+            print(f"job_id={job_id} send list fail -> fallback buttons/text", flush=True)
+
+    if not sent_interactive:
+        if pending_order is not None and pending_action is None:
+            # M6 Step 1 Fix 2: Order summary ke buttons (preview ka
+            # Order + Lead flow). Button fail ho to text fallback —
+            # reply_text me "Order confirm" bolne ki line pehle se hai,
+            # aur pending_order state me rehta hai.
+            try:
+                await sender.send_interactive_buttons(
+                    customer.wa_id,
+                    reply_text,
+                    [("order_confirm", "Order confirm"), ("order_later", "Baad me bataunga")],
+                )
+                sent_interactive = True
+            except Exception as exc:
+                print(f"job_id={job_id} send order buttons fail -> text fallback {type(exc).__name__}", flush=True)
+                await sender.send_text(customer.wa_id, reply_text)
+        elif pending_action is not None:
+            try:
+                await sender.send_interactive_buttons(
+                    customer.wa_id,
+                    reply_text,
+                    [("confirm_yes", "Haan, Confirm"), ("confirm_no", "Nahi, Cancel")],
+                )
+            except Exception as exc:
+                print(f"send fail interactive {type(exc).__name__}", flush=True)
+                raise
+        else:
+            try:
+                await sender.send_text(customer.wa_id, reply_text)
+            except Exception as exc:
+                print(f"send fail text {type(exc).__name__}", flush=True)
+                raise
 
     db.add(
         Message(
             conversation_id=conversation.id,
             direction="out",
-            type="interactive" if pending_action else "text",
+            type="interactive" if (sent_interactive or pending_action or pending_order) else "text",
             body=reply_text,
             status="sent",
         )
@@ -436,6 +519,17 @@ async def process_job(
                 msg.body = stt_res.text
                 await db.flush()
 
+            # M6 Step 1: a tapped slot row carries its id on the message
+            # row; hand it to the agent turn for server-side revalidation.
+            slot_tap_id = (
+                msg.reply_id
+                if (
+                    msg.type == "interactive"
+                    and msg.reply_id
+                    and msg.reply_id.startswith("slot_")
+                )
+                else None
+            )
             try:
                 result = await asyncio.wait_for(
                     run_agent_turn(
@@ -448,6 +542,7 @@ async def process_job(
                         use_postgres_checkpointer=use_postgres_checkpointer,
                         now=now,
                         job_id=job_id,
+                        slot_tap_id=slot_tap_id,
                     ),
                     timeout=25.0,
                 )
@@ -468,6 +563,8 @@ async def process_job(
                 voice_client=voice_client,
                 reply_with_voice=is_voice,
                 job_id=job_id,
+                pending_offer=result.get("pending_offer"),
+                pending_order=result.get("pending_order"),
             )
             print(f"job_id={job_id} reply send ok", flush=True)
             flush_tracing()

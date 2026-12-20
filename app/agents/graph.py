@@ -16,7 +16,7 @@ from app.agents.supervisor import supervisor_node
 from app.config import get_settings
 from app.db.models import Business, SecurityEvent, UsageLog
 from app.providers.llm import LLMProvider, get_llm_client
-from app.security.grounding import grounding_check, price_guard_check
+from app.security.grounding import extract_numbers, grounding_check, price_guard_check
 from app.services.handoff import request_handoff
 from app.services.run_summary import RunSummary, build_run_summary
 from app.services.slots import parse_hinglish_datetime
@@ -24,6 +24,22 @@ from app.tools.registry import ToolContext
 
 
 _checkpointer_setup_done = False
+
+# M6 Step 1 fix (2026-12-20): fallback MemorySaver process-level singleton
+# hai. Pehle har turn naya MemorySaver() banta tha, to Postgres checkpointer
+# fail hote hi (Windows tests me ProactorEventLoop) pichhle turn ka state —
+# pending_offer/pending_action — ud jata tha aur slot tap "invalid" ho
+# jata tha. Singleton se fallback me bhi conversation state turn-to-turn
+# rehta hai, bilkul Postgres checkpointer jaisa vyavhaar (sirf process
+# restart par state jayega, jo fallback me kabul hai).
+_fallback_memory_saver: MemorySaver | None = None
+
+
+def _get_fallback_memory_saver() -> MemorySaver:
+    global _fallback_memory_saver
+    if _fallback_memory_saver is None:
+        _fallback_memory_saver = MemorySaver()
+    return _fallback_memory_saver
 
 
 def _pg_conn_string() -> str:
@@ -92,6 +108,10 @@ async def _handoff_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
 
 def _route_from_supervisor(state: AgentState) -> str:
     intent = state.get("intent", "unclear")
+    # M6 Step 1 Fix 2: order confirm/later/cancel booking node me
+    # deterministic handle hote hain (pending_order state se).
+    if intent in ("order_confirm", "order_later", "order_cancel"):
+        return "booking"
     if intent in ("booking", "support", "confirm", "cancel_pending", "handoff", "offtopic"):
         return intent
     return "clarify" 
@@ -117,7 +137,12 @@ def build_agent_graph(
     async def _handoff(state: AgentState) -> AgentState:
         return await _handoff_node(state, ctx=ctx)
 
-    builder.add_node("supervisor", supervisor_node)
+    async def _supervisor(state: AgentState) -> AgentState:
+        # M6 Step 1 Fix 2: supervisor ko ctx milta hai taaki service
+        # detection live services table se ho (naam hardcode nahi).
+        return await supervisor_node(state, ctx=ctx)
+
+    builder.add_node("supervisor", _supervisor)
     builder.add_node("booking", _booking)
     builder.add_node("support", _support)
     builder.add_node("confirm", _confirm)
@@ -160,6 +185,7 @@ async def run_agent_turn(
     job_id: int | None = None,
     qdrant: Any = None,
     embedder: Any = None,
+    slot_tap_id: str | None = None,
 ) -> dict[str, Any]:
     """Execute one conversation turn through LangGraph with grounding and Zero-Work Guard."""
     run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -197,6 +223,8 @@ async def run_agent_turn(
             "conversation_id": conversation_id,
             "run_id": run_id,
             "user_message": user_message,
+            # M6 Step 1: fresh every turn so a stale tap never persists.
+            "slot_tap_id": slot_tap_id,
             "messages": history,
             "tool_outputs": [],
             # price_outputs / kb_price_amounts carry across turns via the
@@ -242,18 +270,24 @@ async def run_agent_turn(
             final_state = await _run_with_pg()
         except Exception as exc:
             print(f"{jtag}state load checkpointer=MemorySaver fallback ({type(exc).__name__}: {str(exc)[:200]})", flush=True)
-            final_state = await _invoke(MemorySaver())
+            final_state = await _invoke(_get_fallback_memory_saver())
     else:
         print(f"{jtag}state load checkpointer=MemorySaver", flush=True)
-        final_state = await _invoke(MemorySaver())
+        final_state = await _invoke(_get_fallback_memory_saver())
 
     reply = final_state.get("reply", "")
     tool_outputs = list(final_state.get("tool_outputs", []))
     handoff = bool(final_state.get("handoff", False))
 
-    # Grounding check on numbers when tool outputs exist
-    if tool_outputs:
+    # Grounding check on numbers. Tool outputs hon ya na hon — reply me
+    # number hai to check chalega: bina tool call ke LLM invented number
+    # bol de to wo bhi block + SecurityEvent hona chahiye (audit poora).
+    if tool_outputs or extract_numbers(reply):
         allowed_sources = list(tool_outputs)
+        # Customer ke apne message ke numbers echo karna invention nahi
+        # hai (price guard alag se currency ko services table se hi
+        # verify karta hai, isliye price echo phir bhi block hoga).
+        allowed_sources.append(user_message)
         # Allow parsed date/time numbers echoed from the customer's booking request (not prices)
         if final_state.get("intent") == "booking":
             parsed_dt = parse_hinglish_datetime(user_message, turn_now)
@@ -319,7 +353,7 @@ async def run_agent_turn(
 
     intent_for_summary = (
         "booking"
-        if final_state.get("intent") == "confirm"
+        if final_state.get("intent") in ("confirm", "order_confirm", "order_later", "order_cancel")
         else ("faq" if final_state.get("intent") in ("support", "clarify", "offtopic") else final_state.get("intent", "faq"))
     )
     summary: RunSummary = build_run_summary(
@@ -339,6 +373,7 @@ async def run_agent_turn(
         "intent": final_state.get("intent"),
         "pending_action": final_state.get("pending_action"),
         "pending_offer": final_state.get("pending_offer"),
+        "pending_order": final_state.get("pending_order"),
         "tool_events": final_state.get("tool_events", []),
         "run_summary": summary,
     }

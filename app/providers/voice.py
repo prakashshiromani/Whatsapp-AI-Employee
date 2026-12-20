@@ -99,7 +99,8 @@ def make_voice_text(reply: str, max_chars: int = MAX_TTS_CHARS) -> str:
     must never cut a price or a date (brief §5.7). Remaining budget is
     filled with the reply's leading sentences, in original order.
     """
-    text = " ".join((reply or "").split())
+    # WhatsApp bold markers are visual only — never speak asterisks.
+    text = " ".join((reply or "").replace("*", "").split())
     if len(text) <= max_chars:
         return text
 

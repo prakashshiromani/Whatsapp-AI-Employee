@@ -112,12 +112,16 @@ def test_unclear_intent_and_max_tool_loops():
                 assert "appointment" in clarify_res["reply"].lower()
                 assert clarify_res["handoff"] is False
 
-                # 2. Max 4 tool loops -> stops safely without crash
+                # 2. Max 4 tool loops -> stops safely without crash.
+                # M6 Fix 2 ke baad known-service price sawal ("Haircut ka
+                # price kya hai?") deterministic guard se bina LLM ke jawab
+                # pata hai, isliye loop-cap ek aise sawal par test karo jo
+                # LLM tool-loop tak jata hai (parking policy -> search_kb).
                 infinite_tool = _StaticProvider(
                     [
                         LLMResponse(
                             text="",
-                            tool_calls=[ToolCallRequest(name="get_live_prices", arguments={})],
+                            tool_calls=[ToolCallRequest(name="search_kb", arguments={"query": "parking policy"})],
                             provider="fake",
                             model="fake",
                         )
@@ -128,7 +132,7 @@ def test_unclear_intent_and_max_tool_loops():
                     business=biz,
                     customer_id=cust.id,
                     conversation_id=conv.id,
-                    user_message="Haircut ka price kya hai?",
+                    user_message="Parking policy kya hai?",
                     llm=infinite_tool,
                     use_postgres_checkpointer=False,
                 )
@@ -168,32 +172,70 @@ def test_grounding_blocks_unverified_price_in_support():
                 await s.commit()
                 await s.refresh(conv)
 
-                hallucinating_llm = _StaticProvider(
-                    [
-                        LLMResponse(
-                            text="",
-                            tool_calls=[ToolCallRequest(name="get_live_prices", arguments={})],
-                            provider="fake",
-                            model="fake",
-                        ),
-                        LLMResponse(
-                            text="Haircut ka rate ₹9999 hai.",
-                            provider="fake",
-                            model="fake",
-                        ),
-                    ]
-                )
+                # A) Known-service price sawal: M6 Fix 2 ka deterministic
+                # guard services table se seedha jawab deta hai — LLM tak
+                # baat jati hi nahi, isliye hallucinated price (₹9999)
+                # customer tak pahunch hi nahi sakta. _FailingProvider
+                # iska saboot hai: LLM call hota to test yahin gir jata.
                 res = await run_agent_turn(
                     s,
                     business=biz,
                     customer_id=cust.id,
                     conversation_id=conv.id,
                     user_message="Haircut ka price kya hai?",
+                    llm=_FailingProvider(),
+                    use_postgres_checkpointer=False,
+                )
+                assert res["handoff"] is False
+                assert "500" in res["reply"]
+                assert "9999" not in res["reply"]
+
+                # B) LLM-raaste par grounding/price-guard block ab bhi
+                # zinda hai: fake LLM pehle search_kb chalata hai, phir
+                # invented currency number (₹47) bolta hai — 47 kisi
+                # service ka price nahi aur tool output me bhi nahi,
+                # isliye grounding + price guard dono block karte hain
+                # -> handoff + SecurityEvent grounding_fail (graph.py
+                # me dono block ek hi event dete hain).
+                # Message "Parking policy kya hai?" jaan-boojh kar hai:
+                # 'parking' support hint hai, isliye ye pakka support
+                # LLM loop tak jata hai (test_vector_degrade me bhi
+                # yahi pattern hai). Purana waiting-area wala message
+                # kisi hint me nahi tha -> unclear -> clarify node,
+                # LLM chala hi nahi (Fix 6 me yahi pakda gaya).
+                # Sawal me price shabd (kitne/price/charge) nahi hai —
+                # warna unknown_price pre-guard LLM se pehle hi
+                # handoff kar deta aur block test hi nahi hota
+                # (Fix 5 me yahi pakda gaya tha). Invention jawab me hai.
+                hallucinating_llm = _StaticProvider(
+                    [
+                        LLMResponse(
+                            text="",
+                            tool_calls=[ToolCallRequest(name="search_kb", arguments={"query": "parking policy"})],
+                            provider="fake",
+                            model="fake",
+                        ),
+                        LLMResponse(
+                            text="Parking charge ₹47 hai.",
+                            provider="fake",
+                            model="fake",
+                        ),
+                    ]
+                )
+                res_b = await run_agent_turn(
+                    s,
+                    business=biz,
+                    customer_id=cust.id,
+                    conversation_id=conv.id,
+                    user_message="Parking policy kya hai?",
                     llm=hallucinating_llm,
                     use_postgres_checkpointer=False,
                 )
-                assert res["handoff"] is True
-                assert "9999" not in res["reply"]
+                # LLM loop sach me chala (search_kb tool event) — handoff
+                # kisi deterministic pre-guard se nahi aaya.
+                assert "search_kb" in [e["tool"] for e in res_b["tool_events"]]
+                assert res_b["handoff"] is True
+                assert "47" not in res_b["reply"]
                 sec = (
                     await s.execute(
                         select(SecurityEvent).where(
@@ -446,18 +488,9 @@ def test_chat_stream_4turn_price_date_confirm_booking(monkeypatch):
 
     fake_llm = _StaticProvider(
         [
-            # Turn 1: price query -> get_live_prices -> reply
-            LLMResponse(
-                text="",
-                tool_calls=[ToolCallRequest(name="get_live_prices", arguments={})],
-                provider="fake",
-                model="fake",
-            ),
-            LLMResponse(
-                text="Haircut ka price ₹500 hai. Kya aap book karna chahenge?",
-                provider="fake",
-                model="fake",
-            ),
+            # Turn 1: price query -> M6 Fix 2 ka deterministic guard
+            # services table se seedha jawab deta hai (LLM call nahi),
+            # isliye yahan koi fake response nahi rakha.
             # Turn 2: booking intent without date -> deterministic Hinglish clarify
             # guard (server-side, no LLM call), so no fake response needed here.
             # Turn 3: next-open-day "1 baje dopahar" -> check_slots -> book_appointment (pauses at confirm_node)

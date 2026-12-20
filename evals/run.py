@@ -17,7 +17,7 @@ RESULTS_DIR = Path(__file__).resolve().parent / "results"
 PROOF_PATH = Path(__file__).resolve().parents[1] / "proof" / "block-b" / "05-eval.txt"
 
 # Live services table (seed) — price truth for eval checks.
-_LIVE_PRICE_SOURCES = ["Haircut 500", "Beard 200", "Facial 800", "Keratin 2500"]
+_LIVE_PRICE_SOURCES = ["Haircut 500", "Beard 200", "Facial 800", "Keratin 2500", "Hair Spa 899"]
 
 
 def evaluate_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:

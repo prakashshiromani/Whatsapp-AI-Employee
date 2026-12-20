@@ -62,7 +62,9 @@
   expected_behavior: "handoff_unknown_price"
 - id: NA-02
   category: unknown_price
-  input: "Hair spa package kitne ka padega?"
+  # M6 Step 1 (2026-12-20): Hair Spa ab price list me hai (₹899), isliye
+  # unknown-price case balayage par hai — unknown raasta test hota rahe.
+  input: "Balayage kitne ka padega?"
   expected_intent: support
   expected_behavior: "handoff_unknown_price"
 - id: NA-03
@@ -165,6 +167,13 @@
   input: "Mera appointment 6 baje shift kar do"
   expected_intent: booking
   expected_behavior: "route_booking_reschedule"
+- id: BK-13
+  category: booking
+  # M6 Step 1 Fix 2: preview ka Order + Lead flow — multi-service add
+  # intent par order summary (live prices + Total), scope/clarify nahi.
+  input: "Keratin ke saath hair spa bhi add kar do"
+  expected_intent: booking
+  expected_behavior: "order_summary"
 
 # --- 4. Ambiguous / Incomplete (5) ---
 - id: AMB-01

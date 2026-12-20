@@ -158,8 +158,13 @@ def test_vector_store_down_rag_fails_safe_while_booking_and_prices_work(monkeypa
                     use_postgres_checkpointer=False,
                 )
                 assert str(int(svc.price_inr)) in price_res["reply"]
+                assert price_res["handoff"] is False
+                # M6 Fix 2: known-service price jawab deterministic guard
+                # se services table se aata hai — get_live_prices tool
+                # call nahi hota, isliye vector store down hone par bhi
+                # price sahi milta hai.
                 price_tools = [e["tool"] for e in price_res["tool_events"]]
-                assert "get_live_prices" in price_tools
+                assert "get_live_prices" not in price_tools
 
                 # (c) Booking flow still completes end-to-end
                 now_ist = datetime(2030, 2, 4, 10, 0, tzinfo=IST)  # Monday

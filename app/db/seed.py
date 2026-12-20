@@ -28,6 +28,9 @@ SEED_SERVICES = [
     ("Beard", 20, Decimal("200.00")),
     ("Facial", 45, Decimal("800.00")),
     ("Keratin", 90, Decimal("2500.00")),
+    # M6 Step 1 (2026-12-20, user faisla): Hair Spa price list me —
+    # preview ka Order flow (Keratin + Hair Spa) asal table se chale.
+    ("Hair Spa", 45, Decimal("899.00")),
 ]
 
 SEED_STAFF = ["Ravi", "Sana"]

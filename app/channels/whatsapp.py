@@ -1,12 +1,43 @@
 """Meta WhatsApp Cloud API adapter & payload parsers (TRD §6, api.md §5.1)."""
 import asyncio
+import re
 from dataclasses import dataclass
+from datetime import date, datetime, time
 from typing import Any, Protocol
+from zoneinfo import ZoneInfo
 
 import httpx
 from pydantic import BaseModel, Field
 
 GRAPH_BASE = "https://graph.facebook.com/v21.0"
+IST = ZoneInfo("Asia/Kolkata")
+
+# M6 Step 1: interactive list row id for a bookable slot.
+# Format: slot_YYYYMMDD_HHMM_staffId (IST wall time). The id is only a
+# pointer — the server re-validates the slot against the DB on tap, so a
+# stale or forged id can never book anything by itself.
+_SLOT_ROW_RE = re.compile(r"^slot_(\d{8})_(\d{4})_(\d+)$")
+
+
+def build_slot_row_id(slot_dt: datetime, staff_id: int) -> str:
+    """List row id for a slot (Meta limit: 200 chars)."""
+    ist = slot_dt.astimezone(IST)
+    return f"slot_{ist.strftime('%Y%m%d')}_{ist.strftime('%H%M')}_{int(staff_id)}"
+
+
+def parse_slot_row_id(row_id: str | None) -> tuple[date, time, int] | None:
+    """Parse a slot row id back to (IST date, IST time, staff_id); None if malformed."""
+    if not row_id:
+        return None
+    m = _SLOT_ROW_RE.match(row_id.strip())
+    if not m:
+        return None
+    try:
+        d = datetime.strptime(m.group(1), "%Y%m%d").date()
+        t = datetime.strptime(m.group(2), "%H%M").time()
+    except ValueError:
+        return None
+    return d, t, int(m.group(3))
 
 
 @dataclass(frozen=True)
@@ -20,6 +51,11 @@ class InboundMessage:
     profile_name: str | None = None
     media_mime: str | None = None
     media_voice: bool = False
+    # M6 Step 1: interactive reply identity. reply_kind is "button" or
+    # "list"; reply_id is the tapped button/row id (slot rows use
+    # build_slot_row_id). body stays the human title for history/LLM.
+    reply_id: str | None = None
+    reply_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -69,18 +105,24 @@ def parse_webhook_events(
                 media_id: str | None = None
                 media_mime: str | None = None
                 media_voice = False
+                reply_id: str | None = None
+                reply_kind: str | None = None
 
                 if msg_type == "text":
                     body = str(msg.get("text", {}).get("body", ""))
                 elif msg_type == "interactive":
                     inter = msg.get("interactive", {})
                     if "button_reply" in inter:
+                        reply_kind = "button"
+                        reply_id = str(inter["button_reply"].get("id") or "") or None
                         body = str(
                             inter["button_reply"].get("title")
                             or inter["button_reply"].get("id")
                             or ""
                         )
                     elif "list_reply" in inter:
+                        reply_kind = "list"
+                        reply_id = str(inter["list_reply"].get("id") or "") or None
                         body = str(
                             inter["list_reply"].get("title")
                             or inter["list_reply"].get("id")
@@ -110,6 +152,8 @@ def parse_webhook_events(
                         profile_name=contacts.get(wa_id),
                         media_mime=media_mime,
                         media_voice=media_voice,
+                        reply_id=reply_id,
+                        reply_kind=reply_kind,
                     )
                 )
 
@@ -120,6 +164,13 @@ class WhatsAppSender(Protocol):
     async def send_text(self, to_wa_id: str, text: str) -> dict[str, Any]: ...
     async def send_interactive_buttons(
         self, to_wa_id: str, body_text: str, buttons: list[tuple[str, str]]
+    ) -> dict[str, Any]: ...
+    async def send_list_message(
+        self,
+        to_wa_id: str,
+        body_text: str,
+        button_text: str,
+        sections: list[dict[str, Any]],
     ) -> dict[str, Any]: ...
     async def send_audio(self, to_wa_id: str, audio_bytes: bytes) -> dict[str, Any]: ...
     async def send_voice(self, to_wa_id: str, ogg_bytes: bytes) -> dict[str, Any]: ...
@@ -191,6 +242,66 @@ class MetaWhatsAppClient:
                 },
             }
         )
+
+    async def send_list_message(
+        self,
+        to_wa_id: str,
+        body_text: str,
+        button_text: str,
+        sections: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Interactive list message (M6 Step 1, Meta list format).
+
+        sections: [{"title": str, "rows": [{"id", "title", "description"}]}]
+        Meta limits enforced here: button <=20, section/row title <=24,
+        description <=72, row id <=200, max 10 rows total. Never raises:
+        returns {"ok": False, "error": ...} so the caller can fall back
+        to buttons/text when the list send fails.
+        """
+        clean_sections: list[dict[str, Any]] = []
+        rows_total = 0
+        for sec in sections[:10]:
+            rows: list[dict[str, Any]] = []
+            for row in sec.get("rows", []):
+                if rows_total >= 10:
+                    break
+                rid = str(row.get("id", ""))[:200]
+                title = str(row.get("title", ""))[:24]
+                if not rid or not title:
+                    continue
+                item: dict[str, Any] = {"id": rid, "title": title}
+                desc = str(row.get("description", ""))[:72]
+                if desc:
+                    item["description"] = desc
+                rows.append(item)
+                rows_total += 1
+            if rows:
+                entry: dict[str, Any] = {"rows": rows}
+                stitle = str(sec.get("title", ""))[:24]
+                if stitle:
+                    entry["title"] = stitle
+                clean_sections.append(entry)
+        if not clean_sections:
+            return {"ok": False, "error": "no_rows"}
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to_wa_id,
+            "type": "interactive",
+            "interactive": {
+                "type": "list",
+                "body": {"text": body_text[:1024]},
+                "action": {
+                    "button": button_text[:20],
+                    "sections": clean_sections,
+                },
+            },
+        }
+        try:
+            result = await self._post(payload)
+        except Exception as exc:
+            print(f"send fail list {type(exc).__name__}", flush=True)
+            return {"ok": False, "error": type(exc).__name__}
+        return {"ok": True, **result}
 
     async def upload_media(
         self, media_bytes: bytes, *, mime: str = "audio/ogg", filename: str = "reply.ogg"

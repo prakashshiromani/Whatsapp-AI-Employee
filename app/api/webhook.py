@@ -172,8 +172,8 @@ async def receive_webhook(
             await db.execute(
                 text(
                     """
-                    INSERT INTO messages (conversation_id, wa_message_id, direction, type, body, media_id)
-                    VALUES (:cid, :mid, 'in', :mtype, :body, :media_id)
+                    INSERT INTO messages (conversation_id, wa_message_id, direction, type, body, media_id, reply_id)
+                    VALUES (:cid, :mid, 'in', :mtype, :body, :media_id, :reply_id)
                     ON CONFLICT (wa_message_id) DO NOTHING
                     RETURNING id
                     """
@@ -184,6 +184,7 @@ async def receive_webhook(
                     "mtype": msg.msg_type,
                     "body": msg.body,
                     "media_id": msg.media_id,
+                    "reply_id": msg.reply_id,
                 },
             )
         ).scalar_one_or_none()

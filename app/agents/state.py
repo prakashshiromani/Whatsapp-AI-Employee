@@ -19,6 +19,17 @@ class AgentState(TypedDict, total=False):
     slots_filled: dict[str, Any]
     pending_action: dict[str, Any] | None
     pending_offer: dict[str, Any] | None
+    # M6 Step 1: tapped interactive-list row id for this turn (slot rows).
+    # Set fresh every turn by run_agent_turn; None for typed/voice turns.
+    slot_tap_id: str | None
+    # M6 Step 1 Fix 2 (service detection + Order/Lead flow):
+    # pending_order = multi-service order awaiting [Order confirm];
+    # created ONLY on confirm (Order + Lead rows), never before.
+    # detected_service_ids / unknown_addon are set fresh each turn by the
+    # supervisor from the live services table (never hardcoded names).
+    pending_order: dict[str, Any] | None
+    detected_service_ids: list[int]
+    unknown_addon: str | None
     retrieved_chunks: list[str]
     tool_outputs: list[str]
     # M3 price-truth guard: outputs that may carry prices (services table only),
