@@ -21,6 +21,7 @@
 <div class="card">
   <h2>Aaj ki {{ tpl.action_label }} ({{ bookings_count }})</h2>
   {% if today_list %}
+    <div class="list-grid">
     {% for b in today_list %}
     <div class="row-item">
       <div class="row-main">
@@ -30,6 +31,7 @@
       <div class="row-side"><span class="badge badge-{{ b.status }}">{{ b.status }}</span></div>
     </div>
     {% endfor %}
+    </div>
     {% if more_count %}<p class="muted" style="margin-top:10px;">+{{ more_count }} aur — <a href="/dashboard/bookings">saari dekho</a></p>{% endif %}
   {% else %}
     <div class="empty-state">

@@ -48,9 +48,12 @@ body.motion-kam { --dur: 1ms; }
 @media (prefers-reduced-motion: reduce) {
   body:not(.motion-full) { --dur: 1ms; }
 }
-h1, h2, h3 { font-family: 'Playfair Display', Georgia, 'Times New Roman', serif; color: var(--heading); margin: 0 0 10px; }
-h1 { font-size: 26px; }
-h2 { font-size: 20px; }
+/* Preview font niyam (2026-12-21 desktop fix): Playfair sirf screen title (h1)
+   aur business naam ke liye; section headings Inter bold (preview .dash-sec b). */
+h1 { font-family: 'Playfair Display', Georgia, 'Times New Roman', serif; color: var(--heading); margin: 0 0 10px; font-size: 26px; }
+h2, h3 { font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif; font-weight: 700; color: var(--heading); margin: 0 0 10px; }
+h2 { font-size: 18px; }
+h3 { font-size: 16px; }
 
 /* Keyboard focus — har interactive cheez par saaf ring */
 :focus-visible { outline: 3px solid rgba(56, 189, 248, 0.65); outline-offset: 2px; }
@@ -82,7 +85,7 @@ header.topbar {
   display: flex; align-items: center; justify-content: center; font-size: 15px;
   box-shadow: 0 2px 6px rgba(29, 127, 224, 0.3);
 }
-.brand { font-weight: 700; color: var(--heading); font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.brand { font-family: 'Playfair Display', Georgia, serif; font-weight: 700; color: var(--heading); font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .brand-sub { font-size: 13px; color: var(--muted); }
 .topbar-actions { display: flex; gap: 8px; align-items: center; flex: none; }
 .icon-btn {
@@ -178,7 +181,7 @@ label { display: block; font-size: 14px; font-weight: 600; color: var(--muted); 
 .row-item { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--border); }
 .row-item:last-child { border-bottom: none; }
 .row-main { min-width: 0; }
-.row-name { font-weight: 600; }
+.row-name { font-weight: 600; text-transform: capitalize; }
 .row-sub { color: var(--muted); font-size: 14px; }
 .row-side { text-align: right; flex: none; }
 
@@ -379,3 +382,71 @@ nav.bottom-nav .nav-badge {
   border-radius: 12px; padding: 12px; display: flex; gap: 10px; align-items: center; margin-top: 14px;
 }
 pre.raw { white-space: pre-wrap; font-size: 13px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px; overflow-x: auto; }
+
+/* Desktop sidebar: mobile par chhupa, ≥1024px par dikhta hai (2026-12-21) */
+.sidebar { display: none; }
+
+/* ===== Desktop layout (≥1024px): left sidebar + 1200px content + 2-column grids.
+   Mobile (<1024px) layout bilkul pehle jaisa — yahan ke niyam sirf badi screen par. ===== */
+@media (min-width: 1024px) {
+  body.has-sidebar { padding-left: 248px; padding-bottom: 32px; }
+  body.has-sidebar header.topbar .brand-wrap { display: none; }
+  header.topbar { padding: 12px 28px; }
+  .container { max-width: 1200px; padding: 24px 28px; }
+  nav.bottom-nav { display: none; }
+
+  .sidebar {
+    display: flex; flex-direction: column; gap: 4px;
+    position: fixed; left: 0; top: 0; bottom: 0; width: 248px; z-index: 30;
+    background: #FFFFFF; border-right: 1px solid var(--border-soft);
+    box-shadow: var(--shadow-bar); padding: 20px 14px;
+  }
+  .sidebar-brand {
+    display: flex; align-items: center; gap: 10px; min-width: 0;
+    padding: 2px 6px 18px; margin-bottom: 14px; border-bottom: 1px solid var(--border-soft);
+  }
+  .sidebar a.side-link {
+    display: flex; align-items: center; gap: 12px; min-height: 48px;
+    padding: 12px; border-radius: 12px; position: relative;
+    color: var(--muted); text-decoration: none; font-weight: 600; font-size: 15px;
+    transition: background var(--dur) ease, color var(--dur) ease;
+  }
+  .sidebar a.side-link:hover { background: var(--bg); color: var(--heading); }
+  .sidebar a.side-link.active { background: var(--blue-bg); color: var(--primary); }
+  .sidebar .side-badge {
+    margin-left: auto; min-width: 20px; height: 20px; padding: 0 5px;
+    border-radius: 999px; background: var(--red); color: #fff;
+    font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center;
+  }
+  .sidebar .side-spacer { flex: 1; }
+
+  /* Stat cards: poori width ek row me, bade number */
+  .grid-3 { gap: 14px; }
+  .grid-2 { gap: 14px; }
+  .stat-card { padding: 20px 10px; }
+  .stat-num { font-size: 34px; }
+
+  /* Card lists (Approvals/Leads/Handoffs/Services): 2-column grid */
+  .card-stagger { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .card-stagger > .card { margin-bottom: 0; }
+
+  /* Ek card ke andar wali row lists (bookings/orders/staff): 2 column */
+  .list-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 36px; }
+  .list-grid > .row-item:nth-last-child(2):nth-child(odd) { border-bottom: none; }
+
+  /* More menu: 2 column; onboarding type cards: 4 column */
+  .menu-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .menu-list a, .menu-list .install-row { margin-bottom: 0; }
+  .type-cards { grid-template-columns: repeat(4, 1fr); }
+
+  /* Form zyada faila na lage; chat bubbles padhne layak width par */
+  .card form { max-width: 720px; }
+  input, select, textarea { max-width: 560px; }
+  /* Settings: form ke andar ke cards 2 column, save-bar poori width */
+  form#settings-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  form#settings-form > .card { margin-bottom: 0; }
+  form#settings-form > .save-bar { grid-column: 1 / -1; }
+  #chat-box { max-width: 760px; }
+  #toast { bottom: 32px; }
+  .save-bar { bottom: 16px; }
+}

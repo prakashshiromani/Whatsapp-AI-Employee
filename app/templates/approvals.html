@@ -43,12 +43,14 @@
 {% if decided %}
 <div class="card">
   <h2>Haal ke faisle</h2>
+  <div class="list-grid">
   {% for d in decided %}
   <div class="row-item">
     <div class="row-main"><div class="row-name">{{ d.customer_name }}</div><div class="row-sub">{{ d.action_label }}</div></div>
     <div class="row-side"><span class="badge badge-{{ d.badge }}">{{ d.status }}</span></div>
   </div>
   {% endfor %}
+  </div>
 </div>
 {% endif %}
 {% endblock %}

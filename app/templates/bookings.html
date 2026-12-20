@@ -15,6 +15,7 @@
 
 <div class="card" style="margin-top:14px;">
   {% if appointments %}
+    <div class="list-grid">
     {% for a in appointments %}
     <div class="row-item">
       <div class="row-main">
@@ -41,6 +42,7 @@
       </div>
     </div>
     {% endfor %}
+    </div>
   {% else %}
     <div class="empty-state">
       <div class="big">Is din koi {{ tpl.action_singular }} nahi hai</div>

@@ -758,3 +758,58 @@ def test_dashboard_approval_decide_json_for_fetch(monkeypatch):
     finally:
         asyncio.run(_cleanup_rows(Session, ids))
         _cleanup_client(engine)
+
+
+def test_dashboard_desktop_layout_css_and_markup():
+    """Desktop fix (2026-12-21): ≥1024px par sidebar + 1200px content +
+    2-column grids; mobile bottom-nav aur layout pehle jaisa barkarar."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    css = (root / "app" / "static" / "dashboard.css").read_text(encoding="utf-8")
+    base = (root / "app" / "templates" / "base.html").read_text(encoding="utf-8")
+
+    # Desktop breakpoint, sidebar, chauda content, grids
+    assert "@media (min-width: 1024px)" in css
+    assert ".sidebar" in css
+    assert "max-width: 1200px" in css
+    assert ".list-grid" in css
+    assert "grid-template-columns: repeat(2, minmax(0, 1fr))" in css
+    assert "form#settings-form" in css
+    assert 'class="sidebar"' in base
+    assert "has-sidebar" in base
+    assert "side-link" in base
+
+    # Mobile: bottom-nav markup + fixed positioning barkarar (regression guard)
+    assert 'class="bottom-nav"' in base
+    assert "nav.bottom-nav {" in css
+    assert "position: fixed" in css
+    assert "max-width: 720px" in css  # mobile container pehle jaisa
+
+    # Naam display capitalize — sirf CSS, DB value nahi badalta
+    assert "text-transform: capitalize" in css
+
+    # Font niyam (preview): h1 Playfair (screen title), h2/h3 Inter (section heading)
+    assert "h1 { font-family: 'Playfair Display'" in css
+    assert "h2, h3 { font-family: 'Inter'" in css
+
+
+def test_dashboard_sidebar_renders_only_when_logged_in(monkeypatch):
+    """Sidebar sirf login ke baad render ho; login page par nahi.
+    Mobile bottom-nav DOM me rehta hai (desktop par CSS chhupata hai)."""
+    engine, Session = _make_client(monkeypatch)
+    try:
+        with TestClient(app) as client:
+            lp = client.get("/dashboard/login")
+            assert lp.status_code == 200
+            assert 'class="sidebar"' not in lp.text
+            assert "has-sidebar" not in lp.text
+
+            _login(client)
+            home = client.get("/dashboard")
+            assert home.status_code == 200
+            assert 'class="sidebar"' in home.text
+            assert "has-sidebar" in home.text
+            assert 'class="bottom-nav"' in home.text
+    finally:
+        _cleanup_client(engine)

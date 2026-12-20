@@ -67,12 +67,14 @@
 <div class="card">
   <h2>Staff</h2>
   {% if staff %}
+    <div class="list-grid">
     {% for st in staff %}
     <div class="row-item">
       <div class="row-main"><div class="row-name">{{ st.name }}</div><div class="row-sub">{{ tpl.time_label }} ke liye available</div></div>
       <div class="row-side">{% if st.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}</div>
     </div>
     {% endfor %}
+    </div>
   {% else %}
     <div class="empty-state"><div class="big">Abhi koi staff nahi hai</div><div>Settings se staff jodo.</div></div>
   {% endif %}

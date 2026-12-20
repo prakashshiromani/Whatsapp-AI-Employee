@@ -32,6 +32,7 @@
 <p class="muted">Customer ke confirm orders (Step 1 ke Order flow se bane hue bhi yahi dikhenge).</p>
 {% if orders %}
 <div class="card">
+  <div class="list-grid">
   {% for o in orders %}
   <div class="row-item">
     <div class="row-main">
@@ -42,6 +43,7 @@
     <div class="row-side"><span class="badge badge-{{ o.status }}">{{ o.status }}</span></div>
   </div>
   {% endfor %}
+  </div>
 </div>
 {% else %}
 <div class="card"><div class="empty-state">
