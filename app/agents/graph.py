@@ -105,7 +105,13 @@ async def _cancel_pending_node(state: AgentState) -> AgentState:
         "pending_booking_service": None,
         "reply_kind": None,
         "no_change_reason": "USER_CANCELLED",
-        "reply": "Theek hai, maine ye request cancel kar di hai. Aur koi madad chahiye?",
+        # Q47: pending request band hona booking cancel nahi hai —
+        # jawab me ye saaf rahega, warna customer booking cancel
+        # samajh baithta hai (ID 8 wali galti).
+        "reply": (
+            "Theek hai, ye request band kar di hai. Aapki koi "
+            "booking cancel nahi hui hai. Aur koi madad chahiye?"
+        ),
     }
 
 
@@ -160,6 +166,22 @@ async def _approval_wait_node(state: AgentState) -> AgentState:
         "reply_kind": None,
         "price_outputs": price_outputs,
         "tool_outputs": list(state.get("tool_outputs", [])) + price_outputs,
+    }
+
+
+async def _handoff_wait_node(state: AgentState) -> AgentState:
+    # F7: handoff khula hai — conversation human team ke paas hai.
+    # Bot sirf sach wala intezaar-jawab dega: koi booking/order/
+    # cancel/discount write ya daava nahi, pending state waisa hi.
+    # Team Resolve kare to agla turn aam raaste par chalega.
+    return {
+        "reply": (
+            "Aapki baat hamari team tak pahunch gayi hai — wo jald "
+            "aapse sampark karegi. Team ke jawab tak main booking ya "
+            "order nahi le sakta, kripya thoda intezaar kijiye."
+        ),
+        "reply_kind": None,
+        "handoff": True,
     }
 
 
@@ -343,6 +365,8 @@ def _route_from_supervisor(state: AgentState) -> str:
         return "emergency"
     if intent == "approval_wait":
         return "approval_wait"
+    if intent == "handoff_wait":
+        return "handoff_wait"
     if intent == "approval_switch":
         return "approval_switch"
     if intent == "approval_switch_confirm":
@@ -402,6 +426,7 @@ def build_agent_graph(
     builder.add_node("offtopic", _offtopic_node)
     builder.add_node("emergency", _emergency)
     builder.add_node("approval_wait", _approval_wait_node)
+    builder.add_node("handoff_wait", _handoff_wait_node)
     builder.add_node("approval_switch", _approval_switch_node)
     builder.add_node("approval_switch_confirm", _approval_switch_confirm)
     builder.add_node("opt_out", _opt_out)
@@ -421,12 +446,13 @@ def build_agent_graph(
             "offtopic": "offtopic",
             "emergency": "emergency",
             "approval_wait": "approval_wait",
+            "handoff_wait": "handoff_wait",
             "approval_switch": "approval_switch",
             "approval_switch_confirm": "approval_switch_confirm",
             "opt_out": "opt_out",
         },
     )
-    for node_name in ("booking", "support", "confirm", "cancel_pending", "approval", "handoff", "clarify", "offtopic", "emergency", "approval_wait", "approval_switch", "approval_switch_confirm", "opt_out"):
+    for node_name in ("booking", "support", "confirm", "cancel_pending", "approval", "handoff", "clarify", "offtopic", "emergency", "approval_wait", "handoff_wait", "approval_switch", "approval_switch_confirm", "opt_out"):
         builder.add_edge(node_name, END)
 
     return builder.compile(checkpointer=checkpointer)

@@ -146,6 +146,7 @@ async def execute_tool(
     tool_name: str,
     raw_args: dict[str, Any],
     confirmed: bool = False,
+    price_snapshot: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     """Execute an allow-listed tool with server-injected IDs and audit logging."""
     allowed_names = {t["name"] for t in allowed_tools_for_business(ctx.business_type, role)}
@@ -296,11 +297,6 @@ async def execute_tool(
                 )
 
             staff_obj = await ctx.db.get(Staff, staff_id) if staff_id else None
-            # FixLast: working-hours text ke liye bhi staff sirf isi
-            # business ka hoga (detail rows pehle se scoped hain;
-            # ye dusri raksha hai).
-            if staff_obj is not None and staff_obj.business_id != ctx.business_id:
-                staff_obj = None
             parsed_window = (
                 parse_day_window(staff_obj.working_hours, args.target_date, "Asia/Kolkata")
                 if staff_obj
@@ -533,6 +529,9 @@ async def execute_tool(
 
         if tool_name == "book_appointment":
             args = BookAppointmentInput.model_validate(raw_args)
+            # Q49: price_snapshot sirf server (confirm node) deta
+            # hai — LLM args me keemat kabhi nahi aati (schema
+            # extra=forbid hai, aur snapshot schema se bahar hai).
             appt = await book_appointment(
                 ctx.db,
                 business_id=ctx.business_id,
@@ -543,6 +542,8 @@ async def execute_tool(
                 idempotency_key=args.idempotency_key,
                 confirmed=confirmed,
                 now=ctx.now,
+                price_inr=price_snapshot[0] if price_snapshot else None,
+                discount_inr=price_snapshot[1] if price_snapshot else None,
             )
             read_back = await ctx.db.get(Appointment, appt.id)
             verified = bool(
@@ -571,6 +572,8 @@ async def execute_tool(
                 "status": appt.status,
                 "starts_at": appt.starts_at.isoformat(),
                 "verified": verified,
+                "price_inr": appt.price_inr,
+                "discount_inr": appt.discount_inr,
                 "human_summary": f"Appointment ID {appt.id} ({appt.status}) on {human_dt} ({appt.starts_at.isoformat()})",
             }
 

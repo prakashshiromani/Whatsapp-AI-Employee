@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pwdlib import PasswordHash
 from sqlalchemy import delete, func, or_, select, text, update
@@ -143,9 +143,22 @@ DOC_STATUS_LABELS = {
 }
 
 
+def _initials(name: str | None) -> str:
+    """Q59: avatar ke akshar business ke asal naam se (Mohan Kirana -> MK)."""
+    words = [w for w in (name or "").split() if w]
+    if not words:
+        return "AI"
+    if len(words) == 1:
+        return words[0][:2].upper()
+    return (words[0][0] + words[1][0]).upper()
+
+
 def _tpl(biz: Business | None) -> dict[str, str]:
     btype = (biz.type if biz else "salon") or "salon"
-    return TYPE_TEMPLATES.get(btype, TYPE_TEMPLATES["salon"])
+    tpl = dict(TYPE_TEMPLATES.get(btype, TYPE_TEMPLATES["salon"]))
+    if biz is not None:
+        tpl["avatar"] = _initials(biz.name)
+    return tpl
 
 
 async def _get_dashboard_admin(
@@ -238,6 +251,13 @@ async def _ctx(
         "admin": admin,
         "business": biz,
         "tpl": _tpl(biz),
+        # Q59: logo ho to avatar me wahi dikhe (cache-bust hash ke saath).
+        "has_logo": bool(getattr(biz, "logo_data", None)),
+        "logo_url": (
+            "/dashboard/logo?v=" + hashlib.sha256(biz.logo_data).hexdigest()[:8]
+            if getattr(biz, "logo_data", None)
+            else ""
+        ),
         "biz_type": (biz.type or "salon"),
         # P9b: owner-only rows/pages template isi se chhupata hai;
         # asal rok server gate hai (neeche _owner_page_gate).
@@ -442,6 +462,19 @@ def _money(val: Decimal | int | float | None) -> str:
         return "0"
     d = Decimal(val)
     return f"{d:,.0f}" if d == d.to_integral_value() else f"{d:,.2f}"
+
+
+def _appt_price(a: Any, s: Any) -> Decimal:
+    """Q49: appointment ki keemat = booking-time snapshot.
+
+    Snapshot na ho (purani row) to live service price — wahi
+    purana behavior. Discount wali booking ₹1,900 hi dikhegi,
+    service ka ₹2,500 nahi.
+    """
+    snap = getattr(a, "price_inr", None)
+    if snap is not None:
+        return Decimal(str(snap))
+    return Decimal(str(s.offer_price_inr if s.offer_price_inr is not None else s.price_inr))
 
 
 # --------------------------------------------------- Booking settings sach
@@ -724,7 +757,7 @@ async def _week_collection_chart(
     _, end = _day_bounds(monday + timedelta(days=6), tz)
     rows = (
         await db.execute(
-            select(Appointment.starts_at, Service.price_inr, Service.offer_price_inr)
+            select(Appointment.starts_at, Appointment.price_inr, Service.price_inr, Service.offer_price_inr)
             .join(Service, Service.id == Appointment.service_id)
             .where(
                 Appointment.business_id == business_id,
@@ -736,10 +769,12 @@ async def _week_collection_chart(
         )
     ).all()
     totals = [Decimal("0")] * 7
-    for starts_at, price, offer in rows:
+    for starts_at, snap_price, price, offer in rows:
         idx = (starts_at.astimezone(tz).date() - monday).days
         if 0 <= idx < 7:
-            totals[idx] += Decimal(str(offer if offer is not None else price or 0))
+            # Q49: snapshot pehle, warna live service price.
+            _amt = snap_price if snap_price is not None else (offer if offer is not None else price or 0)
+            totals[idx] += Decimal(str(_amt))
     peak = max(totals) or Decimal("1")
     # P17: preview jaise din ke naam (Mon..Sun), aaj wale par "Aaj".
     chart = [
@@ -1442,8 +1477,8 @@ async def home_page(
                 "ini_class": _icls,
                 "customer_name": c.name or c.wa_id,
                 "service_name": s.name,
-                "detail": f"{s.name} · ₹{_money(s.offer_price_inr if s.offer_price_inr is not None else s.price_inr)}",
-                "price": _money(s.offer_price_inr if s.offer_price_inr is not None else s.price_inr),
+                "detail": f"{s.name} · ₹{_money(_appt_price(a, s))}",
+                "price": _money(_appt_price(a, s)),
                 "status": a.status,
                 "badge_variant": _bv,
                 "badge_label": _bl,
@@ -1798,8 +1833,9 @@ async def bookings_page(
                 "customer_wa_id": c.wa_id,
                 "service_name": s.name,
                 "staff_name": stf.name,
-                "detail": f"{s.name} · {stf.name} · ₹{_money(s.offer_price_inr if s.offer_price_inr is not None else s.price_inr)}",
-                "price": _money(s.offer_price_inr if s.offer_price_inr is not None else s.price_inr),
+                "detail": f"{s.name} · {stf.name} · ₹{_money(_appt_price(a, s))}",
+                "price": _money(_appt_price(a, s)),
+                "discount_inr": int(getattr(a, "discount_inr", 0) or 0),
                 "status": a.status,
                 "badge_variant": _bv,
                 "badge_label": _bl,
@@ -2564,10 +2600,15 @@ async def report_page(
         await db.execute(
             select(
                 func.coalesce(
-                    func.sum(func.coalesce(Service.offer_price_inr, Service.price_inr)), 0
+                    func.sum(func.coalesce(Appointment.price_inr, Service.offer_price_inr, Service.price_inr)), 0
                 )
             )
-            .join(Appointment, Appointment.service_id == Service.id)
+            # Q53 fix (22 Dec): select me sirf func hai, isliye
+            # FROM khud batana padega — warna SQLAlchemy ko
+            # Appointment join ka left side nahi milta aur
+            # report page gir jata hai.
+            .select_from(Appointment)
+            .join(Service, Appointment.service_id == Service.id)
             .where(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= range_start,
@@ -2621,8 +2662,21 @@ async def report_page(
     daily: list[dict[str, Any]] = []
     d = d_from
     while d <= d_to and (d - d_from).days < 62:
-        daily.append({"date": d.strftime("%d %b"), "count": _per_day.get(d, 0)})
+        daily.append(
+            {
+                "date": d.strftime("%d %b"),
+                "day_num": d.strftime("%d"),
+                "mon": d.strftime("%b"),
+                "count": _per_day.get(d, 0),
+                "is_today": d == today,
+            }
+        )
         d += timedelta(days=1)
+    # Q53: x-axis labels ghane na hon — har Nth din ka label, aakhri
+    # din aur aaj hamesha. Baaki columns par label khaali rehta hai.
+    _label_step = 1 if len(daily) <= 10 else (5 if len(daily) <= 31 else 7)
+    for _i, _x in enumerate(daily):
+        _x["show_label"] = _i % _label_step == 0 or _i == len(daily) - 1 or _x["is_today"]
     # Clamp ka asal behavior: roz wala chart pehle 62 din dikhata hai
     # (upar wale total poore range ke hain). Range 62 din se bada ho
     # to ye baat screen par saaf likhi jayegi — chup-chaap kata
@@ -2639,7 +2693,7 @@ async def report_page(
     _, range_end = _day_bounds(d_to, tz)
     top_rows = (
         await db.execute(
-            select(Service.name, func.count(Appointment.id), func.coalesce(func.sum(func.coalesce(Service.offer_price_inr, Service.price_inr)), 0))
+            select(Service.name, func.count(Appointment.id), func.coalesce(func.sum(func.coalesce(Appointment.price_inr, Service.offer_price_inr, Service.price_inr)), 0))
             .join(Appointment, Appointment.service_id == Service.id)
             .where(
                 Appointment.business_id == biz.id,
@@ -2734,6 +2788,13 @@ async def report_page(
     max_daily = max((x["count"] for x in daily), default=0)
     for x in daily:
         x["pct"] = round((x["count"] / max_daily) * 100) if max_daily else 0
+    # Q53: y-axis gridline values (max / beech / 0) — chart padhne layak bane.
+    if max_daily <= 0:
+        daily_grid = [0]
+    elif max_daily == 1:
+        daily_grid = [1, 0]
+    else:
+        daily_grid = [max_daily, math.ceil(max_daily / 2), 0]
 
     ctx = await _ctx(
         db,
@@ -2776,6 +2837,7 @@ async def report_page(
             "total_leads": total_leads,
             "total_hot": total_hot,
             "daily": daily,
+            "daily_grid": daily_grid,
             "top_services": top_services,
             "ai_cost": _money(cost_total),
             "ai_conversations": len(conv_ids),
@@ -3286,6 +3348,9 @@ async def service_update_price(
     request: Request,
     service_id: int,
     price_inr: str = Form(...),
+    name: str = Form(default=""),
+    duration_min: str = Form(default=""),
+    unit_label: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -3308,6 +3373,22 @@ async def service_update_price(
         return RedirectResponse(url="/dashboard/services?err=Price+sahi+likho", status_code=303)
     if val < 0:
         return RedirectResponse(url="/dashboard/services?err=Price+0+se+kam+nahi+hoga", status_code=303)
+    # Q52: pencil editor ab naam + time (duration) bhi badalta hai.
+    # Naam khaali bheja jaye to purana naam rehta hai (purane form compat).
+    new_name = name.strip()
+    if new_name:
+        svc.name = new_name[:80]
+    is_kirana = (biz.type or "salon") == "kirana"
+    if is_kirana:
+        svc.unit_label = unit_label.strip()[:40] or None
+    elif duration_min.strip():
+        try:
+            dur = int(duration_min.strip())
+        except ValueError:
+            return RedirectResponse(url="/dashboard/services?err=Time+sahi+likho", status_code=303)
+        if dur < 5 or dur > 600:
+            return RedirectResponse(url="/dashboard/services?err=Time+5+se+600+minute+ke+beech+rakho", status_code=303)
+        svc.duration_min = dur
     svc.price_inr = val
     if svc.offer_price_inr is not None and svc.offer_price_inr >= val:
         svc.offer_price_inr = None
@@ -3692,6 +3773,134 @@ async def settings_save(
     if _booking_updates:
         await _save_booking_settings(db, biz, **_booking_updates)
     return RedirectResponse(url="/dashboard/settings?msg=Settings+save+ho+gayi", status_code=303)
+
+
+@router.post("/settings/whatsapp-connect")
+async def settings_whatsapp_connect(
+    request: Request,
+    wa_phone_number_id: str = Form(...),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Q58: owner apni Meta Phone Number ID yahan jodta hai.
+
+    Token server env me rehta hai; business se sirf Number ID judti
+    hai. ID set hote hi status 'setup pending' banta hai; pehla
+    inbound message aate hi wa_connected sach ho jata hai.
+    """
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/settings/whatsapp-connect")
+    if forbidden is not None:
+        return forbidden
+    number_id = wa_phone_number_id.strip()
+    if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
+        return RedirectResponse(url="/dashboard/settings?err=Number+ID+sahi+daalo+%28sirf+ank%29#wa-connect", status_code=303)
+    clash = (
+        await db.execute(
+            select(Business.id).where(
+                Business.wa_phone_number_id == number_id,
+                Business.id != biz.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if clash is not None:
+        return RedirectResponse(url="/dashboard/settings?err=Ye+Number+ID+pehle+se+kisi+aur+business+se+judi+hai#wa-connect", status_code=303)
+    biz.wa_phone_number_id = number_id
+    await db.commit()
+    return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
+
+
+@router.post("/settings/whatsapp-disconnect")
+async def settings_whatsapp_disconnect(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/settings/whatsapp-disconnect")
+    if forbidden is not None:
+        return forbidden
+    biz.wa_phone_number_id = None
+    await db.commit()
+    return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
+
+
+_LOGO_MAX_BYTES = 1 * 1024 * 1024
+
+
+def _logo_mime(data: bytes) -> str | None:
+    """Magic bytes se asal image type — extension par bharosa nahi."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+@router.post("/settings/logo")
+async def settings_logo_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Q59: owner business logo upload karta hai (DB me, 1 MB cap)."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/settings/logo")
+    if forbidden is not None:
+        return forbidden
+    data = await file.read(_LOGO_MAX_BYTES + 1)
+    if len(data) > _LOGO_MAX_BYTES:
+        return RedirectResponse(url="/dashboard/settings?err=Logo+1+MB+se+bada+hai,+chhoti+image+dalo", status_code=303)
+    mime = _logo_mime(data)
+    if mime is None:
+        return RedirectResponse(url="/dashboard/settings?err=Sirf+PNG,+JPG+ya+WebP+image+chalegi", status_code=303)
+    biz.logo_data = data
+    biz.logo_mime = mime
+    await db.commit()
+    return RedirectResponse(url="/dashboard/settings?saved=1", status_code=303)
+
+
+@router.post("/settings/logo/remove")
+async def settings_logo_remove(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/settings/logo/remove")
+    if forbidden is not None:
+        return forbidden
+    biz.logo_data = None
+    biz.logo_mime = None
+    await db.commit()
+    return RedirectResponse(url="/dashboard/settings?saved=1", status_code=303)
+
+
+@router.get("/logo")
+async def business_logo(
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Login wale admin ke business ka logo (header/profile avatar)."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None or not biz.logo_data:
+        return Response(status_code=404)
+    return Response(
+        content=biz.logo_data,
+        media_type=biz.logo_mime or "image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 @router.post("/settings/staff")

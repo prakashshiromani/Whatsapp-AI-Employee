@@ -7,7 +7,7 @@
   <div class="set-sec"><b>{{ t('settings.business_profile') }}</b></div>
   <div class="set-card">
     <div class="set-row profile-row">
-      <div class="avatar brand set-avatar">{{ tpl.avatar }}</div>
+      <div class="avatar brand set-avatar">{% if has_logo %}<img class="avatar-img" src="{{ logo_url }}" alt="">{% else %}{{ tpl.avatar }}{% endif %}</div>
       <div class="set-main"><b class="profile-name">{{ business.name }}</b><span>{{ biz_type|capitalize }}{% if phone %} · {{ phone }}{% endif %}</span><span>{% if address %}{{ address }} · {% endif %}{{ t('settings.customer_sees_name') }}</span></div>
       {% if is_owner %}<button type="button" class="edit-btn" data-profile-edit aria-expanded="false">Edit</button>{% endif %}
     </div>
@@ -15,6 +15,12 @@
       <label class="field"><span>Business naam</span><input id="biz-name" name="name" type="text" required value="{{ business.name }}" maxlength="120"></label>
       <label class="field"><span>Phone</span><input id="biz-phone" name="phone" type="tel" value="{{ phone }}" maxlength="30" placeholder="Apna business phone"></label>
       <label class="field"><span>Address</span><input id="biz-address" name="address" type="text" value="{{ address }}" maxlength="300" placeholder="Dukaan ka address"></label>
+      <label class="field"><span>{{ t('settings.logo_label') }}</span><input id="biz-logo" name="file" type="file" form="logo-form" accept="image/png,image/jpeg,image/webp"></label>
+      <span class="logo-actions">
+        <button type="submit" class="btn-primary small" form="logo-form">{{ t('settings.logo_upload') }}</button>
+        {% if has_logo %}<button type="submit" class="btn-ghost small" form="logo-remove-form">{{ t('settings.logo_remove') }}</button>{% endif %}
+      </span>
+      <span class="small muted">{{ t('settings.logo_hint') }}</span>
     </div>{% endif %}
     <div class="type-block">
       <b>{{ t('settings.business_type') }}</b>
@@ -28,7 +34,7 @@
     </div>
   </div>
 
-  <div class="set-sec"><b>{{ t('settings.wa_connection') }}</b></div>
+  <div class="set-sec" id="wa-connect"><b>{{ t('settings.wa_connection') }}</b></div>
   <div class="set-card">
     <div class="set-row wa-row">
       <span class="set-ic teal wa-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
@@ -44,6 +50,19 @@
       <div class="set-main"><b>{{ t('settings.failed_msgs') }}</b><span>{% if failed_jobs %}{{ t('settings.failed_some', n=failed_jobs) }}{% else %}{{ t('settings.failed_none') }}{% endif %}</span></div>
       {% if failed_jobs %}<span class="badge cancel"><i></i>{{ failed_jobs }} fail</span>{% else %}<span class="badge ok"><i></i>0 fail</span>{% endif %}
     </div>
+    {% if is_owner %}
+    <div class="set-row wa-connect-row">
+      <div class="set-main">
+        <b>{{ t('settings.wa_connect_label') }}</b>
+        <span>{{ t('settings.wa_connect_guide') }}</span>
+        <span class="wa-connect-form">
+          <input type="text" name="wa_phone_number_id" form="wa-connect-form" inputmode="numeric" autocomplete="off" placeholder="{{ t('settings.wa_connect_ph') }}" aria-label="{{ t('settings.wa_connect_label') }}" required>
+          <button type="submit" class="btn-primary small" form="wa-connect-form">{{ t('settings.wa_connect_btn') }}</button>
+          {% if wa_has_number_id %}<button type="submit" class="btn-ghost small" form="wa-disconnect-form">{{ t('settings.wa_disconnect') }}</button>{% endif %}
+        </span>
+      </div>
+    </div>
+    {% endif %}
   </div>
 
   <div class="set-sec"><b>{{ t('settings.working_hours') }}</b><span>{{ t('settings.working_hours_sub', type=biz_type|capitalize) }}</span></div>
@@ -207,6 +226,10 @@
     <span class="save-note">{{ t('settings.save_note') }}</span>
   </div>
   </form>
+  <form id="wa-connect-form" method="post" action="/dashboard/settings/whatsapp-connect"></form>
+  <form id="wa-disconnect-form" method="post" action="/dashboard/settings/whatsapp-disconnect"></form>
+  <form id="logo-form" method="post" action="/dashboard/settings/logo" enctype="multipart/form-data"></form>
+  <form id="logo-remove-form" method="post" action="/dashboard/settings/logo/remove"></form>
   {% endif %}
 
 <div class="set-sec"><b>{{ t('settings.ui_language') }}</b><span>{{ t('settings.ui_language_sub') }}</span></div>

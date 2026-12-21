@@ -321,6 +321,53 @@ def parse_discount_detailed_text(
     return _parse_discount_detailed(low, price_inr, counter_offer=counter_offer)
 
 
+def parse_target_price_text(text: str) -> int | None:
+    """Saaf final/target price amount (service pata ho ya na ho).
+
+    Matrixfix (2026-12-21): "1900 final price me kar do" bina service
+    naam ke aaye to pehle service poochhi jayegi aur ye target yaad
+    rahega — number discount kabhi nahi banta. Sirf pakke target roop
+    (_TARGET_RES) chalte hain; bare "1900 chalega" fresh maang me
+    ambiguous hi rehta hai (g43).
+    """
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return None
+    for rx in _TARGET_RES:
+        m = rx.search(low)
+        if m:
+            target = int(m.group(1))
+            if target > 0:
+                return target
+    return None
+
+
+def parse_explicit_discount_amount_text(text: str) -> int | None:
+    """Explicit discount amount (\"300 discount do\") bina price ke.
+
+    Service pata na ho to amount yaad rakha jata hai; service chunte
+    hi wahi amount usi service/total par lagta hai. Target roop yahan
+    nahi aata (wo parse_target_price_text ka kaam hai).
+    """
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return None
+    if parse_target_price_text(low) is not None:
+        return None
+    for m in _NUMBER_RE.finditer(low):
+        start, end = m.start(), m.end()
+        nxt = low[end:end + 12].strip().split(" ")[0].strip(".,!?")
+        if nxt in _NON_AMOUNT_NEXT_WORDS:
+            continue
+        val = int(m.group(1))
+        if val <= 0:
+            continue
+        window = low[max(0, start - _EXPLICIT_GAP): end + _EXPLICIT_GAP]
+        if any(w in window for w in _EXPLICIT_WORDS):
+            return val
+    return None
+
+
 _WITHDRAWAL_PHRASES = (
     "discount nahi chahiye",
     "discount nahi lena",
@@ -389,13 +436,21 @@ def detect_discount_request(
         return None
     if any(w in low for w in _PRICE_ATTACK_WORDS):
         return None
-    if not any(w in low for w in _DISCOUNT_WORDS):
-        return None
     svc = services[0]
     price = _price_int(svc)
     if price <= 0:
         return None
     discount, ambiguous, target_high = _parse_discount_detailed(low, price)
+    if not any(w in low for w in _DISCOUNT_WORDS):
+        # Matrixfix2 (g43): service naam ke saath paise ka signal
+        # bina "discount" shabd ke bhi maang hai — target roop
+        # ("Keratin 1900 me kar do") final price hai, akela number
+        # ("Keratin par 1900 chalega") ambiguous hai aur clarify
+        # hoga. Pehle ye LLM par girta tha (provider_fail).
+        if discount is None and not (
+            ambiguous is not None and 100 <= ambiguous <= price
+        ):
+            return None
     if target_high:
         # Customer price ke barabar/zyada par "kar do" keh raha hai —
         # discount maang nahi banti; aam booking raasta price quote karega.
@@ -831,6 +886,10 @@ async def create_discount_approval(
         # Order-scope: items snapshot server-side rehta hai taaki card
         # math (Total − Discount = Actual) hamesha DB se bane.
         action["items"] = list(request.get("items") or [])
+    elif request.get("service_ids"):
+        # Matrixfix: multi-service approval — resume par kul total
+        # aur saari services wapas milengi (price_inr kul hai).
+        action["service_ids"] = [int(i) for i in list(request["service_ids"])]
     if starts_at_iso:
         action["starts_at"] = starts_at_iso
     appr = Approval(

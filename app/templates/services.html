@@ -28,8 +28,14 @@
       {% endif %}
     </div>
     {% if is_owner %}<form method="post" action="/dashboard/services/{{ s.id }}/price" class="price-form svc-editor" id="price-form-{{ s.id }}" hidden>
+      <label class="field"><span>{{ t('services.item_name', item=tpl.item_singular) }}</span><input type="text" id="name-{{ s.id }}" name="name" value="{{ s.name }}" required maxlength="80"></label>
       <div class="ed-row">
         <label>{{ t('services.price_label') }}<input type="number" id="price-{{ s.id }}" name="price_inr" value="{{ s.price_value }}" min="0" step="1" required></label>
+        {% if biz_type == "kirana" %}
+        <label>{{ t('services.unit_label') }}<input type="text" id="unit-{{ s.id }}" name="unit_label" value="{{ s.unit_label or '' }}" maxlength="40" placeholder="kg / packet"></label>
+        {% else %}
+        <label>{{ t('services.duration_label') }}<input type="number" id="duration-{{ s.id }}" name="duration_min" value="{{ s.duration_min or 30 }}" min="5" max="600" step="5" required></label>
+        {% endif %}
       </div>
       <div class="ed-row" style="margin-top: 10px;">
         <button type="submit" class="btn-primary small" style="flex:1;">{{ t('common.save') }}</button>

@@ -742,6 +742,8 @@ async def book_appointment(
     idempotency_key: str,
     confirmed: bool,
     now: datetime | None = None,
+    price_inr: int | None = None,
+    discount_inr: int | None = None,
 ) -> Appointment:
     """Book an appointment atomically; DB exclusion constraint prevents double booking.
 
@@ -833,6 +835,20 @@ async def book_appointment(
         starts_at=_aware(starts_at, tz),
         ends_at=_aware(ends_at, tz),
     )
+    # Q49: charged price ka snapshot yahin (ek hi write point)
+    # banta hai. Server se aaya final price sach hai; discount
+    # usi se derive hota hai taaki price+discount hamesha live
+    # price ke barabar rahe. Snapshot na aaye to live price.
+    _live_price = int(
+        service.offer_price_inr if service.offer_price_inr is not None else service.price_inr
+    )
+    if price_inr is not None:
+        _snapshot_price = max(0, min(int(price_inr), _live_price))
+    elif discount_inr is not None:
+        _snapshot_price = max(0, _live_price - max(0, int(discount_inr)))
+    else:
+        _snapshot_price = _live_price
+    _snapshot_discount = _live_price - _snapshot_price
     appt = Appointment(
         business_id=business_id,
         customer_id=customer_id,
@@ -841,6 +857,8 @@ async def book_appointment(
         starts_at=starts_at,
         ends_at=ends_at,
         status="confirmed",
+        price_inr=_snapshot_price,
+        discount_inr=_snapshot_discount,
         idempotency_key=idempotency_key,
     )
     session.add(appt)
@@ -887,6 +905,7 @@ async def book_multi_appointment(
     idempotency_key: str,
     confirmed: bool,
     now: datetime | None = None,
+    total_discount_inr: int = 0,
 ) -> list[Appointment]:
     """Book back-to-back services in one transaction (F-7).
 
@@ -1007,6 +1026,32 @@ async def book_multi_appointment(
         ends_at=segments[-1]["end"],
     )
 
+    # Matrixfix Q49-multi: kul discount har segment par uski
+    # live price ke hisaab se baantta hai (aakhri segment par
+    # rounding remainder) — har row ka price+discount=live
+    # rehta hai aur kul jod card wala final price hi banta hai.
+    _seg_prices = [
+        int(
+            seg["service"].offer_price_inr
+            if seg["service"].offer_price_inr is not None
+            else seg["service"].price_inr
+        )
+        for seg in segments
+    ]
+    _total_live = sum(_seg_prices)
+    _total_disc = max(0, min(int(total_discount_inr or 0), _total_live))
+    _seg_discounts: list[int] = []
+    _allocated = 0
+    for _i, _p in enumerate(_seg_prices):
+        if _i == len(_seg_prices) - 1:
+            _share = _total_disc - _allocated
+        elif _total_live > 0:
+            _share = (_total_disc * _p) // _total_live
+        else:
+            _share = 0
+        _share = max(0, min(_share, _p))
+        _seg_discounts.append(_share)
+        _allocated += _share
     appts = [
         Appointment(
             business_id=business_id,
@@ -1016,6 +1061,8 @@ async def book_multi_appointment(
             starts_at=seg["start"],
             ends_at=seg["end"],
             status="confirmed",
+            price_inr=_seg_prices[i] - _seg_discounts[i],
+            discount_inr=_seg_discounts[i],
             idempotency_key=keys[i],
         )
         for i, seg in enumerate(segments)

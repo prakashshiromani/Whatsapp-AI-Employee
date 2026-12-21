@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     Text,
     UniqueConstraint,
@@ -36,6 +37,10 @@ class Business(Base):
     type: Mapped[str] = mapped_column(Text, nullable=False, server_default="salon")
     timezone: Mapped[str] = mapped_column(Text, nullable=False, server_default="Asia/Kolkata")
     wa_phone_number_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    # Q59: business logo DB me rehta hai (Render disk redeploy par saaf
+    # ho jata hai); 1 MB cap route par hai.
+    logo_data: Mapped[bytes | None] = mapped_column(LargeBinary)
+    logo_mime: Mapped[str | None] = mapped_column(Text)
     owner_wa_id: Mapped[str] = mapped_column(Text, nullable=False)
     opening_hours: Mapped[dict[str, Any]] = mapped_column(
         JSONB, nullable=False, server_default=text("'{}'::jsonb")
@@ -383,6 +388,14 @@ class Appointment(Base):
     starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     status: Mapped[str] = mapped_column(Text, nullable=False, server_default="confirmed")
+    # Q49: booking ke samay asal charged price ka snapshot —
+    # service price baad me badle ya discount lage, dashboard/
+    # report yahi sach dikhayenge. Purani rows migration se
+    # backfill hongi; NULL matlab snapshot nahi (live price).
+    price_inr: Mapped[int | None] = mapped_column(BigInteger)
+    discount_inr: Mapped[int] = mapped_column(
+        BigInteger, nullable=False, server_default="0"
+    )
     idempotency_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -396,6 +409,14 @@ class Appointment(Base):
         CheckConstraint(
             "status IN ('confirmed','cancelled','completed','no_show')",
             name="ck_appointments_status",
+        ),
+        CheckConstraint(
+            "price_inr IS NULL OR price_inr >= 0",
+            name="ck_appointments_price_nonneg",
+        ),
+        CheckConstraint(
+            "discount_inr >= 0",
+            name="ck_appointments_discount_nonneg",
         ),
         ExcludeConstraint(
             (column("staff_id"), "="),

@@ -18,7 +18,7 @@
   <form method="post" action="/dashboard/onboarding/type">
     <div class="type-grid">
       {% for t_ in types %}
-      <label class="type-card{% if biz_type == t_.key %} selected{% endif %}">
+      <label class="type-card">
         <input type="radio" name="biz_type" value="{{ t_.key }}" {% if biz_type == t_.key %}checked{% endif %}>
         <span class="type-check"><svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
         <span class="type-ic">{{ t_.icon | safe }}</span>
@@ -66,7 +66,7 @@
     <div class="set-main"><b>{{ t('onboarding.step4_number_label') }}</b>{% if wa_number_masked is defined and wa_number_masked %}<span class="ob-wa-num">{{ wa_number_masked }}</span>{% else %}<span>{{ t('onboarding.step4_number_missing') }}</span>{% endif %}</div>
     <p style="margin:10px 0 0;"><span class="badge pend"><i></i>{{ t('onboarding.step4_pending_badge') }}</span> <span class="small muted">{{ t('onboarding.step4_pending_text') }}</span></p>
   </div>
-  <a class="btn-ghost btn-block" href="/dashboard/settings">{{ t('onboarding.step4_connect') }}</a>
+  <a class="btn-ghost btn-block" href="/dashboard/settings#wa-connect">{{ t('onboarding.step4_connect') }}</a>
   {% endif %}
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="3">← {{ t('onboarding.back') }}</button>

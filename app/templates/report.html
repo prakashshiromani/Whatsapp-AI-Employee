@@ -86,9 +86,16 @@
 </div>
 <div class="panel">
   <div class="panel-head"><b>{{ t('report.daily_title', action=tpl.action_label|lower) }}</b><span>{{ t('report.chosen_range') }}</span></div>
-  <div class="chart">
+  <div class="chart daily-chart">
+    <div class="gridlines" aria-hidden="true">
+      {% for gv in daily_grid %}<div class="gridline"><span>{{ gv }}</span></div>{% endfor %}
+    </div>
     {% for day in daily %}
-    <div class="col"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.date }}</span></div>
+    <div class="col{% if day.is_today %} today{% endif %}">
+      <span class="val">{% if day.count %}{{ day.count }}{% endif %}</span>
+      <div class="bar-wrap"><div class="bar" style="height: {{ day.pct }}%"></div></div>
+      <span class="xlab">{% if day.show_label %}{{ day.day_num }}<br>{{ day.mon }}{% endif %}</span>
+    </div>
     {% endfor %}
   </div>
 </div>

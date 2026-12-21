@@ -9,7 +9,7 @@
 <div id="chat-box" class="tc-msgs" aria-live="polite">
   <div class="tc-msg bot">{{ t('chat.welcome') }}</div>
 </div>
-<form id="chat-form" class="tc-input">
+<form id="chat-form" class="tc-input" data-no-guard>
   <input id="chat-input" type="text" required placeholder="{{ t('chat.input_ph') }}" autocomplete="off" aria-label="{{ t('chat.input_label') }}">
   <button type="submit" class="btn-primary small">{{ t('handoffs.send') }}</button>
 </form>
@@ -52,30 +52,46 @@
     box.innerHTML = '';
     addMsg('bot', {{ t('chat.welcome')|tojson }});
   });
+  let sending = false;
   document.getElementById('chat-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (sending) return;
     const input = document.getElementById('chat-input');
+    const btn = e.target.querySelector('button[type="submit"]');
     const msg = input.value.trim();
     if (!msg) return;
+    sending = true;
+    const origText = btn ? btn.textContent : '';
+    if (btn) { btn.disabled = true; btn.textContent = {{ t('js.sending')|tojson }}; }
     addMsg('user', msg);
     input.value = '';
-    const res = await fetch('/chat/stream', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer {{ token }}'},
-      body: JSON.stringify({message: msg, conversation_id: convId})
-    });
-    const text = await res.text();
-    const lines = text.split('\n');
-    for (const line of lines) {
-      if (line.startsWith('data: ')) {
-        try {
-          const data = JSON.parse(line.slice(6));
-          if (data.conversation_id) convId = data.conversation_id;
-          if (data.reply) addMsg('bot', data.reply);
-        } catch {}
+    try {
+      const res = await fetch('/chat/stream', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer {{ token }}'},
+        body: JSON.stringify({message: msg, conversation_id: convId})
+      });
+      if (!res.ok) throw new Error('send failed');
+      const text = await res.text();
+      const lines = text.split('\n');
+      for (const line of lines) {
+        if (line.startsWith('data: ')) {
+          try {
+            const data = JSON.parse(line.slice(6));
+            if (data.conversation_id) convId = data.conversation_id;
+            if (data.reply) addMsg('bot', data.reply);
+          } catch {}
+        }
       }
+    } catch {
+      addMsg('bot', {{ t('chat.send_failed')|tojson }});
+      input.value = msg;
+    } finally {
+      sending = false;
+      if (btn) { btn.disabled = false; btn.textContent = origText; }
+      box.scrollTop = box.scrollHeight;
+      input.focus();
     }
-    box.scrollTop = box.scrollHeight;
   });
 </script>
 {% endblock %}

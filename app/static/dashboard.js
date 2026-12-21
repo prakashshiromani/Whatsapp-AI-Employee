@@ -1162,42 +1162,110 @@
     if (doneBtn) doneBtn.focus();
   }
 
+  /* Q55: time picker = ghadi (analog clock) — pehle ghanta, phir minute.
+     Grid wale 48 button hata diye; value wahi HH:MM rehti hai. */
   function dtOpenTime(raw, display) {
     dtClose();
     var current = (raw.value || '').slice(0, 5);
-    var times = [];
-    for (var h = 0; h < 24; h++) { times.push(dtPad(h) + ':00'); times.push(dtPad(h) + ':30'); }
-    if (current && times.indexOf(current) === -1) { times.push(current); times.sort(); }
+    var parts = current.split(':');
+    var h24 = parts.length === 2 ? parseInt(parts[0], 10) : 10;
+    var min = parts.length === 2 ? parseInt(parts[1], 10) : 0;
+    if (isNaN(h24) || h24 < 0 || h24 > 23) h24 = 10;
+    if (isNaN(min) || min < 0 || min > 59) min = 0;
+    var mode = 'hour'; /* hour -> minute */
     var bd = document.createElement('div');
     bd.className = 'dt-backdrop';
     bd.innerHTML =
       '<div class="dt-sheet" role="dialog" aria-modal="true" aria-label="' + txt('pick-time', 'Samay chuno') + '">' +
         '<div class="dt-head"><div class="dt-title">' + txt('pick-time', 'Samay chuno') + '</div></div>' +
-        '<div class="dt-times" data-dt-times>' +
-          times.map(function (t) {
-            return '<button type="button" class="dt-time' + (t === current ? ' is-sel' : '') + '" data-dt-time="' + t + '">' + dtFmtTime(t) + '</button>';
-          }).join('') +
+        '<div class="dt-clock-read" data-dt-read>' +
+          '<button type="button" class="dt-seg" data-dt-mode="hour" aria-label="' + txt('pick-hour', 'Ghanta chuno') + '"></button>' +
+          '<span class="dt-colon">:</span>' +
+          '<button type="button" class="dt-seg" data-dt-mode="minute" aria-label="' + txt('pick-minute', 'Minute chuno') + '"></button>' +
+          '<span class="dt-ampm">' +
+            '<button type="button" data-dt-ampm="AM">AM</button>' +
+            '<button type="button" data-dt-ampm="PM">PM</button>' +
+          '</span>' +
+        '</div>' +
+        '<div class="dt-clock" data-dt-clock>' +
+          '<div class="dt-hand" data-dt-hand></div>' +
+          '<div class="dt-center"></div>' +
         '</div>' +
         '<div class="dt-foot">' +
           (raw.required ? '' : '<button type="button" class="btn-ghost" data-dt-clear>' + txt('clear', 'Khali karo') + '</button>') +
           '<button type="button" class="btn-ghost" data-dt-cancel>' + txt('close', 'Band karo') + '</button>' +
+          '<button type="button" class="btn-primary" data-dt-done>' + txt('done', 'Pakka karo') + '</button>' +
         '</div>' +
       '</div>';
     document.body.appendChild(bd);
     dtState = { raw: raw, display: display };
     document.addEventListener('keydown', dtKeydown, true);
     bd.addEventListener('click', function (ev) { if (ev.target === bd) dtClose(); });
-    bd.querySelector('[data-dt-times]').addEventListener('click', function (ev) {
-      var b = ev.target.closest('[data-dt-time]');
+    var clock = bd.querySelector('[data-dt-clock]');
+    var hand = bd.querySelector('[data-dt-hand]');
+    var segH = bd.querySelector('[data-dt-mode="hour"]');
+    var segM = bd.querySelector('[data-dt-mode="minute"]');
+
+    function hour12() { var h = h24 % 12; return h === 0 ? 12 : h; }
+    function render() {
+      segH.textContent = String(hour12());
+      segM.textContent = dtPad(min);
+      segH.classList.toggle('is-active', mode === 'hour');
+      segM.classList.toggle('is-active', mode === 'minute');
+      bd.querySelectorAll('[data-dt-ampm]').forEach(function (b) {
+        b.classList.toggle('is-sel', b.getAttribute('data-dt-ampm') === (h24 < 12 ? 'AM' : 'PM'));
+      });
+      var deg = mode === 'hour' ? (hour12() % 12) * 30 : min * 6;
+      hand.style.transform = 'translateX(-50%) rotate(' + deg + 'deg)';
+      clock.querySelectorAll('.dt-num').forEach(function (n) { n.remove(); });
+      for (var i = 0; i < 12; i++) {
+        var val = mode === 'hour' ? (i === 0 ? 12 : i) : i * 5;
+        var ang = (i * 30 - 90) * Math.PI / 180;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'dt-num';
+        btn.textContent = mode === 'hour' ? String(val) : dtPad(val);
+        btn.style.left = (50 + 41 * Math.cos(ang)) + '%';
+        btn.style.top = (50 + 41 * Math.sin(ang)) + '%';
+        var isSel = mode === 'hour' ? val === hour12() : val === min;
+        if (isSel) btn.classList.add('is-sel');
+        btn.setAttribute('data-dt-num', String(val));
+        clock.appendChild(btn);
+      }
+    }
+    clock.addEventListener('click', function (ev) {
+      var b = ev.target.closest('[data-dt-num]');
       if (!b) return;
-      dtSetValue(raw, display, b.getAttribute('data-dt-time'));
+      var val = parseInt(b.getAttribute('data-dt-num'), 10);
+      if (mode === 'hour') {
+        h24 = (val % 12) + (h24 >= 12 ? 12 : 0);
+        mode = 'minute';
+      } else {
+        min = val;
+      }
+      render();
+    });
+    bd.querySelector('[data-dt-read]').addEventListener('click', function (ev) {
+      var seg = ev.target.closest('[data-dt-mode]');
+      if (seg) { mode = seg.getAttribute('data-dt-mode'); render(); return; }
+      var ap = ev.target.closest('[data-dt-ampm]');
+      if (ap) {
+        var wantPM = ap.getAttribute('data-dt-ampm') === 'PM';
+        if (wantPM && h24 < 12) h24 += 12;
+        if (!wantPM && h24 >= 12) h24 -= 12;
+        render();
+      }
+    });
+    bd.querySelector('[data-dt-done]').addEventListener('click', function () {
+      dtSetValue(raw, display, dtPad(h24) + ':' + dtPad(min));
       dtClose();
     });
     bd.querySelector('[data-dt-cancel]').addEventListener('click', dtClose);
     var clearBtn = bd.querySelector('[data-dt-clear]');
     if (clearBtn) clearBtn.addEventListener('click', function () { dtSetValue(raw, display, ''); dtClose(); });
-    var sel = bd.querySelector('.dt-time.is-sel');
-    if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'center' });
+    render();
+    var doneBtn = bd.querySelector('[data-dt-done]');
+    if (doneBtn) doneBtn.focus();
   }
 
   function initDateTimePickers() {

@@ -13,11 +13,11 @@
 <link rel="apple-touch-icon" href="/dashboard/static/icons/icon-180.png">
 <link rel="stylesheet" href="/static/dashboard.css?v=20261221e">
 </head>
-<body class="{{ 'has-sidebar' if admin else 'no-nav' }}"{% if msg %} data-msg="{{ msg }}"{% endif %}{% if err %} data-err="{{ err }}"{% endif %}{% if message %} data-msg="{{ message }}"{% endif %}{% if msg or err or message %} data-sound="{{ toast_sound|default('success') }}"{% endif %} data-txt-sending="{{ t('js.sending') }}" data-txt-login-loading="{{ t('js.login_loading') }}" data-txt-choose="{{ t('js.choose') }}" data-txt-close="{{ t('js.close') }}" data-txt-clear="{{ t('js.clear') }}" data-txt-pick-date="{{ t('js.pick_date') }}" data-txt-pick-time="{{ t('js.pick_time') }}" data-txt-closed-day="{{ t('js.closed_day') }}" data-txt-prev-month="{{ t('js.prev_month') }}" data-txt-next-month="{{ t('js.next_month') }}" data-txt-sound-on="{{ t('js.sound_on') }}" data-txt-sound-off="{{ t('js.sound_off') }}" data-txt-motion-less="{{ t('js.motion_less') }}" data-txt-motion-full="{{ t('js.motion_full') }}" data-txt-this-sound="{{ t('js.this_sound') }}" data-txt-rejected="{{ t('js.rejected') }}" data-txt-decision-saved="{{ t('js.decision_saved') }}" data-txt-morning-report="{{ t('js.morning_report') }}"{% if admin %} data-notif-approval="{{ 1 if notif_approval else 0 }}" data-notif-lead="{{ 1 if notif_lead else 0 }}" data-notif-handoff="{{ 1 if notif_handoff else 0 }}" data-notif-report="{{ 1 if notif_report else 0 }}"{% endif %}>
+<body class="{{ 'has-sidebar' if admin else 'no-nav' }}"{% if msg %} data-msg="{{ msg }}"{% endif %}{% if err %} data-err="{{ err }}"{% endif %}{% if message %} data-msg="{{ message }}"{% endif %}{% if msg or err or message %} data-sound="{{ toast_sound|default('success') }}"{% endif %} data-txt-sending="{{ t('js.sending') }}" data-txt-login-loading="{{ t('js.login_loading') }}" data-txt-choose="{{ t('js.choose') }}" data-txt-close="{{ t('js.close') }}" data-txt-clear="{{ t('js.clear') }}" data-txt-pick-date="{{ t('js.pick_date') }}" data-txt-pick-time="{{ t('js.pick_time') }}" data-txt-done="{{ t('js.done') }}" data-txt-pick-hour="{{ t('js.pick_hour') }}" data-txt-pick-minute="{{ t('js.pick_minute') }}" data-txt-closed-day="{{ t('js.closed_day') }}" data-txt-prev-month="{{ t('js.prev_month') }}" data-txt-next-month="{{ t('js.next_month') }}" data-txt-sound-on="{{ t('js.sound_on') }}" data-txt-sound-off="{{ t('js.sound_off') }}" data-txt-motion-less="{{ t('js.motion_less') }}" data-txt-motion-full="{{ t('js.motion_full') }}" data-txt-this-sound="{{ t('js.this_sound') }}" data-txt-rejected="{{ t('js.rejected') }}" data-txt-decision-saved="{{ t('js.decision_saved') }}" data-txt-morning-report="{{ t('js.morning_report') }}"{% if admin %} data-notif-approval="{{ 1 if notif_approval else 0 }}" data-notif-lead="{{ 1 if notif_lead else 0 }}" data-notif-handoff="{{ 1 if notif_handoff else 0 }}" data-notif-report="{{ 1 if notif_report else 0 }}"{% endif %}>
 {% if admin %}
 <aside class="sidebar" aria-label="Dashboard navigation">
   <div class="sidebar-brand">
-    <div class="avatar brand">{{ tpl.avatar if tpl else "GS" }}</div>
+    <div class="avatar brand">{% if has_logo %}<img class="avatar-img" src="{{ logo_url }}" alt="">{% else %}{{ tpl.avatar if tpl else "GS" }}{% endif %}</div>
     <div>
       <div class="brand">{{ business.name if business else "WhatsApp AI Employee OS" }}</div>
       {% if ai_active is defined and not ai_active %}<div class="brand-sub off"><i></i>{{ t('base.ai_off') }}</div>{% else %}<div class="brand-sub"><i></i>{{ t('base.ai_on') }}</div>{% endif %}
@@ -34,7 +34,7 @@
 {% endif %}
 {% if admin %}<header class="topbar">
   <div class="brand-wrap">
-    <div class="avatar brand">{{ tpl.avatar if tpl else "GS" }}</div>
+    <span class="avatar-wrap"><div class="avatar brand">{% if has_logo %}<img class="avatar-img" src="{{ logo_url }}" alt="">{% else %}{{ tpl.avatar if tpl else "GS" }}{% endif %}</div><i class="presence{% if ai_active is defined and not ai_active %} off{% endif %}"></i></span>
     <div>
       <div class="brand">{{ business.name if business else "WhatsApp AI Employee OS" }}</div>
       {% if ai_active is defined and not ai_active %}<div class="brand-sub off"><i></i>{{ t('base.ai_off') }}</div>{% else %}<div class="brand-sub"><i></i>{{ t('base.ai_on') }}</div>{% endif %}

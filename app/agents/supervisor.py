@@ -18,7 +18,7 @@ import re
 from sqlalchemy import select
 
 from app.agents.state import AgentState
-from app.db.models import Service
+from app.db.models import Handoff, Service
 
 _CONFIRM_WORDS = frozenset(
     {
@@ -430,6 +430,10 @@ def _is_fragment(text: str) -> bool:
     tokens = [t for t in text.split() if t]
     if not tokens or len(tokens) > 4:
         return False
+    # Matrixfix5: number wala turn fragment nahi hai — "2100 me
+    # ho jayega" paisa signal hai, resume use nahi khayega.
+    if re.search(r"\d", text):
+        return False
     if _has_date_signal(text) or _has_time_signal(text):
         return False
     if any(h in text for h in _PRICE_HINTS + _BOOKING_WORDS + _HANDOFF_HINTS):
@@ -639,6 +643,49 @@ def _has_cancel(text: str) -> bool:
     )
 
 
+_APPT_CANCEL_SIG = ("cancel", "radd", "रद्द", "कैंसल")
+_APPT_RESCHED_SIG = (
+    "reschedule", "shift", "badal", "badlo", "change kar",
+    "aage kar", "peeche kar", "time badal",
+)
+
+
+def _explicit_appointment_change(text: str) -> bool:
+    """Q47: saaf appointment cancel/reschedule signal hai kya?
+
+    Live bug (21 Dec 19:38): negotiation ke beech "Meri Appointment
+    ID 8 cancel kar do" cancel_pending ban gaya aur asal booking
+    cancel hui hi nahi. Explicit signal = Appointment ID number,
+    ya "appointment"/"booking" shabd ke saath cancel/reschedule.
+    Bare "cancel kar do" (pending band karna) aur "discount
+    cancel" (discount wapasi) isme NAHI aate — unke purane
+    raaste waise hi rahenge. "order cancel" me bhi appointment
+    signal nahi hota, isliye pending-order wala order_cancel
+    bhi surakshit hai.
+    """
+    t = " ".join((text or "").lower().split())
+    if not t:
+        return False
+    has_cancel = any(w in t for w in _APPT_CANCEL_SIG)
+    has_resched = any(w in t for w in _APPT_RESCHED_SIG)
+    if not (has_cancel or has_resched):
+        return False
+    if re.search(r"appointment\s*id\s*:?\s*\d+", t):
+        return True
+    # "order id 5 cancel" order ka kaam hai, appointment ka nahi.
+    if re.search(r"\border\b", t) and "appointment" not in t and "booking" not in t:
+        return False
+    if re.search(r"\bid\s*:?\s*\d+\b", t):
+        return True
+    if "appointment" in t:
+        return True
+    if re.search(r"booking[^a-z0-9]{0,12}(cancel|radd|reschedule|shift|badal|badlo)", t):
+        return True
+    if re.search(r"(cancel|radd|reschedule|shift|badal|badlo)[^a-z0-9]{0,12}booking", t):
+        return True
+    return False
+
+
 def _resolve_discount_ask_reply(
     msg: str, price_inr: int, prev_dc: dict
 ) -> tuple[int | None, int | None]:
@@ -672,6 +719,17 @@ def _resolve_discount_ask_reply(
             if 0 < target < price_inr:
                 return price_inr - target, None
             return None, prev_amb
+        # Matrixfix5/7: "discount chahiye/do" generic maang hai,
+        # clarify ka jawab nahi — clarify dobara hoga. Sirf
+        # akela choice shabd ("discount", "discount wala")
+        # jawab hai; imperative wali maang ("Keratin par
+        # discount do") purane number ko discount amount
+        # kabhi nahi banayegi.
+        if bare is None and any(
+            w in low
+            for w in ("chahiye", " do", "de do", "dedo", "kar do", "please")
+        ):
+            return None, prev_amb
         if any(w in low for w in ("discount", "off", "chhoot", "chhut", "kam")):
             amount = bare if bare is not None else prev_amb
             return max(0, min(amount, price_inr)), None
@@ -697,6 +755,7 @@ def classify_intent(
     approval_service_ids: tuple[int, ...] = (),
     has_switch_choice: bool = False,
     has_discount_ask: bool = False,
+    has_confirm_action: bool = False,
 ) -> str:
     text = message.lower().strip()
     # G15: emergency sabse pehle — booking/price raasta band, fixed
@@ -716,7 +775,24 @@ def classify_intent(
         # M29: switch choice pehle offer ho chuki hai — confirm par
         # withdraw+nayi service, warna waiting status (choice band).
         if has_switch_choice:
-            if any(h in text for h in _SWITCH_CONFIRM_HINTS) or _has_confirm(text):
+            # Matrixfix4 (M29): switch sirf saaf confirm par hoga
+            # — chhota Haan ya switch shabd. "Blood Test kar do"
+            # ya "discount nahi chahiye" approval chup-chaap
+            # withdraw nahi karega; status ke saath choice dobara.
+            _sw_low = " ".join(text.lower().split())
+            _sw_short_confirm = _sw_low in (
+                "haan", "haan confirm", "ok", "okay", "yes",
+                "theek hai", "haan kar do", "kar do", "haan switch",
+            ) or _sw_low.startswith("haan ")
+            if _sw_short_confirm or any(
+                h in text
+                for h in (
+                    "switch", "withdraw", "dusri service",
+                    "dusra service", "nayi service", "naya service",
+                    "wo kar do", "woh kar do", "wo wala kar do",
+                    "badal kar", "badal do",
+                )
+            ):
                 return "approval_switch_confirm"
             return "approval_wait"
         # M29: approval wali service se ALAG service ki maang ->
@@ -733,6 +809,13 @@ def classify_intent(
             ):
                 return "approval_switch"
         return "approval_wait"
+    # Q47: explicit appointment cancel/reschedule hamesha booking
+    # node ke deterministic handler par jayega — pending state
+    # (negotiation/order/offer) use cancel_pending/order_cancel
+    # me nahi khayega. Approval-pending wala raasta upar hi
+    # band ho chuka hai (M28/M29 waise hi).
+    if _explicit_appointment_change(text):
+        return "booking"
     # A2: typed "Order confirm" hamesha order raasta hai — pending
     # order na ho tab bhi (double-confirm par nodes DB se duplicate
     # sach deta hai; slot offer ke hote hue ye booking-confirm kabhi
@@ -769,6 +852,15 @@ def classify_intent(
             return "order_confirm"
         if _has_cancel(text) or "baad me" in text or "baad mein" in text:
             return "order_cancel" if _has_cancel(text) else "order_later"
+        # Matrixfix4: address ke intezaar me har jawab address
+        # nahi hai — handoff/price/info sawal apne raaste par
+        # jayenge, address capture sirf address-jaisi line par.
+        if any(h in text for h in _HANDOFF_HINTS):
+            return "handoff"
+        if any(h in text for h in _PRICE_HINTS) or any(
+            h in text for h in _INFO_PATTERNS
+        ):
+            return "support"
         return "booking"
 
     # M6 Step 1 Fix 2: pending order ke jawab (button tap ka title bhi
@@ -784,6 +876,20 @@ def classify_intent(
         # poora order cancel kar deta aur "500 discount kar do"
         # confirm shabd pakad kar order bana deta.
         if any(h in text for h in _DISCOUNT_HINTS):
+            return "booking"
+        # Matrixfix4: final-price / explicit amount wala turn
+        # ("1900 final price me kar do") order discount hai —
+        # "kar do" confirm pakad kar poora-price order nahi
+        # banega.
+        from app.services.approval import (
+            parse_explicit_discount_amount_text,
+            parse_target_price_text,
+        )
+
+        if (
+            parse_target_price_text(text) is not None
+            or parse_explicit_discount_amount_text(text) is not None
+        ):
             return "booking"
         # Fix38 G (g24): discount amount poochha gaya tha aur jawab
         # akela amount hai ("500 kar do") — ye order-discount hai,
@@ -818,7 +924,16 @@ def classify_intent(
         # bina service-naam ke, ya chhota haan-wala jawab ("haan"/"ok").
         # Service naam wala message ("Haircut book kar do") naya booking
         # turn hai, purane order ka confirm kabhi nahi.
-        if _has_confirm(text) and not has_pending and not pending_matched:
+        # Matrixfix11: discount context (negotiating/card) has_pending
+        # ko True kar deta tha, isliye order par "Haan" resume ban
+        # jata tha aur order banta hi nahi tha. Asal confirm-card
+        # pending_action ho tabhi Haan booking-confirm ka hai;
+        # warna order par Haan order confirm hai.
+        if (
+            _has_confirm(text)
+            and not pending_matched
+            and (not has_pending or not has_confirm_action)
+        ):
             return "order_confirm"
         # G13: pending order par greeting/fragment -> contextual
         # resume (booking node order ka naam lekar jawab dega),
@@ -844,6 +959,23 @@ def classify_intent(
         _price_only = any(h in text for h in _PRICE_HINTS) and not (
             _has_date_signal(text) or _has_time_signal(text) or "kar do" in text or "kardo" in text
         )
+        # Matrixfix F9 (2026-12-21): info sawal ("Keratin kya hota
+        # hai") mid-booking bhi revision nahi hai — support price
+        # sach ke saath jawab dega, booking zabardasti nahi hogi.
+        # Pehle service naam revision ban kar picker slot offer de
+        # deta tha aur info sawal ka jawab kabhi aata hi nahi tha.
+        _info_only = (
+            bool(service_names and match_services(text, service_names))
+            and any(h in text for h in _INFO_PATTERNS)
+            and not (
+                _has_date_signal(text)
+                or _has_time_signal(text)
+                or "kar do" in text
+                or "kardo" in text
+                or any(h in text for h in _BOOKING_WORDS)
+                or any(h in text for h in _DISCOUNT_HINTS)
+            )
+        )
         # "kar do" akela revision nahi hai ("cancel kar do" pending
         # band karta hai); service/date/time signal ke saath hi
         # badlaav banta hai.
@@ -851,9 +983,11 @@ def classify_intent(
             _rev_service
             or _has_date_signal(text)
             or _has_time_signal(text)
-        ) and not _price_only
+        ) and not _price_only and not _info_only
         if _has_cancel(text) and not _revision:
             return "cancel_pending"
+        if _info_only:
+            return "support"
         if _revision and (_has_cancel(text) or _has_date_signal(text) or _has_time_signal(text) or _rev_service):
             return "booking"
         if "baje" in text:
@@ -964,6 +1098,92 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # M6 Step 1: a slot-list tap is always a booking turn — the tap is
     # re-validated server-side in the booking node, never trusted as-is.
     if state.get("slot_tap_id") or state.get("service_tap_id") or state.get("booking_tap_id"):
+        # Matrixfix: ask_service context me service tap = chuni gayi
+        # service par yaad ki hui final-price/discount maang abhi
+        # resolve hogi (card ya approval) — tap handler use bhool
+        # nahi sakta.
+        _dc_tap = state.get("discount_context") or {}
+        if state.get("service_tap_id") and _dc_tap.get("ask_service") and ctx is not None:
+            from app.channels.whatsapp import parse_service_row_id
+            from app.db.models import Business as _BizTap
+            from app.services.approval import discount_limit_inr as _limit_tap
+
+            _tap_sid = parse_service_row_id(state.get("service_tap_id"))
+            _svc_tap = (
+                await ctx.db.get(Service, int(_tap_sid)) if _tap_sid else None
+            )
+            _biz_tap = await ctx.db.get(_BizTap, ctx.business_id)
+            if (
+                _svc_tap is not None
+                and int(_svc_tap.business_id) == int(ctx.business_id)
+                and _biz_tap is not None
+            ):
+                _price_tap = int(
+                    _svc_tap.offer_price_inr
+                    if _svc_tap.offer_price_inr is not None
+                    else _svc_tap.price_inr
+                )
+                _base_tap = {
+                    "intent": "booking",
+                    "clarification_count": 0,
+                    "detected_service_ids": [],
+                    "unknown_addon": None,
+                    "approval_switch_service": None,
+                    "out_of_stock_names": [],
+                }
+                if _dc_tap.get("ask_amount_after_service"):
+                    return {
+                        **_base_tap,
+                        "approval_request": None,
+                        "discount_context": {
+                            "service_id": int(_svc_tap.id),
+                            "service_name": _svc_tap.name,
+                            "price_inr": _price_tap,
+                            "ask_amount": True,
+                            "source": "discount_ask",
+                            "fresh_turn": True,
+                        },
+                    }
+                _disc_tap = _dc_tap.get("requested_discount_inr")
+                if _disc_tap is None:
+                    _disc_tap = _price_tap - int(
+                        _dc_tap.get("requested_final_price_inr") or 0
+                    )
+                _disc_tap = int(_disc_tap)
+                if _disc_tap <= 0:
+                    return {
+                        **_base_tap,
+                        "approval_request": None,
+                        "discount_context": None,
+                    }
+                if _disc_tap > _limit_tap(_biz_tap) or _disc_tap >= _price_tap:
+                    return {
+                        **_base_tap,
+                        "intent": "approval",
+                        "approval_request": {
+                            "service_id": int(_svc_tap.id),
+                            "service_name": _svc_tap.name,
+                            "price_inr": _price_tap,
+                            "discount_inr": _disc_tap,
+                            "final_price_inr": _price_tap - _disc_tap,
+                            "needs_approval": True,
+                            "ask_amount": False,
+                        },
+                    }
+                return {
+                    **_base_tap,
+                    "approval_request": None,
+                    "discount_context": {
+                        "service_id": int(_svc_tap.id),
+                        "service_name": _svc_tap.name,
+                        "price_inr": _price_tap,
+                        "discount_inr": _disc_tap,
+                        "final_price_inr": _price_tap - _disc_tap,
+                        "source": "within_limit",
+                        "fresh_turn": True,
+                        "negotiating": True,
+                    },
+                }
         # Tap turn par detection fresh rakho — purana detected/addon
         # is turn ka sach nahi hai (tap handler use padhta bhi nahi).
         return {
@@ -1073,7 +1293,11 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
             _approval_ids.append(_sid)
     intent = classify_intent(
         msg,
-        has_pending=has_pending,
+        # Matrixfix2: discount_context (ask/negotiating) bhi
+        # mid-booking hai — bare cancel wahan cancel_pending
+        # banega (dc saaf), warna "cancel kar do" booking ban kar
+        # amount sawal dobara poochhta tha.
+        has_pending=has_pending or bool(state.get("discount_context")),
         service_names=services or None,
         has_pending_order=has_pending_order,
         has_booking_offer=bool(state.get("pending_booking_service")),
@@ -1084,6 +1308,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         approval_service_ids=tuple(_approval_ids),
         has_switch_choice=bool(state.get("approval_switch_service")),
         has_discount_ask=bool((state.get("discount_context") or {}).get("ask_amount")),
+        has_confirm_action=bool(state.get("pending_action")),
     )
     # Fix18 (g24): discount wapasi pending state ke saath hamesha
     # booking node ka kaam hai (full-price summary/offer + dc
@@ -1237,9 +1462,18 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # customer ke owner bolne se kuch approve nahi hoga. Bina discount
     # wali handoff maang par detect None deta hai, intent handoff hi
     # rehta hai.
+    # Matrixfix (2026-12-21): "confirm" intent bhi gate me hai —
+    # staff-choice/picker par "1900 final price me kar do" ka "kar
+    # do" confirm ban jata tha aur paise ka signal kabhi resolve
+    # hi nahi hota tha (choice list dobara aa jati thi). Shudh
+    # "Haan" par detect None deta hai, confirm raasta waisa hi hai.
     if (
         ctx is not None
-        and intent in ("support", "booking", "unclear", "handoff")
+        # Matrixfix5 (F6): approval pending par nayi badi maang
+        # purane approval ko supersede karegi — money gate
+        # approval_wait par bhi chalega, par sirf nayi
+        # needs_approval maang hi intent badlegi (neeche).
+        and intent in ("support", "booking", "unclear", "handoff", "confirm", "approval_wait")
         and (service_rows or has_pending_order)
     ):
         from app.db.models import Business
@@ -1248,6 +1482,9 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
             detect_discount_request,
             detect_order_discount_request,
             discount_limit_inr,
+            is_discount_withdrawal,
+            parse_explicit_discount_amount_text,
+            parse_target_price_text,
         )
 
         biz_row = await ctx.db.get(Business, ctx.business_id)
@@ -1388,14 +1625,47 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "negotiating": True,
                     }
         matched_rows = [s for s in service_rows if int(s.id) in detected]
+        # Matrixfix (2026-12-21): multi-service draft (addon loop /
+        # multi offer) par discount KUL total par lagta hai, ek
+        # service par nahi — warna "X Ray par 300 discount" baaki
+        # chuni services ko chup-chaap gira deta tha. Draft me is
+        # turn bola gaya naya service bhi judta hai (addon loop me
+        # naam lena = add karna).
+        _bctx_m = state.get("pending_booking_context") or {}
+        _offer_m = state.get("pending_offer") or {}
+        _multi_ids: list[int] = []
+        for _src_ids in (_bctx_m.get("service_ids"), _offer_m.get("service_ids")):
+            _clean_ids = [int(i) for i in list(_src_ids or []) if int(i or 0)]
+            if len(_clean_ids) >= 2:
+                _multi_ids = _clean_ids
+                break
+        if _multi_ids:
+            for _d_id in detected:
+                if _d_id not in _multi_ids and len(_multi_ids) < 3:
+                    _multi_ids.append(_d_id)
+        _row_by_id_m = {int(s.id): s for s in service_rows}
+        _multi_rows = [_row_by_id_m[i] for i in _multi_ids if i in _row_by_id_m]
+        if len(_multi_rows) != len(_multi_ids):
+            _multi_ids = []
+            _multi_rows = []
+        _multi_total = sum(
+            int(s.offer_price_inr if s.offer_price_inr is not None else s.price_inr)
+            for s in _multi_rows
+        )
+        _multi_name = " + ".join(s.name for s in _multi_rows)
         # 21 Dec discountfix: single-service discount-ask ka jawab.
         # Jawab me service ka naam nahi hota ("final price", "500 kar
         # do"), isliye matched_rows par nirbhar nahi — purana ask
         # context (service + price server state me) hi sach hai.
         _prev_dc_svc = state.get("discount_context") or {}
         _ask_reply_handled = False
+        # Q47: explicit appointment-cancel message paise ka signal
+        # kabhi nahi hai ("ID 8" ka 8 paisa nahi hai) — discount-ask
+        # jawab, counter-offer aur discount detection teeno band.
+        _q47_explicit_change = _explicit_appointment_change(msg)
         if (
             biz_row is not None
+            and not _q47_explicit_change
             and not has_pending_order
             and _prev_dc_svc.get("ask_amount")
             and _prev_dc_svc.get("scope") != "order"
@@ -1435,17 +1705,36 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "negotiating": True,
                     }
             elif _amb_s is not None:
-                _ask_reply_handled = True
-                intent = "booking"
-                discount_fresh = {
-                    "service_id": int(_prev_dc_svc["service_id"]),
-                    "service_name": _prev_dc_svc.get("service_name") or "Service",
-                    "price_inr": _price_ask,
-                    "ask_amount": True,
-                    "ambiguous_inr": _amb_s,
-                    "source": "discount_ask",
-                    "fresh_turn": True,
-                }
+                # Matrixfix2: din-samay jawab paisa signal nahi hai
+                # — clarify dobara nahi, full-price picker raasta
+                # chalega (nodes temporal yield).
+                from app.services.slots import parse_hinglish_datetime
+
+                _ask_parsed_t = parse_hinglish_datetime(msg, ctx.now)
+                _ask_temporal = bool(
+                    _ask_parsed_t.target_date is not None
+                    or _ask_parsed_t.target_time is not None
+                )
+                if not _ask_temporal:
+                    _ask_reply_handled = True
+                    intent = "booking"
+                    discount_fresh = {
+                        "service_id": int(_prev_dc_svc["service_id"]),
+                        "service_name": _prev_dc_svc.get("service_name") or "Service",
+                        "price_inr": _price_ask,
+                        "ask_amount": True,
+                        "ambiguous_inr": _amb_s,
+                        "source": "discount_ask",
+                        "service_ids": _prev_dc_svc.get("service_ids"),
+                        "fresh_turn": True,
+                    }
+        if _ask_reply_handled and _prev_dc_svc.get("service_ids"):
+            # Multi ask ka jawab: service_ids saath rahega taaki card
+            # kul total par bane (price_inr ask context me kul hi hai).
+            if discount_fresh is not None:
+                discount_fresh["service_ids"] = list(_prev_dc_svc["service_ids"])
+            if approval_request is not None:
+                approval_request["service_ids"] = list(_prev_dc_svc["service_ids"])
         # Q13 (21 Dec live bug): counter-offer intercept. Reject ke
         # baad customer "1800 mai ho sakta hai" bole to service ka
         # naam bhi nahi hota aur "discount" shabd bhi nahi — purana
@@ -1458,7 +1747,8 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         # intercept LLM/booking jawab se pehle hai — bina approval
         # keemat par "haan" mumkin nahi.
         _counter_handled = False
-        if biz_row is not None and not has_pending_order and not _ask_reply_handled:
+        _neg_sid = 0
+        if biz_row is not None and not _q47_explicit_change and not has_pending_order and not _ask_reply_handled:
             _dc_q = state.get("discount_context") or {}
             _neg_sid = 0
             _neg_bare = False
@@ -1482,12 +1772,53 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                 if _act_q.get("service_id"):
                     _neg_sid = int(_act_q["service_id"])
             if not _neg_sid:
+                # Matrixfix5 (F6): pending approval ki service bhi
+                # paisa-context hai — "1900 final price me kar do"
+                # wahi approval supersede karega.
+                _pa_q = state.get("pending_approval") or {}
+                if _pa_q.get("service_id"):
+                    _neg_sid = int(_pa_q["service_id"])
+            if not _neg_sid:
                 _bctx_q = state.get("pending_booking_context") or {}
                 if _bctx_q.get("service_id"):
                     _neg_sid = int(_bctx_q["service_id"])
+                # Matrixfix: booking-choice list ki saari bookings
+                # ek hi service ki hon to wahi service paisa-context
+                # hai; reschedule-target ki service uski booking
+                # row se (customer-scoped) aati hai.
+                if not _neg_sid and _bctx_q.get("kind") == "booking_choice":
+                    _opt_sids = {
+                        int(o.get("service_id") or 0)
+                        for o in list(_bctx_q.get("options") or [])
+                        if int(o.get("service_id") or 0)
+                    }
+                    if len(_opt_sids) == 1:
+                        _neg_sid = _opt_sids.pop()
+                if (
+                    not _neg_sid
+                    and _bctx_q.get("kind") == "reschedule_target"
+                    and _bctx_q.get("appointment_id")
+                ):
+                    from app.db.models import Appointment as _ApptM
+
+                    _appt_m = await ctx.db.get(
+                        _ApptM, int(_bctx_q["appointment_id"])
+                    )
+                    if (
+                        _appt_m is not None
+                        and int(_appt_m.customer_id) == int(ctx.customer_id)
+                        and int(_appt_m.business_id) == int(ctx.business_id)
+                    ):
+                        _neg_sid = int(_appt_m.service_id)
             # Dusri service ka naam = naya topic: purana negotiation
-            # band, aam detection chalega.
-            if _neg_sid and detected and _neg_sid not in detected:
+            # band, aam detection chalega. Multi draft me bola gaya
+            # service draft ka hissa hai — naya topic nahi.
+            if (
+                _neg_sid
+                and detected
+                and _neg_sid not in detected
+                and not (_multi_ids and all(d in _multi_ids for d in detected))
+            ):
                 if _dc_q.get("negotiating") and _dc_q.get("discount_inr") is None:
                     detection["discount_context"] = None
                 _neg_sid = 0
@@ -1501,31 +1832,109 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         if _row_q.offer_price_inr is not None
                         else _row_q.price_inr
                     )
-                    _co = detect_counter_offer(
+                    _name_q = _row_q.name
+                    if _multi_ids:
+                        # Multi draft: counter-offer kul total par.
+                        _neg_sid = _multi_ids[0]
+                        _live_q = _multi_total
+                        _name_q = _multi_name
+                    # Matrixfix11: discount card khula ho (discount
+                    # mil chuka) aur customer sirf akela number
+                    # bole to wo ambiguous hai — final price ya
+                    # discount? Counter-offer target sirf asal
+                    # negotiation (reject ke baad) me banta hai.
+                    # Pehle card par akela 1900 seedha approval
+                    # ban jata tha.
+                    _bare_only = re.fullmatch(
+                        r"\s*\d{2,6}\s*", " ".join((msg or "").lower().split())
+                    )
+                    # Card dc final_price_inr rakhta hai
+                    # (discount pending_action me hota hai) —
+                    # card-open ki pehchan dono se hogi.
+                    _card_open = (
+                        _dc_q.get("final_price_inr") is not None
+                        or _dc_q.get("discount_inr") is not None
+                    )
+                    if _bare_only and _card_open:
+                        _amb_bare = int(_bare_only.group(0).strip())
+                        if 100 <= _amb_bare < _live_q:
+                            _counter_handled = True
+                            intent = "booking"
+                            discount_fresh = {
+                                "service_id": _neg_sid,
+                                "service_name": _name_q,
+                                "price_inr": _live_q,
+                                "ask_amount": True,
+                                "ambiguous_inr": _amb_bare,
+                                "source": "discount_ask",
+                                "fresh_turn": True,
+                                "service_ids": list(_multi_ids) or None,
+                            }
+                    _co = None if _counter_handled else detect_counter_offer(
                         msg,
                         service_id=_neg_sid,
-                        service_name=_row_q.name,
+                        service_name=_name_q,
                         price_inr=_live_q,
                         limit_inr=discount_limit_inr(biz_row),
                         allow_bare=_neg_bare,
                     )
+                    if _co is not None and _multi_ids:
+                        _co["service_ids"] = list(_multi_ids)
                     if _co is not None:
                         if _co.get("signal") in ("withdrawn", "full_price"):
                             # Maang wapas li / poori keemat par raazi:
                             # negotiation band, aam booking raasta.
                             if _dc_q.get("negotiating") and _dc_q.get("discount_inr") is None:
                                 detection["discount_context"] = None
+                        elif (
+                            _co.get("ask_amount")
+                            and _dc_q.get("negotiating")
+                            and _co.get("ambiguous_inr")
+                            and 100 <= int(_co["ambiguous_inr"]) < _live_q
+                        ):
+                            # Matrixfix5 (Q13): reject ke baad akela
+                            # number counter-offer TARGET hai —
+                            # clarify nahi, seedha card/approval.
+                            _target_bare = int(_co["ambiguous_inr"])
+                            _disc_bare = _live_q - _target_bare
+                            _counter_handled = True
+                            if _disc_bare > discount_limit_inr(biz_row):
+                                intent = "approval"
+                                approval_request = {
+                                    "service_id": _neg_sid,
+                                    "service_name": _name_q,
+                                    "price_inr": _live_q,
+                                    "discount_inr": _disc_bare,
+                                    "final_price_inr": _target_bare,
+                                    "needs_approval": True,
+                                    "ask_amount": False,
+                                    "service_ids": list(_multi_ids) or None,
+                                }
+                            else:
+                                intent = "booking"
+                                discount_fresh = {
+                                    "service_id": _neg_sid,
+                                    "service_name": _name_q,
+                                    "price_inr": _live_q,
+                                    "discount_inr": _disc_bare,
+                                    "final_price_inr": _target_bare,
+                                    "source": "within_limit",
+                                    "fresh_turn": True,
+                                    "negotiating": True,
+                                    "service_ids": list(_multi_ids) or None,
+                                }
                         elif _co.get("ask_amount"):
                             _counter_handled = True
                             intent = "booking"
                             discount_fresh = {
                                 "service_id": _neg_sid,
-                                "service_name": _row_q.name,
+                                "service_name": _name_q,
                                 "price_inr": _live_q,
                                 "ask_amount": True,
                                 "ambiguous_inr": _co.get("ambiguous_inr"),
                                 "source": "discount_ask",
                                 "fresh_turn": True,
+                                "service_ids": list(_multi_ids) or None,
                             }
                         elif _co.get("needs_approval"):
                             _counter_handled = True
@@ -1536,18 +1945,43 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                             intent = "booking"
                             discount_fresh = {
                                 "service_id": _neg_sid,
-                                "service_name": _row_q.name,
+                                "service_name": _name_q,
                                 "price_inr": _live_q,
                                 "discount_inr": _co["discount_inr"],
                                 "final_price_inr": _co["final_price_inr"],
                                 "source": "within_limit",
                                 "fresh_turn": True,
                                 "negotiating": True,
+                                "service_ids": list(_multi_ids) or None,
                             }
-        if biz_row is not None and matched_rows and not has_pending_order and not _ask_reply_handled and not _counter_handled:
+        if biz_row is not None and matched_rows and not _q47_explicit_change and not has_pending_order and not _ask_reply_handled and not _counter_handled:
             req = detect_discount_request(
                 msg, matched_rows, limit_inr=discount_limit_inr(biz_row)
             )
+            if req is not None and _multi_ids and int(req.get("service_id") or 0) in _multi_ids:
+                # Multi draft: discount amount wahi, base kul total.
+                _disc_m = req.get("discount_inr")
+                if req.get("ask_amount"):
+                    req = {
+                        **req,
+                        "service_id": _multi_ids[0],
+                        "service_name": _multi_name,
+                        "price_inr": _multi_total,
+                        "service_ids": list(_multi_ids),
+                    }
+                elif _disc_m is not None:
+                    _disc_m = max(0, min(int(_disc_m), _multi_total))
+                    _limit_m = discount_limit_inr(biz_row)
+                    req = {
+                        **req,
+                        "service_id": _multi_ids[0],
+                        "service_name": _multi_name,
+                        "price_inr": _multi_total,
+                        "discount_inr": _disc_m,
+                        "final_price_inr": _multi_total - _disc_m,
+                        "needs_approval": _disc_m > _limit_m or _disc_m >= _multi_total,
+                        "service_ids": list(_multi_ids),
+                    }
             if req is not None:
                 if req.get("ask_amount"):
                     intent = "booking"
@@ -1559,6 +1993,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "ambiguous_inr": req.get("ambiguous_inr"),
                         "source": "discount_ask",
                         "fresh_turn": True,
+                        "service_ids": req.get("service_ids"),
                     }
                 elif req.get("needs_approval"):
                     intent = "approval"
@@ -1574,7 +2009,132 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "source": "within_limit",
                         "fresh_turn": True,
                         "negotiating": True,
+                        "service_ids": req.get("service_ids"),
                     }
+        # Matrixfix (2026-12-21): bina service ke final-price /
+        # discount maang ("1900 final price me kar do" fresh ya
+        # service-picker par). Pehle ye signal kahin resolve hi
+        # nahi hota tha — bot service list dobara dekar maang bhool
+        # jata tha. Ab: service pata na ho to ask_service context
+        # me maang yaad rehti hai; service chunte hi wahi maang
+        # card/approval banti hai. Number discount kabhi nahi
+        # banta (target roop hi final price hai).
+        _prev_dc_ask = state.get("discount_context") or {}
+        _ask_service_handled = False
+        if (
+            _prev_dc_ask.get("ask_service")
+            and not _ask_reply_handled
+            and not _counter_handled
+            and discount_fresh is None
+            and approval_request is None
+            and biz_row is not None
+            and not has_pending_order
+        ):
+            _svc_ask_id = detected[0] if detected else _neg_sid
+            _price_ask_svc = 0
+            _name_ask_svc = "Service"
+            if _multi_ids:
+                _svc_ask_id = _multi_ids[0]
+                _price_ask_svc = _multi_total
+                _name_ask_svc = _multi_name
+            elif _svc_ask_id:
+                _row_ask = _row_by_id_m.get(int(_svc_ask_id))
+                if _row_ask is not None:
+                    _price_ask_svc = int(
+                        _row_ask.offer_price_inr
+                        if _row_ask.offer_price_inr is not None
+                        else _row_ask.price_inr
+                    )
+                    _name_ask_svc = _row_ask.name
+            if _svc_ask_id and _price_ask_svc > 0:
+                _ask_service_handled = True
+                if _prev_dc_ask.get("ask_amount_after_service"):
+                    intent = "booking"
+                    discount_fresh = {
+                        "service_id": int(_svc_ask_id),
+                        "service_name": _name_ask_svc,
+                        "price_inr": _price_ask_svc,
+                        "ask_amount": True,
+                        "source": "discount_ask",
+                        "fresh_turn": True,
+                        "service_ids": list(_multi_ids) or None,
+                    }
+                else:
+                    _disc_ask = _prev_dc_ask.get("requested_discount_inr")
+                    if _disc_ask is None:
+                        _target_ask = int(
+                            _prev_dc_ask.get("requested_final_price_inr") or 0
+                        )
+                        _disc_ask = _price_ask_svc - _target_ask
+                    _disc_ask = int(_disc_ask)
+                    if _disc_ask <= 0:
+                        # Target price ke barabar/zyada: discount
+                        # maang nahi banti, full-price raasta.
+                        detection["discount_context"] = None
+                        intent = "booking"
+                    elif (
+                        _disc_ask > discount_limit_inr(biz_row)
+                        or _disc_ask >= _price_ask_svc
+                    ):
+                        intent = "approval"
+                        approval_request = {
+                            "service_id": int(_svc_ask_id),
+                            "service_name": _name_ask_svc,
+                            "price_inr": _price_ask_svc,
+                            "discount_inr": _disc_ask,
+                            "final_price_inr": _price_ask_svc - _disc_ask,
+                            "needs_approval": True,
+                            "ask_amount": False,
+                            "service_ids": list(_multi_ids) or None,
+                        }
+                    else:
+                        intent = "booking"
+                        discount_fresh = {
+                            "service_id": int(_svc_ask_id),
+                            "service_name": _name_ask_svc,
+                            "price_inr": _price_ask_svc,
+                            "discount_inr": _disc_ask,
+                            "final_price_inr": _price_ask_svc - _disc_ask,
+                            "source": "within_limit",
+                            "fresh_turn": True,
+                            "negotiating": True,
+                            "service_ids": list(_multi_ids) or None,
+                        }
+        if (
+            not _ask_service_handled
+            and discount_fresh is None
+            and approval_request is None
+            and not _ask_reply_handled
+            and not _counter_handled
+            and not matched_rows
+            and not _neg_sid
+            and not _multi_ids
+            and biz_row is not None
+            and not has_pending_order
+            and not _q47_explicit_change
+        ):
+            _target_m = parse_target_price_text(msg)
+            _disc_m2 = (
+                parse_explicit_discount_amount_text(msg)
+                if _target_m is None
+                else None
+            )
+            _ask_after = (
+                _target_m is None
+                and _disc_m2 is None
+                and any(h in msg.lower() for h in _DISCOUNT_HINTS)
+                and not is_discount_withdrawal(msg)
+            )
+            if _target_m or _disc_m2 or _ask_after:
+                intent = "booking"
+                discount_fresh = {
+                    "ask_service": True,
+                    "requested_final_price_inr": _target_m,
+                    "requested_discount_inr": _disc_m2,
+                    "ask_amount_after_service": bool(_ask_after),
+                    "source": "discount_ask",
+                    "fresh_turn": True,
+                }
     # Fix18 (g25): resume rebuild invoke (graph.resume_approval_turn
     # jab parked interrupt checkpoint me na mile) approval_request
     # resume_rebuild nishan ke saath seed karta hai. Detection use
@@ -1585,6 +2145,18 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     if _seeded_req.get("resume_rebuild") and _seeded_req.get("discount_inr"):
         approval_request = _seeded_req
         intent = "approval"
+    # Matrixfix5 (F6): approval pending par sirf nayi
+    # needs_approval maang supersede karegi; within-limit/ask
+    # signal approval ko nahi chhuega — waiting status waisa hi.
+    # Matrixfix11: emergency/STOP approval-wait se upar hain —
+    # pehle emergency par bhi discount-request wala jawab
+    # jata tha.
+    if state.get("pending_approval") and intent not in (
+        "approval", "emergency", "opt_out",
+    ):
+        intent = "approval_wait"
+        approval_request = None
+        discount_fresh = None
     detection["approval_request"] = approval_request
     if discount_fresh is not None:
         detection["discount_context"] = discount_fresh
@@ -1612,6 +2184,25 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # booking node contextual jawab dega (slot/service list dobara).
     if intent == "unclear" and _any_pending:
         intent = "booking"
+    # F7 (matrix finding, 21 Dec): handoff khula ho to conversation
+    # human team ke paas hai — bot booking/order/cancel/discount ka
+    # koi write ya daava nahi karega. Worker asal WhatsApp par turn
+    # rokta hai; ye agent-level guard usi ka dusra tala hai (test
+    # path worker ko bypass karta hai). Emergency aur STOP/opt-out
+    # isse upar hain (opt_out pehle hi return ho chuka hai).
+    if intent != "emergency" and ctx is not None:
+        _open_handoff = (
+            await ctx.db.execute(
+                select(Handoff.id)
+                .where(
+                    Handoff.conversation_id == ctx.conversation_id,
+                    Handoff.status == "open",
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if _open_handoff is not None:
+            return {"intent": "handoff_wait", "clarification_count": 0, **detection}
     if intent in ("emergency", "approval_wait"):
         return {"intent": intent, "clarification_count": 0, **detection}
     elif (

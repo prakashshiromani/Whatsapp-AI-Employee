@@ -29,7 +29,7 @@
   <button type="button" class="bk-main" data-open-sheet="bk-sheet-{{ a.id }}" aria-haspopup="dialog" aria-label="{{ t('bookings.open_details', singular=tpl.action_singular) }}: {{ a.customer_name }}, {{ a.time }}">
     <span class="bk-time"><b>{{ a.time_hm }}</b><span>{{ a.ampm }}</span></span>
     <span class="ini {{ a.ini_class }}" aria-hidden="true">{{ a.ini }}</span>
-    <span class="who"><b>{{ a.customer_name }}</b><span class="bk-detail"><span class="bk-detail-txt">{{ a.service_name }} · {{ a.staff_name }} · <span class="bk-price">₹{{ a.price }}</span></span><span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span></span></span>
+    <span class="who"><b>{{ a.customer_name }}</b><span class="bk-detail"><span class="bk-detail-txt">{{ a.service_name }} · {{ a.staff_name }} · <span class="bk-price">₹{{ a.price }}</span> · <span class="bk-price">ID {{ a.id }}</span></span><span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span></span></span>
   </button>
   {% if a.can_act %}
   <div class="bk-row-acts">
@@ -91,6 +91,7 @@
       </button>
     </div>
     <dl class="bk-summary">
+      <div><dt>{{ t('bookings.appointment_id') }}</dt><dd>{{ a.id }}</dd></div>
       <div><dt>{{ t('bookings.customer') }}</dt><dd>{{ a.customer_name }}</dd></div>
       <div><dt>{{ t('bookings.service') }}</dt><dd>{{ a.service_name }}</dd></div>
       <div><dt>{{ t('bookings.staff') }}</dt><dd>{{ a.staff_name }}</dd></div>
