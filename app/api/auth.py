@@ -1,5 +1,6 @@
 """Admin authentication endpoint: POST /auth/login (api.md §5.2)."""
 import hashlib
+import math
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -16,6 +17,12 @@ from app.security.jwt_auth import create_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _password_hash = PasswordHash.recommended()
+
+# Username enumeration (timing) rokne ke liye: unknown username par bhi
+# ek dummy hash verify chalta hai, taaki jawab ka samay dono haal me
+# ek jaisa rahe (dashboard login wala hi pattern, dashboard.py). Error
+# message pehle se hi dono ka ek hai; ye sirf samay ka farak mitata hai.
+_DUMMY_PASSWORD_HASH = _password_hash.hash("dummy-password-timing-equalizer")
 
 LOGIN_LIMIT = 5
 LOGIN_WINDOW = timedelta(minutes=15)
@@ -44,32 +51,91 @@ def _error_detail(code: str, message: str) -> dict[str, dict[str, str]]:
     }
 
 
-async def _check_login_rate_limit(db: AsyncSession, client_ip: str) -> bool:
+# Login rate limit — ek hi jagah, dono darwazon ke liye (api.md §5:
+# 5 galat koshish / 15 min / IP, phir 429). POST /auth/login aur
+# dashboard ka POST /dashboard/login yahi helpers use karte hain, isliye
+# brute-force dono jagah ek hi rate_limit_counters counter me ginta hai.
+# Sirf GALAT koshishein ginti hain; sahi login par counter reset ho jata
+# hai. (21 Dec: pehle ye helper har attempt ginta tha aur dashboard ka
+# apna alag helper tha — ab ek hi sach hai.)
+def _client_ip(request: Request) -> str:
+    """Asli client IP — Render proxy ke peeche X-Forwarded-For pehla hop."""
+    forwarded = request.headers.get("x-forwarded-for") or ""
+    first = forwarded.split(",")[0].strip()
+    if first:
+        return first
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _login_key(ip: str) -> str:
+    """rate_limit_counters key — database.md §3.18 jaisa (login:ip_hash:...),
+    IP seedha key me nahi jata."""
+    return "login:" + hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
+
+
+async def _login_failures(db: AsyncSession, ip: str) -> tuple[int, int]:
+    """(galat koshishein, bacha hua lockout minute) — DB counter se."""
     now = datetime.now(timezone.utc)
-    key = f"login_ip:{client_ip}"
     row = (
         await db.execute(
             text(
-                """
-                INSERT INTO rate_limit_counters (key, window_start, count, updated_at)
-                VALUES (:key, :now, 1, :now)
-                ON CONFLICT (key) DO UPDATE SET
-                    count = CASE
-                        WHEN rate_limit_counters.window_start < :cutoff THEN 1
-                        ELSE rate_limit_counters.count + 1
-                    END,
-                    window_start = CASE
-                        WHEN rate_limit_counters.window_start < :cutoff THEN :now
-                        ELSE rate_limit_counters.window_start
-                    END,
-                    updated_at = :now
-                RETURNING count
-                """
+                "SELECT count, window_start FROM rate_limit_counters WHERE key = :key"
             ),
-            {"key": key, "now": now, "cutoff": now - LOGIN_WINDOW},
+            {"key": _login_key(ip)},
         )
-    ).scalar_one()
-    return row <= LOGIN_LIMIT
+    ).first()
+    if row is None:
+        return 0, 0
+    count, window_start = row
+    if window_start is not None:
+        unlock_at = window_start + LOGIN_WINDOW
+        if unlock_at <= now:
+            return 0, 0
+        remaining = max(1, math.ceil((unlock_at - now).total_seconds() / 60))
+        return int(count or 0), remaining
+    return int(count or 0), 0
+
+
+async def _record_login_failure(db: AsyncSession, ip: str) -> None:
+    """Ek galat koshish counter me jodo. security_events log aur commit
+    caller karta hai (har endpoint apna endpoint naam likhta hai)."""
+    now = datetime.now(timezone.utc)
+    await db.execute(
+        text(
+            """
+            INSERT INTO rate_limit_counters (key, window_start, count, updated_at)
+            VALUES (:key, :now, 1, :now)
+            ON CONFLICT (key) DO UPDATE SET
+                count = CASE
+                    WHEN rate_limit_counters.window_start < :cutoff THEN 1
+                    ELSE rate_limit_counters.count + 1
+                END,
+                window_start = CASE
+                    WHEN rate_limit_counters.window_start < :cutoff THEN :now
+                    ELSE rate_limit_counters.window_start
+                END,
+                updated_at = :now
+            """
+        ),
+        {"key": _login_key(ip), "now": now, "cutoff": now - LOGIN_WINDOW},
+    )
+
+
+async def _reset_login_failures(db: AsyncSession, ip: str) -> None:
+    """Sahi login par counter saaf. Commit caller karta hai."""
+    await db.execute(
+        text("DELETE FROM rate_limit_counters WHERE key = :key"),
+        {"key": _login_key(ip)},
+    )
+
+
+async def _check_login_rate_limit(db: AsyncSession, client_ip: str) -> bool:
+    """True = login try kar sakte ho (limit ke neeche). Sirf padhta hai —
+    ginti _record_login_failure se badhti hai, sahi login par reset."""
+    failures, _remaining = await _login_failures(db, client_ip)
+    return failures < LOGIN_LIMIT
 
 
 @router.post("/login", response_model=TokenResponse)
@@ -78,7 +144,7 @@ async def login(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
-    client_ip = request.client.host if request.client else "unknown"
+    client_ip = _client_ip(request)
     allowed = await _check_login_rate_limit(db, client_ip)
     if not allowed:
         db.add(
@@ -99,8 +165,17 @@ async def login(
         await db.execute(select(AdminUser).where(AdminUser.username == payload.username))
     ).scalar_one_or_none()
 
-    valid = admin is not None and _password_hash.verify(payload.password, admin.password_hash)
+    if admin is None:
+        # Timing barabar rakhne ke liye dummy verify (result fenk do).
+        # Short-circuit ("admin is not None and verify(...)") unknown
+        # username par verify skip kar deta tha — jawab tez aata tha aur
+        # username ka hona/na-hona samay se pata chal sakta tha.
+        _password_hash.verify(payload.password, _DUMMY_PASSWORD_HASH)
+        valid = False
+    else:
+        valid = _password_hash.verify(payload.password, admin.password_hash)
     if not valid:
+        await _record_login_failure(db, client_ip)
         db.add(
             SecurityEvent(
                 business_id=admin.business_id if admin else None,
@@ -119,6 +194,7 @@ async def login(
     settings = get_settings()
     ttl_minutes = 60
     token = create_token(str(admin.id), settings.jwt_secret, ttl_minutes=ttl_minutes)
+    await _reset_login_failures(db, client_ip)
     admin.last_login_at = datetime.now(timezone.utc)
     await db.commit()
     return TokenResponse(access_token=token, expires_in=ttl_minutes * 60)

@@ -23,6 +23,7 @@ from app.channels.whatsapp import (
     build_slot_page_row_id,
     build_slot_row_id,
     build_staff_row_id,
+    extract_wa_message_id,
     parse_booking_page_row_id,
     parse_service_page_row_id,
     parse_slot_page_row_id,
@@ -758,6 +759,50 @@ async def _check_customer_daily_cap(
     return count <= DAILY_CUSTOMER_CAP
 
 
+async def _record_failed_outbound(
+    db: AsyncSession,
+    *,
+    conversation_id: int,
+    body: str | None,
+    msg_type: str,
+    job_id: int | None = None,
+) -> None:
+    """Send fail ka outbound record: status='failed' wali Message row (WS-E).
+
+    Pehle send fail par koi outbound row nahi banti thi — owner ko
+    dashboard me dikhta hi nahi tha ki jawab gaya hi nahi, sirf job
+    failed hota tha. Row yahin commit hoti hai kyunki upar wala
+    handler (worker/admin) exception par rollback karta hai; bina
+    commit ke row bhi rollback ho jati. Rollback pehle: send se
+    pehle ke uncommitted badlav (jaise _store_last_list) purane
+    behaviour ki tarah discard rahen — jo list customer ko gayi hi
+    nahi, us par typed number nahi lagna chahiye. Ye helper kabhi
+    raise nahi karta: record fail ho to asal send exception hi
+    upar jayega (job fail behaviour purana hi hai).
+    """
+    try:
+        await db.rollback()
+        db.add(
+            Message(
+                conversation_id=conversation_id,
+                direction="out",
+                type=msg_type,
+                body=body,
+                status="failed",
+            )
+        )
+        await db.commit()
+    except Exception as exc:
+        print(
+            f"job_id={job_id} failed-outbound record fail {type(exc).__name__}",
+            flush=True,
+        )
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+
+
 async def _send_voice_note(
     db: AsyncSession,
     *,
@@ -800,17 +845,30 @@ async def _send_voice_note(
     )
 
     t0 = time.monotonic()
+    voice_res: Any = None
     try:
         if tts_res.is_voice_note:
             send_voice = getattr(sender, "send_voice", None)
             if send_voice is not None:
-                await send_voice(wa_id, tts_res.audio_bytes)
+                voice_res = await send_voice(wa_id, tts_res.audio_bytes)
             else:
-                await sender.send_audio(wa_id, tts_res.audio_bytes)
+                voice_res = await sender.send_audio(wa_id, tts_res.audio_bytes)
         else:
-            await sender.send_audio(wa_id, tts_res.audio_bytes)
+            voice_res = await sender.send_audio(wa_id, tts_res.audio_bytes)
     except Exception as exc:
         print(f"job_id={job_id} wa_send_voice fail error_class={type(exc).__name__} (text already sent)", flush=True)
+        # WS-E: voice send fail ka record. Yahan commit/rollback
+        # nahi — text wali Message row abhi uncommitted hai aur
+        # caller ke commit me dono rows saath jayengi.
+        db.add(
+            Message(
+                conversation_id=conversation.id,
+                direction="out",
+                type="audio",
+                body=reply_text,
+                status="failed",
+            )
+        )
         return False
 
     send_ms = int((time.monotonic() - t0) * 1000)
@@ -823,6 +881,9 @@ async def _send_voice_note(
     db.add(
         Message(
             conversation_id=conversation.id,
+            # WS-E: Meta ka asal wamid — webhook status UPDATE isi
+            # par match karega. Fake/dry-run sender par None.
+            wa_message_id=extract_wa_message_id(voice_res),
             direction="out",
             type="audio",
             body=reply_text,
@@ -922,6 +983,13 @@ def _slot_list_full(
             f"*{human_date}* ke available slots — *{service_name}* (*₹{price}*). "
             "Apna slot choose karein:"
         )
+    # Slot-taken jaisi zaroori pehli line (pending_offer.list_lead)
+    # list body me sabse pehle — warna customer ko sirf list dikhti
+    # hai aur "maanga samay kyun nahi hai" ka jawab gayab ho jata
+    # hai (g37, 21 Dec: reply_text ki lead list raaste par girti thi).
+    _lead = str(pending_offer.get("list_lead") or "").strip()
+    if _lead:
+        body = f"{_lead}\n{body}"
     if len(items) > 10:
         # G11 pagination: "Aur slots" row agla page kholta hai; time
         # likh kar bhejna bhi chalta hai (typed-time matcher).
@@ -982,6 +1050,19 @@ def _service_list_full(
     for svc in services:
         name = truncate_list_title(str(svc.get("name") or ""), 24)
         if not name:
+            continue
+        # F-7 add-on loop ki pseudo row ("Bas, aage badho", id 0):
+        # row id service_0 rakho taaki tap service_tap_id se nodes
+        # tak pahunche (nodes service_0 ko done maanta hai); price
+        # description ispar nahi lagti.
+        if int(svc.get("id") or 0) == 0 or str(svc.get("row_id") or "") == "addon_done":
+            items.append(
+                {
+                    "id": build_service_row_id(0),
+                    "title": name,
+                    "description": "Itna hi — aage badhein",
+                }
+            )
             continue
         desc = f"₹{svc.get('price_inr')} · {svc.get('duration_min')} min"[:72]
         items.append(
@@ -1145,6 +1226,7 @@ async def _send_list_page(
     send_list = getattr(sender, "send_list_message", None)
     sent_body = body
     sent_interactive = False
+    sent_wa_message_id: str | None = None
     if send_list is not None:
         try:
             res = await send_list(
@@ -1157,14 +1239,27 @@ async def _send_list_page(
             res = {"ok": False, "error": type(exc).__name__}
         if isinstance(res, dict) and res.get("ok"):
             sent_interactive = True
+            sent_wa_message_id = extract_wa_message_id(res)
     if not sent_interactive:
         sent_body = _numbered_fallback_text(
             kind=kind, body=body, items=items, page=page
         )
-        await sender.send_text(wa_id, sent_body)
+        try:
+            _text_res = await sender.send_text(wa_id, sent_body)
+        except Exception:
+            await _record_failed_outbound(
+                db,
+                conversation_id=conversation_id,
+                body=sent_body,
+                msg_type="text",
+                job_id=job_id,
+            )
+            raise
+        sent_wa_message_id = extract_wa_message_id(_text_res)
     db.add(
         Message(
             conversation_id=conversation_id,
+            wa_message_id=sent_wa_message_id,
             direction="out",
             type="interactive" if sent_interactive else "text",
             body=sent_body,
@@ -1255,6 +1350,11 @@ async def _send_whatsapp_reply(
     sent_fallback_text = False
     sent_body = reply_text
     list_stored = False
+    # WS-E: jo send asal me gaya, usi ke Meta response ka wamid.
+    # Ek turn me ek hi successful send hota hai (list/buttons/text
+    # raaste paraspar exclusive hain; fail wala raasta fallback
+    # text se badal jata hai) — isliye ek hi variable kaafi hai.
+    sent_wa_message_id: str | None = None
     if reply_kind == "service_list":
         svc_full = _service_list_full(pending_booking_context, reply_text)
         send_list = getattr(sender, "send_list_message", None)
@@ -1270,6 +1370,7 @@ async def _send_whatsapp_reply(
             if isinstance(svc_res, dict) and svc_res.get("ok"):
                 sent_interactive = True
                 sent_body = svc_body
+                sent_wa_message_id = extract_wa_message_id(svc_res)
                 print(f"job_id={job_id} send service list ok rows={len(svc_sections[0]['rows'])}", flush=True)
             else:
                 # G11: list fail -> numbered text; typed number chalega.
@@ -1277,7 +1378,18 @@ async def _send_whatsapp_reply(
                 sent_body = _numbered_fallback_text(
                     kind="service", body=svc_body, items=svc_items, page=0
                 )
-                await sender.send_text(wa_id, sent_body)
+                try:
+                    _svc_text_res = await sender.send_text(wa_id, sent_body)
+                except Exception:
+                    await _record_failed_outbound(
+                        db,
+                        conversation_id=conversation_id,
+                        body=sent_body,
+                        msg_type="text",
+                        job_id=job_id,
+                    )
+                    raise
+                sent_wa_message_id = extract_wa_message_id(_svc_text_res)
                 sent_fallback_text = True
             _store_last_list(
                 customer,
@@ -1294,14 +1406,22 @@ async def _send_whatsapp_reply(
         choices = [str(c) for c in (pending_offer.get("time_choices") or [])][:3]
         if choices:
             try:
-                await sender.send_interactive_buttons(
+                _time_res = await sender.send_interactive_buttons(
                     wa_id,
                     reply_text,
                     [(f"time_{i}", label[:20]) for i, label in enumerate(choices)],
                 )
                 sent_interactive = True
+                sent_wa_message_id = extract_wa_message_id(_time_res)
             except Exception as exc:
                 print(f"send fail time choice {type(exc).__name__}", flush=True)
+                await _record_failed_outbound(
+                    db,
+                    conversation_id=conversation_id,
+                    body=reply_text,
+                    msg_type="interactive",
+                    job_id=job_id,
+                )
                 raise
     if reply_kind == "slot_list":
         list_full = _slot_list_full(pending_offer)
@@ -1318,6 +1438,7 @@ async def _send_whatsapp_reply(
             if isinstance(list_res, dict) and list_res.get("ok"):
                 sent_interactive = True
                 sent_body = list_body
+                sent_wa_message_id = extract_wa_message_id(list_res)
                 print(f"job_id={job_id} send list ok rows={len(list_sections[0]['rows'])}", flush=True)
             else:
                 # G11: list fail -> numbered text fallback (typed
@@ -1328,7 +1449,18 @@ async def _send_whatsapp_reply(
                 sent_body = _numbered_fallback_text(
                     kind="slot", body=list_body, items=list_items, page=0
                 )
-                await sender.send_text(wa_id, sent_body)
+                try:
+                    _slot_text_res = await sender.send_text(wa_id, sent_body)
+                except Exception:
+                    await _record_failed_outbound(
+                        db,
+                        conversation_id=conversation_id,
+                        body=sent_body,
+                        msg_type="text",
+                        job_id=job_id,
+                    )
+                    raise
+                sent_wa_message_id = extract_wa_message_id(_slot_text_res)
                 sent_fallback_text = True
             _store_last_list(
                 customer,
@@ -1374,10 +1506,22 @@ async def _send_whatsapp_reply(
             if isinstance(_res_b, dict) and _res_b.get("ok"):
                 sent_interactive = True
                 sent_body = reply_text
+                sent_wa_message_id = extract_wa_message_id(_res_b)
                 print(f"job_id={job_id} send booking list ok rows={len(_sections_b[0]['rows'])}", flush=True)
             else:
                 print(f"job_id={job_id} send booking list fail -> numbered text", flush=True)
-                await sender.send_text(wa_id, reply_text)
+                try:
+                    _booking_text_res = await sender.send_text(wa_id, reply_text)
+                except Exception:
+                    await _record_failed_outbound(
+                        db,
+                        conversation_id=conversation_id,
+                        body=reply_text,
+                        msg_type="text",
+                        job_id=job_id,
+                    )
+                    raise
+                sent_wa_message_id = extract_wa_message_id(_booking_text_res)
                 sent_fallback_text = True
             _store_last_list(
                 customer,
@@ -1432,13 +1576,14 @@ async def _send_whatsapp_reply(
             _sent_s = False
             if len(_items_s) <= 3:
                 try:
-                    await sender.send_interactive_buttons(
+                    _staff_btn_res = await sender.send_interactive_buttons(
                         wa_id,
                         reply_text,
                         [(it["id"], str(it["title"])[:20]) for it in _items_s],
                     )
                     _sent_s = True
                     sent_interactive = True
+                    sent_wa_message_id = extract_wa_message_id(_staff_btn_res)
                 except Exception as exc:
                     print(f"job_id={job_id} send staff buttons fail {type(exc).__name__}", flush=True)
             if not _sent_s:
@@ -1454,8 +1599,20 @@ async def _send_whatsapp_reply(
                     if isinstance(_res_s, dict) and _res_s.get("ok"):
                         _sent_s = True
                         sent_interactive = True
+                        sent_wa_message_id = extract_wa_message_id(_res_s)
                 if not _sent_s:
-                    await sender.send_text(wa_id, reply_text)
+                    try:
+                        _staff_text_res = await sender.send_text(wa_id, reply_text)
+                    except Exception:
+                        await _record_failed_outbound(
+                            db,
+                            conversation_id=conversation_id,
+                            body=reply_text,
+                            msg_type="text",
+                            job_id=job_id,
+                        )
+                        raise
+                    sent_wa_message_id = extract_wa_message_id(_staff_text_res)
                     sent_fallback_text = True
             sent_body = reply_text
             _store_last_list(
@@ -1477,15 +1634,27 @@ async def _send_whatsapp_reply(
             # confirm" bolne ki line pehle se hai, aur pending_order
             # state me rehta hai.
             try:
-                await sender.send_interactive_buttons(
+                _order_res = await sender.send_interactive_buttons(
                     wa_id,
                     reply_text,
                     [("order_confirm", "Order confirm"), ("order_later", "Baad me bataunga")],
                 )
                 sent_interactive = True
+                sent_wa_message_id = extract_wa_message_id(_order_res)
             except Exception as exc:
                 print(f"job_id={job_id} send order buttons fail -> text fallback {type(exc).__name__}", flush=True)
-                await sender.send_text(wa_id, reply_text)
+                try:
+                    _order_text_res = await sender.send_text(wa_id, reply_text)
+                except Exception:
+                    await _record_failed_outbound(
+                        db,
+                        conversation_id=conversation_id,
+                        body=reply_text,
+                        msg_type="text",
+                        job_id=job_id,
+                    )
+                    raise
+                sent_wa_message_id = extract_wa_message_id(_order_text_res)
         elif reply_kind in ("confirm", "slot_list") and pending_action is not None:
             # "confirm": slot tap ke baad ka pakka sawal. "slot_list"
             # yahan tab aata hai jab list nahi gayi (ek hi slot ya
@@ -1498,32 +1667,52 @@ async def _send_whatsapp_reply(
             _confirm_buttons = [("confirm_yes", "Haan, Confirm")]
             if (
                 reply_kind == "confirm"
-                and str((pending_action or {}).get("tool_name") or "") == "book_appointment"
+                and str((pending_action or {}).get("tool_name") or "")
+                in ("book_appointment", "book_multi_appointment")
                 and pending_offer
                 and len(list(pending_offer.get("slots") or [])) >= 2
             ):
                 _confirm_buttons.append(("show_slots", "Slots dekhein"))
             _confirm_buttons.append(("confirm_no", "Nahi, Cancel"))
             try:
-                await sender.send_interactive_buttons(
+                _confirm_res = await sender.send_interactive_buttons(
                     wa_id,
                     reply_text,
                     _confirm_buttons,
                 )
                 sent_interactive = True
+                sent_wa_message_id = extract_wa_message_id(_confirm_res)
             except Exception as exc:
                 print(f"send fail interactive {type(exc).__name__}", flush=True)
+                await _record_failed_outbound(
+                    db,
+                    conversation_id=conversation_id,
+                    body=reply_text,
+                    msg_type="interactive",
+                    job_id=job_id,
+                )
                 raise
         else:
             try:
-                await sender.send_text(wa_id, reply_text)
+                _text_res = await sender.send_text(wa_id, reply_text)
+                sent_wa_message_id = extract_wa_message_id(_text_res)
             except Exception as exc:
                 print(f"send fail text {type(exc).__name__}", flush=True)
+                await _record_failed_outbound(
+                    db,
+                    conversation_id=conversation_id,
+                    body=reply_text,
+                    msg_type="text",
+                    job_id=job_id,
+                )
                 raise
 
     db.add(
         Message(
             conversation_id=conversation_id,
+            # WS-E: asal Meta wamid — webhook ka status UPDATE
+            # (delivered/read/failed) isi par match karega.
+            wa_message_id=sent_wa_message_id,
             direction="out",
             type="interactive" if sent_interactive else "text",
             body=sent_body,

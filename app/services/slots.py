@@ -389,6 +389,9 @@ def overlaps(a_start: datetime, a_end: datetime, b_start: datetime, b_end: datet
     return a_start < b_end and b_start < a_end
 
 
+GRID_MIN = 30
+
+
 def generate_slots(
     day_start: datetime,
     day_end: datetime,
@@ -396,24 +399,52 @@ def generate_slots(
     booked: list[tuple[datetime, datetime]],
     now: datetime,
     breaks: list[tuple[datetime, datetime]] | None = None,
+    min_lead_minutes: int = 0,
+    buffer_min: int = 0,
 ) -> list[datetime]:
     """Return open slot start times within working hours; never past slots.
 
-    Service-fit (G8a): a start time is offered only when the full service
-    duration ends by closing time (``cursor + step <= day_end``), so e.g. a
-    60-min service is never offered at 18:30 when the salon closes 19:00.
-    Half-open intervals: a slot starting exactly when another ends (or a
-    break ends) is allowed. Slots overlapping a staff break are excluded.
+    Fixed grid (engine pack #7): candidate starts step by GRID_MIN
+    (30 min) from ``day_start``, independent of the service duration,
+    so a 45-min service is offered at 10:00, 10:30, 11:00, ... — not
+    on a duration grid (10:00, 10:45, ...).
+
+    Service-fit (G8a): a start time is offered only when the full
+    service duration ends by closing time
+    (``cursor + duration <= day_end``), so e.g. a 60-min service is
+    never offered at 18:30 when the salon closes 19:00.
+
+    Lead time (#2): a start is offered only when
+    ``cursor >= now + min_lead_minutes`` (and strictly after ``now``,
+    the pre-existing past-slot rule).
+
+    Buffer (#8): a candidate is excluded when it would leave less
+    than ``buffer_min`` minutes around a booked interval in either
+    direction — starting before ``booked_end + buffer`` or ending
+    (plus buffer) after the next ``booked_start``. Breaks keep the
+    plain half-open overlap rule (no buffer): a slot starting exactly
+    when a break ends, or ending exactly when a break starts, is
+    allowed. With ``buffer_min=0`` this is the old behaviour.
     """
-    blocked = list(booked) + list(breaks or [])
+    duration = timedelta(minutes=duration_min)
+    buffer = timedelta(minutes=max(0, buffer_min))
+    earliest = now + timedelta(minutes=max(0, min_lead_minutes))
+    break_list = list(breaks or [])
     slots: list[datetime] = []
     cursor = day_start
-    step = timedelta(minutes=duration_min)
-    while cursor + step <= day_end:
-        end = cursor + step
-        if cursor > now and not any(overlaps(cursor, end, bs, be) for bs, be in blocked):
-            slots.append(cursor)
-        cursor = end
+    step = timedelta(minutes=GRID_MIN)
+    while cursor + duration <= day_end:
+        end = cursor + duration
+        if cursor > now and cursor >= earliest:
+            in_break = any(overlaps(cursor, end, bs, be) for bs, be in break_list)
+            # Buffer dono disha me: candidate [cursor, end+buffer) aur
+            # booked [bs, be+buffer) — koi bhi takraav slot ko rokta hai.
+            clashes_booked = any(
+                overlaps(cursor, end + buffer, bs, be + buffer) for bs, be in booked
+            )
+            if not in_break and not clashes_booked:
+                slots.append(cursor)
+        cursor += step
     return slots
 
 

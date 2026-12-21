@@ -1,83 +1,79 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ tpl.item_label }}</h1>
-<p class="muted">Price ka sach yahi table hai. Price par tap karke naya price likho — Save karte hi naya price live ho jata hai, AI wahi bolega.</p>
-
+{% if is_owner %}<p class="date">Price badlo, AI turant naya jawab dega</p>{% else %}<p class="date">Price yahan dikh raha hai — badlav sirf owner kar sakta hai</p>{% endif %}
 {% if services %}
-<div class="card-stagger">
+<div class="rows">
   {% for s in services %}
-  <div class="card">
-    <div class="service-head">
-      <div class="row-main">
-        <div class="row-name">{{ s.name }}</div>
-        <div class="row-sub">
-          {% if biz_type == "kirana" %}{{ s.unit_label or "—" }}{% else %}{{ s.duration_min }} minute{% endif %}
-        </div>
-      </div>
-      <div class="service-side">
-        {% if s.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}
-        <form method="post" action="/dashboard/services/{{ s.id }}/toggle" data-confirm="Pakka? {{ s.name }} {% if s.active %}band{% else %}chalu{% endif %} ho jayegi.">
-          <button class="btn-text {% if s.active %}btn-text-danger{% else %}btn-text-ok{% endif %}" type="submit">{% if s.active %}Band karo{% else %}Chalu karo{% endif %}</button>
-        </form>
-      </div>
+  <div class="svc-wrap">
+    <div class="row-item svc{% if not s.active %} off{% endif %}">
+      <span class="sic {{ s.sic_class }}">{{ s.icon | safe }}</span>
+      <div class="who"><b>{{ s.name }}</b><span>{{ s.duration_label }}</span></div>
+      {% if is_owner %}
+      <button type="button" class="price-display" data-price-toggle aria-expanded="false" aria-controls="price-form-{{ s.id }}" aria-label="{{ s.name }} ka price badlo">
+        {% if s.offer_display %}<span class="pr"><s>{% if s.price_is_free %}Free{% else %}₹{{ s.price_display }}{% endif %}</s><b>{% if s.offer_is_free %}Free{% else %}₹{{ s.offer_display }}{% endif %}</b><span class="offer-chip">Offer</span></span>{% else %}<span class="pr"><b>{% if s.effective_is_free %}Free{% else %}₹{{ s.effective_display }}{% endif %}</b></span>{% endif %}
+        <span class="badge {% if s.active %}ok{% else %}cold{% endif %}" style="margin-top:2px;"><i></i>{% if s.active %}Chalu{% else %}Band{% endif %}</span>
+      </button>
+      <form method="post" action="/dashboard/services/{{ s.id }}/toggle">
+        <label class="switch" aria-label="{{ s.name }} chalu ya band karo">
+          <input type="checkbox" data-svc-toggle {% if s.active %}checked{% endif %}>
+          <i></i>
+        </label>
+      </form>
+      {% else %}
+      <span class="price-display">
+        {% if s.offer_display %}<span class="pr"><s>{% if s.price_is_free %}Free{% else %}₹{{ s.price_display }}{% endif %}</s><b>{% if s.offer_is_free %}Free{% else %}₹{{ s.offer_display }}{% endif %}</b><span class="offer-chip">Offer</span></span>{% else %}<span class="pr"><b>{% if s.effective_is_free %}Free{% else %}₹{{ s.effective_display }}{% endif %}</b></span>{% endif %}
+        <span class="badge {% if s.active %}ok{% else %}cold{% endif %}" style="margin-top:2px;"><i></i>{% if s.active %}Chalu{% else %}Band{% endif %}</span>
+      </span>
+      {% endif %}
     </div>
-    <button type="button" class="price-display" data-price-toggle aria-expanded="false" aria-controls="price-form-{{ s.id }}" aria-label="{{ s.name }} ka price badlo">
-      <span class="price-big">₹{{ s.effective_display }}{% if s.offer_price_inr %} <s>₹{{ s.price_display }}</s> <span class="price-offer-tag">(offer)</span>{% endif %}</span>
-      <span class="price-edit-hint"><svg class="svg-icon svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>Price badlo</span>
-    </button>
-    <form class="price-form" id="price-form-{{ s.id }}" method="post" action="/dashboard/services/{{ s.id }}/price" hidden>
-      <label for="price-{{ s.id }}">Naya price (₹)</label>
-      <div class="price-input-row">
-        <input id="price-{{ s.id }}" name="price_inr" type="number" step="0.01" min="0" value="{{ s.price_inr }}" required />
-        <button class="btn btn-primary" type="submit">Save</button>
-        <button class="btn price-cancel" type="button" data-price-cancel>Cancel</button>
+    {% if is_owner %}<form method="post" action="/dashboard/services/{{ s.id }}/price" class="price-form svc-editor" id="price-form-{{ s.id }}" hidden>
+      <div class="ed-row">
+        <label>Price (₹)<input type="number" id="price-{{ s.id }}" name="price_inr" value="{{ s.price_value }}" min="0" step="1" required></label>
       </div>
-    </form>
+      <div class="ed-row" style="margin-top: 10px;">
+        <button type="submit" class="btn-primary small" style="flex:1;">Save karo</button>
+        <button type="button" class="btn-ghost small price-cancel" data-price-cancel>Band karo</button>
+      </div>
+      <p class="small muted" style="margin:8px 0 0;">Samay: {{ s.duration_label }} · Save karte hi AI naya price bolne lagega.</p>
+    </form>{% endif %}
   </div>
   {% endfor %}
 </div>
-<noscript><style>.price-display{display:none!important}.price-form[hidden]{display:block!important}</style></noscript>
 {% else %}
-<div class="card"><div class="empty-state">
-  <div class="big">Abhi koi {{ tpl.item_singular|lower }} nahi hai</div>
-  <div>Neeche se pehli {{ tpl.item_singular|lower }} jodo.</div>
-</div></div>
+<div class="rows"><div class="empty-state"><div class="big">Abhi koi {{ tpl.item_singular|lower }} nahi</div>Neeche se pehli {{ tpl.item_singular|lower }} jodo.</div></div>
 {% endif %}
-
-<div class="card">
-  <h2>Nayi {{ tpl.item_singular }} jodo</h2>
-  <form method="post" action="/dashboard/services/create">
-    <label for="new-name">Naam</label>
-    <input id="new-name" name="name" type="text" required maxlength="80" placeholder="Jaise: Facial" />
-    {% if biz_type == "kirana" %}
-    <label for="new-unit">Unit (jaise: 1 packet)</label>
-    <input id="new-unit" name="unit_label" type="text" maxlength="40" placeholder="1 packet" />
-    <input type="hidden" name="duration_min" value="1" />
-    {% else %}
-    <label for="new-duration">Time (minute)</label>
-    <input id="new-duration" name="duration_min" type="number" min="1" value="30" required />
-    {% endif %}
-    <label for="new-price">Price (₹)</label>
-    <input id="new-price" name="price_inr" type="number" step="0.01" min="0" required placeholder="500" />
-    <button class="btn btn-primary btn-block" type="submit">{{ tpl.item_singular }} jodo</button>
+{% if is_owner %}<div class="add-svc">
+  <button type="button" class="add-row standalone" data-add-svc-toggle aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>{{ tpl.item_singular }} jodo</button>
+  <form method="post" action="/dashboard/services/create" class="add-svc-form" hidden>
+    <label class="field"><span>{{ tpl.item_singular }} ka naam</span><input type="text" id="new-name" name="name" required maxlength="80"></label>
+    <div class="ed-row">
+      <label>Price (₹)<input type="number" id="new-price" name="price_inr" min="0" step="1" required></label>
+      {% if biz_type == "kirana" %}
+      <label>Unit<input type="text" id="new-unit" name="unit_label" maxlength="40" placeholder="kg / packet"></label>
+      {% else %}
+      <label>Samay (minute)<input type="number" id="new-duration" name="duration_min" min="5" max="600" step="5" value="30" required></label>
+      {% endif %}
+    </div>
+    <div class="ed-row" style="margin-top: 10px;">
+      <button type="submit" class="btn-primary small" style="flex:1;">{{ tpl.item_singular }} jodo</button>
+      <button type="button" class="btn-ghost small" data-add-svc-close>Band karo</button>
+    </div>
   </form>
-  <p class="small muted">Offer price lagana Step 4 me aayega. Abhi price badlav aur band/chalu asal me kaam karte hain.</p>
+</div>{% endif %}
+<div class="dash-sec"><b>Staff</b><span>{{ staff|length }} log</span></div>
+{% if staff %}
+<div class="rows">
+  {% for member in staff %}
+  <div class="row-item svc{% if not member.active %} off{% endif %}">
+    <div class="ini {{ member.ini_class }}">{{ member.ini }}</div>
+    <div class="who"><b>{{ member.name }}</b><span>{{ member.state_label }}</span></div>
+    <span class="badge {% if member.active %}ok{% else %}cold{% endif %}"><i></i>{{ member.state_label }}</span>
+  </div>
+  {% endfor %}
 </div>
-
-<div class="card">
-  <h2>Staff</h2>
-  {% if staff %}
-    <div class="list-grid">
-    {% for st in staff %}
-    <div class="row-item">
-      <div class="row-main"><div class="row-name">{{ st.name }}</div><div class="row-sub">{{ tpl.time_label }} ke liye available</div></div>
-      <div class="row-side">{% if st.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}</div>
-    </div>
-    {% endfor %}
-    </div>
-  {% else %}
-    <div class="empty-state"><div class="big">Abhi koi staff nahi hai</div><div>Settings se staff jodo.</div></div>
-  {% endif %}
-  <p class="small muted">Kaun staff kis {{ tpl.item_singular|lower }} ke liye available hai (shift assignment) — iske liye schema me staff–service link abhi nahi hai, isliye ye hissa abhi sirf staff list hai. Shift assignment wala control Step 4 ke saath aayega (dead button nahi rakha hai).</p>
-</div>
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">Abhi koi staff nahi</div>Settings se staff jodo — booking unke slot me jaayegi.</div></div>
+{% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.6 2.6 21.4 11.4a2 2 0 0 1 0 2.8l-7.2 7.2a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg><span>Band ki gayi {{ tpl.item_singular|lower }} par AI {{ tpl.action_singular }} nahi lega. Price badalte hi purane jawab band ho jate hain — <b>koi purana price nahi chalega</b>.</span></div>
 {% endblock %}

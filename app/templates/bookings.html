@@ -1,53 +1,55 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>{{ tpl.action_label }}</h1>
-<p class="muted">{{ sel_label }} · {{ appointments|length }} {{ tpl.action_singular }}s</p>
-
+<p class="date">{{ sel_label }} · {{ appointments|length }} {{ tpl.action_label|lower }}</p>
 <div class="chips">
   {% for chip in chips %}
-  <a class="chip {% if chip.active %}active{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}">{{ chip.label }} · <span class="chip-count">{{ chip.count }}</span></a>
+  <a class="chip-btn{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}">{{ chip.label }} <span class="chip-count">({{ chip.count }})</span></a>
   {% endfor %}
 </div>
-<form method="get" action="/dashboard/bookings" style="display:flex;gap:8px;align-items:center;">
-  <input type="date" name="date_q" value="{{ sel_date }}" style="margin:0;" />
-  <button class="btn btn-primary" type="submit">Din dekho</button>
+<form method="get" action="/dashboard/bookings" class="range-form">
+  <label class="field"><span>Koi aur din chuno</span><input type="date" name="date_q" value="{{ sel_date }}"></label>
+  <button type="submit" class="btn-primary small">Dekho</button>
 </form>
-
-<div class="card" style="margin-top:14px;">
-  {% if appointments %}
-    <div class="list-grid">
-    {% for a in appointments %}
-    <div class="row-item">
-      <div class="row-main">
-        <div class="row-name">{{ a.customer_name }}</div>
-        <div class="row-sub">{{ a.time }} · {{ a.service_name }} · {{ a.staff_name }} · ₹{{ a.price }}</div>
-        <div class="row-sub">{{ a.customer_wa_id }}</div>
-      </div>
-      <div class="row-side">
-        <span class="badge badge-{{ a.status }}">{{ a.status }}</span>
-        {% if a.status == "confirmed" %}
-        <div class="btn-row" style="margin-top:8px;justify-content:flex-end;">
-          <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Ye {{ tpl.action_singular }} complete mark karun?">
-            <input type="hidden" name="status" value="completed" />
-            <input type="hidden" name="date_q" value="{{ sel_date }}" />
-            <button class="btn btn-approve btn-sm" type="submit">Complete</button>
-          </form>
-          <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Pakka? Ye {{ tpl.action_singular }} cancel ho jayegi.">
-            <input type="hidden" name="status" value="cancelled" />
-            <input type="hidden" name="date_q" value="{{ sel_date }}" />
-            <button class="btn btn-reject btn-sm" type="submit">Cancel</button>
-          </form>
-        </div>
-        {% endif %}
-      </div>
-    </div>
-    {% endfor %}
-    </div>
-  {% else %}
-    <div class="empty-state">
-      <div class="big">Is din koi {{ tpl.action_singular }} nahi hai</div>
-      <div>Doosra din chuno, ya customer ke WhatsApp {{ tpl.action_singular }} ka intezaar karo.</div>
-    </div>
+{% if appointments %}
+<div class="rows rows-grid">
+  {% for a in appointments %}
+  <div class="row-item bk">
+    <div class="time"><b>{{ a.time_hm }}</b><span>{{ a.ampm }}</span></div>
+    <div class="vline"></div>
+    <div class="ini {{ a.ini_class }}">{{ a.ini }}</div>
+    <div class="who"><b>{{ a.customer_name }}</b><span>{{ a.detail }}</span></div>
+    <span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span>
+  </div>
+  {% if a.can_act %}
+  <div class="bk-actions">
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/status">
+      <input type="hidden" name="status" value="completed">
+      <input type="hidden" name="date_q" value="{{ sel_date }}">
+      <button type="submit" class="mini-btn ok">Complete karo</button>
+    </form>
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Ye {{ tpl.action_singular }} cancel kar dein? Slot turant free ho jayega.">
+      <input type="hidden" name="status" value="cancelled">
+      <input type="hidden" name="date_q" value="{{ sel_date }}">
+      <button type="submit" class="mini-btn no">Cancel karo</button>
+    </form>
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Customer nahi aaya? Ye {{ tpl.action_singular }} no-show mark kar dein?">
+      <input type="hidden" name="status" value="no_show">
+      <input type="hidden" name="date_q" value="{{ sel_date }}">
+      <button type="submit" class="mini-btn no">No-show</button>
+    </form>
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/reschedule" class="reschedule-form">
+      <input type="hidden" name="date_q" value="{{ sel_date }}">
+      <label class="field"><span>Naya din</span><input type="date" name="new_date" value="{{ a.start_date }}" required aria-label="Naya din chuno"></label>
+      <label class="field"><span>Naya time</span><input type="time" name="new_time" value="{{ a.start_hhmm }}" required aria-label="Naya time chuno"></label>
+      <button type="submit" class="mini-btn ok">Time badlo</button>
+    </form>
+  </div>
   {% endif %}
+  {% endfor %}
 </div>
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">Is din koi {{ tpl.action_singular }} nahi</div>WhatsApp par {{ tpl.action_singular }} aate hi yahan dikh jayegi.</div></div>
+{% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Cancel dabane par slot turant free ho jata hai — customer ko WhatsApp par alag se bata dein.</span></div>
 {% endblock %}

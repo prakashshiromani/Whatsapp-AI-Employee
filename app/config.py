@@ -1,6 +1,8 @@
 """Centralized application settings loaded from .env (TRD §9 / §13)."""
+import os
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -53,6 +55,25 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "https://us.cloud.langfuse.com"
     tavily_api_key: str = ""
     template_dry_run: bool = True
+
+    @model_validator(mode="after")
+    def _jwt_secret_strong_in_prod(self) -> "Settings":
+        # Production me kamzor/khaali JWT_SECRET par app start hi nahi
+        # hoga (fail-fast). Khaali secret se forged token nahi banta
+        # (PyJWT khaali key reject karta hai) — asal khatra har login par
+        # 500 ka hai; wo deploy par hi pakda jaye, customer ke saamne
+        # nahi. Local dev/test par ye rok nahi hai (wahan .env ka
+        # secret chhota ho sakta hai; test apna secret set karte hain).
+        prod = (self.app_env or "").strip().lower() in (
+            "production",
+            "prod",
+            "staging",
+        ) or bool(os.environ.get("RENDER"))
+        if prod and len(self.jwt_secret or "") < 32:
+            raise ValueError(
+                "JWT_SECRET kam se kam 32 characters ka hona chahiye"
+            )
+        return self
 
 
 @lru_cache

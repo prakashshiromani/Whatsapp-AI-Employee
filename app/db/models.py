@@ -305,6 +305,17 @@ class Appointment(Base):
             using="gist",
             name="excl_no_double_booking",
         ),
+        # Engine pack #1: ek customer ke do confirmed appointments
+        # ek hi business me overlap nahi kar sakte (half-open range:
+        # ek ke ends_at par dusra shuru ho sakta hai). Migration
+        # f6a7b8c9d0e1 yahi constraint DB me jodti hai.
+        ExcludeConstraint(
+            (column("customer_id"), "="),
+            (func.tstzrange(column("starts_at"), column("ends_at")), "&&"),
+            where="status = 'confirmed'",
+            using="gist",
+            name="excl_no_customer_overlap",
+        ),
         Index("idx_appointments_customer", "customer_id", text("starts_at DESC")),
         Index(
             "idx_appointments_staff_time",

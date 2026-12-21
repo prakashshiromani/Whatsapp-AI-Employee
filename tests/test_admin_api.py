@@ -27,9 +27,11 @@ def _setup_app(monkeypatch):
     async def _seed_and_reset():
         async with Session() as s:
             await seed_demo_salon(s)
+            # Login limiter ki key ab login:<ip_hash> hai (auth.py shared
+            # limiter, 21 Dec) — purani login_ip: key bhi saath saaf.
             await s.execute(
                 delete(RateLimitCounter).where(
-                    RateLimitCounter.key.like("login_ip:%")
+                    RateLimitCounter.key.like("login%")
                 )
             )
             await s.commit()

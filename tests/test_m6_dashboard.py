@@ -9,6 +9,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select
@@ -19,13 +20,16 @@ from app.api.admin import get_admin_wa_sender
 from app.config import get_settings
 from app.db.connection import get_db
 from app.db.models import (
+    AdminUser,
     Appointment,
     Approval,
     Business,
     Conversation,
     Customer,
     Handoff,
+    Job,
     Lead,
+    Message,
     Order,
     OrderItem,
     RateLimitCounter,
@@ -107,6 +111,9 @@ def _make_client(monkeypatch):
         async with Session() as s:
             await seed_demo_salon(s)
             await s.execute(delete(RateLimitCounter).where(RateLimitCounter.key.like("login_ip:%")))
+            # Dashboard login ka apna counter (login:<ip_hash>) bhi saaf —
+            # warna ek test ki galat koshishein doosre test ko 429 de dein.
+            await s.execute(delete(RateLimitCounter).where(RateLimitCounter.key.like("login:%")))
             await s.commit()
 
     asyncio.run(_prep())
@@ -130,6 +137,10 @@ def _cleanup_client(engine):
 
 
 def _login(client: TestClient) -> None:
+    # Purani cookies saaf — test ke beech dobara login par jar me
+    # nakli/purana token bhi pada ho to server kaunsi cookie dekhega
+    # ye header order par nirbhar ho jata hai (21 Dec testfix4).
+    client.cookies.clear()
     resp = client.post(
         "/dashboard/login",
         data={"username": "owner", "password": "demo-admin-pass-change-me"},
@@ -137,6 +148,9 @@ def _login(client: TestClient) -> None:
     )
     assert resp.status_code == 200
     assert "Aaj ka Din" in resp.text
+    # Login page ke hint me bhi "Aaj ka Din" hai — sirf wahi assert
+    # redirect-to-login ko false-pass de deta tha (21 Dec pakad).
+    assert "Admin Login" not in resp.text
 
 
 async def _seed_dashboard_rows(Session) -> dict:
@@ -162,6 +176,22 @@ async def _seed_dashboard_rows(Session) -> dict:
 
         now = datetime.now(timezone.utc)
         start = now + timedelta(hours=2)
+        # Local DB me purani confirmed bookings ho sakti hain — exclusion
+        # constraint se takrao na ho, isliye khaali slot tak aage badho.
+        for _ in range(72):
+            clash = (
+                await s.execute(
+                    select(Appointment.id).where(
+                        Appointment.staff_id == staff.id,
+                        Appointment.status == "confirmed",
+                        Appointment.starts_at < start + timedelta(minutes=30),
+                        Appointment.ends_at > start,
+                    )
+                )
+            ).scalars().first()
+            if clash is None:
+                break
+            start += timedelta(hours=1)
         appt = Appointment(
             business_id=biz.id,
             customer_id=cust.id,
@@ -202,7 +232,17 @@ async def _seed_dashboard_rows(Session) -> dict:
 
         approval = Approval(
             conversation_id=conv.id,
-            action={"type": "discount", "amount_inr": "800", "detail": "M6 test discount"},
+            # Asal engine action shape (nodes discount approval) — card
+            # title/price-row inhi fields se banta hai.
+            action={
+                "type": "discount",
+                "service_name": "Keratin",
+                "price_inr": "2500",
+                "discount_inr": "800",
+                "final_price_inr": "1700",
+                "amount_inr": "800",
+                "detail": "M6 test discount",
+            },
             status="pending",
             expires_at=now + timedelta(hours=24),
         )
@@ -231,7 +271,15 @@ def test_dashboard_requires_login_no_data_leak(monkeypatch):
             for path in DASHBOARD_PATHS:
                 resp = client.get(path, follow_redirects=False)
                 assert resp.status_code == 303, f"{path} bina login khul gaya"
-                assert resp.headers["location"] == "/dashboard/login"
+                # Login pack: redirect me next= bhi aata hai (wahi page
+                # login ke baad khulega) — par next sirf /dashboard ke
+                # andar ka hona chahiye (open-redirect nahi).
+                loc = resp.headers["location"]
+                assert loc.startswith("/dashboard/login"), loc
+                if "next=" in loc:
+                    from urllib.parse import unquote
+
+                    assert unquote(loc.split("next=", 1)[1]).startswith("/dashboard"), loc
                 # Seeded customer ka naam bina login kabhi nahi dikhna chahiye
                 assert ids["customer_name"] not in resp.text
             lp = client.get("/dashboard/login")
@@ -321,7 +369,9 @@ def test_dashboard_all_screens_render_with_real_data(monkeypatch):
             # gear icon ka title bhi "Settings" hai, wo jaanch se bahar rahe.
             # Design order: Services -> Documents -> Report -> Evals -> Handoff
             # -> Test Chat -> Settings (aakhri).
-            menu_start = more.text.index('<div class="menu-list">')
+            # Template ka class "more-sheet menu-list" hai — poora
+            # '<div class="menu-list">' dhoondhna ValueError deta tha.
+            menu_start = more.text.index("menu-list")
             menu_html = more.text[menu_start:]
             order_idx = [
                 menu_html.index(x)
@@ -365,14 +415,15 @@ def test_dashboard_price_change_live_and_restored(monkeypatch):
                 _, new_price = asyncio.run(_haircut())
                 assert new_price == Decimal("550.00")
             finally:
-                # Safai: purana price wapas (500)
+                # Safai: seed price wapas (500) — original DB me
+                # pehle se badla ho sakta hai, seed value pakki rakho
                 client.post(
                     f"/dashboard/services/{svc_id}/price",
-                    data={"price_inr": str(original)},
+                    data={"price_inr": "500"},
                     follow_redirects=True,
                 )
                 _, restored = asyncio.run(_haircut())
-                assert restored == original
+                assert restored == Decimal("500.00")
     finally:
         _cleanup_client(engine)
 
@@ -411,6 +462,11 @@ def test_dashboard_approval_decide_reduces_pending(monkeypatch):
         with TestClient(app) as client:
             _login(client)
 
+            # Dashboard count stale approvals expire karke ginta hai —
+            # pehle ek page khol kar wahi haalat lao, phir wahi
+            # definition (is_test filter samet) se before gino.
+            client.get("/dashboard")
+
             async def _pending():
                 async with Session() as s:
                     from sqlalchemy import func as _f
@@ -420,7 +476,11 @@ def test_dashboard_approval_decide_reduces_pending(monkeypatch):
                             select(_f.count(Approval.id))
                             .join(Conversation, Conversation.id == Approval.conversation_id)
                             .join(Customer, Customer.id == Conversation.customer_id)
-                            .where(Customer.business_id == ids["business_id"], Approval.status == "pending")
+                            .where(
+                                Customer.business_id == ids["business_id"],
+                                Approval.status == "pending",
+                                Conversation.is_test.is_not(True),
+                            )
                         )
                     ).scalar_one()
 
@@ -628,11 +688,9 @@ def test_pwa_manifest_sw_and_icons_public(monkeypatch):
 
 
 def test_login_page_shows_business_branding(monkeypatch):
-    """S-1 branded login: card par business naam + avatar initials.
-
-    Assert topbar ke BAAD wale hisse (login card) par hai — topbar me
-    naam pehle se tha, card wali branding hi naya fix hai. Customer
-    data phir bhi nahi (no-data-leak test upar hai).
+    """S-1 login branding (#10, 2026-12-21): session se pehle generic
+    product naam hi dikhega — pehli business ka asal naam login page
+    par NAHI aayega (bina login business pehchan leak nahi hogi).
     """
     engine, Session = _make_client(monkeypatch)
     try:
@@ -650,15 +708,14 @@ def test_login_page_shows_business_branding(monkeypatch):
             biz_name = asyncio.run(_biz_name())
             lp = client.get("/dashboard/login")
             assert lp.status_code == 200
-            # Slice <main> se — topbar ka purana naam/avatar is jaanch ko
-            # galti se pass na kar de; branding login card par chahiye.
             main_start = lp.text.index("<main") if "<main" in lp.text else lp.text.index("Admin Login")
             card = lp.text[main_start:]
             assert "Admin Login" in card
-            assert biz_name in card
-            initials = "".join(w[0] for w in biz_name.split() if w)[:2].upper()
-            assert initials in card
+            # Generic naam card par, business ka asal naam kahin nahi
+            assert "WhatsApp AI Employee OS" in card
+            assert biz_name not in lp.text
             assert "avatar" in card
+            assert ">AI<" in card  # generic initials
     finally:
         _cleanup_client(engine)
 
@@ -712,6 +769,11 @@ def test_dashboard_approval_decide_json_for_fetch(monkeypatch):
         with TestClient(app) as client:
             _login(client)
 
+            # Dashboard count stale approvals expire karke ginta hai —
+            # pehle ek page khol kar wahi haalat lao, phir wahi
+            # definition (is_test filter samet) se before gino.
+            client.get("/dashboard")
+
             async def _pending():
                 async with Session() as s:
                     from sqlalchemy import func as _f
@@ -721,7 +783,11 @@ def test_dashboard_approval_decide_json_for_fetch(monkeypatch):
                             select(_f.count(Approval.id))
                             .join(Conversation, Conversation.id == Approval.conversation_id)
                             .join(Customer, Customer.id == Conversation.customer_id)
-                            .where(Customer.business_id == ids["business_id"], Approval.status == "pending")
+                            .where(
+                                Customer.business_id == ids["business_id"],
+                                Approval.status == "pending",
+                                Conversation.is_test.is_not(True),
+                            )
                         )
                     ).scalar_one()
 
@@ -848,20 +914,38 @@ def test_dashboard_sound_recipes_demo_exact():
     assert "document.hidden" in js
     assert "latest_booking_id" in js and "latest_handoff_id" in js
 
+    # Spec-conflict fix (2026-12-21): click tick ui.md §5.1 ke khilaf
+    # tha ("har tap/click par nahi") — JS me click sound bilkul nahi
+    assert "initClickSounds" not in js
+    assert "playSound('click')" not in js
+    assert "click: function" not in js
+
+    # Do missing live events (ui.md §5.1 table): naya customer message
+    # → pop, subah report → din me ek baar chime
+    assert "latest_message_id" in js
+    assert "latest_message_customer" in js
+    assert "Naya message aaya" in js
+    assert "wa-report-chime-date" in js
+    assert "Subah ki report taiyaar hai" in js
+    assert "report_date" in js
+
     # Demo animations: badge bounce, popIn, check-draw, shake
     assert "@keyframes bounceB" in css
     assert "@keyframes popIn" in css
     assert ".checksvg circle" in css
     assert "animation: shakeX var(--dur) ease 2" in css
 
-    # S-11: demo ke 8 sound + click, demo wale naam
+    # S-11: demo ke 8 sound, demo wale naam (click tick spec ke
+    # khilaf tha — 2026-12-21 ko hataya gaya, ui.md §5.1)
     for label in (
         "Nayi Booking", "Naya Message", "Success", "Approval Alert",
         "Handoff Alert", "Error", "Order / Payment", "Subah Report",
     ):
         assert label in settings_html
     assert 'data-sound-test="pop"' in settings_html
-    assert settings_html.count("data-sound-test=") == 9
+    assert settings_html.count("data-sound-test=") == 8
+    assert "Click Tick" not in settings_html
+    assert 'data-sound-test="click"' not in settings_html
 
     # Server data-sound wiring base me barkarar
     assert 'data-sound="{{ toast_sound' in base
@@ -888,8 +972,18 @@ def test_dashboard_live_counts_auth_and_shape(monkeypatch):
                 "bookings_today", "orders_today", "pending_approvals",
                 "open_handoffs", "latest_booking_id", "latest_order_id",
                 "latest_approval_id", "latest_handoff_id", "action_singular",
+                "latest_message_id", "latest_message_customer", "report_date",
+                "latest_lead_id", "latest_lead_hot", "failed_jobs",
             ):
                 assert key in data
+            assert isinstance(data["failed_jobs"], int) and data["failed_jobs"] >= 0
+            # Naya customer message (pop) + subah report (chime) fields
+            assert isinstance(data["latest_message_id"], int)
+            assert data["latest_message_id"] >= 0
+            assert isinstance(data["latest_message_customer"], str)
+            assert isinstance(data["report_date"], str)
+            assert len(data["report_date"]) == 10  # YYYY-MM-DD
+            assert data["report_date"][4] == "-" and data["report_date"][7] == "-"
             assert data["bookings_today"] >= 1
             assert data["orders_today"] >= 1
             assert data["pending_approvals"] >= 1
@@ -903,3 +997,1848 @@ def test_dashboard_live_counts_auth_and_shape(monkeypatch):
         if ids:
             asyncio.run(_cleanup_rows(Session, ids))
         _cleanup_client(engine)
+
+
+def test_dashboard_preview_match_visual_values():
+    """Preview-match exhaustive (2026-12-21): ui-preview.html ke exact
+    design values CSS me maujud hon aur preview ke icons templates me
+    gayab na hon. Prakash ki shikayat: "bahut saare icons gayab hain" —
+    ye test har screen ke icon ki maujudgi pakadta hai."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    css = (root / "app" / "static" / "dashboard.css").read_text(encoding="utf-8")
+    tpl_dir = root / "app" / "templates"
+
+    def tpl(name: str) -> str:
+        return (tpl_dir / name).read_text(encoding="utf-8")
+
+    # Preview final-cascade tokens (ui-preview.html se exact)
+    for token in (
+        "--bg: #f5faff", "--surface-2: #eff6ff", "--surface-3: #e0f2fe",
+        "--ink: #14509e", "--ink-2: #334155", "--muted: #5b7a99",
+        "--faint: #6d8cab", "--line: #dbeafe", "--line-strong: #bfdbfe",
+        "--brand: #1d7fe0", "--brand-deep: #1668c4", "--azure: #38bdf8",
+        "--accent-deep: #0369a1", "--ok: #15803d", "--ok-bg: #e7f6ec",
+        "--warn: #b45309", "--warn-bg: #fef3d8", "--bad: #dc2626",
+        "--bad-bg: #fdecec", "--hot: #c2410c", "--hot-bg: #fdeadd",
+        "--r-card: 16px", "--r-ctrl: 12px",
+        "--shadow-card: 0 1px 2px rgba(17,17,20,.04), 0 1px 3px rgba(17,17,20,.05)",
+        "--shadow-lift: 0 4px 12px rgba(17,17,20,.07), 0 20px 44px rgba(17,17,20,.09)",
+        "--ease: cubic-bezier(.22,.8,.32,1)",
+    ):
+        assert token in css, f"Preview token gayab: {token}"
+
+    # Screen background preview ki surface-2 hai (purani #F5FAFF body nahi)
+    assert "background: var(--surface-2)" in css
+    # Primary button preview gradient + shadow
+    assert "linear-gradient(135deg, #1d7fe0, #1668c4)" in css
+    assert "box-shadow: 0 4px 14px rgba(29,127,224,.30)" in css
+    # Approve button preview hara + shadow
+    assert "box-shadow: 0 4px 14px rgba(21,128,61,.28)" in css
+    # Switch preview size/track
+    assert "width: 51px; height: 31px" in css
+    assert "background: #d4d4d8" in css
+    # Bottom nav preview bg + badge jagah
+    assert "background: rgba(255,255,255,.96)" in css
+    assert "left: calc(50% + 4px)" in css
+    # Chart bar preview rang
+    assert "background: #7dd3fc" in css
+    assert "linear-gradient(180deg, #38bdf8, #1d7fe0)" in css
+    # Toast preview hara
+    assert "background: #14532d" in css
+    # Stat icon ghare preview rang
+    assert ".stat.g .ic { background: var(--ok-bg); }" in css
+    assert ".stat.y .ic { background: var(--warn-bg); }" in css
+    assert ".stat.r .ic { background: var(--hot-bg); }" in css
+
+    # Icon inventory: preview ke exact SVG path har screen par
+    home = tpl("home.html")
+    assert "M8.5 14.5A2.5 2.5 0 0 0 11 12" in home  # flame (garam lead)
+    assert '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>' in home  # clock
+    assert "delta_bookings" in home  # "+2 kal se" asal data se
+    assert "doc-dot ok" in home and "doc-dot pend" in home  # Documents bindu
+    assert "M20.4 18.1A5 5 0 0 0 18 9" in home  # cloud upload
+    assert "M12.6 2.6 21.4 11.4" in home  # tag (Price badlo)
+
+    base = tpl("base.html")
+    assert "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" in base  # bell
+    assert "M12.22 2h-.44a2 2 0 0 0-2 2v.18" in base  # gear (preview exact path)
+    assert base.index("gear-btn") < base.index('class="bell"')  # gear pehle, bell baad me
+    assert "AI employee active hai" in base
+
+    approvals = tpl("approvals.html")
+    assert "M20 6 9 17l-5-5" in approvals  # approve check
+    assert "M18 6 6 18M6 6l12 12" in approvals  # reject x
+    assert "M5 12h14M13 6l6 6-6 6" in approvals  # price arrow
+    assert "expires_in" in approvals
+
+    services = tpl("services.html")
+    assert "data-price-toggle" in services and "price-form" in services
+    assert "offer-chip" in services
+    py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
+    # Preview service icons ke exact path server icon map me
+    assert "M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12" in py  # scissors
+    assert "M12 3l1.9 4.6L18.5 9l-4.6 1.4L12 15" in py  # sparkle
+    assert "M14.5 12.5 5 22M16 16l2-6 6-2-6.5 6.5" in py  # razor
+    assert "M12 22a7 7 0 0 0 7-7" in py  # drop
+    assert "m3.5 11 1.6 7.4" in py  # basket
+
+    settings_html = tpl("settings.html")
+    assert "data-discount-minus" in settings_html and "data-discount-plus" in settings_html
+    assert "conn-dot" in settings_html
+    assert 'data-motion="full"' in settings_html and 'data-motion="kam"' in settings_html
+    assert "half-chip" in settings_html
+
+    onboarding = tpl("onboarding.html")
+    assert "ob-steps" in onboarding and "type-check" in onboarding
+    assert "data-goto" in onboarding
+
+    documents = tpl("documents.html")
+    assert "dropzone" in documents and "progress indet" in documents
+
+    report = tpl("report.html")
+    assert "week_chart" in report and "cost_chart" in report and "svc-bar" in report
+
+    chat = tpl("chat.html")
+    assert "browser-bar" in chat and "tc-msg" in chat
+
+    # Emoji icon kahin nahi (preview SVG-only hai)
+    for name in ("base.html", "home.html", "settings.html", "more.html"):
+        text = tpl(name)
+        for emoji in ("🔔", "⚙", "🏠", "📅", "✅", "🎯", "☰"):
+            assert emoji not in text, f"{name} me emoji icon: {emoji}"
+
+
+def test_dashboard_db_change_test_list_a_fixes():
+    """DB-change test (Prakash, 2026-12-21): har button/line ka DB jawab.
+
+    List A fixes ke asserts:
+    - Nakli toggles (voice/photo/reminder/memory/language) disabled +
+      sach line; asal toggles (AI enabled, notifications, discount)
+      chalu rahen.
+    - Documents row par dead chevron nahi; dropzone click/drag-drop
+      asal file input se juda hai.
+    - Report stats seedha appointments se (status group count), beech
+      ka report-jod nahi; completed asal completed count hai.
+    - Onboarding wizard DB sthiti se shuru hota hai (data-initial-step).
+    - Test Chat ka browser-bar asal path dikhata hai.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    tpl_dir = root / "app" / "templates"
+    settings = (tpl_dir / "settings.html").read_text(encoding="utf-8")
+    documents = (tpl_dir / "documents.html").read_text(encoding="utf-8")
+    onboarding = (tpl_dir / "onboarding.html").read_text(encoding="utf-8")
+    chat = (tpl_dir / "chat.html").read_text(encoding="utf-8")
+    js = (root / "app" / "static" / "dashboard-js.txt").read_text(encoding="utf-8")
+    py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
+
+    # Nakli toggles band + sach line + hidden preserve (save par purani
+    # value DB me bani rahe, mit na jaye)
+    for key in ("voice", "photo", "reminder", "memory"):
+        assert f'<input type="hidden" name="{key}"' in settings, key
+    assert settings.count("abhi bot se judi nahi hai") >= 3
+    assert "Step 6 me aayega" in settings
+    assert '<input type="hidden" name="language"' in settings
+    assert "Hinglish me jawab deta hai" in settings
+    # Asal toggles chalu rahen (AI master + notifications + discount)
+    assert 'name="ai_enabled"' in settings
+    assert 'name="approval_alert"' in settings
+    assert "data-discount-input" in settings
+    assert 'name="voice" value="1"' not in settings  # nakli active toggle gaya
+
+    # Documents: dead chevron gaya, dropzone asal input se juda
+    assert 'class="chev"' not in documents
+    assert "data-dropzone" in documents
+    assert "data-dropzone" in js and "dragover" in js and "fileInput.click()" in js
+
+    # Report: stats seedha appointments status-group se
+    assert "group_by(Appointment.status)" in py
+    assert '"completed": total_completed' in py
+    assert '"remaining": total_confirmed' in py
+    assert "get_daily_report" not in py
+
+    # Onboarding: wizard DB sthiti se; upload status aage badhata hai
+    assert "data-initial-step" in onboarding
+    assert "data-initial-step" in js
+    assert "wizard_step" in py
+    assert '"price_list_uploaded"' in py
+
+    # Test Chat: asal path, unverified daava gaya
+    assert "/dashboard/chat" in chat
+    assert "Test booking asal list me nahi jati" not in chat
+
+
+def test_dashboard_3bucket_audit_v2_text_claims():
+    """3-bucket audit v2 (2026-12-21, Prakash ka niyam): har item DB
+    write / DB read / Pure UI; jo teeno me nahi wo List A. Text daave
+    code se sach hon — jhootha vaada template me nahi bachega."""
+    root = Path(__file__).resolve().parents[1]
+    tpl_dir = root / "app" / "templates"
+    templates = {
+        p.name: p.read_text(encoding="utf-8")
+        for p in tpl_dir.glob("*.html")
+    }
+    all_tpl = "\n".join(templates.values())
+    settings = templates["settings.html"]
+    chat = templates["chat.html"]
+    base = templates["base.html"]
+    js = (root / "app" / "static" / "dashboard-js.txt").read_text(encoding="utf-8")
+    py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
+
+    # Jhoothe daave gayab (general rule: backend jo nahi karta wo mat likho)
+    assert "(9 AM)" not in settings  # 9 AM schedule hai hi nahi
+    assert "Subah ki report taiyaar mile" not in settings
+    assert "asal customer par asar nahi padta" not in chat  # unverified daava
+    assert "Langfuse" not in all_tpl
+    assert "OTP" not in all_tpl
+    assert "auto-message" not in all_tpl
+
+    # Sach lines maujud (saboot audit-table-v2.md me)
+    assert "Price hamesha" in templates["documents.html"]
+    # Login hint v2.8: owner ab Settings se staff password badal sakta
+    # hai (Signup Option B) — purani "reset nahi hota" line isliye hati.
+    assert "owner Settings se dashboard access ka password badal sakta hai" in templates["login.html"]
+    assert "customer ko WhatsApp par alag se bata dein" in templates["bookings.html"]
+    # #16: window band par template-queue ka jhootha vaada gaya —
+    # sach ye hai ki message gaya hi nahi (queue hai hi nahi).
+    assert "Customer ka 24h window band hai, message nahi gaya" in py
+    assert "message template ka intezaar karega" not in py
+    assert "usage_log" in templates["report.html"]
+    assert "Step 6 me aayegi" in settings  # WhatsApp report ka sach
+
+    # Notification toggles ab JS sound/toast bhi gate karte hain (F-1)
+    for attr in ("data-notif-approval", "data-notif-lead",
+                 "data-notif-handoff", "data-notif-report"):
+        assert attr in base, attr
+    assert "notifOn('approval')" in js
+    assert "notifOn('handoff')" in js
+    assert "notifOn('report')" in js
+    assert "notifOn('lead')" in js
+    assert "latest_lead_id" in js and "latest_lead_hot" in js
+    assert '"latest_lead_id"' in py and '"latest_lead_hot"' in py
+    assert '"notif_approval"' in py
+
+    # 10 MB daava ab code se sach (F-3)
+    assert "10 * 1024 * 1024" in py
+
+    # A-framework: Step 4+ features active fake button ke roop me nahi
+    assert "Dobara run" not in all_tpl
+    assert "sync" not in templates["bookings.html"].lower()
+    assert "download" not in settings.lower()
+    assert "Price draft" not in templates["documents.html"]
+
+    # C-framework: click sound nahi bacha (spec-fix ke baad dobara pakka)
+    assert "click:" not in js.split("var SOUNDS")[1].split("};")[0]
+    assert "initClickSounds" not in js
+
+
+def test_dashboard_login_ui_and_security_markup():
+    """Login suraksha pack (2026-12-21): S-1 UI + rate limit + staff
+    account ke markup/code saboot — file-level, DB nahi chahiye."""
+    root = Path(__file__).resolve().parents[1]
+    tpl_dir = root / "app" / "templates"
+    templates = {p.name: p.read_text(encoding="utf-8") for p in tpl_dir.glob("*.html")}
+    all_tpl = "\n".join(templates.values())
+    login = templates["login.html"]
+    settings = templates["settings.html"]
+    js = (root / "app" / "static" / "dashboard-js.txt").read_text(encoding="utf-8")
+    py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
+    css = (root / "app" / "static" / "dashboard.css").read_text(encoding="utf-8")
+
+    # S-1 UI: icons, eye (aria-pressed), remember, loading, autofocus
+    assert 'placeholder="Username likho"' in login
+    assert 'placeholder="owner"' not in login
+    assert "field-icon" in login and "M19 21v-2a4 4 0 0 0-4-4H9" in login  # user icon
+    assert 'x="3" y="11" width="18" height="11"' in login  # lock icon
+    assert "data-eye-toggle" in login and 'aria-pressed="false"' in login
+    assert 'name="remember"' in login and "Signed in rakho" in login
+    assert "data-login-btn" in login and "data-login-form" in login
+    assert "autofocus" in login
+    assert 'autocomplete="username"' in login and 'autocomplete="current-password"' in login
+    assert 'name="next"' in login
+    assert "Session khatam, dobara login karo" in login
+    assert "field-error shake" in login
+    assert "initLogin" in js and "Login ho raha hai" in js and "aria-busy" in js
+    assert ".field-icon-wrap" in css and ".remember-row" in css
+
+    # List A login items nahi hain (fake button nahi banega)
+    assert "Google" not in login and "Apple" not in login
+    assert "Or continue" not in login
+    assert "Email or phone" not in login
+    assert "signup" not in login.lower()
+    assert "OTP" not in login
+
+    # Rate limit + security log + timing dummy verify (code saboot)
+    # Limiter ek hi jagah hai (app/api/auth.py) — dashboard wahi reuse
+    # karta hai, apna alag counter nahi rakhta (21 Dec PC write).
+    assert "from app.api.auth import" in py and "_login_failures" in py
+    assert "LOGIN_LIMIT" in py and "_record_login_failure" in py
+    assert "_reset_login_failures" in py and "rate_limit_counters" in py
+    assert "_login_window_failures" not in py and "_LOGIN_MAX_FAILURES" not in py
+    assert '"auth_failure"' in py and '"rate_limit"' in py
+    assert "_DUMMY_PASSWORD_HASH" in py
+    assert "minute baad dobara try karo" in py
+    assert "last_login_at = datetime.now" in py
+    assert "_cookie_secure" in py and "secure=_cookie_secure(request)" in py
+    assert "ttl_minutes = 7 * 24 * 60 if remember else 60" in py
+    assert "_safe_next" in py
+    assert '@router.post("/logout")' in py and '@router.get("/logout")' not in py
+    assert 'href="/dashboard/logout"' not in all_tpl
+    assert 'action="/dashboard/logout"' in settings
+    assert 'action="/dashboard/logout"' in templates["more.html"]
+
+    # Dashboard access / Team login (Option B): form + routes + owner gate
+    assert 'action="/dashboard/settings/team-logins"' in settings
+    assert "/settings/team-logins/{account_id}/password" in py
+    assert "/settings/team-logins/{account_id}/delete" in py
+    assert "staff-account" not in py and "staff-account" not in settings
+    assert 'role="staff"' in py
+    assert "Dashboard access sirf owner sambhal sakta hai" in py
+    assert "Approvals sirf owner kar sakta hai" in py
+    assert "Aakhri login" in settings and "Aakhri login" not in login
+    assert "Apna hi access delete nahi kar sakte" in py
+    assert "_TeamLoginCreate" in py and "IntegrityError" in py
+    assert "team_login_created" in py and "team_login_deleted" in py
+    assert "role_reject" in py
+    # Role matrix: common server-side gate saare owner-only POSTs par
+    assert py.count("_owner_gate(") >= 10
+    for endpoint in (
+        "/dashboard/settings/save",
+        "/dashboard/settings/staff",
+        "/dashboard/services/price",
+        "/dashboard/services/toggle",
+        "/dashboard/services/create",
+        "/dashboard/documents/upload",
+        "/dashboard/onboarding/type",
+        "/dashboard/approvals/decide",
+    ):
+        assert endpoint in py, endpoint
+    # Staff ko owner buttons nahi dikhte (UI sach)
+    assert "badlav sirf owner kar sakta hai" in settings
+    services = templates["services.html"]
+    assert "badlav sirf owner kar sakta hai" in services
+    assert "Document upload sirf owner kar sakta hai" in templates["documents.html"]
+
+    # Password change (apna) + sach line
+    assert 'action="/dashboard/settings/password"' in settings
+    assert '"/settings/password"' in py
+    assert "Purana password galat hai" in py
+    assert "is device ka login chalta rahega" in settings
+
+
+def test_dashboard_login_rate_limit_cookie_and_next(monkeypatch):
+    """5 galat try ke baad 429 + security_events; cookie flags;
+    remember TTL; next redirect sirf /dashboard ke andar; logout POST."""
+    monkeypatch.setenv("APP_ENV", "production")
+    engine, Session = _make_client(monkeypatch)
+    try:
+        # Production me cookie Secure hoti hai — http testserver par
+        # httpx use bhejta hi nahi, har page login par redirect ho
+        # jata hai. https base_url asal production jaisa vyavhaar hai.
+        with TestClient(app, base_url="https://testserver") as client:
+            async def _event_counts():
+                async with Session() as s:
+                    rows = (
+                        await s.execute(
+                            select(SecurityEvent.event_type, SecurityEvent.details)
+                        )
+                    ).all()
+                    mine = [
+                        r for r in rows
+                        if (r.details or {}).get("endpoint") == "/dashboard/login"
+                    ]
+                    return (
+                        sum(1 for r in mine if r.event_type == "auth_failure"),
+                        sum(1 for r in mine if r.event_type == "rate_limit"),
+                    )
+
+            fails_before, limits_before = asyncio.run(_event_counts())
+
+            # 5 galat koshish → 401, ek hi message (unknown user par bhi)
+            for i in range(5):
+                r = client.post(
+                    "/dashboard/login",
+                    data={"username": "owner", "password": "galat-password"},
+                    follow_redirects=False,
+                )
+                assert r.status_code == 401, (i, r.status_code)
+                assert "Password galat hai" in r.text
+            # 6th koshish → 429, sahi password par bhi (limit pehle)
+            r6 = client.post(
+                "/dashboard/login",
+                data={"username": "owner", "password": "demo-admin-pass-change-me"},
+                follow_redirects=False,
+            )
+            assert r6.status_code == 429
+            assert "minute baad dobara try karo" in r6.text
+
+            fails_after, limits_after = asyncio.run(_event_counts())
+            assert fails_after - fails_before >= 5
+            assert limits_after - limits_before >= 1
+
+            # Counter saaf karke sahi login — cookie flags + TTL
+            async def _clear_counter():
+                async with Session() as s:
+                    await s.execute(
+                        delete(RateLimitCounter).where(
+                            RateLimitCounter.key.like("login:%")
+                        )
+                    )
+                    await s.commit()
+
+            asyncio.run(_clear_counter())
+
+            import jwt as _pyjwt
+
+            def _cookie_and_ttl(resp):
+                header = resp.headers.get("set-cookie", "")
+                token = client.cookies.get("access_token")
+                payload = _pyjwt.decode(
+                    token, options={"verify_signature": False}
+                )
+                return header, int(payload["exp"]) - int(payload["iat"])
+
+            r_ok = client.post(
+                "/dashboard/login",
+                data={"username": "owner", "password": "demo-admin-pass-change-me"},
+                follow_redirects=False,
+            )
+            assert r_ok.status_code == 303
+            header, ttl = _cookie_and_ttl(r_ok)
+            assert "httponly" in header.lower()
+            assert "secure" in header.lower()  # APP_ENV=production
+            assert "samesite=lax" in header.lower()
+            assert "max-age" not in header.lower()  # session cookie
+            assert ttl == 3600
+
+            r_rem = client.post(
+                "/dashboard/login",
+                data={
+                    "username": "owner",
+                    "password": "demo-admin-pass-change-me",
+                    "remember": "1",
+                    "next": "/dashboard/bookings",
+                },
+                follow_redirects=False,
+            )
+            assert r_rem.status_code == 303
+            assert r_rem.headers["location"] == "/dashboard/bookings"
+            header, ttl = _cookie_and_ttl(r_rem)
+            assert "max-age=604800" in header.lower()
+            assert ttl == 7 * 24 * 3600
+
+            # Open-redirect band: bahari next reject
+            for evil in ("https://evil.com", "//evil.com", "/dashboardx"):
+                r_evil = client.post(
+                    "/dashboard/login",
+                    data={
+                        "username": "owner",
+                        "password": "demo-admin-pass-change-me",
+                        "next": evil,
+                    },
+                    follow_redirects=False,
+                )
+                assert r_evil.headers["location"] == "/dashboard", evil
+
+            # Session khatam: nakli cookie ke saath page kholo.
+            # Sirf set() se jar me do cookie ban jati hain (asal
+            # Secure wali testserver domain par, nakli khaali domain
+            # par) aur server asal wali dekh le to 200 aa jata hai —
+            # pehle clear, phir sirf nakli (21 Dec testfix4).
+            client.cookies.clear()
+            client.cookies.set("access_token", "nakli-token")
+            r_exp = client.get("/dashboard/bookings", follow_redirects=False)
+            assert r_exp.status_code == 303
+            assert "expired=1" in r_exp.headers["location"]
+            assert "next=" in r_exp.headers["location"]
+            r_login = client.get("/dashboard/login?expired=1")
+            assert "Session khatam, dobara login karo" in r_login.text
+
+            # Logout: GET par nahi, POST par hota hai
+            _login(client)
+            assert client.get("/dashboard/logout").status_code == 405
+            r_out = client.post("/dashboard/logout", follow_redirects=False)
+            assert r_out.status_code == 303
+            r_after = client.get("/dashboard", follow_redirects=False)
+            assert r_after.status_code == 303
+            assert "/dashboard/login" in r_after.headers["location"]
+
+            # last_login_at badla + Settings me dikhta hai, login par nahi
+            async def _last_login():
+                async with Session() as s:
+                    row = (
+                        await s.execute(
+                            select(AdminUser).where(AdminUser.username == "owner")
+                        )
+                    ).scalar_one()
+                    return row.last_login_at
+
+            assert asyncio.run(_last_login()) is not None
+            _login(client)
+            assert "Aakhri login" in client.get("/dashboard/settings").text
+            assert "Aakhri login" not in client.get("/dashboard/login").text
+    finally:
+        _cleanup_client(engine)
+
+
+def test_dashboard_staff_account_and_password_change(monkeypatch):
+    """Signup Option B: owner staff banata hai; duplicate reject; bina
+    login nahi banta; staff login karta hai par staff-account/approval
+    nahi; owner password reset; apna password badalna."""
+    engine, Session = _make_client(monkeypatch)
+    staff_username = f"staff-{uuid.uuid4().hex[:8]}"
+    staff_password = "staff-pass-123"
+    try:
+        ids = asyncio.run(_seed_dashboard_rows(Session))
+        with TestClient(app) as client:
+            # Bina login staff account nahi banta
+            r_anon = client.post(
+                "/dashboard/settings/team-logins",
+                data={
+                    "username": staff_username,
+                    "password": staff_password,
+                    "password2": staff_password,
+                },
+                follow_redirects=False,
+            )
+            assert r_anon.status_code == 303
+            assert "/dashboard/login" in r_anon.headers["location"]
+
+            async def _staff_row():
+                async with Session() as s:
+                    return (
+                        await s.execute(
+                            select(AdminUser).where(
+                                AdminUser.username == staff_username
+                            )
+                        )
+                    ).scalar_one_or_none()
+
+            assert asyncio.run(_staff_row()) is None
+
+            _login(client)
+            # Owner staff banata hai
+            r_create = client.post(
+                "/dashboard/settings/team-logins",
+                data={
+                    "username": staff_username,
+                    "password": staff_password,
+                    "password2": staff_password,
+                },
+                follow_redirects=True,
+            )
+            assert "Team login ban gaya" in r_create.text
+            row = asyncio.run(_staff_row())
+            assert row is not None and row.role == "staff"
+            assert row.password_hash != staff_password  # hash, plain nahi
+
+            # Duplicate username reject
+            r_dup = client.post(
+                "/dashboard/settings/team-logins",
+                data={
+                    "username": staff_username,
+                    "password": staff_password,
+                    "password2": staff_password,
+                },
+                follow_redirects=True,
+            )
+            assert "Ye username pehle se hai" in r_dup.text
+
+            # Staff login karta hai, par staff-account nahi bana sakta
+            with TestClient(app) as staff_client:
+                r_staff_login = staff_client.post(
+                    "/dashboard/login",
+                    data={"username": staff_username, "password": staff_password},
+                    follow_redirects=True,
+                )
+                assert r_staff_login.status_code == 200
+                assert "Aaj ka Din" in r_staff_login.text
+                r_staff_create = staff_client.post(
+                    "/dashboard/settings/team-logins",
+                    data={
+                        "username": f"doosra-{uuid.uuid4().hex[:6]}",
+                        "password": "doosra-pass-123",
+                        "password2": "doosra-pass-123",
+                    },
+                    follow_redirects=False,
+                )
+                assert r_staff_create.status_code == 403
+                assert "sirf owner" in r_staff_create.text
+                # Staff approval decide nahi kar sakta (database.md §3.17)
+                r_decide = staff_client.post(
+                    f"/dashboard/approvals/{ids['approval_id']}/decide",
+                    data={"decision": "approved"},
+                    follow_redirects=False,
+                )
+                assert r_decide.status_code == 403
+                assert "sirf owner" in r_decide.text
+
+            async def _approval_status():
+                async with Session() as s:
+                    row = await s.get(Approval, ids["approval_id"])
+                    return row.status
+
+            assert asyncio.run(_approval_status()) != "approved"
+
+            # Owner staff ka password badle: purana band, naya chale
+            staff_id = asyncio.run(_staff_row()).id
+            r_reset = client.post(
+                f"/dashboard/settings/team-logins/{staff_id}/password",
+                data={"password": "naya-staff-pass-1", "password2": "naya-staff-pass-1"},
+                follow_redirects=True,
+            )
+            assert "password badal gaya" in r_reset.text
+            with TestClient(app) as staff_client:
+                r_old = staff_client.post(
+                    "/dashboard/login",
+                    data={"username": staff_username, "password": staff_password},
+                    follow_redirects=False,
+                )
+                assert r_old.status_code == 401
+                r_new = staff_client.post(
+                    "/dashboard/login",
+                    data={
+                        "username": staff_username,
+                        "password": "naya-staff-pass-1",
+                    },
+                    follow_redirects=True,
+                )
+                assert r_new.status_code == 200
+
+            # Apna password: galat purana reject, sahi par badle, phir wapas
+            r_wrong = client.post(
+                "/dashboard/settings/password",
+                data={
+                    "current_password": "galat-purana",
+                    "new_password": "owner-naya-pass-1",
+                    "new_password2": "owner-naya-pass-1",
+                },
+                follow_redirects=True,
+            )
+            assert "Purana password galat hai" in r_wrong.text
+            r_change = client.post(
+                "/dashboard/settings/password",
+                data={
+                    "current_password": "demo-admin-pass-change-me",
+                    "new_password": "owner-naya-pass-1",
+                    "new_password2": "owner-naya-pass-1",
+                },
+                follow_redirects=True,
+            )
+            assert "Password badal gaya" in r_change.text
+            r_back = client.post(
+                "/dashboard/settings/password",
+                data={
+                    "current_password": "owner-naya-pass-1",
+                    "new_password": "demo-admin-pass-change-me",
+                    "new_password2": "demo-admin-pass-change-me",
+                },
+                follow_redirects=True,
+            )
+            assert "Password badal gaya" in r_back.text
+    finally:
+        async def _cleanup_staff():
+            async with Session() as s:
+                await s.execute(
+                    delete(AdminUser).where(AdminUser.username == staff_username)
+                )
+                await s.commit()
+
+        asyncio.run(_cleanup_staff())
+        _cleanup_client(engine)
+
+
+def test_dashboard_role_matrix_and_team_login_delete(monkeypatch):
+    """Role matrix (api.md): staff owner-only POST par 403 paata hai,
+    roz ka kaam (booking complete) kar sakta hai; business_id form se
+    bhejne par bhi session wala business hi lagta hai; team login
+    delete ke baad purana token bhi band; owner khud ko delete nahi
+    kar sakta."""
+    engine, Session = _make_client(monkeypatch)
+    staff_username = f"role-{uuid.uuid4().hex[:8]}"
+    ids: dict = {}
+    service_id = None
+    original_price = None
+    try:
+        ids = asyncio.run(_seed_dashboard_rows(Session))
+        with TestClient(app) as client:
+            _login(client)
+            r_create = client.post(
+                "/dashboard/settings/team-logins",
+                data={
+                    "username": staff_username,
+                    "password": "role-pass-123",
+                    "password2": "role-pass-123",
+                },
+                follow_redirects=True,
+            )
+            assert "Team login ban gaya" in r_create.text
+
+            async def _staff_id():
+                async with Session() as s:
+                    row = (
+                        await s.execute(
+                            select(AdminUser).where(
+                                AdminUser.username == staff_username
+                            )
+                        )
+                    ).scalar_one()
+                    return row.id
+
+            staff_id = asyncio.run(_staff_id())
+
+            # Pakki service (naam se Haircut) — bina order ke
+            # "pehli service" har run me badal sakti hai aur price
+            # badlav kisi bhi service par lag sakta hai.
+            async def _service():
+                async with Session() as s:
+                    row = (
+                        await s.execute(
+                            select(Service).where(
+                                Service.business_id == ids["business_id"],
+                                Service.name == "Haircut",
+                            )
+                        )
+                    ).scalar_one()
+                    return row.id, row.price_inr
+
+            service_id, original_price = asyncio.run(_service())
+
+            # business_id form se bhejo — kaam phir bhi apne business par
+            r_price = client.post(
+                f"/dashboard/services/{service_id}/price",
+                data={"price_inr": "650", "business_id": "999999"},
+                follow_redirects=False,
+            )
+            assert r_price.status_code == 303
+
+            async def _price():
+                async with Session() as s:
+                    row = await s.get(Service, service_id)
+                    return str(row.price_inr)
+
+            assert asyncio.run(_price()).startswith("650")
+
+            with TestClient(app) as staff_client:
+                staff_client.post(
+                    "/dashboard/login",
+                    data={"username": staff_username, "password": "role-pass-123"},
+                    follow_redirects=True,
+                )
+                # Owner-only POSTs par 403
+                r_settings = staff_client.post(
+                    "/dashboard/settings/save",
+                    data={"name": "Badla Naam"},
+                    follow_redirects=False,
+                )
+                assert r_settings.status_code == 403
+                r_svc = staff_client.post(
+                    f"/dashboard/services/{service_id}/price",
+                    data={"price_inr": "1"},
+                    follow_redirects=False,
+                )
+                assert r_svc.status_code == 403
+                assert asyncio.run(_price()).startswith("650")  # price nahi badla
+                r_new_svc = staff_client.post(
+                    "/dashboard/services/create",
+                    data={"name": "Chori Service", "price_inr": "10"},
+                    follow_redirects=False,
+                )
+                assert r_new_svc.status_code == 403
+                r_doc = staff_client.post(
+                    "/dashboard/documents/upload",
+                    data={"kind": "policy"},
+                    files={"file": ("x.pdf", b"%PDF-1.4 test", "application/pdf")},
+                    follow_redirects=False,
+                )
+                assert r_doc.status_code == 403
+                r_onb = staff_client.post(
+                    "/dashboard/onboarding/type",
+                    data={"biz_type": "kirana"},
+                    follow_redirects=False,
+                )
+                assert r_onb.status_code == 403
+                r_stylist = staff_client.post(
+                    "/dashboard/settings/staff",
+                    data={"name": "Chori Staff"},
+                    follow_redirects=False,
+                )
+                assert r_stylist.status_code == 403
+                # Role-reject security_events me log hua
+                async def _rejects():
+                    async with Session() as s:
+                        rows = (
+                            await s.execute(select(SecurityEvent.details))
+                        ).scalars().all()
+                        return sum(
+                            1
+                            for d in rows
+                            if (d or {}).get("action") == "role_reject"
+                        )
+
+                assert asyncio.run(_rejects()) >= 5
+                # Roz ka kaam: booking complete staff kar sakta hai
+                r_book = staff_client.post(
+                    f"/dashboard/bookings/{ids["appointment_id"]}/status",
+                    data={"status": "completed"},
+                    follow_redirects=False,
+                )
+                assert r_book.status_code == 303
+
+                async def _appt_status():
+                    async with Session() as s:
+                        row = await s.get(Appointment, ids["appointment_id"])
+                        return row.status
+
+                assert asyncio.run(_appt_status()) == "completed"
+                # Staff ko owner buttons nahi dikhte
+                settings_text = staff_client.get("/dashboard/settings").text
+                assert "Badlav save karo" not in settings_text
+                assert "badlav sirf owner kar sakta hai" in settings_text
+                services_text = staff_client.get("/dashboard/services").text
+                assert "data-price-toggle" not in services_text
+
+                # Owner staff ka access hataye — purana token turant band
+                r_del = client.post(
+                    f"/dashboard/settings/team-logins/{staff_id}/delete",
+                    follow_redirects=True,
+                )
+                assert "Dashboard access hata diya gaya" in r_del.text
+                r_after = staff_client.get("/dashboard", follow_redirects=False)
+                assert r_after.status_code == 303
+                assert "/dashboard/login" in r_after.headers["location"]
+
+            # Owner khud ko delete nahi kar sakta
+            async def _owner_id():
+                async with Session() as s:
+                    row = (
+                        await s.execute(
+                            select(AdminUser).where(AdminUser.username == "owner")
+                        )
+                    ).scalar_one()
+                    return row.id
+
+            r_self = client.post(
+                f"/dashboard/settings/team-logins/{asyncio.run(_owner_id())}/delete",
+                follow_redirects=True,
+            )
+            assert "Apna hi access delete nahi kar sakte" in r_self.text
+            assert asyncio.run(_owner_id()) is not None
+
+            # Delete ka security event log hua
+            async def _deleted_events():
+                async with Session() as s:
+                    rows = (
+                        await s.execute(select(SecurityEvent.details))
+                    ).scalars().all()
+                    return sum(
+                        1
+                        for d in rows
+                        if (d or {}).get("action") == "team_login_deleted"
+                    )
+
+            assert asyncio.run(_deleted_events()) >= 1
+    finally:
+        # Price wapas: is test ne Haircut ka price 650 kiya tha —
+        # restore na ho to aage ke saare tests galat price par
+        # chalte hain (21 Dec ke 33 fails ki jad yahi thi).
+        if service_id is not None and original_price is not None:
+            async def _restore_price():
+                async with Session() as s:
+                    row = await s.get(Service, service_id)
+                    if row is not None:
+                        row.price_inr = original_price
+                        await s.commit()
+
+            asyncio.run(_restore_price())
+        if ids:
+            asyncio.run(_cleanup_rows(Session, ids))
+
+        async def _cleanup_staff():
+            async with Session() as s:
+                await s.execute(
+                    delete(AdminUser).where(AdminUser.username == staff_username)
+                )
+                await s.commit()
+
+        asyncio.run(_cleanup_staff())
+        _cleanup_client(engine)
+
+
+# ------------------------------------------------ F-5 Test-chat isolation
+
+
+def test_dashboard_f5_testchat_isolation_file_asserts():
+    """F-5 (audit C-23): test chat ki booking/order/lead dashboard ke
+    numbers/lists/sounds me nahi ginni chahiye.
+
+    File asserts: testchat.py marker ek hi jagah defined hai;
+    dashboard.py har business query par F-5 filter lagata hai
+    (real_customer 8, Conversation.is_test 12, notin_ 11 = 31 jagah;
+    WS-C me inbound-sach, failed-jobs aur chat-fail queries bhi F-5
+    scope me aayi);
+    usage_log (kharcha) jaan-bujh kar filter nahi hota — test chat ka
+    LLM kharcha asli kharcha hai.
+    """
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    testchat = (root / "app" / "services" / "testchat.py").read_text(encoding="utf-8")
+    py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
+
+    # Marker ek hi jagah, teeno helpers maujud
+    assert 'TEST_WA_PREFIX = "test_admin_"' in testchat
+    assert "def test_wa_id(" in testchat
+    assert "def real_customer(" in testchat
+    assert "def test_customer_ids(" in testchat
+    assert "Customer.wa_id.notlike" in testchat
+    assert "Customer.wa_id.like" in testchat
+
+    # Dashboard shared marker use karta hai (drift nahi)
+    assert "from app.services.testchat import real_customer, test_customer_ids" in py
+
+    # Har group ka filter sahi ginati me
+    assert py.count("real_customer()") == 8
+    assert py.count("Conversation.is_test.is_not(True)") == 12
+    assert py.count("notin_(test_customer_ids())") == 11
+    assert py.count("# F-5") == 31
+
+    # Sound wale raaste bhi band hain: test booking se ding nahi,
+    # test message se pop nahi, test lead se alert nahi
+    assert "Appointment.customer_id.notin_(test_customer_ids())" in py
+    assert "Order.customer_id.notin_(test_customer_ids())" in py
+    assert "test chat par pop nahi" in py
+
+    # Kharcha (usage_log) filter NAHI hota — koi UsageLog line F-5 nahi
+    for line in py.splitlines():
+        if "UsageLog" in line:
+            assert "test_customer_ids" not in line
+            assert "real_customer" not in line
+
+
+def test_dashboard_f5_test_customer_numbers_me_nahi_ginta(monkeypatch):
+    """F-5 DB proof: test_admin_* customer ki booking/order/lead/
+    approval/handoff dashboard numbers me nahi ginti; asal customer
+    ki ginti hai. Test booking DB me banti hai (engine wahi hai),
+    sirf dashboard use nahi dikhata.
+    """
+    from zoneinfo import ZoneInfo
+
+    engine, Session = _make_client(monkeypatch)
+    ids: dict = {}
+    extra_customer_ids: list[int] = []
+    try:
+        with TestClient(app) as client:
+            ids = asyncio.run(_seed_dashboard_rows(Session))
+            _login(client)
+            before = client.get("/dashboard/api/live-counts").json()
+            assert before["ok"] is True
+
+            async def _seed_test_rows() -> dict:
+                async with Session() as s:
+                    biz = await s.get(Business, ids["business_id"])
+                    svc = (
+                        await s.execute(
+                            select(Service).where(
+                                Service.business_id == biz.id, Service.name == "Haircut"
+                            )
+                        )
+                    ).scalar_one()
+                    staff = (
+                        await s.execute(
+                            select(Staff).where(Staff.business_id == biz.id).order_by(Staff.id)
+                        )
+                    ).scalars().first()
+                    tag = uuid.uuid4().hex[:8]
+                    tcust = Customer(
+                        business_id=biz.id,
+                        wa_id="test_admin_424242",
+                        name="Admin Test Chat",
+                    )
+                    s.add(tcust)
+                    await s.flush()
+                    now = datetime.now(timezone.utc)
+                    start = now + timedelta(hours=3)
+                    # Seed booking/purani bookings se takrao na ho.
+                    for _ in range(72):
+                        clash = (
+                            await s.execute(
+                                select(Appointment.id).where(
+                                    Appointment.staff_id == staff.id,
+                                    Appointment.status == "confirmed",
+                                    Appointment.starts_at < start + timedelta(minutes=30),
+                                    Appointment.ends_at > start,
+                                )
+                            )
+                        ).scalars().first()
+                        if clash is None:
+                            break
+                        start += timedelta(hours=1)
+                    tappt = Appointment(
+                        business_id=biz.id,
+                        customer_id=tcust.id,
+                        service_id=svc.id,
+                        staff_id=staff.id,
+                        starts_at=start,
+                        ends_at=start + timedelta(minutes=30),
+                        status="confirmed",
+                        idempotency_key=f"f5test_{tag}",
+                    )
+                    s.add(tappt)
+                    torder = Order(
+                        business_id=biz.id,
+                        customer_id=tcust.id,
+                        total_inr=Decimal("500.00"),
+                        status="confirmed",
+                        idempotency_key=f"f5order_{tag}",
+                    )
+                    s.add(torder)
+                    s.add(Lead(customer_id=tcust.id, interest="Keratin", score="hot", stage="new"))
+                    tconv = Conversation(
+                        customer_id=tcust.id, status="human", is_test=True, last_inbound_at=now
+                    )
+                    s.add(tconv)
+                    await s.flush()
+                    s.add(
+                        Approval(
+                            conversation_id=tconv.id,
+                            action={"type": "discount", "amount_inr": "100"},
+                            status="pending",
+                            expires_at=now + timedelta(hours=24),
+                        )
+                    )
+                    s.add(
+                        Handoff(
+                            conversation_id=tconv.id,
+                            reason="complaint",
+                            summary="F5 test handoff",
+                            status="open",
+                        )
+                    )
+                    await s.commit()
+                    return {
+                        "customer_id": tcust.id,
+                        "appointment_id": tappt.id,
+                        "starts_at": start,
+                    }
+
+            tinfo = asyncio.run(_seed_test_rows())
+            extra_customer_ids.append(tinfo["customer_id"])
+
+            after = client.get("/dashboard/api/live-counts").json()
+            for key in (
+                "bookings_today",
+                "orders_today",
+                "pending_approvals",
+                "open_handoffs",
+                "latest_booking_id",
+                "latest_order_id",
+                "latest_approval_id",
+                "latest_handoff_id",
+                "latest_lead_id",
+            ):
+                assert after[key] == before[key], f"F-5 leak: {key} badal gaya"
+
+            # Bookings page par test row nahi, asal row hai
+            sel = tinfo["starts_at"].astimezone(ZoneInfo("Asia/Kolkata")).date().isoformat()
+            page = client.get(f"/dashboard/bookings?date_q={sel}")
+            assert page.status_code == 200
+            assert "Admin Test Chat" not in page.text
+
+            # Asal customer ki nayi booking ginni chahiye
+            async def _seed_real_appt() -> int:
+                async with Session() as s:
+                    biz = await s.get(Business, ids["business_id"])
+                    svc = (
+                        await s.execute(
+                            select(Service).where(
+                                Service.business_id == biz.id, Service.name == "Haircut"
+                            )
+                        )
+                    ).scalar_one()
+                    staff = (
+                        await s.execute(
+                            select(Staff).where(Staff.business_id == biz.id).order_by(Staff.id)
+                        )
+                    ).scalars().first()
+                    tag = uuid.uuid4().hex[:8]
+                    rcust = Customer(
+                        business_id=biz.id, wa_id=f"f5real_{tag}", name=f"F5 Real {tag}"
+                    )
+                    s.add(rcust)
+                    await s.flush()
+                    start = datetime.now(timezone.utc) + timedelta(hours=4)
+                    # Baaki do seed inserts jaisa hi clash-loop — bina
+                    # iske purani confirmed booking se ExclusionViolation.
+                    for _ in range(72):
+                        clash = (
+                            await s.execute(
+                                select(Appointment.id).where(
+                                    Appointment.staff_id == staff.id,
+                                    Appointment.status == "confirmed",
+                                    Appointment.starts_at < start + timedelta(minutes=30),
+                                    Appointment.ends_at > start,
+                                )
+                            )
+                        ).scalars().first()
+                        if clash is None:
+                            break
+                        start += timedelta(hours=1)
+                    rappt = Appointment(
+                        business_id=biz.id,
+                        customer_id=rcust.id,
+                        service_id=svc.id,
+                        staff_id=staff.id,
+                        starts_at=start,
+                        ends_at=start + timedelta(minutes=30),
+                        status="confirmed",
+                        idempotency_key=f"f5real_{tag}",
+                    )
+                    s.add(rappt)
+                    await s.commit()
+                    extra_customer_ids.append(rcust.id)
+                    return rappt.id
+
+            real_appt_id = asyncio.run(_seed_real_appt())
+            final = client.get("/dashboard/api/live-counts").json()
+            assert final["latest_booking_id"] == real_appt_id
+            assert final["bookings_today"] >= before["bookings_today"]
+    finally:
+        async def _cleanup_extra():
+            async with Session() as s:
+                for cid in extra_customer_ids:
+                    c = await s.get(Customer, cid)
+                    if c:
+                        await s.delete(c)
+                await s.commit()
+
+        if extra_customer_ids:
+            asyncio.run(_cleanup_extra())
+        if ids:
+            asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+# ------------------------------------------------ WS-C (2026-12-21): dashboard-sach + surfaces
+# #9 report note, #10 login generic, #16 template text sach,
+# #4 Connected health, #15 failed jobs, #5 delivery badge + retry,
+# #18 Free display, #19 surfaces (no-show, band din, breaks,
+# reschedule, go-live checklist, booking settings).
+
+
+async def _make_second_business(Session) -> dict:
+    """Alag business + owner login — inbound/failed jaisi sthiti demo
+    business ke purane data se alag saaf test hoti hai."""
+    from pwdlib import PasswordHash
+
+    tag = uuid.uuid4().hex[:8]
+    info = {
+        "username": f"wsc-owner-{tag}",
+        "password": "wsc-pass-12345",
+        "name": f"WSC Test Biz {tag}",
+        "wa_phone_number_id": f"wsc_phone_{tag}",
+    }
+    async with Session() as s:
+        biz = Business(
+            name=info["name"],
+            type="salon",
+            timezone="Asia/Kolkata",
+            wa_phone_number_id=info["wa_phone_number_id"],
+            owner_wa_id=f"wsc_owner_{tag}",
+            opening_hours={},
+            settings={},
+            onboarding_status="pending",
+        )
+        s.add(biz)
+        await s.flush()
+        s.add(
+            AdminUser(
+                business_id=biz.id,
+                username=info["username"],
+                password_hash=PasswordHash.recommended().hash(info["password"]),
+                role="owner",
+            )
+        )
+        await s.commit()
+        info["business_id"] = biz.id
+    return info
+
+
+async def _delete_business(Session, business_id: int) -> None:
+    async with Session() as s:
+        biz = await s.get(Business, business_id)
+        if biz:
+            await s.delete(biz)  # cascade: admin_users/customers/…
+        await s.commit()
+
+
+def _login_as(client: TestClient, username: str, password: str) -> None:
+    # User badalte samay purani cookie saaf — warna jar me do token
+    # pad jate hain aur server kaunsa dekhega ye order par nirbhar
+    # ho jata hai (21 Dec testfix4, _login wala hi kaaran).
+    client.cookies.clear()
+    resp = client.post(
+        "/dashboard/login",
+        data={"username": username, "password": password},
+        follow_redirects=True,
+    )
+    assert resp.status_code == 200
+    assert "Aaj ka Din" in resp.text
+    assert "Admin Login" not in resp.text
+
+
+async def _add_inbound_message(Session, business_id: int) -> int:
+    async with Session() as s:
+        tag = uuid.uuid4().hex[:8]
+        cust = Customer(business_id=business_id, wa_id=f"wsc_cust_{tag}", name=f"WSC Cust {tag}")
+        s.add(cust)
+        await s.flush()
+        now = datetime.now(timezone.utc)
+        conv = Conversation(customer_id=cust.id, status="bot", is_test=False, last_inbound_at=now)
+        s.add(conv)
+        await s.flush()
+        msg = Message(conversation_id=conv.id, direction="in", type="text", body="Namaste")
+        s.add(msg)
+        await s.commit()
+        return cust.id
+
+
+def test_dashboard_report_range_note_62din(monkeypatch):
+    """#9: 62 din se bada range ho to note dikhe (chart pehle 62 din
+    dikhata hai — code ka asal clamp); chhote range par note nahi."""
+    from zoneinfo import ZoneInfo
+
+    engine, Session = _make_client(monkeypatch)
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+            big = client.get(
+                f"/dashboard/report?date_from={(today - timedelta(days=89)).isoformat()}&date_to={today.isoformat()}"
+            )
+            assert big.status_code == 200
+            assert "max 62 din" in big.text
+            assert "pehle 62 din dikh rahe hain" in big.text
+
+            small = client.get(
+                f"/dashboard/report?date_from={(today - timedelta(days=29)).isoformat()}&date_to={today.isoformat()}"
+            )
+            assert small.status_code == 200
+            assert "max 62 din" not in small.text
+    finally:
+        _cleanup_client(engine)
+
+
+def test_dashboard_approval_window_tail_sach(monkeypatch):
+    """#16: 24h window band ho to decide ka jawab sach bole —
+    message gaya hi nahi, template-queue ka jhootha vaada nahi."""
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        async def _close_window():
+            async with Session() as s:
+                conv = await s.get(Conversation, ids["conversation_id"])
+                conv.last_inbound_at = datetime.now(timezone.utc) - timedelta(hours=48)
+                await s.commit()
+
+        asyncio.run(_close_window())
+        with TestClient(app) as client:
+            _login(client)
+            resp = client.post(
+                f"/dashboard/approvals/{ids['approval_id']}/decide",
+                data={"decision": "approved"},
+                headers={"X-Requested-With": "fetch"},
+                follow_redirects=False,
+            )
+            assert resp.status_code == 200
+            message = resp.json()["message"]
+            assert "message nahi gaya" in message
+            assert "customer ko WhatsApp par alag se bata dein" in message
+            assert "template ka intezaar" not in message
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_wa_connected_setup_pending_to_connected(monkeypatch):
+    """#4: number ID set + inbound nahi → Setup pending; pehla asal
+    inbound aate hi Connected + aakhri message ka samay."""
+    engine, Session = _make_client(monkeypatch)
+    info = asyncio.run(_make_second_business(Session))
+    try:
+        with TestClient(app) as client:
+            _login_as(client, info["username"], info["password"])
+            before = client.get("/dashboard/settings")
+            assert before.status_code == 200
+            assert "Setup pending — abhi tak koi customer message nahi aaya" in before.text
+            assert "<i></i>Connected</span>" not in before.text
+
+            asyncio.run(_add_inbound_message(Session, info["business_id"]))
+            after = client.get("/dashboard/settings")
+            assert "<i></i>Connected</span>" in after.text
+            assert "Aakhri customer message:" in after.text
+            assert "Setup pending — abhi tak" not in after.text
+    finally:
+        asyncio.run(_delete_business(Session, info["business_id"]))
+        _cleanup_client(engine)
+
+
+def test_dashboard_failed_jobs_live_counts_home_settings(monkeypatch):
+    """#15: failed job live-counts me gine, Home par strip, S-11
+    (Settings) par count. Test customer ke failed jobs F-5 se bahar."""
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    extra_customer_ids: list[int] = []
+    try:
+        with TestClient(app) as client:
+            _login(client)
+            before = client.get("/dashboard/api/live-counts").json()["failed_jobs"]
+
+            async def _add_failed_job(test_customer: bool) -> None:
+                async with Session() as s:
+                    tag = uuid.uuid4().hex[:8]
+                    if test_customer:
+                        cust = Customer(
+                            business_id=ids["business_id"],
+                            wa_id=f"test_admin_{tag}",
+                            name="WSC Test Chat",
+                        )
+                        s.add(cust)
+                        await s.flush()
+                        extra_customer_ids.append(cust.id)
+                        conv = Conversation(
+                            customer_id=cust.id,
+                            status="bot",
+                            is_test=True,
+                            last_inbound_at=datetime.now(timezone.utc),
+                        )
+                        s.add(conv)
+                        await s.flush()
+                        conv_id = conv.id
+                    else:
+                        conv_id = ids["conversation_id"]
+                    msg = Message(
+                        conversation_id=conv_id, direction="in", type="text", body="WSC fail test"
+                    )
+                    s.add(msg)
+                    await s.flush()
+                    s.add(Job(message_id=msg.id, status="failed", attempts=3, last_error="wsc test"))
+                    await s.commit()
+
+            asyncio.run(_add_failed_job(test_customer=False))
+            after = client.get("/dashboard/api/live-counts").json()["failed_jobs"]
+            assert after == before + 1
+
+            home = client.get("/dashboard")
+            assert "message fail hue hain — Settings dekhein" in home.text
+            assert f'data-live="failed_jobs">{after}<' in home.text
+
+            settings_page = client.get("/dashboard/settings")
+            assert f"{after} message fail hue hain" in settings_page.text
+
+            # F-5: test customer ka failed job owner ke number me nahi
+            asyncio.run(_add_failed_job(test_customer=True))
+            final = client.get("/dashboard/api/live-counts").json()["failed_jobs"]
+            assert final == after
+    finally:
+        async def _cleanup_extra():
+            async with Session() as s:
+                for cid in extra_customer_ids:
+                    c = await s.get(Customer, cid)
+                    if c:
+                        await s.delete(c)
+                await s.commit()
+
+        if extra_customer_ids:
+            asyncio.run(_cleanup_extra())
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_chat_failed_badge_and_retry(monkeypatch):
+    """#5: failed outbound par badge (Chat + Handoff thread); retry
+    POST nayi sent row banaye, purani failed row barkarar, sender
+    ko wahi body jaye."""
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        tag = uuid.uuid4().hex[:8]
+        body = f"Retry wala message {tag}"
+
+        async def _add_failed_out() -> int:
+            async with Session() as s:
+                msg = Message(
+                    conversation_id=ids["conversation_id"],
+                    direction="out",
+                    type="text",
+                    body=body,
+                    status="failed",
+                )
+                s.add(msg)
+                await s.commit()
+                return msg.id
+
+        failed_id = asyncio.run(_add_failed_out())
+        with TestClient(app) as client:
+            _login(client)
+            chat = client.get("/dashboard/chat")
+            assert chat.status_code == 200
+            assert "Fail — customer ko nahi gaya" in chat.text
+            assert f"/dashboard/chat/retry/{failed_id}" in chat.text
+
+            handoffs = client.get("/dashboard/handoffs")
+            assert "Fail — customer ko nahi gaya" in handoffs.text
+
+            _FAKE_SENDER.texts.clear()
+            resp = client.post(
+                f"/dashboard/chat/retry/{failed_id}",
+                data={"back": "chat"},
+                follow_redirects=True,
+            )
+            assert resp.status_code == 200
+            assert "Message dobara bhej diya" in resp.text
+            assert any(t == body for _wa, t in _FAKE_SENDER.texts), _FAKE_SENDER.texts
+
+            async def _rows():
+                async with Session() as s:
+                    rows = (
+                        await s.execute(
+                            select(Message).where(
+                                Message.conversation_id == ids["conversation_id"],
+                                Message.body == body,
+                            )
+                        )
+                    ).scalars().all()
+                    return {m.id: m.status for m in rows}
+
+            rows = asyncio.run(_rows())
+            assert rows[failed_id] == "failed"  # purani row audit ke liye barkarar
+            assert "sent" in rows.values()  # nayi row bani
+
+            # Galat id: sender ko kuch nahi jata
+            sent_before = len(_FAKE_SENDER.texts)
+            bad = client.post(
+                "/dashboard/chat/retry/999999999",
+                data={"back": "chat"},
+                follow_redirects=True,
+            )
+            assert "Fail hua message nahi mila" in bad.text
+            assert len(_FAKE_SENDER.texts) == sent_before
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_free_service_display(monkeypatch):
+    """#18: price 0 wali service list me Free dikhe (₹0 nahi), save
+    par saaf sanket; negative price reject barkarar."""
+    engine, Session = _make_client(monkeypatch)
+    created_id = None
+    try:
+        tag = uuid.uuid4().hex[:8]
+        name = f"WSC Free Service {tag}"
+        with TestClient(app) as client:
+            _login(client)
+            resp = client.post(
+                "/dashboard/services/create",
+                data={"name": name, "price_inr": "0", "duration_min": "30"},
+                follow_redirects=True,
+            )
+            assert resp.status_code == 200
+            assert "Free service set ho gayi" in resp.text
+            assert "<b>Free</b>" in resp.text
+            assert name in resp.text
+
+            async def _svc():
+                async with Session() as s:
+                    row = (
+                        await s.execute(select(Service).where(Service.name == name))
+                    ).scalar_one()
+                    return row.id, row.price_inr
+
+            created_id, price = asyncio.run(_svc())
+            assert price == Decimal("0.00")
+
+            bad = client.post(
+                f"/dashboard/services/{created_id}/price",
+                data={"price_inr": "-5"},
+                follow_redirects=True,
+            )
+            assert "Price 0 se kam nahi hoga" in bad.text
+            _id, price_after = asyncio.run(_svc())
+            assert price_after == Decimal("0.00")
+    finally:
+        if created_id:
+            async def _del():
+                async with Session() as s:
+                    row = await s.get(Service, created_id)
+                    if row:
+                        await s.delete(row)
+                    await s.commit()
+
+            asyncio.run(_del())
+        _cleanup_client(engine)
+
+
+def test_dashboard_no_show_and_reschedule(monkeypatch):
+    """#19a+d: No-show button status badle; reschedule asal engine se
+    time badle, beet gaya samay reject, galat id 404."""
+    from zoneinfo import ZoneInfo
+
+    engine, Session = _make_client(monkeypatch)
+    ids = asyncio.run(_seed_dashboard_rows(Session))
+    try:
+        async def _candidate():
+            async with Session() as s:
+                appt = await s.get(Appointment, ids["appointment_id"])
+                staff = await s.get(Staff, appt.staff_id)
+                tz = ZoneInfo("Asia/Kolkata")
+                base_day = appt.starts_at.astimezone(tz).date()
+                day_keys = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+                wh = staff.working_hours or {}
+                for delta in range(1, 10):
+                    day = base_day + timedelta(days=delta)
+                    window = wh.get(day_keys[day.weekday()])
+                    open_raw = close_raw = None
+                    if isinstance(window, (list, tuple)) and len(window) == 2:
+                        open_raw, close_raw = window
+                    elif isinstance(window, dict):
+                        open_raw = window.get("open") or window.get("start")
+                        close_raw = window.get("close") or window.get("end")
+                    if not open_raw or not close_raw:
+                        continue
+                    oh, om = str(open_raw).split(":")[:2]
+                    ch, cm = str(close_raw).split(":")[:2]
+                    open_min = int(oh) * 60 + int(om)
+                    close_min = int(ch) * 60 + int(cm)
+                    cand_min = open_min + 120
+                    if cand_min + 30 <= close_min:
+                        return day, f"{cand_min // 60:02d}:{cand_min % 60:02d}"
+                return None, None
+
+        cand_date, cand_time = asyncio.run(_candidate())
+        assert cand_date is not None, "staff ke khule din ka candidate nahi mila"
+
+        with TestClient(app) as client:
+            _login(client)
+            page = client.get(f"/dashboard/bookings?date_q={cand_date.isoformat()}")
+            assert page.status_code == 200
+
+            seed_day = (datetime.now(ZoneInfo("Asia/Kolkata"))).date().isoformat()
+            today_page = client.get(f"/dashboard/bookings?date_q={seed_day}")
+            if ids["customer_name"] not in today_page.text:
+                tomorrow = (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=1)).date().isoformat()
+                today_page = client.get(f"/dashboard/bookings?date_q={tomorrow}")
+            assert 'value="no_show"' in today_page.text
+            assert "Time badlo" in today_page.text
+            assert f"/dashboard/bookings/{ids['appointment_id']}/reschedule" in today_page.text
+
+            # Beet gaya samay reject, booking wahi rahe
+            yesterday = (datetime.now(ZoneInfo("Asia/Kolkata")) - timedelta(days=1)).date().isoformat()
+            past = client.post(
+                f"/dashboard/bookings/{ids['appointment_id']}/reschedule",
+                data={"new_date": yesterday, "new_time": "11:00"},
+                follow_redirects=True,
+            )
+            assert "beet gaya hai" in past.text
+
+            # Galat id 404 (dusre business ki booking bhi yahi paayegi)
+            missing = client.post(
+                "/dashboard/bookings/999999999/reschedule",
+                data={"new_date": cand_date.isoformat(), "new_time": cand_time},
+                follow_redirects=False,
+            )
+            assert missing.status_code == 404
+
+            ok = client.post(
+                f"/dashboard/bookings/{ids['appointment_id']}/reschedule",
+                data={"new_date": cand_date.isoformat(), "new_time": cand_time},
+                follow_redirects=True,
+            )
+            assert "Booking ka time badal gaya" in ok.text
+
+            async def _appt_state():
+                async with Session() as s:
+                    a = await s.get(Appointment, ids["appointment_id"])
+                    local = a.starts_at.astimezone(ZoneInfo("Asia/Kolkata"))
+                    return local.date().isoformat(), local.strftime("%H:%M"), a.status
+
+            got_date, got_time, _status = asyncio.run(_appt_state())
+            assert (got_date, got_time) == (cand_date.isoformat(), cand_time)
+
+            # No-show
+            ns = client.post(
+                f"/dashboard/bookings/{ids['appointment_id']}/status",
+                data={"status": "no_show", "date_q": cand_date.isoformat()},
+                follow_redirects=True,
+            )
+            assert "no-show mark ho gayi" in ns.text
+            _d, _t, status_after = asyncio.run(_appt_state())
+            assert status_after == "no_show"
+            day_page = client.get(f"/dashboard/bookings?date_q={cand_date.isoformat()}")
+            assert "No-show" in day_page.text
+    finally:
+        asyncio.run(_cleanup_rows(Session, ids))
+        _cleanup_client(engine)
+
+
+def test_dashboard_closed_dates_and_booking_settings_preserve(monkeypatch):
+    """#19b+f: band din add/remove; booking settings save par
+    closed_dates + baaki settings keys barkarar (blob overwrite nahi)."""
+    engine, Session = _make_client(monkeypatch)
+    try:
+        async def _biz_state():
+            async with Session() as s:
+                biz = (
+                    await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+                ).scalar_one()
+                return biz.name, dict(biz.settings or {}), dict(biz.opening_hours or {})
+
+        biz_name, settings_before, hours_before = asyncio.run(_biz_state())
+        booking_before = dict(settings_before.get("booking") or {})
+        with TestClient(app) as client:
+            _login(client)
+            add = client.post(
+                "/dashboard/settings/closed-dates",
+                data={"closed_date": "2099-01-15"},
+                follow_redirects=True,
+            )
+            assert "Band din jud gaya" in add.text
+            assert "15 January 2099" in add.text
+
+            # Booking settings save — baaki form asal values ke saath
+            # (AI/notifications/hours badle bina sirf booking badle)
+            _ai_before = settings_before.get("ai") or {}
+            _notif_before = settings_before.get("notifications") or {}
+            form_data = {
+                "name": biz_name,
+                "phone": settings_before.get("phone") or "",
+                "address": settings_before.get("address") or "",
+                "discount_limit_inr": str(_ai_before.get("discount_limit_inr", 500)),
+                "language": _ai_before.get("language", "hinglish"),
+                "min_lead_minutes": "45",
+                "buffer_min": "15",
+            }
+            if _ai_before.get("enabled", True):
+                form_data["ai_enabled"] = "1"
+            for _k in ("voice", "photo", "reminder", "memory"):
+                if _ai_before.get(_k, True):
+                    form_data[_k] = "1"
+            for _k in ("approval_alert", "lead_alert", "handoff_alert", "morning_report"):
+                if _notif_before.get(_k, True):
+                    form_data[_k] = "1"
+            day_keys = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+            for key in day_keys:
+                val = hours_before.get(key)
+                if isinstance(val, (list, tuple)) and len(val) == 2:
+                    form_data[f"open_{key}"] = val[0]
+                    form_data[f"close_{key}"] = val[1]
+                else:
+                    form_data[f"closed_{key}"] = "1"
+            save = client.post("/dashboard/settings/save", data=form_data, follow_redirects=True)
+            assert "Settings save ho gayi" in save.text
+            assert 'name="min_lead_minutes" value="45"' in save.text
+            assert 'name="buffer_min" value="15"' in save.text
+
+            _n, settings_after, _h = asyncio.run(_biz_state())
+            booking = settings_after.get("booking") or {}
+            assert booking.get("min_lead_minutes") == 45
+            assert booking.get("buffer_min") == 15
+            assert "2099-01-15" in (booking.get("closed_dates") or [])
+            # Baaki keys barkarar: ai/notifications purane jaise
+            assert (settings_after.get("ai") or {}).get("discount_limit_inr") == (
+                (settings_before.get("ai") or {}).get("discount_limit_inr", 500)
+            )
+
+            bad = client.post(
+                "/dashboard/settings/closed-dates",
+                data={"closed_date": "galat-date"},
+                follow_redirects=True,
+            )
+            assert "Band din ki date sahi chuno" in bad.text
+
+            remove = client.post(
+                "/dashboard/settings/closed-dates/remove",
+                data={"closed_date": "2099-01-15"},
+                follow_redirects=True,
+            )
+            assert "Band din hat gaya" in remove.text
+            _n, settings_final, _h = asyncio.run(_biz_state())
+            assert "2099-01-15" not in ((settings_final.get("booking") or {}).get("closed_dates") or [])
+    finally:
+        async def _restore():
+            async with Session() as s:
+                biz = (
+                    await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+                ).scalar_one()
+                settings = dict(biz.settings or {})
+                if booking_before:
+                    settings["booking"] = booking_before
+                else:
+                    settings.pop("booking", None)
+                biz.settings = settings
+                await s.commit()
+
+        asyncio.run(_restore())
+        _cleanup_client(engine)
+
+
+def test_dashboard_staff_breaks_editor(monkeypatch):
+    """#19c: staff break working_hours["breaks"] me likhe, open/close
+    barkarar; ulta time reject; khali save se break hate."""
+    import json as _json
+
+    engine, Session = _make_client(monkeypatch)
+    try:
+        async def _staff_state():
+            async with Session() as s:
+                biz = (
+                    await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+                ).scalar_one()
+                staff = (
+                    await s.execute(select(Staff).where(Staff.business_id == biz.id).order_by(Staff.id))
+                ).scalars().first()
+                return staff.id, _json.loads(_json.dumps(staff.working_hours or {}))
+
+        staff_id, wh_before = asyncio.run(_staff_state())
+        with TestClient(app) as client:
+            _login(client)
+            ok = client.post(
+                f"/dashboard/settings/staff/{staff_id}/breaks",
+                data={"break_start": "13:00", "break_end": "14:00"},
+                follow_redirects=True,
+            )
+            assert "Break save ho gaya" in ok.text
+            _id, wh_after = asyncio.run(_staff_state())
+            assert wh_after.get("breaks") == [["13:00", "14:00"]]
+            for key, val in wh_before.items():
+                if key != "breaks":
+                    assert wh_after.get(key) == val, f"working_hours[{key}] badal gaya"
+
+            bad = client.post(
+                f"/dashboard/settings/staff/{staff_id}/breaks",
+                data={"break_start": "14:00", "break_end": "13:00"},
+                follow_redirects=True,
+            )
+            assert "Break ka ant shuruaat se baad rakho" in bad.text
+            _id, wh_bad = asyncio.run(_staff_state())
+            assert wh_bad.get("breaks") == [["13:00", "14:00"]]
+
+            clear = client.post(
+                f"/dashboard/settings/staff/{staff_id}/breaks",
+                data={"break_start": "", "break_end": ""},
+                follow_redirects=True,
+            )
+            assert "Break hat gaya" in clear.text
+            _id, wh_clear = asyncio.run(_staff_state())
+            assert "breaks" not in wh_clear
+    finally:
+        async def _restore():
+            async with Session() as s:
+                staff = await s.get(Staff, staff_id)
+                if staff:
+                    staff.working_hours = wh_before
+                    await s.commit()
+
+        asyncio.run(_restore())
+        _cleanup_client(engine)
+
+
+def test_dashboard_go_live_checklist_db_ticks(monkeypatch):
+    """#19e: go-live checklist ke tick DB sach par; template/production
+    wale item note hain, jhootha tick nahi."""
+    engine, Session = _make_client(monkeypatch)
+    info = asyncio.run(_make_second_business(Session))
+    try:
+        with TestClient(app) as client:
+            _login_as(client, info["username"], info["password"])
+            page = client.get("/dashboard/onboarding")
+            assert page.status_code == 200
+            section = page.text[page.text.index("Go-live checklist"):]
+            assert "WhatsApp number ID set hai" in section
+            assert "Number ID set hai" in section
+            assert "Abhi tak koi customer message nahi aaya" in section
+            assert "Abhi price list upload nahi hui" in section
+            assert "24h window ke bahar message ke liye Meta template approval chahiye" in section
+            assert "Abhi test number par hai; asal number ke liye Meta business verification chahiye" in section
+            assert "Setup pending" in page.text
+
+            asyncio.run(_add_inbound_message(Session, info["business_id"]))
+            page2 = client.get("/dashboard/onboarding")
+            section2 = page2.text[page2.text.index("Go-live checklist"):]
+            assert "Pehla message" in section2 and "ko aaya" in section2
+            assert "Abhi tak koi customer message nahi aaya" not in section2
+            assert "<i></i>Connected</span>" in page2.text
+    finally:
+        asyncio.run(_delete_business(Session, info["business_id"]))
+        _cleanup_client(engine)
+
+
+def test_dashboard_enginepack_wsc_file_asserts():
+    """WS-C file saboot: har fix ka route/markup/text code me maujud."""
+    root = Path(__file__).resolve().parents[1]
+    py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
+    tpl = {p.name: p.read_text(encoding="utf-8") for p in (root / "app" / "templates").glob("*.html")}
+    js = (root / "app" / "static" / "dashboard-js.txt").read_text(encoding="utf-8")
+
+    # #9 report note (clamp: pehle 62 din)
+    assert "report_range_note" in py and "pehle 62 din dikh rahe hain" in py
+    assert "report_range_note" in tpl["report.html"]
+    # #10 login generic — business query branding se gayi
+    assert '"business_name": "WhatsApp AI Employee OS"' in py
+    assert "select(Business).order_by" not in py
+    assert "Glow Studio Salon" not in tpl["base.html"].split("topbar")[1]
+    # #16 template text sach
+    assert "message nahi gaya — customer ko WhatsApp par alag se bata dein" in py
+    # #4 Connected health
+    assert "wa_setup_pending" in py
+    assert "Setup pending — abhi tak koi customer message nahi aaya" in tpl["settings.html"]
+    assert "Setup pending" in tpl["onboarding.html"]
+    assert 'Message.direction == "in"' in py
+    # #15 failed jobs
+    assert '"failed_jobs"' in py and "Job.status == \"failed\"" in py
+    assert "message fail hue hain — Settings dekhein" in tpl["home.html"]
+    assert "Fail hue message" in tpl["settings.html"]
+    assert "setLiveNumber('failed_jobs'" in js
+    # #5 badge + retry
+    assert '"/chat/retry/{message_id}"' in py
+    assert "Fail — customer ko nahi gaya" in tpl["chat.html"]
+    assert "Fail — customer ko nahi gaya" in tpl["handoffs.html"]
+    assert "Dobara bhejo" in tpl["chat.html"]
+    # #18 Free
+    assert "effective_is_free" in py and "Free service set ho gayi" in py
+    assert "{% if s.effective_is_free %}Free" in tpl["services.html"]
+    # #19a no-show
+    assert 'status == "no_show"' in py
+    assert 'value="no_show"' in tpl["bookings.html"] and "No-show" in tpl["bookings.html"]
+    # #19b band din
+    assert '"/settings/closed-dates"' in py and '"/settings/closed-dates/remove"' in py
+    assert "Band din (chhutti)" in tpl["settings.html"]
+    # #19c breaks
+    assert '"/settings/staff/{staff_id}/breaks"' in py
+    assert 'hours["breaks"]' in py
+    assert "Break save karo" in tpl["settings.html"]
+    # #19d reschedule
+    assert '"/bookings/{appt_id}/reschedule"' in py
+    assert "reschedule_appointment_detailed" in py
+    assert "Time badlo" in tpl["bookings.html"]
+    # #19e checklist
+    assert "Go-live checklist" in tpl["onboarding.html"]
+    assert "go_live_checklist" in py
+    # #19f booking settings + contract shape
+    assert 'name="min_lead_minutes"' in tpl["settings.html"]
+    assert 'name="buffer_min"' in tpl["settings.html"]
+    assert "BOOKING_SETTINGS_DEFAULTS" in py
+    assert 'settings["booking"] = booking' in py
+    assert '"closed_dates"' in py
+    # Owner gates naye POSTs par
+    for endpoint in (
+        "/dashboard/bookings/reschedule",
+        "/dashboard/settings/closed-dates",
+        "/dashboard/settings/staff/breaks",
+        "/dashboard/chat/retry",
+    ):
+        assert endpoint in py, endpoint

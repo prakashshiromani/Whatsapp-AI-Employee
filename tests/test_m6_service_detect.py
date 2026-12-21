@@ -336,7 +336,7 @@ def test_keratin_info_no_forced_booking():
                 cust_ids.append(cust.id)
                 r = await _turn(s, biz, cust, conv, "Keratin kya hota hai?")
                 assert r["intent"] == "support", r["reply"]
-                assert "2500" in r["reply"], r["reply"]
+                assert "2500" in r["reply"].replace(",", ""), r["reply"]
                 assert r.get("pending_action") is None, r["reply"]
                 assert r.get("reply_kind") is None, r
                 # Price jawab booking offer karta hai: marker set hai
@@ -351,7 +351,7 @@ def test_keratin_info_no_forced_booking():
                 assert appts == []
                 # Akela service naam: price + offer, clarify nahi.
                 r2 = await _turn(s, biz, cust, conv, "Keratin")
-                assert "2500" in r2["reply"], r2["reply"]
+                assert "2500" in r2["reply"].replace(",", ""), r2["reply"]
                 assert CLARIFY_Q not in r2["reply"], r2["reply"]
         finally:
             await _cleanup(engine, Session, cust_ids)

@@ -1,74 +1,87 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Onboarding</h1>
-<p class="muted">Pehli baar setup — 4 step, lagbhag 10 minute. Abhi ki sthiti: <strong>{{ onboarding_status }}</strong></p>
-
-<div class="wizard-progress" aria-label="Onboarding progress">
-  <span class="wizard-step-label" data-wizard-label aria-live="polite">Step <span id="wizard-current">1</span> of 4</span>
-  <div class="wizard-bar"><div class="wizard-bar-fill" id="wizard-bar-fill"></div></div>
-  <div class="wizard-dots" aria-hidden="true">
-    <span class="wizard-dot active" data-dot="1"></span>
-    <span class="wizard-dot" data-dot="2"></span>
-    <span class="wizard-dot" data-dot="3"></span>
-    <span class="wizard-dot" data-dot="4"></span>
-  </div>
+<p class="date">Pehli baar setup — 4 step, lagbhag 10 minute. Abhi ki sthiti: <strong>{{ onboarding_status }}</strong></p>
+<div class="wizard-progress" aria-label="Onboarding progress" data-initial-step="{{ wizard_step|default(1) }}">
+  <span class="sr-only" data-wizard-label aria-live="polite">Step <span id="wizard-current">{{ wizard_step|default(1) }}</span> of 4</span>
+  <ol class="ob-steps">
+    <li class="wizard-dot{% if wizard_step|default(1) == 1 %} active{% elif wizard_step|default(1) > 1 %} done{% endif %}" data-wizard-dot="1"><i>1</i><span>Type</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 2 %} active{% elif wizard_step|default(1) > 2 %} done{% endif %}" data-wizard-dot="2"><i>2</i><span>Price list</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 3 %} active{% elif wizard_step|default(1) > 3 %} done{% endif %}" data-wizard-dot="3"><i>3</i><span>Draft check</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 4 %} active{% endif %}" data-wizard-dot="4"><i>4</i><span>WhatsApp</span></li>
+  </ol>
 </div>
 
-<section class="card wizard-step" data-step="1">
-  <h2 class="wizard-step-title" tabindex="-1"><span class="step-num">1</span>Business type chuno</h2>
-  <p class="muted">Type chunte hi dashboard ke naam usi type ke ho jayenge. Ye asal me save hota hai.</p>
+<section class="wizard-step" data-step="1"{% if wizard_step|default(1) != 1 %} hidden{% endif %}>
+  <h2>Business type chuno</h2>
+  <p class="small muted">Type chunte hi dashboard ke naam usi type ke ho jayenge. Ye asal me save hota hai.</p>
   <form method="post" action="/dashboard/onboarding/type">
-    <div class="type-cards">
+    <div class="type-grid">
       {% for t in types %}
-      <label class="card type-card {% if biz_type == t.key %}selected{% endif %}" style="margin:0;cursor:pointer;">
-        <input type="radio" name="biz_type" value="{{ t.key }}" {% if biz_type == t.key %}checked{% endif %} />
-        <div class="t-name">{{ t.label }}</div>
-        <div class="small muted">{{ t.demo_name }}</div>
-        <div class="small muted">{{ t.action_label }} · {{ t.item_label }}</div>
+      <label class="type-card{% if biz_type == t.key %} selected{% endif %}">
+        <input type="radio" name="biz_type" value="{{ t.key }}" {% if biz_type == t.key %}checked{% endif %}>
+        <span class="type-check"><svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
+        <span class="type-ic">{{ t.icon | safe }}</span>
+        <span class="t-name">{{ t.label }}</span>
+        <span>{{ t.detail }}</span>
+        <span>{{ t.demo_name }} · {{ t.action_label }} · {{ t.item_label }}</span>
       </label>
       {% endfor %}
     </div>
-    <button class="btn btn-primary btn-block" type="submit" style="margin-top:12px;">Type save karo</button>
+    <button class="btn-primary btn-block ob-next" type="submit">Type save karo</button>
   </form>
-  <div class="wizard-nav">
-    <span class="wizard-spacer"></span>
-    <button type="button" class="btn wizard-next" data-next="2">Aage badho</button>
+  <div class="ob-foot">
+    <button type="button" class="btn-primary wizard-next" data-next="2">Aage badho</button>
   </div>
 </section>
 
-<section class="card wizard-step" data-step="2">
-  <h2 class="wizard-step-title" tabindex="-1"><span class="step-num">2</span>Price list dalo</h2>
-  <p class="muted">Apni price list ki PDF ya photo Documents me dalo. Bina price list ke AI price nahi bolega — handoff karega.</p>
-  <a class="btn btn-primary" href="/dashboard/documents">Documents me dalo</a>
-  <div class="wizard-nav">
-    <button type="button" class="btn wizard-back" data-back="1">Peeche</button>
-    <button type="button" class="btn wizard-next" data-next="3">Aage badho</button>
+<section class="wizard-step" data-step="2"{% if wizard_step|default(1) != 2 %} hidden{% endif %}>
+  <h2>Price list dalo</h2>
+  <p class="small muted">Apni price list ki PDF ya photo Documents me dalo. Bina price list ke AI price nahi bolega — handoff karega.</p>
+  <a class="btn-primary btn-block" href="/dashboard/documents">Documents me dalo</a>
+  <p class="ob-skip-note">Price list baad me bhi dal sakte ho — AI tab tak {{ tpl.item_label }} table se jawab dega.</p>
+  <div class="ob-foot">
+    <button type="button" class="ob-back wizard-back" data-back="1">Peeche</button>
+    <button type="button" class="btn-primary wizard-next" data-next="3">Aage badho</button>
+  </div>
+  <button type="button" class="btn-text" data-goto="4">Baad me dalunga</button>
+</section>
+
+<section class="wizard-step" data-step="3"{% if wizard_step|default(1) != 3 %} hidden{% endif %}>
+  <h2>Draft check karo</h2>
+  <p class="small muted">AI price list se draft price table banayega, tum sudhar kar Confirm karoge — tabhi price live hoga. <strong>Ye hissa Step 4 me poora hoga.</strong> Tab tak price {{ tpl.item_label }} screen se haath se badlo (asal me kaam karta hai).</p>
+  <a class="btn-ghost btn-block" href="/dashboard/services">{{ tpl.item_label }} kholo</a>
+  <div class="ob-foot">
+    <button type="button" class="ob-back wizard-back" data-back="2">Peeche</button>
+    <button type="button" class="btn-primary wizard-next" data-next="4">Aage badho</button>
   </div>
 </section>
 
-<section class="card wizard-step" data-step="3">
-  <h2 class="wizard-step-title" tabindex="-1"><span class="step-num">3</span>Draft check karo</h2>
-  <p class="muted">AI price list se draft price table banayega, tum sudhar kar Confirm karoge — tabhi price live hoga. <strong>Ye hissa Step 4 me poora hoga.</strong> Tab tak price {{ tpl.item_label }} screen se haath se badlo (asal me kaam karta hai).</p>
-  <a class="btn" href="/dashboard/services">{{ tpl.item_label }} kholo</a>
-  <div class="wizard-nav">
-    <button type="button" class="btn wizard-back" data-back="2">Peeche</button>
-    <button type="button" class="btn wizard-next" data-next="4">Aage badho</button>
-  </div>
-</section>
-
-<section class="card wizard-step" data-step="4">
-  <h2 class="wizard-step-title" tabindex="-1"><span class="step-num">4</span>WhatsApp jodo</h2>
-  {% if business.wa_phone_number_id %}
-  <p><span class="badge badge-confirmed">Connected</span> <span class="muted">WhatsApp number juda hua hai. Test message ke liye apne number se bot ko "Namaste" bhejo.</span></p>
+<section class="wizard-step" data-step="4"{% if wizard_step|default(1) != 4 %} hidden{% endif %}>
+  <h2>WhatsApp jodo</h2>
+  {% if wa_connected %}
+  <p><span class="badge ok"><i></i>Connected</span> <span class="small muted">WhatsApp number juda hua hai aur customer message aa chuka hai. Test message ke liye apne number se bot ko “Namaste” bhejo.</span></p>
+  {% elif wa_setup_pending %}
+  <p><span class="badge pend"><i></i>Setup pending</span> <span class="small muted">Setup pending — abhi tak koi customer message nahi aaya. Apne number se bot ko “Namaste” bhejo, message aate hi Connected ho jayega.</span></p>
   {% else %}
-  <p class="muted">Number connect aur test message wala poora raasta <strong>Step 4 me poora hoga</strong>. Tab tak Test Chat se agent test karo.</p>
-  <a class="btn" href="/dashboard/chat">Test Chat kholo</a>
+  <p class="small muted">Number connect aur test message wala poora raasta <strong>Step 4 me poora hoga</strong>. Tab tak Test Chat se agent test karo.</p>
+  <a class="btn-ghost btn-block" href="/dashboard/chat">Test Chat kholo</a>
   {% endif %}
-  <div class="wizard-nav">
-    <button type="button" class="btn wizard-back" data-back="3">Peeche</button>
-    <span class="wizard-spacer"></span>
+  <div class="ob-foot">
+    <button type="button" class="ob-back wizard-back" data-back="3">Peeche</button>
+    <a class="btn-primary" href="/dashboard">Aaj ka Din kholo</a>
   </div>
-  <a class="btn btn-primary btn-block" href="/dashboard" style="margin-top:12px;">Aaj ka Din kholo</a>
 </section>
-<noscript><style>.wizard-progress,.wizard-nav{display:none!important}</style></noscript>
+<section class="panel">
+  <div class="panel-head"><b>Go-live checklist</b><span>tick sirf asal sthiti par</span></div>
+  <div class="rows" style="border:0; box-shadow:none;">
+    {% for item in go_live_checklist %}
+    <div class="row-item">
+      <div class="who"><b>{{ item.label }}</b><span>{{ item.note }}</span></div>
+      {% if item.done %}<span class="badge ok"><i></i>Ho gaya</span>{% elif item.done is none %}<span class="badge cold"><i></i>Note</span>{% else %}<span class="badge pend"><i></i>Baaki hai</span>{% endif %}
+    </div>
+    {% endfor %}
+  </div>
+</section>
+<noscript><style>.wizard-progress,.ob-foot{display:none!important}</style></noscript>
 {% endblock %}

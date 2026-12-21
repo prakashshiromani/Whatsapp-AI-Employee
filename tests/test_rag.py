@@ -416,9 +416,13 @@ def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side()
 
 
 def test_50_eval_cases_pass():
-    # M6 Fix 2 me BK-13 (multi-service order summary) juda — cases ab 51.
+    # Cases kul 56: 51 single-turn (input wale) + 5 multi-turn
+    # (turns wale, testmatrix pack). Routing gate single-turn
+    # cases ka hai — multi-turn run_answer.py chalata hai.
     cases = yaml.safe_load(CASES_PATH.read_text(encoding="utf-8"))
-    assert len(cases) == 51
-    report = evaluate_cases(cases)
+    assert len(cases) == 56
+    single = [c for c in cases if "input" in c]
+    assert len(single) == 51
+    report = evaluate_cases(single)
     assert report["passed"] == 51
     assert report["total"] == 51

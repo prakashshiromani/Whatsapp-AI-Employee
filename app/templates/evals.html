@@ -1,45 +1,40 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Evals</h1>
-<p class="muted">Ye screen tumhare liye hai — aakhri eval run ka asal result.</p>
-
+<p class="date">Ye screen tumhare liye hai — aakhri eval run ka asal result.</p>
 {% if eval %}
-  {% if eval.total is not none %}
-  <div class="grid-3">
-    <div class="card stat-card"><div class="stat-num" data-count="{{ eval.total }}">{{ eval.total }}</div><div class="stat-label">Total sawal</div></div>
-    <div class="card stat-card"><div class="stat-num" data-count="{{ eval.passed }}">{{ eval.passed }}</div><div class="stat-label">Sahi</div></div>
-    <div class="card stat-card"><div class="stat-num" data-count="{{ eval.failed_count }}">{{ eval.failed_count }}</div><div class="stat-label">Galat</div></div>
+{% if eval.total is not none %}
+<div class="stats">
+  <div class="stat g"><b data-count="{{ eval.total }}">{{ eval.total }}</b><span class="lb">Total sawal</span></div>
+  <div class="stat g"><b data-count="{{ eval.passed }}">{{ eval.passed }}</b><span class="lb">Sahi</span><span class="dl">{{ eval.pct }}% pass</span></div>
+  <div class="stat r"><b data-count="{{ eval.failed_count }}">{{ eval.failed_count }}</b><span class="lb">Galat</span><span class="dl">{% if eval.failed_count %}Sudharna hai{% else %}Sab pass{% endif %}</span></div>
+</div>
+<div class="panel">
+  <div class="panel-head"><b>Pass rate</b><span>{{ eval.file }}</span></div>
+  <div class="progress big"><i style="width: {{ eval.pct }}%"></i></div>
+  <p class="cost-line">Handoff wale cases: <b>{{ eval.handoffs }}</b></p>
+</div>
+<div class="dash-sec"><b>Galat jawab wale sawal</b></div>
+{% if eval.failed %}
+<div class="rows">
+  {% for f in eval.failed %}
+  <div class="row-item lead">
+    <div class="who"><b>{{ f.id }}</b><span>{{ f.input }}{% if f.reason %} · {{ f.reason }}{% endif %}</span></div>
+    <span class="badge cancel"><i></i>Galat</span>
   </div>
-  <div class="card">
-    <div class="row-item"><span>Handoff wale cases</span><strong>{{ eval.handoffs }}</strong></div>
-    <div class="row-item"><span>Run file</span><strong>{{ eval.file }}</strong></div>
-  </div>
-  <div class="card">
-    <h2>Galat jawab wale sawal</h2>
-    {% if eval.failed %}
-      {% for f in eval.failed %}
-      <div class="row-item">
-        <div class="row-main">
-          <div class="row-name">{{ f.id }}</div>
-          <div class="row-sub">{{ f.input }}</div>
-          {% if f.reason %}<div class="row-sub">{{ f.reason }}</div>{% endif %}
-        </div>
-      </div>
-      {% endfor %}
-    {% else %}
-      <div class="empty-state"><div class="big">Koi galat jawab nahi — sab pass</div></div>
-    {% endif %}
-  </div>
-  {% else %}
-  <div class="card">
-    <h2>Eval proof ({{ eval.file }})</h2>
-    <pre class="raw">{{ eval.raw }}</pre>
-  </div>
-  {% endif %}
+  {% endfor %}
+</div>
 {% else %}
-<div class="card"><div class="empty-state">
-  <div class="big">Abhi koi eval run nahi mila</div>
-  <div>Eval runner chalane par result yahan dikhega (evals/results me JSON banta hai).</div>
-</div></div>
+<div class="rows"><div class="empty-state"><div class="big">Koi galat jawab nahi — sab pass</div></div></div>
 {% endif %}
+{% else %}
+<div class="card">
+  <h2>Eval proof ({{ eval.file }})</h2>
+  <pre class="raw">{{ eval.raw }}</pre>
+</div>
+{% endif %}
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">Abhi koi eval run nahi mila</div>Eval runner chalane par result yahan dikhega (evals/results me JSON banta hai).</div></div>
+{% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>Eval me AI se asal sawal poochhe jate hain — <b>galat price ya galat booking</b> turant pakad me aati hai.</span></div>
 {% endblock %}

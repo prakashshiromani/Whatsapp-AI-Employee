@@ -1,5 +1,7 @@
 /* Admin Dashboard sound + motion + live counters (ui.md §5.1).
-   8 sounds WebAudio synth se (0KB file) + 1 halka click tick.
+   8 sounds WebAudio synth se (0KB file). Sound sirf important event
+   par — har tap/click par nahi (ui.md §5.1 ka niyam; click tick
+   2026-12-21 ko spec ke mutaabiq hataya gaya).
    Recipes animation-sound-demo.html se demo-exact hain (2026-12-21).
    Sound kabhi akela signal nahi — har sound ke saath toast/badge/card
    badlav bhi hota hai.
@@ -87,7 +89,6 @@
      2026-12-21): frequency/delay/duration/wave/peak sab demo jaisa.
      Volume setting peak ko scale karti hai (demo slider ki tarah). */
   var SOUNDS = {
-    click: function () { tone(1250, 0, 0.05, 'sine', 0.07); },
     booking: function () { tone(1318, 0, 0.16, 'sine'); tone(1760, 0.09, 0.22, 'sine'); },
     pop: function () { tone(620, 0, 0.09, 'sine', 0.16); tone(920, 0.05, 0.1, 'sine', 0.14); },
     success: function () { tone(523, 0, 0.14, 'triangle'); tone(659, 0.09, 0.14, 'triangle'); tone(784, 0.18, 0.14, 'triangle'); tone(1046, 0.27, 0.26, 'triangle'); },
@@ -269,10 +270,12 @@
 
   /* ---------------- Live events (dashboard khula ho tab) ----------------
      Har 15s /dashboard/api/live-counts poll: nayi booking/order par usi
-     ka sound, approval/handoff badhne par alert sound + badge bounce +
-     toast. Pehle poll par baseline banta hai — purane counts par sound
-     nahi bajta. Tab hidden ho to poll rukta hai; wapas dikhne par turant
-     ek poll. Sound kabhi akela nahi — toast hamesha saath. */
+     ka sound, approval/handoff badhne par alert sound, naye customer
+     message par halka pop, aur subah report chime din me ek baar —
+     har sound ke saath badge bounce + toast. Pehle poll par baseline
+     banta hai — purane counts par sound nahi bajta. Tab hidden ho to
+     poll rukta hai; wapas dikhne par turant ek poll. Sound kabhi akela
+     nahi — toast hamesha saath. */
   var liveBaseline = null;
   var liveTimer = null;
   function bounceBadges() {
@@ -290,6 +293,31 @@
       }
     });
   }
+  /* Subah report chime (ui.md §5.1: "Subah ki report ready → shaant
+     report chime"): din me ek hi baar. localStorage me aaj ki tareekh
+     (server ki report_date, business timezone) store hoti hai; tareekh
+     badli ho aur audio gesture ho chuka ho tabhi chime + toast —
+     gesture se pehle tareekh store nahi karte, warna chime kho jayega.
+     Usi poll me koi bada event ho to chime agle poll par (do sound
+     ek saath nahi). */
+  var REPORT_CHIME_KEY = 'wa-report-chime-date';
+  /* S-11 notification toggles (server settings → body data-notif-*):
+     toggle band ho to us event ka sound+toast nahi bajega. Badge count
+     phir bhi sach dikhega (count DB read hai, alert nahi). */
+  function notifOn(name) {
+    var v = document.body.getAttribute('data-notif-' + name);
+    return v === null || v === '1';
+  }
+  function maybeReportChime(reportDate) {
+    if (!reportDate || !audioReady || !settings.sound) return;
+    if (!notifOn('report')) return;
+    var stored = null;
+    try { stored = window.localStorage.getItem(REPORT_CHIME_KEY); } catch (e) { /* storage na mile to chup */ }
+    if (stored === reportDate) return;
+    try { window.localStorage.setItem(REPORT_CHIME_KEY, reportDate); } catch (e) { /* ignore */ }
+    playSound('report');
+    showToast('Subah ki report taiyaar hai', true);
+  }
   function livePoll() {
     if (!window.fetch) return;
     if (document.hidden) return;
@@ -306,7 +334,8 @@
       setLiveNumber('pending_approvals', d.pending_approvals);
       setLiveNumber('open_handoffs', d.open_handoffs);
       setLiveNumber('orders_today', d.orders_today);
-      if (!liveBaseline) { liveBaseline = d; return; }
+      setLiveNumber('failed_jobs', d.failed_jobs);
+      if (!liveBaseline) { liveBaseline = d; maybeReportChime(d.report_date); return; }
       var prev = liveBaseline;
       liveBaseline = d;
       var events = [];
@@ -316,16 +345,30 @@
       if ((d.latest_order_id || 0) > (prev.latest_order_id || 0)) {
         events.push({ sound: 'order', text: 'Naya order aaya' });
       }
-      if ((d.latest_approval_id || 0) > (prev.latest_approval_id || 0)) {
+      if ((d.latest_approval_id || 0) > (prev.latest_approval_id || 0) && notifOn('approval')) {
         events.push({ sound: 'approval', text: 'Naya approval pending hai' });
       }
-      if ((d.latest_handoff_id || 0) > (prev.latest_handoff_id || 0)) {
+      if ((d.latest_handoff_id || 0) > (prev.latest_handoff_id || 0) && notifOn('handoff')) {
         events.push({ sound: 'handoff', text: 'Customer ko insaan chahiye — handoff aaya' });
       }
-      if (!events.length) return;
+      /* Naya garam lead → lead alert (S-11 toggle): halka pop + toast. */
+      if ((d.latest_lead_id || 0) > (prev.latest_lead_id || 0) && d.latest_lead_hot && notifOn('lead')) {
+        events.push({ sound: 'pop', text: 'Naya garam lead aaya — Leads me dekho' });
+      }
+      /* Naya customer message → halka pop (ui.md §5.1). Booking/order
+         banane wala message bhi message hai — usi poll me booking ya
+         order event ho to pop chhodo, sirf bada event bajega. */
+      var hasBigEvent = events.some(function (e) { return e.sound === 'booking' || e.sound === 'order'; });
+      if (!hasBigEvent && (d.latest_message_id || 0) > (prev.latest_message_id || 0)) {
+        events.push({
+          sound: 'pop',
+          text: 'Naya message aaya' + (d.latest_message_customer ? ' — ' + d.latest_message_customer : '')
+        });
+      }
+      if (!events.length) { maybeReportChime(d.report_date); return; }
       /* Ek poll me kai event: sabse urgent sound (handoff > approval >
-         booking > order), toast me sab likha aayega. */
-      var order = { handoff: 0, approval: 1, booking: 2, order: 3 };
+         booking > order > message pop), toast me sab likha aayega. */
+      var order = { handoff: 0, approval: 1, booking: 2, order: 3, pop: 4 };
       events.sort(function (a, b) { return order[a.sound] - order[b.sound]; });
       playSound(events[0].sound);
       showToast(events.map(function (e) { return e.text; }).join(' · '), true);
@@ -390,7 +433,10 @@
       return (parseInt(a.getAttribute('data-step'), 10) || 0) - (parseInt(b.getAttribute('data-step'), 10) || 0);
     });
     var total = steps.length;
-    var current = 0;
+    /* Shuruaati step server (DB sthiti) se aata hai — hamesha Step 1 nahi */
+    var _initEl = document.querySelector('[data-initial-step]');
+    var _initStep = _initEl ? parseInt(_initEl.getAttribute('data-initial-step'), 10) : 1;
+    var current = Math.min(Math.max((_initStep || 1) - 1, 0), total - 1);
     var progress = document.querySelector('.wizard-progress');
     var label = document.querySelector('[data-wizard-label]');
     function render() {
@@ -441,17 +487,6 @@
         if (dirty) { ev.preventDefault(); ev.returnValue = ''; }
       });
     });
-  }
-
-  /* ---------------- Click sounds (nav / buttons / icon buttons) ---------------- */
-  function initClickSounds() {
-    document.addEventListener('click', function (ev) {
-      if (!ev.target.closest) return;
-      /* Sound-test buttons ka apna sound hai; dohra click tick na baje. */
-      if (ev.target.closest('[data-sound-test]')) return;
-      var el = ev.target.closest('.bottom-nav a, .btn, .icon-btn, button, .menu-list a, .chip, .type-card');
-      if (el) playSound('click');
-    }, true);
   }
 
   /* ---------------- PWA: service worker + install ---------------- */
@@ -614,9 +649,263 @@
     initPriceToggle();
     initWizard();
     initUnsavedWarn();
-    initClickSounds();
     initPwa();
+    initLogin();
   });
+
+  /* ---------------- Login (S-1): eye toggle + loading + error sound ----
+     Pure UI hai — koi data-claim nahi. Error par shake server-side
+     class se aata hai; error sound pehle gesture par bajta hai
+     (ui.md §5.1, demo-exact 'error' recipe). */
+  function initLogin() {
+    var eyeBtn = document.querySelector('[data-eye-toggle]');
+    var passInput = document.getElementById('password');
+    if (eyeBtn && passInput) {
+      eyeBtn.addEventListener('click', function () {
+        var show = passInput.type === 'password';
+        passInput.type = show ? 'text' : 'password';
+        eyeBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
+        eyeBtn.setAttribute('aria-label', show ? 'Password chhupao' : 'Password dikhao');
+        var openIcon = eyeBtn.querySelector('.eye-open');
+        var closedIcon = eyeBtn.querySelector('.eye-closed');
+        if (openIcon) openIcon.hidden = show;
+        if (closedIcon) closedIcon.hidden = !show;
+        passInput.focus();
+      });
+    }
+    var loginForm = document.querySelector('[data-login-form]');
+    if (loginForm) {
+      loginForm.addEventListener('submit', function () {
+        var btn = loginForm.querySelector('[data-login-btn]');
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        btn.setAttribute('aria-busy', 'true');
+        btn.textContent = 'Login ho raha hai…';
+      });
+    }
+    /* Galat login par field-error dikhta hai — pehle gesture par error
+       sound (pageErr wala toast yahan nahi, error card me hi hai). */
+    if (document.querySelector('.field-error')) {
+      var loginErrSoundDone = false;
+      var onLoginGesture = function () {
+        if (loginErrSoundDone) return;
+        loginErrSoundDone = true;
+        playSound('error');
+      };
+      document.addEventListener('pointerdown', onLoginGesture, { once: true, passive: true });
+      document.addEventListener('keydown', onLoginGesture, { once: true });
+    }
+  }
+
+
+  /* ---------------- Preview-match visual wiring (2026-12-21) ----------------
+     Sirf visual vyavhaar — sound recipes is block me nahi hain. */
+  function initPreviewMatch() {
+    /* Price editor: aria-controls se form kholo, price dikhta rahe */
+    document.addEventListener('click', function (ev) {
+      if (!ev.target.closest) return;
+      var toggle = ev.target.closest('.price-display[data-price-toggle]');
+      if (toggle && toggle.getAttribute('aria-controls')) {
+        var form = document.getElementById(toggle.getAttribute('aria-controls'));
+        if (form) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          var willOpen = form.hasAttribute('hidden');
+          document.querySelectorAll('form.price-form').forEach(function (f) { f.setAttribute('hidden', ''); });
+          document.querySelectorAll('.price-display[data-price-toggle]').forEach(function (t) { t.setAttribute('aria-expanded', 'false'); });
+          if (willOpen) {
+            form.removeAttribute('hidden');
+            toggle.setAttribute('aria-expanded', 'true');
+            var input = form.querySelector('input:not([type="hidden"])');
+            if (input) { input.focus(); if (input.select) input.select(); }
+          }
+          return;
+        }
+      }
+      var closer = ev.target.closest('[data-price-cancel]');
+      if (closer) {
+        var cform = closer.closest('form.price-form');
+        if (cform) {
+          cform.setAttribute('hidden', '');
+          var t2 = document.querySelector('[aria-controls="' + cform.id + '"]');
+          if (t2) { t2.setAttribute('aria-expanded', 'false'); t2.focus(); }
+        }
+      }
+    }, true);
+
+    /* Service/staff switch: badalte hi form submit */
+    document.querySelectorAll('[data-svc-toggle]').forEach(function (box) {
+      box.addEventListener('change', function () {
+        var f = box.closest('form');
+        if (f) f.submit();
+      });
+    });
+
+    /* Add-service form toggle */
+    var addToggle = document.querySelector('[data-add-svc-toggle]');
+    if (addToggle) {
+      var addForm = document.querySelector('.add-svc-form');
+      addToggle.addEventListener('click', function () {
+        if (!addForm) return;
+        var open = addForm.hasAttribute('hidden');
+        if (open) { addForm.removeAttribute('hidden'); addToggle.setAttribute('aria-expanded', 'true'); }
+        else { addForm.setAttribute('hidden', ''); addToggle.setAttribute('aria-expanded', 'false'); }
+      });
+      var addClose = document.querySelector('[data-add-svc-close]');
+      if (addClose) addClose.addEventListener('click', function () {
+        addForm.setAttribute('hidden', '');
+        addToggle.setAttribute('aria-expanded', 'false');
+        addToggle.focus();
+      });
+    }
+
+    /* Settings: profile Edit toggle */
+    var editBtn = document.querySelector('[data-profile-edit]');
+    if (editBtn) {
+      editBtn.addEventListener('click', function () {
+        var panel = document.querySelector('.profile-edit');
+        if (!panel) return;
+        var open = panel.hasAttribute('hidden');
+        if (open) { panel.removeAttribute('hidden'); editBtn.setAttribute('aria-expanded', 'true'); }
+        else { panel.setAttribute('hidden', ''); editBtn.setAttribute('aria-expanded', 'false'); }
+      });
+    }
+
+    /* Settings: type badla to note dikhao */
+    var typeNote = document.querySelector('[data-type-note]');
+    if (typeNote) {
+      var currentType = null;
+      document.querySelectorAll('input[name="biz_type"]').forEach(function (r) {
+        if (r.checked) currentType = r.value;
+        r.addEventListener('change', function () {
+          if (r.checked && currentType && r.value !== currentType) typeNote.removeAttribute('hidden');
+          else typeNote.setAttribute('hidden', '');
+        });
+      });
+    }
+
+    /* Settings: hours switch (closed_ checkbox) — time inputs band/chalu */
+    document.querySelectorAll('[data-hours-toggle]').forEach(function (box) {
+      box.addEventListener('change', function () {
+        var row = box.closest('.hours-row');
+        if (!row) return;
+        row.classList.toggle('is-off', box.checked);
+        row.querySelectorAll('input[type="time"]').forEach(function (inp) { inp.disabled = box.checked; });
+      });
+    });
+
+    /* Settings: discount stepper (−/+ ₹100) */
+    var dInput = document.querySelector('[data-discount-input]');
+    var dVal = document.querySelector('[data-discount-val]');
+    if (dInput && dVal) {
+      var renderDiscount = function () {
+        var v = parseInt(dInput.value, 10) || 0;
+        dVal.textContent = '₹' + v.toLocaleString('en-IN');
+        var minus = document.querySelector('[data-discount-minus]');
+        if (minus) minus.disabled = v <= 0;
+      };
+      var stepDiscount = function (delta) {
+        var v = Math.max(0, (parseInt(dInput.value, 10) || 0) + delta);
+        dInput.value = String(v);
+        renderDiscount();
+        dInput.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      var minusBtn = document.querySelector('[data-discount-minus]');
+      var plusBtn = document.querySelector('[data-discount-plus]');
+      if (minusBtn) minusBtn.addEventListener('click', function () { stepDiscount(-100); });
+      if (plusBtn) plusBtn.addEventListener('click', function () { stepDiscount(100); });
+      renderDiscount();
+    }
+
+    /* Settings: volume % label */
+    var vol = document.getElementById('sound-volume');
+    var volLabel = document.querySelector('[data-vol-label]');
+    if (vol && volLabel) {
+      var renderVol = function () { volLabel.textContent = vol.value + '%'; };
+      vol.addEventListener('input', renderVol);
+      renderVol();
+    }
+
+    /* Settings: motion chips Full/Kam — purana #motion-toggle hi sach hai */
+    var motionToggle = document.getElementById('motion-toggle');
+    var motionBtns = document.querySelectorAll('[data-motion]');
+    if (motionToggle && motionBtns.length) {
+      var renderMotion = function () {
+        var kam = motionToggle.checked;
+        motionBtns.forEach(function (b) {
+          b.classList.toggle('on', (b.getAttribute('data-motion') === 'kam') === kam);
+        });
+      };
+      motionBtns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          motionToggle.checked = b.getAttribute('data-motion') === 'kam';
+          motionToggle.dispatchEvent(new Event('change', { bubbles: true }));
+          renderMotion();
+        });
+      });
+      motionToggle.addEventListener('change', renderMotion);
+      renderMotion();
+    }
+
+    /* Wizard: "Baad me dalunga" — seedha step par jao */
+    document.addEventListener('click', function (ev) {
+      if (!ev.target.closest) return;
+      var gotoBtn = ev.target.closest('[data-goto]');
+      if (!gotoBtn) return;
+      var target = parseInt(gotoBtn.getAttribute('data-goto'), 10);
+      if (!target) return;
+      var steps = document.querySelectorAll('.wizard-step[data-step]');
+      steps.forEach(function (st) {
+        var n = parseInt(st.getAttribute('data-step'), 10);
+        if (n === target) st.removeAttribute('hidden'); else st.setAttribute('hidden', '');
+      });
+      document.querySelectorAll('[data-wizard-dot], .wizard-dot').forEach(function (d, i) {
+        d.classList.toggle('active', i + 1 === target);
+        d.classList.toggle('done', i + 1 < target);
+      });
+    });
+
+    /* Documents: file chuna to naam dikhao; dropzone click + drag-drop
+       bhi asal me file input se juda hai (DB-change test 2026-12-21:
+       "PDF yahan dalo" wala hissa sirf dikhawa nahi hona chahiye). */
+    var fileInput = document.querySelector('[data-file-input]');
+    var fileName = document.querySelector('[data-file-name]');
+    if (fileInput && fileName) {
+      var showFileName = function () {
+        if (fileInput.files && fileInput.files.length) {
+          fileName.textContent = 'Chuna gaya: ' + fileInput.files[0].name;
+          fileName.removeAttribute('hidden');
+        } else {
+          fileName.setAttribute('hidden', '');
+        }
+      };
+      fileInput.addEventListener('change', showFileName);
+      var dropzone = document.querySelector('[data-dropzone]');
+      if (dropzone) {
+        dropzone.addEventListener('click', function (ev) {
+          if (ev.target.closest('button, select, input, label, a')) return;
+          fileInput.click();
+        });
+        dropzone.addEventListener('dragover', function (ev) {
+          ev.preventDefault();
+          dropzone.classList.add('drag-over');
+        });
+        dropzone.addEventListener('dragleave', function () {
+          dropzone.classList.remove('drag-over');
+        });
+        dropzone.addEventListener('drop', function (ev) {
+          ev.preventDefault();
+          dropzone.classList.remove('drag-over');
+          var files = ev.dataTransfer && ev.dataTransfer.files;
+          if (files && files.length) {
+            try { fileInput.files = files; } catch (e) { /* purane browser */ }
+            showFileName();
+          }
+        });
+      }
+    }
+  }
+  document.addEventListener('DOMContentLoaded', initPreviewMatch);
 
   window.WADashboard = {
     playSound: playSound,

@@ -84,6 +84,11 @@ _SUPPORT_HINTS = (
     "service",
     "menu",
     "khula",
+    "open hai",
+    "open rehta",
+    "band hai",
+    "kab khulta",
+    "kab band",
     "available",
     "package",
 )
@@ -369,16 +374,23 @@ _SWITCH_CONFIRM_HINTS = (
 
 
 def _has_date_signal(text: str) -> bool:
-    if any(w in text for w in _DATE_SIGNALS):
+    # Word-boundary: "kal" kisi bade shabd ke andar date signal
+    # nahi hai (C-13 wala hi substring sabak).
+    if any(re.search(rf"\b{re.escape(w)}\b", text) for w in _DATE_SIGNALS):
         return True
     return bool(re.search(r"\b\d{1,2}[/\-]\d{1,2}\b", text))
 
 
 def _has_time_signal(text: str) -> bool:
-    if any(w in text for w in _TIME_SIGNALS):
+    # Word-boundary zaroori hai: "namaste" ke andar ka "am" samay
+    # nahi hai, "savaal" ke andar ka "sava" bhi nahi — substring
+    # match greeting ko booking bana raha tha (AMB-02, 21 Dec).
+    if any(re.search(rf"\b{re.escape(w)}\b", text) for w in _TIME_SIGNALS):
         return True
-    return bool(re.search(r"\b\d{1,2}[:.]\d{0,2}\b", text)) or bool(
-        re.search(r"\b\d{1,2}:", text)
+    return (
+        bool(re.search(r"\b\d{1,2}[:.]\d{0,2}\b", text))
+        or bool(re.search(r"\b\d{1,2}:", text))
+        or bool(re.search(r"\b\d{1,2}\s*(?:am|pm)\b", text))
     )
 
 
@@ -777,7 +789,18 @@ def classify_intent(
             if addon or len(matched) >= 2:
                 # Multi-service / add-on: booking shabd hon to Order
                 # summary (booking node), sirf price poochha ho to support.
-                if booking_word or "bhi" in text or "ke saath" in text:
+                # F-7: "Haircut aur Beard" / "Haircut + Beard" saaf
+                # multi-booking hai (nodes use booking draft me
+                # lega, order phrasing "bhi add" order hi rahegi).
+                if price_word:
+                    return "support"
+                if (
+                    booking_word
+                    or "bhi" in text
+                    or "ke saath" in text
+                    or " aur " in f" {text} "
+                    or "+" in text
+                ):
                     return "booking"
                 return "support"
             if price_word or info_word:
@@ -953,6 +976,16 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         from app.services.approval import is_discount_withdrawal
 
         if is_discount_withdrawal(msg):
+            intent = "booking"
+    # F-7: add-on loop me shudh mana ("nahi"/"bas") ka matlab hai
+    # "aur nahi chahiye, aage badho" — poori booking cancel nahi.
+    # Asli cancel shabd ("cancel kar do") cancel_pending hi rahega.
+    if intent == "cancel_pending":
+        _ctx_sv = state.get("pending_booking_context") or {}
+        _low_sv = " ".join((msg or "").lower().split())
+        if _ctx_sv.get("kind") == "addon_choice" and _low_sv in (
+            "nahi", "no", "bas", "bas itna hi", "itna hi", "nahi chahiye",
+        ):
             intent = "booking"
     detected: list[int] = []
     addon: str | None = None

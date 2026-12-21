@@ -106,10 +106,77 @@ async def receive_webhook(
     for st in status_updates:
         if st.status == "failed":
             print(f"wa delivery failed mid={st.wa_message_id}", flush=True)
-        await db.execute(
-            text("UPDATE messages SET status = :st WHERE wa_message_id = :mid"),
-            {"st": st.status, "mid": st.wa_message_id},
-        )
+        # Monotonic status: Meta callbacks can arrive out of order or
+        # repeat, so the stored status only ever moves forward
+        # (sent < delivered < read). "failed" is terminal — it lands
+        # from sent/delivered but never overwrites read, and nothing
+        # overwrites failed. RETURNING tells us whether this callback
+        # actually transitioned the row, which keeps the failure
+        # SecurityEvent below idempotent under Meta retries.
+        updated = (
+            await db.execute(
+                text(
+                    """
+                    UPDATE messages SET status = :st
+                    WHERE wa_message_id = :mid
+                      AND (
+                        (:st = 'failed' AND (status IS NULL OR status IN ('sent', 'delivered')))
+                        OR (
+                          :st <> 'failed'
+                          AND status IS DISTINCT FROM 'failed'
+                          AND CASE status
+                                WHEN 'sent' THEN 1
+                                WHEN 'delivered' THEN 2
+                                WHEN 'read' THEN 3
+                                ELSE 0
+                              END
+                              < CASE :st
+                                  WHEN 'sent' THEN 1
+                                  WHEN 'delivered' THEN 2
+                                  WHEN 'read' THEN 3
+                                  ELSE 0
+                                END
+                        )
+                      )
+                    RETURNING id, conversation_id
+                    """
+                ),
+                {"st": st.status, "mid": st.wa_message_id},
+            )
+        ).first()
+        if st.status == "failed" and updated is not None:
+            # Owner-visible record of the delivery failure (the print
+            # above only reaches server logs). "provider_fail" is an
+            # existing ck_security_events_type value — no migration.
+            # Committed with the rest of this webhook transaction below.
+            business_id = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT c.business_id
+                        FROM conversations cv
+                        JOIN customers c ON c.id = cv.customer_id
+                        WHERE cv.id = :cid
+                        """
+                    ),
+                    {"cid": updated.conversation_id},
+                )
+            ).scalar_one_or_none()
+            db.add(
+                SecurityEvent(
+                    business_id=business_id,
+                    event_type="provider_fail",
+                    severity="medium",
+                    payload_hash=hashlib.sha256(
+                        st.wa_message_id.encode("utf-8")
+                    ).hexdigest()[:16],
+                    details={
+                        "endpoint": "/webhook",
+                        "kind": "wa_delivery_failed",
+                        "wa_message_id": st.wa_message_id,
+                    },
+                )
+            )
 
     created_job_ids: list[int] = []
     now = datetime.now(timezone.utc)

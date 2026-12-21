@@ -90,15 +90,16 @@ async def seed_demo_salon(session: AsyncSession) -> dict[str, int]:
         )
 
     existing_services = {
-        row[0]
+        row.name: row
         for row in (
             await session.execute(
-                select(Service.name).where(Service.business_id == business.id)
+                select(Service).where(Service.business_id == business.id)
             )
-        ).all()
+        ).scalars().all()
     }
     for name, duration_min, price_inr in SEED_SERVICES:
-        if name not in existing_services:
+        row = existing_services.get(name)
+        if row is None:
             session.add(
                 Service(
                     business_id=business.id,
@@ -109,6 +110,16 @@ async def seed_demo_salon(session: AsyncSession) -> dict[str, int]:
                     active=True,
                 )
             )
+        else:
+            # Demo seed hermetic: ye seed sirf demo business
+            # (demo_salon_phone_id) ko chhuta hai, isliye seed
+            # service ka price har run me seed value par wapas —
+            # koi test price badal kar bhool jaye to agla test
+            # galat price par nahi chalta (21 Dec 33-fail sabak).
+            row.price_inr = price_inr
+            row.offer_price_inr = None
+            row.duration_min = duration_min
+            row.active = True
 
     existing_staff = {
         row[0]

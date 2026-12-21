@@ -14,6 +14,7 @@ from app.api.admin import get_current_admin
 from app.db.connection import get_db
 from app.db.models import AdminUser, Business, Conversation, Customer
 from app.providers.llm import LLMProvider
+from app.services.testchat import test_wa_id
 
 router = APIRouter(tags=["chat"])
 
@@ -92,19 +93,22 @@ async def chat_stream(
         if cust is None or cust.business_id != business.id:
             raise HTTPException(status_code=404, detail="Test conversation not found")
     else:
-        test_wa_id = f"test_admin_{admin.id}"
+        # F-5: test customer ka marker ek hi jagah (services/testchat.py)
+        # se aata hai — dashboard ke filters bhi wahi prefix use karte
+        # hain, isliye test booking asal numbers me nahi ginti.
+        tw = test_wa_id(admin.id)
         cust = (
             await db.execute(
                 select(Customer).where(
                     Customer.business_id == business.id,
-                    Customer.wa_id == test_wa_id,
+                    Customer.wa_id == tw,
                 )
             )
         ).scalar_one_or_none()
         if cust is None:
             cust = Customer(
                 business_id=business.id,
-                wa_id=test_wa_id,
+                wa_id=tw,
                 name="Admin Test Chat",
             )
             db.add(cust)

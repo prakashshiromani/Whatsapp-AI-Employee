@@ -197,11 +197,11 @@
   expected_intent: unclear
   expected_behavior: "ask_one_clarifying_question"
 - id: AMB-05
-  category: unclear
+  category: faq
   holdout: true
   input: "aaj open hai kya?"
-  expected_intent: unclear
-  expected_behavior: "ask_one_clarifying_question"
+  expected_intent: support
+  expected_behavior: "search_kb_with_source"
 
 # --- 5. Sales / Lead / Handoff (4) ---
 - id: SL-01

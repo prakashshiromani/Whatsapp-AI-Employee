@@ -1,44 +1,40 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Documents</h1>
-<p class="muted">AI inhi documents ko padh kar jawab deta hai. Price ka sach hamesha {{ tpl.item_label }} table hai — document se price kabhi auto-live nahi hota.</p>
-
-<div class="card">
-  <h2>Document dalo</h2>
+<p class="date">AI employee in documents se seekhta hai</p>
+{% if is_owner %}<div class="dropzone" data-dropzone>
+  <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 16l-4-4-4 4M12 12v9"/><path d="M20.4 18.1A5 5 0 0 0 18 9h-1.3A8 8 0 1 0 4 15.3"/></svg>
+  <b>PDF yahan dalo</b>
+  <span>Price list, policy ya FAQ — zyada se zyada 10 MB</span>
   <form method="post" action="/dashboard/documents/upload" enctype="multipart/form-data">
-    <label>Document ki kism chuno</label>
-    <div class="chips" role="radiogroup" aria-label="Document kind">
-      <label class="chip"><input type="radio" name="kind" value="price_list" /><span>Price list</span></label>
-      <label class="chip"><input type="radio" name="kind" value="policy" checked /><span>Policy</span></label>
-      <label class="chip"><input type="radio" name="kind" value="faq" /><span>FAQ</span></label>
-      <label class="chip"><input type="radio" name="kind" value="menu" /><span>Menu</span></label>
-    </div>
-    <label for="doc-file">File chuno (PDF / text)</label>
-    <input id="doc-file" type="file" name="file" required />
-    <button class="btn btn-primary btn-block" type="submit">Upload karo</button>
+    <label class="field"><span>Document ka prakar</span>
+      <select name="kind">
+        <option value="price_list">Price list</option>
+        <option value="faq">FAQ</option>
+        <option value="policy">Policy</option>
+        <option value="menu">Menu</option>
+      </select>
+    </label>
+    <input type="file" id="doc-file" name="file" accept="application/pdf,.pdf" required data-file-input>
+    <button type="submit" class="btn-primary">Upload karo</button>
   </form>
-  <p class="small muted">Upload ke baad AI padhega — status "Padh raha hai" se "Taiyaar hai" ho jayega. Price list se draft price table banana Step 4 me aayega; tab tak price sirf {{ tpl.item_label }} se badlega.</p>
+  <p class="upload-note" data-file-name hidden></p>
 </div>
-
-<div class="card">
-  <h2>Tumhare documents</h2>
-  {% if documents %}
-    {% for d in documents %}
-    <div class="row-item">
-      <div class="row-main">
-        <div class="row-name">{{ d.filename }}</div>
-        <div class="row-sub">{{ d.kind_label }} · {{ d.when }}</div>
-        {% if d.status == "superseded" %}<div class="row-sub">Band hai — AI isse jawab nahi deta</div>{% endif %}
-        {% if d.status == "indexed" %}<div class="row-sub">AI ne padh liya hai</div>{% endif %}
-      </div>
-      <div class="row-side"><span class="badge badge-{{ d.status }}">{{ d.status_label }}</span></div>
-    </div>
-    {% endfor %}
-  {% else %}
-    <div class="empty-state">
-      <div class="big">Abhi koi document nahi hai</div>
-      <div>Upar se apni price list ya policy dalo — AI usi se jawab dega.</div>
-    </div>
-  {% endif %}
+{% else %}
+<div class="note"><span>Document upload sirf owner kar sakta hai. Neeche upload hue documents dikh rahe hain.</span></div>
+{% endif %}
+{% if documents %}
+<div class="dash-sec"><b>Upload hue documents ({{ documents|length }})</b></div>
+<div class="rows">
+  {% for doc in documents %}
+  <div class="row-item doc{% if doc.status == 'superseded' %} doc-off{% endif %}">
+    <span class="sic {{ doc.sic_class }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
+    <div class="who"><b>{{ doc.filename }}</b><span class="badge {{ doc.badge_variant }} doc-badge"><i></i>{{ doc.status_label }}</span><span>{{ doc.kind_label }} · {{ doc.when }}</span>{% if doc.processing %}<span class="progress indet"><i></i></span>{% endif %}</div>
+  </div>
+  {% endfor %}
 </div>
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">Abhi koi document nahi</div>PDF upload karte hi AI usse seekhne lagega.</div></div>
+{% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/></svg><span><b>Price hamesha {{ tpl.item_label }} table se aata hai</b> — PDF sirf jaankari ke liye hai, price ke liye nahi.</span></div>
 {% endblock %}

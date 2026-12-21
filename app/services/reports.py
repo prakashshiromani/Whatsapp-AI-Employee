@@ -6,6 +6,14 @@ from typing import Any
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.services.testchat import TEST_WA_PREFIX
+
+# F-5 (C-23): test-chat ke synthetic customer (wa_id test_admin_*) ki
+# bookings/leads daily report me nahi ginni chahiye — dashboard ke
+# numbers se ek hi sach rahe. Kharcha (usage_log) jaan-bujh kar filter
+# nahi hota: test ka LLM kharcha asli kharcha hai.
+_TEST_PREFIX = f"{TEST_WA_PREFIX}%"
+
 
 def _fmt_inr(val: Decimal | int | float | None) -> str:
     if val is None:
@@ -32,10 +40,18 @@ async def get_daily_report(
                 JOIN services s ON s.id = a.service_id
                 WHERE a.business_id = :business_id
                   AND (a.starts_at AT TIME ZONE :tz)::date = :report_date
+                  AND a.customer_id NOT IN (
+                      SELECT id FROM customers WHERE wa_id LIKE :test_prefix
+                  )
                 GROUP BY a.status
                 """
             ),
-            {"business_id": business_id, "tz": timezone_name, "report_date": report_date},
+            {
+                "business_id": business_id,
+                "tz": timezone_name,
+                "report_date": report_date,
+                "test_prefix": _TEST_PREFIX,
+            },
         )
     ).all()
 
@@ -64,10 +80,16 @@ async def get_daily_report(
                 JOIN customers c ON c.id = l.customer_id
                 WHERE c.business_id = :business_id
                   AND (l.created_at AT TIME ZONE :tz)::date = :report_date
+                  AND c.wa_id NOT LIKE :test_prefix
                 GROUP BY COALESCE(l.score, 'warm')
                 """
             ),
-            {"business_id": business_id, "tz": timezone_name, "report_date": report_date},
+            {
+                "business_id": business_id,
+                "tz": timezone_name,
+                "report_date": report_date,
+                "test_prefix": _TEST_PREFIX,
+            },
         )
     ).all()
     leads = {"total": 0, "hot": 0, "warm": 0, "cold": 0}
@@ -86,6 +108,7 @@ async def get_daily_report(
                 JOIN customers c ON c.id = cv.customer_id
                 WHERE c.business_id = :business_id
                   AND (h.created_at AT TIME ZONE :tz)::date = :report_date
+                  AND cv.is_test = FALSE
                 GROUP BY h.status
                 """
             ),

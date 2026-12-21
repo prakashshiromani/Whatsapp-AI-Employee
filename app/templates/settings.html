@@ -1,178 +1,330 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Settings</h1>
-
-<form id="settings-form" method="post" action="/dashboard/settings/save" data-unsaved-warn>
-  <div class="card">
-    <h2>Business Profile</h2>
-    <label for="biz-name">Business naam</label>
-    <input id="biz-name" name="name" type="text" required value="{{ business.name }}" maxlength="120" />
-    <label for="biz-phone">Phone</label>
-    <input id="biz-phone" name="phone" type="tel" value="{{ phone }}" maxlength="30" placeholder="Apna business phone" />
-    <label for="biz-address">Address</label>
-    <input id="biz-address" name="address" type="text" value="{{ address }}" maxlength="300" placeholder="Dukaan ka address" />
-    <label>Business Type</label>
-    <div class="chips" role="radiogroup" aria-label="Business type">
-      {% for t in ["salon", "kirana", "clinic", "coaching"] %}
-      <label class="chip"><input type="radio" name="biz_type" value="{{ t }}" {% if biz_type == t %}checked{% endif %} /><span>{{ t|capitalize }}</span></label>
-      {% endfor %}
+<p class="date">Business ki setting yahan se badlo</p>
+{% if not is_owner %}<p class="set-note">Tum staff login se aaye ho — settings dekh sakte ho, badlav sirf owner kar sakta hai.</p>{% endif %}
+{% if is_owner %}<form id="settings-form" method="post" action="/dashboard/settings/save" data-unsaved-warn>{% endif %}
+  <div class="set-sec"><b>Business profile</b></div>
+  <div class="set-card">
+    <div class="set-row profile-row">
+      <div class="avatar brand set-avatar">{{ tpl.avatar }}</div>
+      <div class="set-main"><b>{{ business.name }}</b><span>{{ biz_type|capitalize }}{% if phone %} · {{ phone }}{% endif %}</span></div>
+      {% if is_owner %}<button type="button" class="edit-btn" data-profile-edit aria-expanded="false">Edit</button>{% endif %}
     </div>
-    <p class="small muted">Type badalte hi dashboard ke naam ({{ tpl.action_label }}, {{ tpl.item_label }}) badal jayenge. Nayi price table ka draft-confirm wala poora raasta Step 4 me aayega — tab tak purani live price table chalti rahegi.</p>
+    {% if is_owner %}<div class="profile-edit" hidden>
+      <label class="field"><span>Business naam</span><input id="biz-name" name="name" type="text" required value="{{ business.name }}" maxlength="120"></label>
+      <label class="field"><span>Phone</span><input id="biz-phone" name="phone" type="tel" value="{{ phone }}" maxlength="30" placeholder="Apna business phone"></label>
+      <label class="field"><span>Address</span><input id="biz-address" name="address" type="text" value="{{ address }}" maxlength="300" placeholder="Dukaan ka address"></label>
+      <span class="field"><span>Business Type</span></span>
+      <span class="type-chips">
+        {% for t in ["salon", "kirana", "clinic", "coaching"] %}
+        <label class="chip{% if biz_type == t %} active{% endif %}"><input type="radio" name="biz_type" value="{{ t }}" {% if biz_type == t %}checked{% endif %}>{{ t|capitalize }}</label>
+        {% endfor %}
+      </span>
+      <p class="type-note" data-type-note hidden>Type badalte hi dashboard ke naam ({{ tpl.action_label }}, {{ tpl.item_label }}) badal jayenge. Nayi price table ka draft-confirm wala poora raasta Step 4 me aayega — tab tak purani live price table chalti rahegi.</p>
+    </div>{% endif %}
+    <div class="set-row">
+      <span class="set-ic teal"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+      <div class="set-main"><b>WhatsApp</b><span>{% if wa_connected %}<i class="conn-dot"></i>Number ID {{ wa_number_masked }} · 24h window {% if wa_window_open %}khula hai{% else %}band hai{% endif %}{% elif wa_setup_pending %}Setup pending — abhi tak koi customer message nahi aaya{% else %}Abhi connected nahi hai{% endif %}</span></div>
+      {% if wa_connected %}<span class="badge ok"><i></i>Connected</span>{% elif wa_setup_pending %}<span class="badge pend"><i></i>Setup pending</span>{% else %}<span class="badge cold"><i></i>Nahi juda</span>{% endif %}
+    </div>
+    <div class="set-row">
+      <div class="set-main"><b>Fail hue message</b><span>{% if failed_jobs %}{{ failed_jobs }} message fail hue hain — Chat screen par dobara bhejne ka button hai{% else %}Koi message fail nahi hua{% endif %}</span></div>
+      {% if failed_jobs %}<span class="badge cancel"><i></i>{{ failed_jobs }} fail</span>{% else %}<span class="badge ok"><i></i>0 fail</span>{% endif %}
+    </div>
+    {% if wa_has_number_id %}
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></span>
+      <div class="set-main"><b>24h window</b><span>Aakhri customer message: {{ wa_last_msg }}{% if wa_window_open %} · window {{ wa_window_closes }} tak khula hai{% else %} · ab message ke liye approved template chahiye hoga{% endif %}</span></div>
+      {% if wa_window_open %}<span class="badge ok"><i></i>Khula hai</span>{% else %}<span class="badge cancel"><i></i>Band hai</span>{% endif %}
+    </div>
+    {% endif %}
   </div>
 
-  <div class="card">
-    <h2>Working Hours</h2>
-    <p class="small muted">Dukaan ke khulne-band hone ka time. Band din par tick karo.</p>
+  <div class="set-sec"><b>Khulne ka samay</b><span>Working Hours · Slot inhi ghanton me bante hain</span></div>
+  <div class="set-card">
     {% for row in hours_rows %}
-    <div class="hours-row">
-      <span class="day-name">{{ row.label }}</span>
-      <input type="time" name="open_{{ row.key }}" value="{{ row.open }}" aria-label="{{ row.label }} khulne ka time" />
-      <input type="time" name="close_{{ row.key }}" value="{{ row.close }}" aria-label="{{ row.label }} band hone ka time" />
-      <label style="margin:0;"><input type="checkbox" name="closed_{{ row.key }}" value="1" {% if row.closed %}checked{% endif %} style="width:auto;margin:0 4px 0 0;" />Band</label>
+    <div class="set-row hours-row{% if row.closed %} is-off{% endif %}">
+      <span class="day">{{ row.label }}</span>
+      {% if is_owner %}
+      <span class="hours-inputs">
+        <input type="time" name="open_{{ row.key }}" value="{{ row.open }}" {% if row.closed %}disabled{% endif %} aria-label="{{ row.label }} khulne ka time">
+        <span class="small muted">–</span>
+        <input type="time" name="close_{{ row.key }}" value="{{ row.close }}" {% if row.closed %}disabled{% endif %} aria-label="{{ row.label }} band hone ka time">
+        {% if row.half %}<em class="half-chip">Aadha din</em>{% endif %}
+      </span>
+      <label class="switch set-switch inv" aria-label="{{ row.label }} khula ya band">
+        <input type="checkbox" name="closed_{{ row.key }}" value="1" data-hours-toggle {% if row.closed %}checked{% endif %}>
+        <i></i>
+      </label>
+      {% else %}
+      <span class="set-main"><span>{% if row.closed %}Band{% else %}{{ row.open }} – {{ row.close }}{% if row.half %} (aadha din){% endif %}{% endif %}</span></span>
+      {% endif %}
     </div>
     {% endfor %}
   </div>
 
-  <div class="card">
-    <h2>AI Settings</h2>
-    <div class="toggle-row">
-      <div><div class="t-label">AI chalu hai</div><div class="t-sub">Band karne par bot jawab nahi dega — customer ke message Handoff queue me tumhe dikhenge</div></div>
-      <label class="switch"><input type="checkbox" name="ai_enabled" value="1" {% if ai.enabled %}checked{% endif %} /><span class="track"></span></label>
+  <div class="set-sec"><b>AI employee</b><span>Band karne par bot chup ho jayega</span></div>
+  <div class="set-card">
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg></span>
+      <div class="set-main"><b>AI chalu hai</b><span>Band karne par bot jawab nahi dega — customer ke message Handoff queue me tumhe dikhenge</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="AI chalu ya band karo"><input type="checkbox" name="ai_enabled" value="1" {% if ai.enabled %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if ai.enabled %}ok{% else %}cold{% endif %}"><i></i>{% if ai.enabled %}Chalu{% else %}Band{% endif %}</span>{% endif %}
     </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Voice jawab</div><div class="t-sub">Customer voice bheje to AI voice me jawab de</div></div>
-      <label class="switch"><input type="checkbox" name="voice" value="1" {% if ai.voice %}checked{% endif %} /><span class="track"></span></label>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></span>
+      <div class="set-main"><b>Voice jawab</b><span>Customer voice bheje to AI voice me jawab de — ye setting abhi bot se judi nahi hai, Step 4 me judegi</span></div>
+      <input type="hidden" name="voice" value="{% if ai.voice %}1{% endif %}">
+      <label class="switch set-switch" aria-label="Voice jawab (abhi band hai, Step 4 me judega)"><input type="checkbox" disabled {% if ai.voice %}checked{% endif %}><i></i></label>
     </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Photo samajhna</div><div class="t-sub">Customer photo bheje to AI pehchane</div></div>
-      <label class="switch"><input type="checkbox" name="photo" value="1" {% if ai.photo %}checked{% endif %} /><span class="track"></span></label>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></span>
+      <div class="set-main"><b>Photo samajhna</b><span>Customer photo bheje to AI pehchane — ye setting abhi bot se judi nahi hai, Step 4 me judegi</span></div>
+      <input type="hidden" name="photo" value="{% if ai.photo %}1{% endif %}">
+      <label class="switch set-switch" aria-label="Photo samajhna (abhi band hai, Step 4 me judega)"><input type="checkbox" disabled {% if ai.photo %}checked{% endif %}><i></i></label>
     </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Auto reminder</div><div class="t-sub">{{ tpl.action_singular|capitalize }} se pehle yaad dilana</div></div>
-      <label class="switch"><input type="checkbox" name="reminder" value="1" {% if ai.reminder %}checked{% endif %} /><span class="track"></span></label>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+      <div class="set-main"><b>Auto reminder</b><span>{{ tpl.action_singular|capitalize }} se pehle yaad dilana — reminder Step 6 me aayega, tab tak ye band hai</span></div>
+      <input type="hidden" name="reminder" value="{% if ai.reminder %}1{% endif %}">
+      <label class="switch set-switch" aria-label="Auto reminder (Step 6 me aayega)"><input type="checkbox" disabled {% if ai.reminder %}checked{% endif %}><i></i></label>
     </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Customer memory</div><div class="t-sub">Purane customer ko naam se pehchanna</div></div>
-      <label class="switch"><input type="checkbox" name="memory" value="1" {% if ai.memory %}checked{% endif %} /><span class="track"></span></label>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span>
+      <div class="set-main"><b>Customer memory</b><span>Purane customer ko naam se pehchanna — ye setting abhi bot se judi nahi hai, Step 4 me judegi</span></div>
+      <input type="hidden" name="memory" value="{% if ai.memory %}1{% endif %}">
+      <label class="switch set-switch" aria-label="Customer memory (abhi band hai, Step 4 me judega)"><input type="checkbox" disabled {% if ai.memory %}checked{% endif %}><i></i></label>
     </div>
-    <label for="discount-limit" style="margin-top:12px;">Discount approval limit (₹)</label>
-    <input id="discount-limit" name="discount_limit_inr" type="number" min="0" step="1" value="{{ ai.discount_limit_inr }}" />
-    <p class="small muted">Isse bada discount Admin approval ke bina nahi hoga.</p>
-    <label for="ai-language">AI bhasha</label>
-    <select id="ai-language" name="language">
-      <option value="hinglish" {% if ai.language == "hinglish" %}selected{% endif %}>Hinglish</option>
-      <option value="hindi" {% if ai.language == "hindi" %}selected{% endif %}>Hindi</option>
-      <option value="english" {% if ai.language == "english" %}selected{% endif %}>English</option>
-    </select>
-    <p class="small muted">Ye settings asal me save hoti hain aur bot par turant lagu hoti hain: AI band karne par bot chup ho jayega (message Handoff queue me dikhega), discount limit se bada discount tumhari approval ke bina nahi hoga.</p>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.6 2.6 21.4 11.4a2 2 0 0 1 0 2.8l-7.2 7.2a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg></span>
+      <div class="set-main"><b>Discount limit</b><span id="discount-note">Isse bada discount Admin approval ke bina nahi hoga</span></div>
+      {% if is_owner %}
+      <input type="hidden" id="discount-limit" name="discount_limit_inr" value="{{ ai.discount_limit_inr }}" data-discount-input>
+      <div class="stepper">
+        <button type="button" data-discount-minus aria-label="Limit kam karo">−</button>
+        <span class="stepper-val" data-discount-val>₹{{ ai.discount_limit_inr }}</span>
+        <button type="button" data-discount-plus aria-label="Limit badhao">+</button>
+      </div>
+      {% else %}
+      <span class="stepper-val">₹{{ ai.discount_limit_inr }}</span>
+      {% endif %}
+    </div>
+    <div class="set-row lang-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h9M8.5 3v2c0 3.5-2 6.7-4.5 8.5M6 8.5c1 2.4 3.2 4.6 5.5 5.5"/><path d="M12.5 21l4.5-10 4.5 10M14.3 17h5.4"/></svg></span>
+      <div class="set-main"><b>Jawab ki bhasha</b><span>AI abhi Hinglish me jawab deta hai — bhasha badalna Step 4 me judega</span>
+        <input type="hidden" name="language" value="{{ ai.language }}">
+        <span class="lang-chips">
+          {% for lang in languages %}
+          <label class="chip{% if ai.language == lang.value %} active{% endif %}"><input type="radio" id="ai-language" value="{{ lang.value }}" disabled {% if ai.language == lang.value %}checked{% endif %}>{{ lang.label }}</label>
+          {% endfor %}
+        </span>
+      </div>
+    </div>
   </div>
 
-  <div class="card">
-    <h2>Notifications</h2>
-    <div class="toggle-row">
-      <div><div class="t-label">Approval alert</div><div class="t-sub">Bada discount ya risky kaam approval maange to batao</div></div>
-      <label class="switch"><input type="checkbox" name="approval_alert" value="1" {% if notif.approval_alert %}checked{% endif %} /><span class="track"></span></label>
+  <div class="set-sec"><b>Booking settings</b><span>Slot inhi niyamon se bante hain</span></div>
+  <div class="set-card">
+    <div class="set-row">
+      <div class="set-main"><b>Booking kitni der pehle</b><span>Customer isse kam samay pehle ki booking nahi kar sakta (minute)</span></div>
+      {% if is_owner %}<input type="number" name="min_lead_minutes" value="{{ booking_min_lead_minutes }}" min="0" max="10080" step="5" aria-label="Booking kitni der pehle (minute)">{% else %}<span class="stepper-val">{{ booking_min_lead_minutes }} minute</span>{% endif %}
     </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Naya lead alert</div><div class="t-sub">Garam lead aaye to batao</div></div>
-      <label class="switch"><input type="checkbox" name="lead_alert" value="1" {% if notif.lead_alert %}checked{% endif %} /><span class="track"></span></label>
-    </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Handoff alert</div><div class="t-sub">Customer insaan maange to batao</div></div>
-      <label class="switch"><input type="checkbox" name="handoff_alert" value="1" {% if notif.handoff_alert %}checked{% endif %} /><span class="track"></span></label>
-    </div>
-    <div class="toggle-row">
-      <div><div class="t-label">Roz subah report (9 AM)</div><div class="t-sub">Subah ki report taiyaar mile</div></div>
-      <label class="switch"><input type="checkbox" name="morning_report" value="1" {% if notif.morning_report %}checked{% endif %} /><span class="track"></span></label>
+    <div class="set-row">
+      <div class="set-main"><b>Do booking ke beech ka samay</b><span>Ek booking ke baad itna khali samay rahega (minute)</span></div>
+      {% if is_owner %}<input type="number" name="buffer_min" value="{{ booking_buffer_min }}" min="0" max="480" step="5" aria-label="Do booking ke beech ka samay (minute)">{% else %}<span class="stepper-val">{{ booking_buffer_min }} minute</span>{% endif %}
     </div>
   </div>
 
+  <div class="set-sec"><b>Notifications</b></div>
+  <div class="set-card">
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+      <div class="set-main"><b>Approval alert</b><span>Bada discount approval maange to dashboard par sound + toast se batao</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="Approval alert chalu ya band karo"><input type="checkbox" name="approval_alert" value="1" {% if notif.approval_alert %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if notif.approval_alert %}ok{% else %}cold{% endif %}"><i></i>{% if notif.approval_alert %}Chalu{% else %}Band{% endif %}</span>{% endif %}
+    </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg></span>
+      <div class="set-main"><b>Naya lead alert</b><span>Garam lead aaye to dashboard par batao</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="Naya lead alert chalu ya band karo"><input type="checkbox" name="lead_alert" value="1" {% if notif.lead_alert %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if notif.lead_alert %}ok{% else %}cold{% endif %}"><i></i>{% if notif.lead_alert %}Chalu{% else %}Band{% endif %}</span>{% endif %}
+    </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+      <div class="set-main"><b>Handoff alert</b><span>Customer insaan maange to dashboard par batao</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="Handoff alert chalu ya band karo"><input type="checkbox" name="handoff_alert" value="1" {% if notif.handoff_alert %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if notif.handoff_alert %}ok{% else %}cold{% endif %}"><i></i>{% if notif.handoff_alert %}Chalu{% else %}Band{% endif %}</span>{% endif %}
+    </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg></span>
+      <div class="set-main"><b>Roz subah report</b><span>Dashboard kholne par subah ki report ka chime — din me ek baar. WhatsApp par report Step 6 me aayegi</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="Subah report chalu ya band karo"><input type="checkbox" name="morning_report" value="1" {% if notif.morning_report %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if notif.morning_report %}ok{% else %}cold{% endif %}"><i></i>{% if notif.morning_report %}Chalu{% else %}Band{% endif %}</span>{% endif %}
+    </div>
+  </div>
+
+  <div class="set-sec"><b>Sound aur motion</b><span>Sirf Admin ke liye</span></div>
+  <div class="set-card">
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.4 5.6a9 9 0 0 1 0 12.8"/></svg></span>
+      <div class="set-main"><b>Sound</b><span>Dashboard ke important event par sound baje (default chalu hai)</span></div>
+      <label class="switch set-switch" aria-label="Sound chalu ya band karo"><input type="checkbox" id="sound-toggle" checked><i></i></label>
+    </div>
+    <div class="set-row snd-vol-row">
+      <div class="set-main"><b>Volume</b><span>Sound kitna tez ho</span></div>
+      <input type="range" id="sound-volume" min="0" max="100" value="70" aria-label="Sound volume">
+      <span class="snd-vol-val" data-vol-label>70%</span>
+    </div>
+    <div class="set-row" style="align-items:flex-start;">
+      <div class="set-main"><b>Sound suno</b><span>Kisi bhi button ko dabao — wahi sound bajega jo asal event par bajta hai</span>
+        <span class="snd-tests">
+          <button type="button" class="chip-btn" data-sound-test="booking">Nayi Booking</button>
+          <button type="button" class="chip-btn" data-sound-test="pop">Naya Message</button>
+          <button type="button" class="chip-btn" data-sound-test="success">Success</button>
+          <button type="button" class="chip-btn" data-sound-test="approval">Approval Alert</button>
+          <button type="button" class="chip-btn" data-sound-test="handoff">Handoff Alert</button>
+          <button type="button" class="chip-btn" data-sound-test="error">Error</button>
+          <button type="button" class="chip-btn" data-sound-test="order">Order / Payment</button>
+          <button type="button" class="chip-btn" data-sound-test="report">Subah Report</button>
+        </span>
+      </div>
+    </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></span>
+      <div class="set-main"><b>Motion</b><span>Screen badalne ki animation</span></div>
+      <input type="checkbox" id="motion-toggle" class="sr-only" aria-hidden="true" tabindex="-1">
+      <span class="lang-chips" style="margin-top:0;">
+        <button type="button" class="chip-btn" data-motion="full">Full</button>
+        <button type="button" class="chip-btn" data-motion="kam">Kam</button>
+      </span>
+    </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/></svg></span>
+      <div class="set-main"><b>App install karo</b><span>Dashboard ko phone ki home screen par app jaisa lagao</span></div>
+      <button type="button" class="btn-ghost small install-app-btn" data-install-btn hidden>App install karo</button>
+    </div>
+    <div class="set-row">
+      <div class="set-main"><span data-install-hint hidden>iPhone par: neeche wala Share button dabao, phir “Add to Home Screen” chuno. Android par Chrome menu se “Install app”.</span></div>
+    </div>
+  </div>
+
+  {% if is_owner %}
   <div class="save-bar">
-    <button class="btn btn-primary" type="submit" style="flex:1;">Save karo</button>
-    <span class="small muted">Badlav save kiye bina bahar gaye to chetaavni milegi.</span>
+    <button class="btn-primary" type="submit">Badlav save karo</button>
+    <span class="save-note">Badlav save kiye bina bahar gaye to chetaavni milegi.</span>
   </div>
-</form>
-
-<div class="card">
-  <h2>Staff</h2>
-  {% if staff %}
-    {% for st in staff %}
-    <div class="row-item">
-      <div class="row-main"><div class="row-name">{{ st.name }}</div></div>
-      <div class="row-side">{% if st.active %}<span class="badge badge-confirmed">Chalu</span>{% else %}<span class="badge badge-cancelled">Band</span>{% endif %}</div>
-    </div>
-    {% endfor %}
-  {% else %}
-    <div class="empty-state"><div class="big">Abhi koi staff nahi hai</div></div>
-  {% endif %}
-  <form method="post" action="/dashboard/settings/staff" style="margin-top:12px;">
-    <label for="staff-name">Naya staff jodo</label>
-    <div class="price-input-row">
-      <input id="staff-name" name="name" type="text" required maxlength="80" placeholder="Staff ka naam" />
-      <button class="btn btn-primary" type="submit">Jodo</button>
-    </div>
   </form>
-</div>
-
-<div class="card">
-  <h2>WhatsApp Connection</h2>
-  {% if wa_connected %}
-  <div class="row-item"><span>Status</span><span class="badge badge-confirmed">Connected</span></div>
-  <div class="row-item"><span>Number ID</span><strong>{{ wa_number_masked }}</strong></div>
-  <div class="row-item"><span>24h window</span>{% if wa_window_open %}<span class="badge badge-confirmed">Khula hai</span>{% else %}<span class="badge badge-cancelled">Band hai</span>{% endif %}</div>
-  <div class="row-item"><span>Aakhri customer message</span><strong>{{ wa_last_msg }}</strong></div>
-  {% if wa_window_open %}
-  <p class="small muted">Window {{ wa_window_closes }} tak khula hai — tab tak bot aur tum aam message bhej sakte ho.</p>
-  {% else %}
-  <p class="small muted">24h window band hai — ab customer ko message bhejne ke liye approved WhatsApp template chahiye hoga. Customer ka naya message aate hi window phir khul jayega.</p>
   {% endif %}
-  <p class="small muted">Suraksha ke liye poora number aur token yahan kabhi nahi dikhta. Template ki approval sthiti Meta dashboard me dikhti hai — yahan sirf window ki asal haalat dikhai gayi hai.</p>
+
+<div class="set-sec"><b>Band din (chhutti)</b><span>In dinon booking nahi hogi</span></div>
+<div class="set-card">
+  {% if closed_dates_rows %}
+  {% for cd in closed_dates_rows %}
+  <div class="set-row">
+    <div class="set-main"><b>{{ cd.label }}</b><span>Band din</span></div>
+    {% if is_owner %}<form method="post" action="/dashboard/settings/closed-dates/remove"><input type="hidden" name="closed_date" value="{{ cd.date }}"><button class="btn-ghost small" type="submit">Hatao</button></form>{% endif %}
+  </div>
+  {% endfor %}
   {% else %}
-  <div class="empty-state"><div class="big">WhatsApp abhi connected nahi hai</div><div>Number jodna onboarding (Step 4) ke saath hoga.</div></div>
+  <div class="empty-state"><div class="big">Koi band din nahi hai</div></div>
+  {% endif %}
+  {% if is_owner %}
+  <form method="post" action="/dashboard/settings/closed-dates" class="staff-add">
+    <label class="field"><span>Band din jodo</span><input name="closed_date" type="date" required aria-label="Band din ki date"></label>
+    <button class="btn-ghost small btn-block" type="submit">Band din jodo</button>
+  </form>
+  {% else %}
+  <p class="set-note">Band din badalna sirf owner kar sakta hai.</p>
   {% endif %}
 </div>
 
-<div class="card">
-  <h2>Sound &amp; Animation</h2>
-  <div class="toggle-row">
-    <div><div class="t-label">Sound</div><div class="t-sub">Dashboard ke important event par sound baje (default chalu hai)</div></div>
-    <label class="switch"><input type="checkbox" id="sound-toggle" checked /><span class="track"></span></label>
+<div class="set-sec"><b>Staff</b><span>{{ staff|length }} log</span></div>
+<div class="set-card">
+  {% if staff %}
+  {% for st in staff %}
+  <div class="set-row{% if not st.active %} is-off{% endif %}">
+    <div class="ini {{ st.ini_class }}">{{ st.ini }}</div>
+    <div class="set-main"><b>{{ st.name }}</b><span>{{ st.state_label }}{% if st.break_start %} · Break {{ st.break_start }} – {{ st.break_end }}{% endif %}</span></div>
+    <span class="badge {% if st.active %}ok{% else %}cold{% endif %}"><i></i>{{ st.state_label }}</span>
   </div>
-  <label for="sound-volume" style="margin-top:12px;">Volume</label>
-  <input id="sound-volume" type="range" min="0" max="100" value="70" />
-  <div class="toggle-row">
-    <div><div class="t-label">Motion kam karo</div><div class="t-sub">Animation lagbhag turant ho jayegi</div></div>
-    <label class="switch"><input type="checkbox" id="motion-toggle" /><span class="track"></span></label>
-  </div>
-  <h3 style="margin-top:14px;">Sound suno</h3>
-  <div class="btn-row">
-    <button class="btn btn-sm" type="button" data-sound-test="booking">Nayi Booking</button>
-    <button class="btn btn-sm" type="button" data-sound-test="pop">Naya Message</button>
-    <button class="btn btn-sm" type="button" data-sound-test="success">Success</button>
-    <button class="btn btn-sm" type="button" data-sound-test="approval">Approval Alert</button>
-    <button class="btn btn-sm" type="button" data-sound-test="handoff">Handoff Alert</button>
-    <button class="btn btn-sm" type="button" data-sound-test="error">Error</button>
-    <button class="btn btn-sm" type="button" data-sound-test="order">Order / Payment</button>
-    <button class="btn btn-sm" type="button" data-sound-test="report">Subah Report</button>
-    <button class="btn btn-sm" type="button" data-sound-test="click">Click Tick</button>
-  </div>
-  <p class="small muted" style="margin-top:10px;">Sound sirf is dashboard me bajega. WhatsApp chat ke sound WhatsApp ke apne hote hain. Sound band ho tab bhi badge, toast aur card har event par dikhega. Default chalu hai — upar wale button dabakar har sound sun sakte ho; pasand na aaye to Sound band kar do, band wala faisla yaad rahega.</p>
+  {% if is_owner %}
+  <form method="post" action="/dashboard/settings/staff/{{ st.id }}/breaks" class="staff-add">
+    <label class="field"><span>{{ st.name }} ka break shuru</span><input name="break_start" type="time" value="{{ st.break_start }}" aria-label="{{ st.name }} ka break shuru"></label>
+    <label class="field"><span>Break khatm</span><input name="break_end" type="time" value="{{ st.break_end }}" aria-label="{{ st.name }} ka break khatm"></label>
+    <button class="btn-ghost small btn-block" type="submit">Break save karo</button>
+    <p class="set-note">Break roz same rahega. Dono time khali karke save karne se break hat jayega.</p>
+  </form>
+  {% endif %}
+  {% endfor %}
+  {% else %}
+  <div class="empty-state"><div class="big">Abhi koi staff nahi hai</div></div>
+  {% endif %}
+  {% if is_owner %}
+  <form method="post" action="/dashboard/settings/staff" class="staff-add">
+    <label class="field"><span>Naya staff jodo</span><input id="staff-name" name="name" type="text" required maxlength="80" placeholder="Staff ka naam"></label>
+    <button class="btn-ghost small btn-block" type="submit">Staff jodo</button>
+  </form>
+  {% else %}
+  <p class="set-note">Staff jodna sirf owner kar sakta hai.</p>
+  {% endif %}
 </div>
 
-<div class="card">
-  <h2>App Install</h2>
-  <p class="small muted">Dashboard ko phone ki home screen par app ki tarah rakho — browser khole bina ek tap me khulega.</p>
-  <button class="btn btn-primary install-app-btn" type="button" data-install-btn hidden>App install karo</button>
-  <p class="small muted" data-install-hint hidden>iPhone par: neeche wala Share button dabao, phir "Add to Home Screen" chuno.</p>
+<div class="set-sec"><b>Dashboard access</b><span>Team login</span></div>
+<div class="set-card">
+  {% if team_logins %}
+  {% for acc in team_logins %}
+  <div class="set-row">
+    <div class="set-main"><b>{{ acc.username }}</b><span>{{ acc.role_label }} · {{ acc.created_label }} ko bana{% if acc.is_self %} · tum{% endif %} · Aakhri login: {{ acc.last_login_label }}</span></div>
+    <span class="badge {% if acc.role == 'owner' %}ok{% else %}cold{% endif %}"><i></i>{{ acc.role_label }}</span>
+  </div>
+  {% if is_owner and acc.role == 'staff' %}
+  <form method="post" action="/dashboard/settings/team-logins/{{ acc.id }}/password" class="staff-pw-form">
+    <label class="field"><span>{{ acc.username }} ka naya password</span><input name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="Naya password (kam se kam 8 akshar)"></label>
+    <label class="field"><span>Password dobara likho</span><input name="password2" type="password" required minlength="8" autocomplete="new-password" placeholder="Wahi password dobara"></label>
+    <button class="btn-ghost small btn-block" type="submit">Password badlo</button>
+  </form>
+  <form method="post" action="/dashboard/settings/team-logins/{{ acc.id }}/delete" class="staff-pw-form" data-confirm="{{ acc.username }} ka dashboard access hata dein? Iske baad ye login nahi kar payega.">
+    <button class="btn-ghost small btn-block" type="submit">Access hatao</button>
+  </form>
+  {% endif %}
+  {% endfor %}
+  {% endif %}
+  {% if is_owner %}
+  <form method="post" action="/dashboard/settings/team-logins" class="staff-add">
+    <label class="field"><span>Team login banao — username</span><input name="username" type="text" required maxlength="32" autocomplete="off" placeholder="Username (3-32 akshar)"></label>
+    <label class="field"><span>Password</span><input name="password" type="password" required minlength="8" autocomplete="new-password" placeholder="Password (kam se kam 8 akshar)"></label>
+    <label class="field"><span>Password dobara likho</span><input name="password2" type="password" required minlength="8" autocomplete="new-password" placeholder="Wahi password dobara"></label>
+    <button class="btn-ghost small btn-block" type="submit">Team login banao</button>
+  </form>
+  <p class="set-note">Team login se dashboard use ho sakega. Approvals, price aur settings ke badlav sirf owner karega. Koi password bhool jaye to yahin se naya password de do.</p>
+  {% else %}
+  <p class="set-note">Dashboard access sirf owner sambhal sakta hai.</p>
+  {% endif %}
 </div>
 
-<div class="card">
-  <h2>Data &amp; Safety</h2>
-  <p>Customer ka data sirf tumhare business ke liye hai — doosre business ka data kabhi nahi dikhta. Dashboard me customer ka phone number sirf Admin ko dikhta hai; customer ko doosre customer ki jaankari kabhi nahi jati.</p>
-  <p class="small muted">Demo data reset ka asal raasta abhi nahi bana hai, isliye yahan reset button nahi rakha (dead button mana hai). Reset Step 7 hardening ke saath aayega.</p>
-  <div class="btn-row" style="margin-top:10px;">
-    <a class="btn" href="/dashboard/chat">Test Chat kholo</a>
-    <a class="btn" href="/dashboard/onboarding">Onboarding dekho</a>
+<div class="set-sec"><b>Password badlo</b><span>Apna login password</span></div>
+<div class="set-card">
+  <form method="post" action="/dashboard/settings/password" class="staff-add">
+    <label class="field"><span>Purana password</span><input name="current_password" type="password" required autocomplete="current-password" placeholder="Abhi wala password"></label>
+    <label class="field"><span>Naya password</span><input name="new_password" type="password" required minlength="8" autocomplete="new-password" placeholder="Naya password (kam se kam 8 akshar)"></label>
+    <label class="field"><span>Naya password dobara likho</span><input name="new_password2" type="password" required minlength="8" autocomplete="new-password" placeholder="Wahi naya password dobara"></label>
+    <button class="btn-ghost small btn-block" type="submit">Password badlo</button>
+  </form>
+  <p class="set-note">Password badalne ke baad is device ka login chalta rahega; naya login naye password se hoga.</p>
+</div>
+
+<div class="set-sec"><b>Data aur suraksha</b></div>
+<div class="set-card">
+  <a class="data-row" href="/dashboard/chat">
+    <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg></span>
+    <span class="set-main"><b>Test Chat kholo</b><span>AI employee ko khud parakho</span></span>
+    <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+  </a>
+  {% if is_owner %}<a class="data-row" href="/dashboard/onboarding">
+    <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/></svg></span>
+    <span class="set-main"><b>Onboarding dekho</b><span>Setup ke 4 kadam</span></span>
+    <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+  </a>{% endif %}
+  <div class="set-row">
+    <div class="set-main"><span>Customer ka data sirf tumhare business ke liye hai — doosre business ka data kabhi nahi dikhta. Demo data reset ka asal raasta abhi nahi bana hai, isliye yahan reset button nahi rakha. Reset Step 7 hardening ke saath aayega.</span></div>
   </div>
 </div>
+<form method="post" action="/dashboard/logout" style="margin-top: 14px;">
+  <button class="btn-ghost btn-block" type="submit">Logout karo</button>
+</form>
 {% endblock %}

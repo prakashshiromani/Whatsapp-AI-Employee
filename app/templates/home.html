@@ -1,73 +1,79 @@
 {% extends "base.html" %}
+{% block main_class %} home{% endblock %}
 {% block content %}
 <h1>Aaj ka Din</h1>
-<p class="muted">{{ today_label }}</p>
-
-<div class="grid-3">
-  <div class="card stat-card">
-    <div class="stat-num" data-count="{{ bookings_count }}" data-live="bookings_today">{{ bookings_count }}</div>
-    <div class="stat-label">Aaj ki {{ tpl.action_singular }}s</div>
+<p class="date">{{ today_label }} · {{ open_status }}</p>
+<div class="stats">
+  <div class="stat g">
+    <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div>
+    <b data-count="{{ bookings_count }}" data-live="bookings_today">{{ bookings_count }}</b>
+    <span class="lb">Aaj ki {{ tpl.action_singular }}</span>
+    <span class="dl">{{ delta_bookings }}</span>
   </div>
-  <div class="card stat-card">
-    <div class="stat-num" data-count="{{ pending_approvals }}" data-pending-count data-live="pending_approvals">{{ pending_approvals }}</div>
-    <div class="stat-label">Pending approval</div>
+  <div class="stat y">
+    <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div>
+    <b data-count="{{ pending_approvals }}" data-pending-count data-live="pending_approvals">{{ pending_approvals }}</b>
+    <span class="lb">Pending approval</span>
+    <span class="dl">{% if pending_approvals %}Faisla chahiye{% else %}Koi pending nahi{% endif %}</span>
   </div>
-  <div class="card stat-card">
-    <div class="stat-num" data-count="{{ hot_leads }}">{{ hot_leads }}</div>
-    <div class="stat-label">Garam lead</div>
+  <div class="stat r">
+    <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></div>
+    <b data-count="{{ hot_leads }}">{{ hot_leads }}</b>
+    <span class="lb">Garam lead</span>
+    <span class="dl">{% if hot_leads %}Call ke liye taiyaar{% else %}Abhi koi garam nahi{% endif %}</span>
   </div>
 </div>
-
-<div class="card">
-  <h2>Aaj ki {{ tpl.action_label }} ({{ bookings_count }})</h2>
-  {% if today_list %}
-    <div class="list-grid">
-    {% for b in today_list %}
-    <div class="row-item">
-      <div class="row-main">
-        <div class="row-name">{{ b.customer_name }}</div>
-        <div class="row-sub">{{ b.time }} · {{ b.service_name }} · ₹{{ b.price }}</div>
-      </div>
-      <div class="row-side"><span class="badge badge-{{ b.status }}">{{ b.status }}</span></div>
-    </div>
+{% if failed_jobs %}
+<a class="note" href="/dashboard/settings"><span><b data-live="failed_jobs">{{ failed_jobs }}</b> message fail hue hain — Settings dekhein, wahan se Chat par dobara bhejne ka button milega.</span></a>
+{% endif %}
+<a class="doc-strip" href="/dashboard/documents" aria-label="Documents: sthiti dekho">
+  <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
+  <span class="set-main"><b>Documents</b><span>{% if docs_ready %}<i class="doc-dot ok"></i>{{ docs_ready }} Taiyaar{% endif %}{% if docs_ready and docs_processing %} · {% endif %}{% if docs_processing %}<i class="doc-dot pend"></i>{{ docs_processing }} Padh raha hai{% endif %}{% if not docs_ready and not docs_processing %}Abhi koi document nahi{% endif %}{% if docs_stuck %} — ek document 10 minute se zyada atka hai{% endif %}</span></span>
+  <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
+</a>
+<div class="shortcut-grid">
+  <a class="shortcut-card" href="/dashboard/services">
+    <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.6 2.6 21.4 11.4a2 2 0 0 1 0 2.8l-7.2 7.2a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg></span>
+    <span class="set-main"><b>Price badlo</b><span>{{ tpl.item_label }}</span></span>
+  </a>
+  <a class="shortcut-card" href="/dashboard/documents">
+    <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 16l-4-4-4 4M12 12v9"/><path d="M20.4 18.1A5 5 0 0 0 18 9h-1.3A8 8 0 1 0 4 15.3"/></svg></span>
+    <span class="set-main"><b>Document dalo</b><span>PDF upload karo</span></span>
+  </a>
+</div>
+<div class="panel">
+  <div class="panel-head"><b>Is hafte ka collection</b><span class="amt">{{ week_total }}</span></div>
+  <div class="chart">
+    {% for day in week_chart %}
+    <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
     {% endfor %}
-    </div>
-    {% if more_count %}<p class="muted" style="margin-top:10px;">+{{ more_count }} aur — <a href="/dashboard/bookings">saari dekho</a></p>{% endif %}
-  {% else %}
-    <div class="empty-state">
-      <div class="big">Aaj koi {{ tpl.action_singular }} nahi hai</div>
-      <div>Jaise hi customer WhatsApp par {{ tpl.action_singular }} karega, yahan dikh jayega.</div>
-    </div>
+  </div>
+</div>
+<div class="dash-sec"><b>Aaj ki {{ tpl.action_label }} ({{ bookings_count }})</b><a href="/dashboard/bookings">Sab dekho</a></div>
+{% if today_list %}
+<div class="rows">
+  {% for b in today_list %}
+  <div class="row-item bk">
+    <div class="time"><b>{{ b.time_hm }}</b><span>{{ b.ampm }}</span></div>
+    <div class="vline"></div>
+    <div class="ini {{ b.ini_class }}">{{ b.ini }}</div>
+    <div class="who"><b>{{ b.customer_name }}</b><span>{{ b.detail }}</span></div>
+    <span class="badge {{ b.badge_variant }}"><i></i>{{ b.badge_label }}</span>
+  </div>
+  {% endfor %}
+  {% if more_count %}
+  <a class="more-row" href="/dashboard/bookings"><span>Aaj ki aur {{ more_count }} {{ tpl.action_label|lower }}</span><span class="more-go">Sab dekho <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span></a>
   {% endif %}
 </div>
-
-<a class="strip {% if docs_stuck %}strip-warn{% endif %}" href="/dashboard/documents">
-  <span>Documents: <strong>{{ docs_ready }} Ready</strong> · {{ docs_processing }} Processing{% if docs_stuck %} — ek document 10 minute se zyada atka hai{% endif %}</span>
-  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"/></svg>
-</a>
-
-<div class="grid-2">
-  <a class="card shortcut" href="/dashboard/services" style="text-decoration:none;color:inherit;">
-    <div class="s-icon"><svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M20.59 13.41l-7.59 7.59a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/></svg></div>
-    <div class="s-title">Price badlo</div>
-    <div class="s-sub">{{ tpl.item_label }} me jaakar naya price live karo</div>
-  </a>
-  <a class="card shortcut" href="/dashboard/documents" style="text-decoration:none;color:inherit;">
-    <div class="s-icon"><svg class="svg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>
-    <div class="s-title">Document dalo</div>
-    <div class="s-sub">Price list / Policy / FAQ upload karo</div>
-  </a>
-</div>
-
-<div class="strip">
-  <span>Aaj ka AI kharcha <strong>₹{{ ai_cost_inr }}</strong> · ₹{{ per_conversation_inr }}/conversation</span>
-  <a href="/dashboard/report" class="btn btn-sm">Report</a>
-</div>
-
-{% if open_handoffs %}
-<a class="strip" href="/dashboard/handoffs">
-  <span><strong>{{ open_handoffs }}</strong> customer insaan ka jawab maang rahe hain</span>
-  <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="9 18 15 12 9 6"/></svg>
-</a>
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">Aaj koi {{ tpl.action_singular }} nahi hai</div>Jaise hi customer WhatsApp par {{ tpl.action_singular }} karega, yahan dikh jayega.</div></div>
 {% endif %}
+<div class="cost-strip">
+  <span><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg>Aaj ka AI kharcha: <b>₹{{ ai_cost_inr }}</b> · ₹{{ per_conversation_inr }}/conversation · 7 din: <b>₹{{ cost_7d }}</b></span>
+  <span><a href="/dashboard/report">Report dekho</a></span>
+</div>
+{% if open_handoffs %}
+<a class="note" href="/dashboard/handoffs"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg><span><b>{{ open_handoffs }} customer</b> insaan ka jawab maang rahe hain — Handoff queue kholo.</span></a>
+{% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg><span><b>Price ya PDF badla?</b> Price {{ tpl.item_label }} me badlo — AI turant naya price bolega. PDF padhne ke baad uski jaankari jawab me aayegi.</span></div>
 {% endblock %}

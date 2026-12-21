@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.connection import get_db
 from app.db.models import AdminUser, Appointment, Business, Conversation, Customer, Document, Handoff, Message, SecurityEvent, Service, Staff
-from app.channels.whatsapp import MetaWhatsAppClient, WhatsAppSender
+from app.channels.whatsapp import MetaWhatsAppClient, WhatsAppSender, extract_wa_message_id
 from app.channels.window import is_window_open
 from app.providers.embeddings import EmbeddingProvider, get_embedding_client
 from app.providers.vector_store import get_vector_store
@@ -641,10 +641,20 @@ async def reply_handoff(
             },
         )
 
+    # Engine pack: synthetic idempotency key ab reply_id me rehti
+    # hai (dedup wahi se), wa_message_id me asal Meta wamid jata
+    # hai taaki webhook status UPDATE is row par match kare.
+    # Purani rows (synthetic id wa_message_id me) bhi dedup me
+    # pakdi jayein, isliye dono jagah dekho.
     wa_msg_id = f"handoff_{handoff.id}_{idempotency_key}" if idempotency_key else None
     if wa_msg_id:
         existing = (
-            await db.execute(select(Message).where(Message.wa_message_id == wa_msg_id))
+            await db.execute(
+                select(Message).where(
+                    (Message.reply_id == wa_msg_id)
+                    | (Message.wa_message_id == wa_msg_id)
+                )
+            )
         ).scalar_one_or_none()
         if existing is not None:
             return {
@@ -659,11 +669,12 @@ async def reply_handoff(
         or settings.wa_phone_number_id,
         settings.wa_access_token,
     )
-    await wa_sender.send_text(cust.wa_id, payload.message)
+    send_result = await wa_sender.send_text(cust.wa_id, payload.message)
 
     out_msg = Message(
         conversation_id=conv.id,
-        wa_message_id=wa_msg_id,
+        wa_message_id=extract_wa_message_id(send_result),
+        reply_id=wa_msg_id,
         direction="out",
         type="text",
         body=payload.message,
@@ -1007,10 +1018,11 @@ async def _send_approval_customer_message_locked(
                 f"kar diya hai. *{action.get('service_name') or 'Service'}* ab "
                 f"*₹{action.get('final_price_inr')}* me milega — apna slot choose karein:"
             )
-            await wa_sender.send_text(cust_wa_id, news)
+            news_result = await wa_sender.send_text(cust_wa_id, news)
             db.add(
                 Message(
                     conversation_id=conv_id,
+                    wa_message_id=extract_wa_message_id(news_result),
                     direction="out",
                     type="text",
                     body=news,
@@ -1486,6 +1498,63 @@ class BusinessPatch(BaseModel):
     notifications: dict[str, Any] | None = None
 
 
+_DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def _sync_staff_hours(
+    staff_hours: dict[str, Any], opening_hours: dict[str, Any]
+) -> dict[str, Any]:
+    """Business opening_hours se ek staff ke open/close sync karo (C-10).
+
+    Slot engine staff.working_hours padhta hai, isliye business hours
+    badalne par har staff row ka window bhi badalna zaroori hai —
+    warna dashboard kuch aur dikhata hai aur engine purane hours par
+    slots deta hai. Sirf payload me aaye din sync hote hain; staff ke
+    breaks har shape me preserve rehte hain (slots.parse_day_window
+    ke shapes: [open, close] list, {open, close, breaks} dict, aur
+    top-level "breaks" key). Business band din par staff bhi band
+    hota hai, lekin dict-shape breaks bache rehte hain.
+    """
+    new_hours: dict[str, Any] = dict(staff_hours or {})
+    # Payload ke din-key normalize karo ("Monday"/"MON" -> "mon").
+    payload_windows: dict[str, Any] = {}
+    for key, value in (opening_hours or {}).items():
+        day = str(key).strip().lower()[:3]
+        if day in _DAY_KEYS:
+            payload_windows[day] = value
+    for day, biz_window in payload_windows.items():
+        open_t: Any = None
+        close_t: Any = None
+        if isinstance(biz_window, (list, tuple)) and len(biz_window) == 2:
+            open_t, close_t = biz_window[0], biz_window[1]
+        elif isinstance(biz_window, dict):
+            open_t = biz_window.get("open") or biz_window.get("start")
+            close_t = biz_window.get("close") or biz_window.get("end")
+        existing = new_hours.get(day)
+        if open_t is None or close_t is None:
+            # Business us din band: staff bhi band. Dict-shape breaks
+            # rakho taaki din dobara khulne par break wapas mile.
+            if isinstance(existing, dict) and existing.get("breaks"):
+                new_hours[day] = {
+                    k: v
+                    for k, v in existing.items()
+                    if k not in ("open", "start", "close", "end")
+                }
+            else:
+                new_hours[day] = None
+            continue
+        if isinstance(existing, dict):
+            updated = dict(existing)
+            updated.pop("start", None)
+            updated.pop("end", None)
+            updated["open"] = open_t
+            updated["close"] = close_t
+            new_hours[day] = updated
+        else:
+            new_hours[day] = [open_t, close_t]
+    return new_hours
+
+
 @router.patch("/business")
 async def patch_business(
     payload: BusinessPatch,
@@ -1499,6 +1568,16 @@ async def patch_business(
         biz.name = payload.name.strip()
     if payload.opening_hours is not None:
         biz.opening_hours = payload.opening_hours
+        # C-10: engine staff.working_hours padhta hai — business hours
+        # badle to saare staff rows ke window sync karo (breaks bache
+        # rehte hain), warna slots purane hours par bante rahenge.
+        staff_rows = (
+            await db.execute(select(Staff).where(Staff.business_id == biz.id))
+        ).scalars().all()
+        for staff_row in staff_rows:
+            staff_row.working_hours = _sync_staff_hours(
+                staff_row.working_hours or {}, payload.opening_hours
+            )
     settings = dict(biz.settings or {})
     if payload.phone is not None:
         settings["phone"] = payload.phone.strip()

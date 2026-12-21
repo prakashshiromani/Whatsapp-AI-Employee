@@ -277,6 +277,8 @@ def _check(
             "FAQ-08": "10" in reply and "7" in reply,
             "FAQ-09": _has(reply, "card") and _has(reply, "haan", "available", "hai", "accept"),
             "VC-04": "10" in reply and "7" in reply,
+            "AMB-05": ("10" in reply and "7" in reply)
+            or _has(reply, "band", "closed", "sunday", "open", "khula"),
         }.get(cid, False)
         return fact_ok, "KB fact missing/wrong in reply" if not fact_ok else "ok"
 

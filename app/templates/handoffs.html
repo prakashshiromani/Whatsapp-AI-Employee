@@ -1,47 +1,37 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Handoff Queue</h1>
-<p class="muted">Ye customer insaan ka jawab maang rahe hain. Handoff ke dauraan bot pause rehta hai — Resolve karte hi bot phir jawab dega.</p>
-
+<p class="date">AI employee ne kuch baatein aapke liye chhodi hain</p>
 {% if handoffs %}
 <div class="card-stagger">
   {% for h in handoffs %}
-  <div class="card card-handoff card-handoff-urgent">
-    <div class="row-item" style="border:none;padding:0;">
-      <div class="row-main">
-        <div class="row-name">{{ h.customer_name }}</div>
-        <div class="row-sub">Reason: {{ h.reason }} · {{ h.when }}</div>
-        {% if h.summary %}<div class="row-sub">{{ h.summary }}</div>{% endif %}
-      </div>
-      <div class="row-side"><span class="badge badge-open">Handoff</span></div>
+  <div class="card card-handoff" data-handoff-card data-sound="handoff">
+    <div class="appr-top">
+      <div class="ini {{ h.ini_class }}">{{ h.ini }}</div>
+      <div class="who"><b>{{ h.customer_name }}</b><span>{{ h.when_rel }} · {{ h.when }}</span></div>
+      <span class="badge hand"><i></i>Khula</span>
     </div>
-    <div class="msg-thread">
+    <p class="small">{{ h.reason }}{% if h.summary %} — {{ h.summary }}{% endif %}</p>
+    {% if h.messages %}
+    <div class="thread">
       {% for m in h.messages %}
-      <div class="bubble {% if m.direction == 'in' %}bubble-in{% else %}bubble-out{% endif %}">
-        <span class="who">{% if m.direction == "in" %}Customer{% else %}Bot/Admin{% endif %}</span>
-        {{ m.body }}
-        <span class="when">{{ m.when }}</span>
-      </div>
-      {% else %}
-      <div class="muted">Koi message nahi mila.</div>
+      <div class="tb {{ m.tone }}"><span class="when" style="text-align:left;margin:0 0 2px;">{% if m.direction == "in" %}Customer{% else %}Bot/Admin{% endif %}</span>{{ m.body }}{% if m.failed %}<span class="badge cancel"><i></i>Fail — customer ko nahi gaya</span><form method="post" action="/dashboard/chat/retry/{{ m.id }}"><input type="hidden" name="back" value="handoffs"><button type="submit" class="mini-btn ok">Dobara bhejo</button></form>{% endif %}<span class="when">{{ m.when }}</span></div>
       {% endfor %}
     </div>
-    <form method="post" action="/dashboard/handoffs/{{ h.id }}/reply">
-      <label for="reply-{{ h.id }}">Customer ko reply bhejo (WhatsApp par jayega)</label>
-      <textarea id="reply-{{ h.id }}" name="message" rows="3" required placeholder="Apna jawab likho…"></textarea>
-      <button class="btn btn-primary" type="submit">Reply bhejo</button>
+    {% endif %}
+    <form method="post" action="/dashboard/handoffs/{{ h.id }}/reply" class="reply-row">
+      <input type="text" id="reply-{{ h.id }}" name="message" placeholder="Customer ko jawab likho…" maxlength="2000" required aria-label="Jawab">
+      <button type="submit" class="btn-primary small">Send</button>
     </form>
-    <form method="post" action="/dashboard/handoffs/{{ h.id }}/resolve" data-confirm="Pakka? Resolve karte hi bot phir se jawab dene lagega." style="margin-top:10px;">
-      <input type="hidden" name="resolution_note" value="Resolved from dashboard" />
-      <button class="btn btn-approve" type="submit">Resolve — bot resume karo</button>
+    <form method="post" action="/dashboard/handoffs/{{ h.id }}/resolve" data-confirm="Resolve kar dein? AI employee is chat ko phir se sambhal lega.">
+      <input type="hidden" name="resolution_note" value="Resolved from dashboard">
+      <button type="submit" class="btn-resolve">Resolve karo — AI phir se sambhale</button>
     </form>
   </div>
   {% endfor %}
 </div>
 {% else %}
-<div class="card"><div class="empty-state">
-  <div class="big">Koi open handoff nahi hai</div>
-  <div>Sab customer ko bot jawab de raha hai. Jab koi insaan maangega, yahan dikhega.</div>
-</div></div>
+<div class="rows"><div class="empty-state"><div class="big">Koi handoff pending nahi</div>AI employee sab khud sambhal raha hai.</div></div>
 {% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Resolve karte hi AI employee chat phir se sambhal leta hai — customer ko dobara message bhejne ki zaroorat nahi.</span></div>
 {% endblock %}

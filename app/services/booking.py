@@ -18,6 +18,19 @@ Scenario-pack additions (2026-12-20, G8 + G6 engine side):
   Double-booking safety rests on the DB exclusion constraint
   (excl_no_double_booking), so concurrent bookings for the last slot yield
   exactly one success.
+
+Engine pack (2026-12-21, WS-A):
+- #1 customer overlap: a customer cannot hold two overlapping confirmed
+  appointments in the same business (app-level pre-check +
+  excl_no_customer_overlap DB constraint, half-open: touching is fine).
+- #2 lead time / #8 buffer / #12 closed dates come from
+  businesses.settings["booking"] via _booking_settings: slots are
+  offered and validated with the same lead/buffer rules, and a closed
+  date offers no slots and accepts no booking.
+- #7 fixed 30-min grid in slots.generate_slots (GRID_MIN).
+- C-14: inactive service/staff cannot be booked.
+- F-7: book_multi_appointment books back-to-back services in one
+  transaction (all-or-nothing).
 """
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -86,6 +99,48 @@ def booking_horizon_days(business: Business) -> int:
     return days if 1 <= days <= 365 else DEFAULT_BOOKING_HORIZON_DAYS
 
 
+DEFAULT_MIN_LEAD_MINUTES = 30
+DEFAULT_BUFFER_MIN = 0
+
+
+def _booking_settings(biz: Business) -> dict:
+    """Booking rules from businesses.settings["booking"] (engine pack).
+
+    Contract (dashboard workstream writes the same shape):
+    ``{"min_lead_minutes": int (default 30), "buffer_min": int
+    (default 0), "closed_dates": ["YYYY-MM-DD", ...]}``. Missing or
+    malformed values fall back to the defaults; invalid closed-date
+    entries are dropped so a bad settings row can never crash slot
+    checks.
+    """
+    settings = biz.settings if isinstance(biz.settings, dict) else {}
+    raw = settings.get("booking")
+    raw = raw if isinstance(raw, dict) else {}
+
+    def _minutes(key: str, default: int) -> int:
+        try:
+            value = int(raw.get(key, default))
+        except (TypeError, ValueError):
+            return default
+        return value if 0 <= value <= 7 * 24 * 60 else default
+
+    closed_dates: list[str] = []
+    raw_closed = raw.get("closed_dates")
+    if isinstance(raw_closed, (list, tuple)):
+        for entry in raw_closed:
+            if not isinstance(entry, str):
+                continue
+            try:
+                closed_dates.append(date.fromisoformat(entry.strip()).isoformat())
+            except ValueError:
+                continue
+    return {
+        "min_lead_minutes": _minutes("min_lead_minutes", DEFAULT_MIN_LEAD_MINUTES),
+        "buffer_min": _minutes("buffer_min", DEFAULT_BUFFER_MIN),
+        "closed_dates": sorted(set(closed_dates)),
+    }
+
+
 def _day_bounds(
     working_hours: dict[str, list[str] | None],
     target_date: date,
@@ -151,8 +206,16 @@ async def _slots_for_staff(
         }
     day_start, day_end, breaks = parsed
     booked = await _booked_intervals(session, staff.id, day_start, day_end)
+    bset = _booking_settings(business)
     slots = generate_slots(
-        day_start, day_end, service.duration_min, booked, now, breaks=breaks
+        day_start,
+        day_end,
+        service.duration_min,
+        booked,
+        now,
+        breaks=breaks,
+        min_lead_minutes=bset["min_lead_minutes"],
+        buffer_min=bset["buffer_min"],
     )
     return {
         "staff_id": staff.id,
@@ -189,10 +252,16 @@ async def check_slots(
         raise NotFoundError("Staff or service does not belong to business")
     if not service.duration_min:
         raise BookingError("Service does not have a duration")
+    # C-14: inactive service/staff bookable nahi — slots bhi nahi.
+    if not service.active or not staff.active:
+        return []
 
     tz = ZoneInfo(business.timezone)
     today = _aware(now, tz).date()
     if target_date < today or target_date > today + timedelta(days=booking_horizon_days(business)):
+        return []
+    # #12 holiday: closed date par koi slot nahi.
+    if target_date.isoformat() in _booking_settings(business)["closed_dates"]:
         return []
     picture = await _slots_for_staff(
         session,
@@ -219,7 +288,9 @@ async def check_slots_detailed(
 
     Returns a dict with datetimes/date objects (the tool registry serializes):
     - status: ok | no_slots | closed | past_date | horizon_exceeded |
-      staff_not_found | no_staff
+      staff_not_found | no_staff. A settings closed date (#12) returns
+      status "closed" with holiday=True; an inactive service (C-14)
+      returns "no_slots".
     - horizon_days, last_bookable_date, nearest_bookable_date
     - slots_by_staff: [{staff_id, staff_name, closed, day_start, day_end,
       last_valid_start, slots: [datetime]}]
@@ -266,6 +337,7 @@ async def check_slots_detailed(
         "horizon_days": horizon,
         "last_bookable_date": last_bookable,
         "nearest_bookable_date": None,
+        "holiday": False,
         "slots_by_staff": [],
         "slot_options": [],
         "requested_staff": None,
@@ -313,6 +385,16 @@ async def check_slots_detailed(
     if target_date > last_bookable:
         result["status"] = "horizon_exceeded"
         result["nearest_bookable_date"] = last_bookable
+        return result
+    # #12 holiday: closed date par koi slot nahi (booking layer par roka;
+    # generate_slots ko holiday ka pata nahi hota).
+    if target_date.isoformat() in _booking_settings(business)["closed_dates"]:
+        result["status"] = "closed"
+        result["holiday"] = True
+        return result
+    # C-14: inactive service bookable nahi.
+    if not service.active:
+        result["status"] = "no_slots"
         return result
 
     pictures = [
@@ -371,19 +453,85 @@ async def check_slots_detailed(
     return result
 
 
-def _validate_slot_time(
+async def _check_staff_overlap(
+    session: AsyncSession,
+    *,
+    staff_id: int,
+    starts_at: datetime,
+    ends_at: datetime,
+    buffer_min: int = 0,
+    exclude_appointment_id: int | None = None,
+    message: str = "Requested slot is already booked",
+) -> None:
+    """Reject when the staff member has a confirmed appointment within
+    ``buffer_min`` minutes of [starts_at, ends_at) in either direction
+    (engine pack #8). Half-open: with buffer 0, touching is allowed.
+    The DB exclusion constraint remains the race-proof backstop.
+    """
+    buffer = timedelta(minutes=max(0, buffer_min))
+    query = select(Appointment.id).where(
+        Appointment.staff_id == staff_id,
+        Appointment.status == "confirmed",
+        Appointment.starts_at < ends_at + buffer,
+        Appointment.ends_at > starts_at - buffer,
+    )
+    if exclude_appointment_id is not None:
+        query = query.where(Appointment.id != exclude_appointment_id)
+    clash = (await session.execute(query)).first()
+    if clash is not None:
+        raise SlotTakenError(message)
+
+
+async def _check_customer_overlap(
+    session: AsyncSession,
+    *,
+    business_id: int,
+    customer_id: int,
+    starts_at: datetime,
+    ends_at: datetime,
+    exclude_appointment_id: int | None = None,
+) -> None:
+    """Reject when the customer already holds a confirmed appointment
+    overlapping [starts_at, ends_at) in this business (engine pack
+    #1). Half-open: an appointment starting exactly when another
+    ends is allowed. The excl_no_customer_overlap DB constraint is
+    the race-proof backstop.
+    """
+    query = select(Appointment.id).where(
+        Appointment.business_id == business_id,
+        Appointment.customer_id == customer_id,
+        Appointment.status == "confirmed",
+        Appointment.starts_at < ends_at,
+        Appointment.ends_at > starts_at,
+    )
+    if exclude_appointment_id is not None:
+        query = query.where(Appointment.id != exclude_appointment_id)
+    clash = (await session.execute(query)).first()
+    if clash is not None:
+        raise SlotTakenError("Customer already has an appointment at this time")
+
+
+async def _validate_slot_time(
+    session: AsyncSession,
     *,
     starts_at: datetime,
     duration_min: int,
     staff: Staff,
     business: Business,
     now: datetime | None,
+    exclude_appointment_id: int | None = None,
+    staff_clash_message: str = "Requested slot is already booked",
 ) -> None:
-    """Reject past/beyond-horizon times and times outside working hours.
+    """Reject past/too-soon/beyond-horizon/closed-date times and times
+    outside working hours, in a staff break, or clashing with the
+    staff member's confirmed appointments (buffer included).
 
     Horizon is enforced when the caller injects `now` (the tool registry
     always does); legacy direct calls without `now` keep the previous
-    behaviour so far-future test fixtures stay valid.
+    behaviour so far-future test fixtures stay valid. Lead time (#2)
+    is measured from the same reference clock as the past check.
+    ``exclude_appointment_id`` lets reschedule ignore the appointment
+    being moved.
     """
     tz = ZoneInfo(business.timezone)
     start = _aware(starts_at, tz)
@@ -397,6 +545,13 @@ def _validate_slot_time(
         raise PastDateError(
             "Requested time is in the past", nearest_bookable_date=today
         )
+    bset = _booking_settings(business)
+    lead = bset["min_lead_minutes"]
+    if start < ref_now + timedelta(minutes=lead):
+        raise PastDateError(
+            f"Requested time is too soon; bookings need at least {lead} minutes lead time",
+            nearest_bookable_date=today,
+        )
     if now is not None:
         horizon = booking_horizon_days(business)
         last_bookable = today + timedelta(days=horizon)
@@ -406,6 +561,9 @@ def _validate_slot_time(
                 horizon_days=horizon,
                 last_bookable_date=last_bookable,
             )
+    # #12 holiday: closed date par booking bhi nahi banti.
+    if start.date().isoformat() in bset["closed_dates"]:
+        raise BookingError("Business is closed on the requested date")
     parsed = parse_day_window(staff.working_hours, start.date(), business.timezone)
     if parsed is None:
         raise BookingError("Salon is closed on the requested date")
@@ -415,6 +573,15 @@ def _validate_slot_time(
         raise BookingError("Requested time is outside working hours")
     if any(overlaps(start, end, bs, be) for bs, be in breaks):
         raise BookingError("Requested time falls in a staff break")
+    await _check_staff_overlap(
+        session,
+        staff_id=staff.id,
+        starts_at=start,
+        ends_at=end,
+        buffer_min=bset["buffer_min"],
+        exclude_appointment_id=exclude_appointment_id,
+        message=staff_clash_message,
+    )
 
 
 async def book_appointment(
@@ -483,8 +650,14 @@ async def book_appointment(
         raise NotFoundError("Service or staff not found for business")
     if not service.duration_min:
         raise BookingError("Service has no duration_min")
+    # C-14: inactive service/staff par booking nahi banti.
+    if not service.active:
+        raise BookingError("Service is not active")
+    if not staff.active:
+        raise BookingError("Staff member is not active")
 
-    _validate_slot_time(
+    await _validate_slot_time(
+        session,
         starts_at=starts_at,
         duration_min=service.duration_min,
         staff=staff,
@@ -492,6 +665,16 @@ async def book_appointment(
         now=now,
     )
     ends_at = starts_at + timedelta(minutes=service.duration_min)
+    # #1: customer ke apne confirmed appointments se takraav par reject
+    # (DB constraint race me bhi yahi rokta hai).
+    tz = ZoneInfo(business.timezone)
+    await _check_customer_overlap(
+        session,
+        business_id=business_id,
+        customer_id=customer_id,
+        starts_at=_aware(starts_at, tz),
+        ends_at=_aware(ends_at, tz),
+    )
     appt = Appointment(
         business_id=business_id,
         customer_id=customer_id,
@@ -513,6 +696,10 @@ async def book_appointment(
     except IntegrityError as exc:
         await session.rollback()
         err_text = str(exc.orig).lower()
+        if "excl_no_customer_overlap" in err_text:
+            raise SlotTakenError(
+                "Customer already has an appointment at this time"
+            ) from exc
         if "excl_no_double_booking" in err_text or "exclusion" in err_text:
             raise SlotTakenError("Requested slot is already booked") from exc
         if "idempotency_key" in err_text:
@@ -529,6 +716,182 @@ async def book_appointment(
     verified = await session.get(Appointment, appt.id)
     if verified is None:
         raise BookingError("Appointment read-back verification failed")
+    return verified
+
+
+async def book_multi_appointment(
+    session: AsyncSession,
+    *,
+    business_id: int,
+    customer_id: int,
+    items: list[tuple[int, int]],
+    starts_at: datetime,
+    idempotency_key: str,
+    confirmed: bool,
+    now: datetime | None = None,
+) -> list[Appointment]:
+    """Book back-to-back services in one transaction (F-7).
+
+    ``items`` is [(service_id, staff_id), ...]: the first segment
+    starts at ``starts_at`` and each next segment starts exactly when
+    the previous one ends. Every validation (active service/staff,
+    working hours, breaks, lead time, closed dates, staff overlap
+    including buffer, customer overlap) runs before any INSERT, and
+    all rows commit together — a failure anywhere books nothing.
+
+    Buffer and overlap checks run against existing DB rows only:
+    segments of one multi booking form a single continuous session,
+    so no buffer is demanded between them (even when the same staff
+    member serves two segments), and the half-open customer-overlap
+    rule lets segments touch without clashing.
+
+    Idempotency: segment i uses key ``f"{idempotency_key}-{i}"``. A
+    retry whose derived keys all match this exact chain returns the
+    existing rows; a key colliding with a different or cancelled
+    chain derives a fresh base key (same rule as book_appointment).
+    Returns the appointments in item order.
+    """
+    if not confirmed:
+        raise ConfirmationRequiredError("Customer confirmation required before booking")
+    items = [(int(service_id), int(staff_id)) for service_id, staff_id in items]
+    if not items:
+        raise BookingError("At least one service is required")
+
+    business = await session.get(Business, business_id)
+    if business is None:
+        raise NotFoundError("Business not found")
+    tz = ZoneInfo(business.timezone)
+    starts_at = _aware(starts_at, tz)
+
+    segments: list[dict] = []
+    cursor = starts_at
+    for service_id, staff_id in items:
+        service = await session.get(Service, service_id)
+        staff = await session.get(Staff, staff_id)
+        if (
+            not service
+            or not staff
+            or service.business_id != business_id
+            or staff.business_id != business_id
+        ):
+            raise NotFoundError("Service or staff not found for business")
+        if not service.duration_min:
+            raise BookingError("Service has no duration_min")
+        if not service.active:
+            raise BookingError("Service is not active")
+        if not staff.active:
+            raise BookingError("Staff member is not active")
+        end = cursor + timedelta(minutes=service.duration_min)
+        segments.append(
+            {"service": service, "staff": staff, "start": cursor, "end": end}
+        )
+        cursor = end
+
+    # Idempotency: poori chain match kare to purani rows wapas; warna
+    # derived base key se nayi chain (book_appointment wala niyam).
+    base_key = idempotency_key
+    while True:
+        keys = [f"{base_key}-{i}" for i in range(len(segments))]
+        rows = (
+            (
+                await session.execute(
+                    select(Appointment)
+                    .where(Appointment.idempotency_key.in_(keys))
+                    .order_by(Appointment.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if not rows:
+            break
+        if any(
+            r.business_id != business_id or r.customer_id != customer_id for r in rows
+        ):
+            raise BookingError("Idempotency key belongs to another customer")
+        by_key = {r.idempotency_key: r for r in rows}
+        if len(rows) == len(segments) and all(
+            by_key[keys[i]].status != "cancelled"
+            and by_key[keys[i]].service_id == seg["service"].id
+            and by_key[keys[i]].staff_id == seg["staff"].id
+            and _same_instant(by_key[keys[i]].starts_at, seg["start"])
+            for i, seg in enumerate(segments)
+        ):
+            return [by_key[k] for k in keys]
+        base_key = f"{base_key}-r{rows[0].id}"
+
+    # Saari validations pehle — ek bhi fail ho to kuch book nahi hota.
+    for seg in segments:
+        await _validate_slot_time(
+            session,
+            starts_at=seg["start"],
+            duration_min=seg["service"].duration_min,
+            staff=seg["staff"],
+            business=business,
+            now=now,
+        )
+    await _check_customer_overlap(
+        session,
+        business_id=business_id,
+        customer_id=customer_id,
+        starts_at=segments[0]["start"],
+        ends_at=segments[-1]["end"],
+    )
+
+    appts = [
+        Appointment(
+            business_id=business_id,
+            customer_id=customer_id,
+            service_id=seg["service"].id,
+            staff_id=seg["staff"].id,
+            starts_at=seg["start"],
+            ends_at=seg["end"],
+            status="confirmed",
+            idempotency_key=keys[i],
+        )
+        for i, seg in enumerate(segments)
+    ]
+    session.add_all(appts)
+    try:
+        await session.commit()
+    except OperationalError as exc:
+        await session.rollback()
+        if "deadlock" in str(exc.orig).lower():
+            raise SlotTakenError("Requested slot is already booked") from exc
+        raise
+    except IntegrityError as exc:
+        await session.rollback()
+        err_text = str(exc.orig).lower()
+        if "excl_no_customer_overlap" in err_text:
+            raise SlotTakenError(
+                "Customer already has an appointment at this time"
+            ) from exc
+        if "excl_no_double_booking" in err_text or "exclusion" in err_text:
+            raise SlotTakenError("Requested slot is already booked") from exc
+        if "idempotency_key" in err_text:
+            existing_rows = (
+                (
+                    await session.execute(
+                        select(Appointment)
+                        .where(Appointment.idempotency_key.in_(keys))
+                        .order_by(Appointment.id)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            if len(existing_rows) == len(keys):
+                by_key = {r.idempotency_key: r for r in existing_rows}
+                return [by_key[k] for k in keys]
+        raise
+
+    # Read-back verify (TRD §7)
+    verified: list[Appointment] = []
+    for appt in appts:
+        row = await session.get(Appointment, appt.id)
+        if row is None:
+            raise BookingError("Appointment read-back verification failed")
+        verified.append(row)
     return verified
 
 
@@ -579,28 +942,29 @@ async def reschedule_appointment_detailed(
         return appt, meta
     duration = appt.ends_at - appt.starts_at
     if staff is not None and business is not None:
-        _validate_slot_time(
+        # Staff takraav (buffer samet) _validate_slot_time ke andar
+        # check hota hai, is appointment ko chhod kar.
+        await _validate_slot_time(
+            session,
             starts_at=new_starts_at,
             duration_min=int(duration.total_seconds() // 60),
             staff=staff,
             business=business,
             now=now,
+            exclude_appointment_id=appt.id,
+            staff_clash_message="New slot is already booked",
         )
 
     new_ends_at = new_starts_at + duration
-    clash = (
-        await session.execute(
-            select(Appointment.id).where(
-                Appointment.staff_id == appt.staff_id,
-                Appointment.status == "confirmed",
-                Appointment.id != appt.id,
-                Appointment.starts_at < new_ends_at,
-                Appointment.ends_at > new_starts_at,
-            )
-        )
-    ).first()
-    if clash is not None:
-        raise SlotTakenError("New slot is already booked")
+    # #1: nayi jagah customer ki dusri booking se na takraye.
+    await _check_customer_overlap(
+        session,
+        business_id=business_id,
+        customer_id=customer_id,
+        starts_at=new_starts_at,
+        ends_at=new_ends_at,
+        exclude_appointment_id=appt.id,
+    )
 
     appt.starts_at = new_starts_at
     appt.ends_at = new_ends_at
@@ -614,6 +978,10 @@ async def reschedule_appointment_detailed(
     except IntegrityError as exc:
         await session.rollback()
         err_text = str(exc.orig).lower()
+        if "excl_no_customer_overlap" in err_text:
+            raise SlotTakenError(
+                "Customer already has an appointment at this time"
+            ) from exc
         if "excl_no_double_booking" in err_text or "exclusion" in err_text:
             raise SlotTakenError("New slot is already booked") from exc
         raise

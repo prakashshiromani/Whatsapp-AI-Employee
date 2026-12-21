@@ -210,6 +210,14 @@ def parse_webhook_events(
                 mid = st.get("id")
                 st_val = st.get("status")
                 if mid and st_val in ("sent", "delivered", "read", "failed", "played"):
+                    # "played" (voice note suna gaya) DB ke
+                    # ck_messages_status CHECK me nahi hai — seedha
+                    # UPDATE par jaata to poori webhook transaction
+                    # CHECK violation se gir jaati (us payload ke
+                    # inbound messages bhi rollback). Voice suna gaya
+                    # matlab padha gaya — "read" par map karo.
+                    if st_val == "played":
+                        st_val = "read"
                     statuses.append(StatusUpdate(wa_message_id=mid, status=st_val))
 
             for msg in value.get("messages", []):
@@ -301,6 +309,34 @@ def parse_webhook_events(
     # burst coalescing sambhalta hai.
     inbound.sort(key=lambda m: (m.wa_id, m.wa_timestamp is None, m.wa_timestamp or 0))
     return inbound, statuses
+
+
+def extract_wa_message_id(response: Any) -> str | None:
+    """Meta send response se outbound wamid nikalo (WS-E).
+
+    Meta /messages ka success jawab:
+    {"messaging_product": "whatsapp", "contacts": [...],
+     "messages": [{"id": "wamid...."}]}
+    send_list_message isi ko {"ok": True, **result} me lapet-ta
+    hai — "messages" waisa hi rehta hai. Dry-run jawab, fake
+    sender ({"ok": True}) ya galat shape par None milta hai:
+    caller crash nahi karta, Message row wa_message_id=NULL ke
+    saath banti hai (purana behaviour). Webhook ka status UPDATE
+    (WHERE wa_message_id = :mid) isi asal id par match karta
+    hai, isliye banaya hua id kabhi nahi likhna.
+    """
+    if not isinstance(response, dict):
+        return None
+    messages = response.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return None
+    first = messages[0]
+    if not isinstance(first, dict):
+        return None
+    mid = first.get("id")
+    if isinstance(mid, str) and mid.strip():
+        return mid.strip()
+    return None
 
 
 class WhatsAppSender(Protocol):

@@ -18,7 +18,31 @@ from app.api.webhook import router as webhook_router
 
 START_TIME = time.monotonic()
 
-app = FastAPI(title="WhatsApp AI Employee OS", version="1.1")
+# Hardening (21 Dec): production me /docs + /openapi.json band.
+# Render par RENDER env hamesha hota hai; local dev me docs khule rehte hain.
+_IS_PROD = os.environ.get("APP_ENV", "").lower() in ("production", "prod") or bool(
+    os.environ.get("RENDER")
+)
+app = FastAPI(
+    title="WhatsApp AI Employee OS",
+    version="1.1",
+    docs_url=None if _IS_PROD else "/docs",
+    redoc_url=None if _IS_PROD else "/redoc",
+    openapi_url=None if _IS_PROD else "/openapi.json",
+)
+
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    # HSTS sirf HTTPS par asar karta hai; local http par browser ise ignore karta hai.
+    response.headers.setdefault(
+        "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+    )
+    return response
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(chat_router)

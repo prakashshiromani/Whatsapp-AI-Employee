@@ -1,54 +1,40 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Leads</h1>
-<p class="muted">Garam lead sabse upar — pehle unse baat karo.</p>
-
+<p class="date">WhatsApp se aaye naye grahak — garam lead ko pehle call karo</p>
 {% if leads %}
-<div class="card-stagger">
+<div class="rows rows-grid">
   {% for lead in leads %}
-  <div class="card {% if lead.score_word == 'hot' %}card-hot{% endif %}">
-    <div class="row-item" style="border:none;padding:0;">
-      <div class="row-main">
-        <div class="row-name">{{ lead.customer_name }}</div>
-        <div class="row-sub">Interest: {{ lead.interest }}</div>
-        <div class="row-sub">Stage: {{ lead.stage }} · {{ lead.when }}</div>
-      </div>
-      <div class="row-side lead-side">
-        <span class="score-num">Score {{ lead.score }}</span>
-        <span class="badge badge-{{ lead.score_word }}">{{ lead.score_word }}</span>
-      </div>
+  <div class="row-item lead">
+    <div class="ini {{ lead.ini_class }}">{{ lead.ini }}</div>
+    <div class="who"><b>{{ lead.customer_name }}</b><span>{{ lead.interest }} · {{ lead.when_rel }}</span>
+      <span class="stage-chips"><span class="on">{{ lead.stage_label }}</span></span>
+    </div>
+    <div class="row-side">
+      <span class="score-num">Score {{ lead.score }}</span>
+      <span class="badge {{ lead.badge_variant }}"><i></i>{{ lead.badge_label }}</span>
+      <a class="btn-text" href="https://wa.me/{{ lead.customer_wa_id }}" target="_blank" rel="noopener">WhatsApp kholo</a>
     </div>
   </div>
   {% endfor %}
 </div>
 {% else %}
-<div class="card"><div class="empty-state">
-  <div class="big">Abhi koi lead nahi hai</div>
-  <div>Customer interest dikhayega to lead yahan ban jayegi.</div>
-</div></div>
+<div class="rows"><div class="empty-state"><div class="big">Abhi koi lead nahi</div>WhatsApp par naye grahak aate hi lead yahan dikhegi.</div></div>
 {% endif %}
-
-<h2 style="margin-top:20px;">Orders</h2>
-<p class="muted">Customer ke confirm orders (Step 1 ke Order flow se bane hue bhi yahi dikhenge).</p>
 {% if orders %}
-<div class="card">
-  <div class="list-grid">
+<div class="dash-sec"><b>Orders</b><span>{{ orders|length }} order</span></div>
+<div class="rows rows-grid">
   {% for o in orders %}
-  <div class="row-item">
-    <div class="row-main">
-      <div class="row-name">{{ o.customer_name }}</div>
-      <div class="row-sub">{{ o.items_text }}</div>
-      <div class="row-sub">{{ o.when }} · Total ₹{{ o.total }}</div>
+  <div class="row-item lead">
+    <div class="ini {{ o.ini_class }}">{{ o.ini }}</div>
+    <div class="who"><b>{{ o.customer_name }}</b><span>{{ o.items_text }} · {{ o.when_rel }}</span></div>
+    <div class="row-side">
+      <span class="score-num">₹{{ o.total }}</span>
+      <span class="badge {{ o.badge_variant }}"><i></i>{{ o.badge_label }}</span>
     </div>
-    <div class="row-side"><span class="badge badge-{{ o.status }}">{{ o.status }}</span></div>
   </div>
   {% endfor %}
-  </div>
 </div>
-{% else %}
-<div class="card"><div class="empty-state">
-  <div class="big">Abhi koi order nahi hai</div>
-  <div>Order confirm hote hi yahan dikh jayega.</div>
-</div></div>
 {% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span><b>Score</b> batata hai ki grahak kitna taiyaar hai — 80 garam, 50 garam-ho-raha, 20 thanda. Garam lead ko pehle call karo.</span></div>
 {% endblock %}

@@ -1,56 +1,60 @@
 {% extends "base.html" %}
 {% block content %}
 <h1>Approvals</h1>
-<p class="muted">Pending: <strong id="pending-count">{{ approvals|length }}</strong> — bade discount aur risky kaam tumhari haan ke bina nahi honge.</p>
-
+<p class="date">AI employee ke faislon par aapki mohar · <span id="pending-count">{{ pending_approvals }}</span> pending</p>
 {% if approvals %}
 <div class="card-stagger">
   {% for a in approvals %}
-  <div class="card" data-approval-card>
-    <div class="row-item" style="border:none;padding:0;">
-      <div class="row-main">
-        <div class="row-name">{{ a.customer_name }}</div>
-        <div class="row-sub">Kaam: {{ a.action_label }}</div>
-        {% if a.amount %}<div class="amount-big">₹{{ a.amount }}</div>{% endif %}
-        {% if a.detail %}<div class="amount-detail">{{ a.detail }}</div>{% endif %}
-        <div class="row-sub">{{ a.when }}</div>
-        {% if a.expires %}<div class="row-sub">Faisla {{ a.expires }} tak — uske baad ye request expire ho jayegi.</div>{% endif %}
-      </div>
-      <div class="row-side"><span class="badge badge-pending">Pending</span></div>
+  <article class="appr" data-approval-card data-sound="approval">
+    <div class="appr-top">
+      <div class="ini {{ a.ini_class }}">{{ a.ini }}</div>
+      <div class="who"><b>{{ a.customer_name }}</b><span>{{ a.when_rel }} · {{ a.when }}</span></div>
+      <span class="tag">{{ a.tag }}</span>
     </div>
-    <div class="btn-row" style="margin-top:12px;">
-      <form class="decide-form" method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam approve ho jayega.">
-        <input type="hidden" name="decision" value="approved" />
-        <button class="btn btn-approve" type="submit"><svg class="svg-icon svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><polyline points="20 6 9 17 4 12"/></svg>Approve</button>
+    <h5>{{ a.title }}</h5>
+    <p>{{ a.detail }}</p>
+    {% if a.old_price and a.new_price %}
+    <div class="price-row">
+      <span class="old">{{ a.old_price }}</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+      <span class="new amount-big">{{ a.new_price }}</span>
+      {% if a.save_label %}<span class="save">{{ a.save_label }}</span>{% endif %}
+    </div>
+    {% elif a.amount %}
+    <div class="price-row"><span class="new amount-big">{{ a.amount }}</span></div>
+    {% endif %}
+    <div class="expiry"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ a.expires_in }}</div>
+    {% if admin and (admin.role or 'owner') == 'owner' %}
+    <div class="appr-btns">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="Approve kar dein? Customer ko WhatsApp par jawab chala jayega.">
+        <input type="hidden" name="decision" value="approved">
+        <button type="submit" class="btn-approve"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>Approve karo</button>
       </form>
-      <form class="decide-form" method="post" action="/dashboard/approvals/{{ a.id }}/decide" data-confirm="Pakka? Ye kaam reject ho jayega.">
-        <input type="hidden" name="decision" value="rejected" />
-        <button class="btn btn-reject" type="submit"><svg class="svg-icon svg-icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Reject</button>
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="Reject kar dein? Customer ko WhatsApp par jawab chala jayega.">
+        <input type="hidden" name="decision" value="rejected">
+        <button type="submit" class="btn-reject"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>Reject</button>
       </form>
     </div>
-  </div>
+    {% else %}
+    <p class="appr-owner-note">Faisla sirf owner kar sakta hai — owner ko bata dein.</p>
+    {% endif %}
+  </article>
   {% endfor %}
 </div>
 {% else %}
-<div class="card"><div class="empty-state">
-  <div class="big">Koi pending approval nahi hai</div>
-  <div>Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.</div>
-</div></div>
+<div class="rows"><div class="empty-state"><div class="big">Koi pending approval nahi hai</div>Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.</div></div>
 {% endif %}
-
-<p class="small muted">Note: Approve/Reject hote hi bot wahi se aage badhta hai aur customer ko WhatsApp par confirmation ya mana wala message chala jata hai. Status aur counters usi pal badal jate hain.</p>
-
 {% if decided %}
-<div class="card">
-  <h2>Haal ke faisle</h2>
-  <div class="list-grid">
+<div class="dash-sec"><b>Faisla ho gaya</b></div>
+<div class="rows">
   {% for d in decided %}
-  <div class="row-item">
-    <div class="row-main"><div class="row-name">{{ d.customer_name }}</div><div class="row-sub">{{ d.action_label }}</div></div>
-    <div class="row-side"><span class="badge badge-{{ d.badge }}">{{ d.status }}</span></div>
+  <div class="row-item lead">
+    <div class="ini {{ d.ini_class }}">{{ d.ini }}</div>
+    <div class="who"><b>{{ d.customer_name }}</b><span>{{ d.action_label }} · {{ d.when_rel }}</span></div>
+    <span class="badge badge-{{ d.badge }}"><i></i>{{ d.status_label }}</span>
   </div>
   {% endfor %}
-  </div>
 </div>
 {% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/></svg><span>Limit ke andar ke discount AI khud de deta hai. Bade discount par <b>pehle aapki haan</b>, phir customer ko jawab jata hai.</span></div>
 {% endblock %}
