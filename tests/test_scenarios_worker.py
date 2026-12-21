@@ -1215,13 +1215,13 @@ def test_g_list_payload_pagination_and_long_names():
         rows = sections[0]["rows"]
         assert len(rows) == 10, rows
         assert rows[-1]["id"] == "slot_page_1", rows[-1]
-        assert rows[-1]["title"] == "Aur slots", rows[-1]
+        assert rows[-1]["title"] == "Aur samay", rows[-1]
         assert "likh kar bhej dijiye" in body, body
         payload2 = _slot_list_payload(pending_offer, page=1)
         assert payload2 is not None
         body2, sections2 = payload2
         # UX fix 2: page 2 ka header page 1 se alag — repeat nahi lage.
-        assert "baaki slots (page 2)" in body2, body2
+        assert "baaki samay" in body2, body2
         assert body2 != body, (body2, body)
         rows2 = sections2[0]["rows"]
         assert len(rows2) == 5, rows2
@@ -1271,7 +1271,7 @@ def test_g_list_pagination_typed_number_and_fallback():
         await _process(s, tap, fake2)
         assert len(fake2.lists) == 1, vars(fake2)
         # UX fix 2: page 2 ka body page 1 se alag (baaki slots).
-        assert "baaki slots (page 2)" in fake2.lists[0][1], fake2.lists[0][1]
+        assert "baaki samay" in fake2.lists[0][1], fake2.lists[0][1]
         rows2 = fake2.lists[0][2][0]["rows"]
         assert len(rows2) == len(slots) - 9, rows2
 

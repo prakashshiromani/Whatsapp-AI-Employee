@@ -8,8 +8,8 @@
   {% endfor %}
 </div>
 <form method="get" action="/dashboard/bookings" class="range-form">
-  <label class="field"><span>Koi aur din chuno</span><input type="date" name="date_q" value="{{ sel_date }}"></label>
-  <button type="submit" class="btn-primary small">Dekho</button>
+  <label class="field"><span>{{ t('bookings.pick_day') }}</span><input type="date" name="date_q" value="{{ sel_date }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+  <button type="submit" class="btn-primary small">{{ t('bookings.view') }}</button>
 </form>
 {% if appointments %}
 <div class="rows rows-grid">
@@ -26,23 +26,23 @@
     <form method="post" action="/dashboard/bookings/{{ a.id }}/status">
       <input type="hidden" name="status" value="completed">
       <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <button type="submit" class="mini-btn ok">Complete karo</button>
+      <button type="submit" class="mini-btn ok">{{ t('bookings.complete') }}</button>
     </form>
     <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Ye {{ tpl.action_singular }} cancel kar dein? Slot turant free ho jayega.">
       <input type="hidden" name="status" value="cancelled">
       <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <button type="submit" class="mini-btn no">Cancel karo</button>
+      <button type="submit" class="mini-btn no">{{ t('bookings.cancel') }}</button>
     </form>
     <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Customer nahi aaya? Ye {{ tpl.action_singular }} no-show mark kar dein?">
       <input type="hidden" name="status" value="no_show">
       <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <button type="submit" class="mini-btn no">No-show</button>
+      <button type="submit" class="mini-btn no">{{ t('bookings.no_show') }}</button>
     </form>
     <form method="post" action="/dashboard/bookings/{{ a.id }}/reschedule" class="reschedule-form">
       <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <label class="field"><span>Naya din</span><input type="date" name="new_date" value="{{ a.start_date }}" required aria-label="Naya din chuno"></label>
-      <label class="field"><span>Naya time</span><input type="time" name="new_time" value="{{ a.start_hhmm }}" required aria-label="Naya time chuno"></label>
-      <button type="submit" class="mini-btn ok">Time badlo</button>
+      <label class="field"><span>{{ t('bookings.new_day') }}</span><input type="date" name="new_date" value="{{ a.start_date }}" required aria-label="{{ t('bookings.pick_new_day') }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+      <label class="field"><span>{{ t('bookings.new_time') }}</span><input type="time" name="new_time" value="{{ a.start_hhmm }}" required aria-label="{{ t('bookings.pick_new_time') }}"></label>
+      <button type="submit" class="mini-btn ok">{{ t('bookings.reschedule') }}</button>
     </form>
   </div>
   {% endif %}
@@ -51,5 +51,5 @@
 {% else %}
 <div class="rows"><div class="empty-state"><div class="big">Is din koi {{ tpl.action_singular }} nahi</div>WhatsApp par {{ tpl.action_singular }} aate hi yahan dikh jayegi.</div></div>
 {% endif %}
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Cancel dabane par slot turant free ho jata hai — customer ko WhatsApp par alag se bata dein.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('bookings.cancel_note') }}</span></div>
 {% endblock %}

@@ -389,6 +389,21 @@ def overlaps(a_start: datetime, a_end: datetime, b_start: datetime, b_end: datet
     return a_start < b_end and b_start < a_end
 
 
+def apply_staff_service_filter(
+    staff_ids: list[int], mapped_ids: set[int] | None
+) -> list[int]:
+    """Staff-service mapping (P7) se eligible staff ids chuno — pure helper.
+
+    ``mapped_ids`` None = is service ke liye koi mapping nahi hai
+    (table hi nahi hai ya service ke liye koi row nahi) — purana
+    behavior: saare active staff eligible. Mapping ho to sirf mapped
+    staff, asal kram (staff id order) barkarar.
+    """
+    if mapped_ids is None:
+        return list(staff_ids)
+    return [sid for sid in staff_ids if int(sid) in mapped_ids]
+
+
 GRID_MIN = 30
 
 

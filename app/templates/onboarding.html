@@ -1,87 +1,88 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Onboarding</h1>
-<p class="date">Pehli baar setup — 4 step, lagbhag 10 minute. Abhi ki sthiti: <strong>{{ onboarding_status }}</strong></p>
-<div class="wizard-progress" aria-label="Onboarding progress" data-initial-step="{{ wizard_step|default(1) }}">
+{% set type_meta = {'salon': 'Service · Slot · Booking', 'kirana': 'Item · Delivery time · Order', 'clinic': 'Service · Slot · Appointment', 'coaching': 'Course · Batch time · Admission'} %}
+<h1>{{ t('onboarding.title') }}</h1>
+<p class="date">{{ t('onboarding.sub') }}</p>
+<div class="wizard-progress" aria-label="{{ t('onboarding.progress_label') }}" data-initial-step="{{ wizard_step|default(1) }}">
   <span class="sr-only" data-wizard-label aria-live="polite">Step <span id="wizard-current">{{ wizard_step|default(1) }}</span> of 4</span>
   <ol class="ob-steps">
-    <li class="wizard-dot{% if wizard_step|default(1) == 1 %} active{% elif wizard_step|default(1) > 1 %} done{% endif %}" data-wizard-dot="1"><i>1</i><span>Type</span></li>
-    <li class="wizard-dot{% if wizard_step|default(1) == 2 %} active{% elif wizard_step|default(1) > 2 %} done{% endif %}" data-wizard-dot="2"><i>2</i><span>Price list</span></li>
-    <li class="wizard-dot{% if wizard_step|default(1) == 3 %} active{% elif wizard_step|default(1) > 3 %} done{% endif %}" data-wizard-dot="3"><i>3</i><span>Draft check</span></li>
-    <li class="wizard-dot{% if wizard_step|default(1) == 4 %} active{% endif %}" data-wizard-dot="4"><i>4</i><span>WhatsApp</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 1 %} active{% elif wizard_step|default(1) > 1 %} done{% endif %}" data-wizard-dot="1"><i>1</i><span>{{ t('onboarding.dot_type') }}</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 2 %} active{% elif wizard_step|default(1) > 2 %} done{% endif %}" data-wizard-dot="2"><i>2</i><span>{{ t('onboarding.dot_price') }}</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 3 %} active{% elif wizard_step|default(1) > 3 %} done{% endif %}" data-wizard-dot="3"><i>3</i><span>{{ t('onboarding.dot_draft') }}</span></li>
+    <li class="wizard-dot{% if wizard_step|default(1) == 4 %} active{% endif %}" data-wizard-dot="4"><i>4</i><span>{{ t('onboarding.dot_whatsapp') }}</span></li>
   </ol>
 </div>
 
 <section class="wizard-step" data-step="1"{% if wizard_step|default(1) != 1 %} hidden{% endif %}>
-  <h2>Business type chuno</h2>
-  <p class="small muted">Type chunte hi dashboard ke naam usi type ke ho jayenge. Ye asal me save hota hai.</p>
+  <h2 class="ob-step-title">{{ t('onboarding.step1_title') }}</h2>
   <form method="post" action="/dashboard/onboarding/type">
     <div class="type-grid">
-      {% for t in types %}
-      <label class="type-card{% if biz_type == t.key %} selected{% endif %}">
-        <input type="radio" name="biz_type" value="{{ t.key }}" {% if biz_type == t.key %}checked{% endif %}>
+      {% for t_ in types %}
+      <label class="type-card{% if biz_type == t_.key %} selected{% endif %}">
+        <input type="radio" name="biz_type" value="{{ t_.key }}" {% if biz_type == t_.key %}checked{% endif %}>
         <span class="type-check"><svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
-        <span class="type-ic">{{ t.icon | safe }}</span>
-        <span class="t-name">{{ t.label }}</span>
-        <span>{{ t.detail }}</span>
-        <span>{{ t.demo_name }} · {{ t.action_label }} · {{ t.item_label }}</span>
+        <span class="type-ic">{{ t_.icon | safe }}</span>
+        <span class="t-name">{{ t_.label }}</span>
+        <span>{{ type_meta.get(t_.key, t_.detail) }}</span>
       </label>
       {% endfor %}
     </div>
-    <button class="btn-primary btn-block ob-next" type="submit">Type save karo</button>
+    <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('onboarding.step1_note') }}</span></div>
+    <button class="btn-primary btn-block ob-next" type="submit">{{ t('onboarding.next') }}</button>
   </form>
-  <div class="ob-foot">
-    <button type="button" class="btn-primary wizard-next" data-next="2">Aage badho</button>
-  </div>
 </section>
 
 <section class="wizard-step" data-step="2"{% if wizard_step|default(1) != 2 %} hidden{% endif %}>
-  <h2>Price list dalo</h2>
-  <p class="small muted">Apni price list ki PDF ya photo Documents me dalo. Bina price list ke AI price nahi bolega — handoff karega.</p>
-  <a class="btn-primary btn-block" href="/dashboard/documents">Documents me dalo</a>
-  <p class="ob-skip-note">Price list baad me bhi dal sakte ho — AI tab tak {{ tpl.item_label }} table se jawab dega.</p>
-  <div class="ob-foot">
-    <button type="button" class="ob-back wizard-back" data-back="1">Peeche</button>
-    <button type="button" class="btn-primary wizard-next" data-next="3">Aage badho</button>
+  <h2 class="ob-step-title">{{ t('onboarding.step2_title') }}</h2>
+  <div class="ob-file-card">
+    <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
+    <span class="set-main"><b>{{ t('onboarding.step2_card_title') }}</b><span>{{ t('onboarding.step2_card_sub') }}</span></span>
   </div>
-  <button type="button" class="btn-text" data-goto="4">Baad me dalunga</button>
+  <a class="btn-primary btn-block" href="/dashboard/documents">{{ t('onboarding.step2_choose_file') }}</a>
+  <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('onboarding.step2_note') }}</span></div>
+  <div class="ob-foot">
+    <button type="button" class="ob-back wizard-back" data-back="1">← {{ t('onboarding.back') }}</button>
+    <button type="button" class="btn-text" data-goto="4">{{ t('onboarding.step2_later') }}</button>
+    <button type="button" class="btn-primary wizard-next" data-next="3">{{ t('onboarding.next') }}</button>
+  </div>
 </section>
 
 <section class="wizard-step" data-step="3"{% if wizard_step|default(1) != 3 %} hidden{% endif %}>
-  <h2>Draft check karo</h2>
-  <p class="small muted">AI price list se draft price table banayega, tum sudhar kar Confirm karoge — tabhi price live hoga. <strong>Ye hissa Step 4 me poora hoga.</strong> Tab tak price {{ tpl.item_label }} screen se haath se badlo (asal me kaam karta hai).</p>
-  <a class="btn-ghost btn-block" href="/dashboard/services">{{ tpl.item_label }} kholo</a>
+  <h2 class="ob-step-title">{{ t('onboarding.step3_title') }}</h2>
+  <p class="small muted">{{ t('onboarding.step3_text') }}</p>
+  <a class="btn-primary btn-block" href="/dashboard/services">{{ t('onboarding.step3_confirm') }}</a>
   <div class="ob-foot">
-    <button type="button" class="ob-back wizard-back" data-back="2">Peeche</button>
-    <button type="button" class="btn-primary wizard-next" data-next="4">Aage badho</button>
+    <button type="button" class="ob-back wizard-back" data-back="2">← {{ t('onboarding.back') }}</button>
+    <button type="button" class="btn-primary wizard-next" data-next="4">{{ t('onboarding.next') }}</button>
   </div>
 </section>
 
 <section class="wizard-step" data-step="4"{% if wizard_step|default(1) != 4 %} hidden{% endif %}>
-  <h2>WhatsApp jodo</h2>
+  <h2 class="ob-step-title">{{ t('onboarding.step4_title') }}</h2>
   {% if wa_connected %}
-  <p><span class="badge ok"><i></i>Connected</span> <span class="small muted">WhatsApp number juda hua hai aur customer message aa chuka hai. Test message ke liye apne number se bot ko “Namaste” bhejo.</span></p>
-  {% elif wa_setup_pending %}
-  <p><span class="badge pend"><i></i>Setup pending</span> <span class="small muted">Setup pending — abhi tak koi customer message nahi aaya. Apne number se bot ko “Namaste” bhejo, message aate hi Connected ho jayega.</span></p>
+  <div class="ob-success"><span>{{ t('onboarding.step4_done') }}</span></div>
   {% else %}
-  <p class="small muted">Number connect aur test message wala poora raasta <strong>Step 4 me poora hoga</strong>. Tab tak Test Chat se agent test karo.</p>
-  <a class="btn-ghost btn-block" href="/dashboard/chat">Test Chat kholo</a>
+  <div class="ob-wa-card">
+    <div class="set-main"><b>{{ t('onboarding.step4_number_label') }}</b>{% if wa_number_masked is defined and wa_number_masked %}<span class="ob-wa-num">{{ wa_number_masked }}</span>{% else %}<span>{{ t('onboarding.step4_number_missing') }}</span>{% endif %}</div>
+    <p style="margin:10px 0 0;"><span class="badge pend"><i></i>{{ t('onboarding.step4_pending_badge') }}</span> <span class="small muted">{{ t('onboarding.step4_pending_text') }}</span></p>
+  </div>
+  <a class="btn-ghost btn-block" href="/dashboard/settings">{{ t('onboarding.step4_connect') }}</a>
   {% endif %}
   <div class="ob-foot">
-    <button type="button" class="ob-back wizard-back" data-back="3">Peeche</button>
-    <a class="btn-primary" href="/dashboard">Aaj ka Din kholo</a>
+    <button type="button" class="ob-back wizard-back" data-back="3">← {{ t('onboarding.back') }}</button>
+    <a class="btn-primary" href="/dashboard">{{ t('onboarding.step4_open_dashboard') }}</a>
   </div>
-</section>
-<section class="panel">
-  <div class="panel-head"><b>Go-live checklist</b><span>tick sirf asal sthiti par</span></div>
-  <div class="rows" style="border:0; box-shadow:none;">
-    {% for item in go_live_checklist %}
-    <div class="row-item">
-      <div class="who"><b>{{ item.label }}</b><span>{{ item.note }}</span></div>
-      {% if item.done %}<span class="badge ok"><i></i>Ho gaya</span>{% elif item.done is none %}<span class="badge cold"><i></i>Note</span>{% else %}<span class="badge pend"><i></i>Baaki hai</span>{% endif %}
+  <section class="panel ob-checklist">
+    <div class="panel-head"><b>{{ t('onboarding.checklist_title') }}</b><span>{{ t('onboarding.checklist_sub') }}</span></div>
+    <div class="rows" style="border:0; box-shadow:none;">
+      {% for item in go_live_checklist %}
+      <div class="row-item">
+        <div class="who"><b>{{ item.label }}</b><span>{{ item.note }}</span></div>
+        {% if item.done %}<span class="badge ok"><i></i>{{ t('onboarding.checklist_done') }}</span>{% elif item.done is none %}<span class="badge cold"><i></i>{{ t('onboarding.checklist_note') }}</span>{% else %}<span class="badge pend"><i></i>{{ t('onboarding.checklist_pending') }}</span>{% endif %}
+      </div>
+      {% endfor %}
     </div>
-    {% endfor %}
-  </div>
+  </section>
 </section>
 <noscript><style>.wizard-progress,.ob-foot{display:none!important}</style></noscript>
 {% endblock %}

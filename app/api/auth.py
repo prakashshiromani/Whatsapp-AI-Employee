@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pwdlib import PasswordHash
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -161,8 +161,17 @@ async def login(
             detail=_error_detail("RATE_LIMITED", "Too many login attempts. Try again later."),
         )
 
+    # P11 (21 Dec): username strip + case-insensitive — phone
+    # keyboard ka capital akshar ya suggestion wala space sahi
+    # password par bhi login fail kar deta tha. Jawab phir bhi wahi
+    # generic hai (username sahi/galat alag kabhi nahi).
+    username_clean = payload.username.strip()
     admin = (
-        await db.execute(select(AdminUser).where(AdminUser.username == payload.username))
+        await db.execute(
+            select(AdminUser).where(
+                func.lower(AdminUser.username) == username_clean.lower()
+            )
+        )
     ).scalar_one_or_none()
 
     if admin is None:
@@ -181,7 +190,7 @@ async def login(
                 business_id=admin.business_id if admin else None,
                 event_type="auth_failure",
                 severity="medium",
-                payload_hash=hashlib.sha256(payload.username.encode("utf-8")).hexdigest()[:16],
+                payload_hash=hashlib.sha256(username_clean.lower().encode("utf-8")).hexdigest()[:16],
                 details={"endpoint": "/auth/login"},
             )
         )

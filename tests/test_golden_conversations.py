@@ -1364,7 +1364,8 @@ def test_kirana_discount_order_final_price():
             fake = _FakeSender()
             out = await decide_approval(
                 appr.id,
-                payload=ApprovalDecision(decision="approved"),
+                # G6: 92% off hai — owner ka pakka confirm zaroori hai.
+                payload=ApprovalDecision(decision="approved", confirm_high_discount=True),
                 admin=admin,
                 db=s,
                 sender=fake,

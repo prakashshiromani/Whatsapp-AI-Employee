@@ -8,6 +8,7 @@ if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
 from fastapi import FastAPI
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.admin import router as admin_router
@@ -55,6 +56,15 @@ app.mount(
     StaticFiles(directory=str(Path(__file__).resolve().parent / "static")),
     name="static",
 )
+
+
+@app.get("/")
+def root_redirect() -> RedirectResponse:
+    """P13 (21 Dec): website ka root link 404 nahi dega — dashboard
+    par bhejo. Login na ho to wahan login page dikhta hai, login
+    ho to Aaj ka Din (adhura onboarding login par wizard par
+    jata hai)."""
+    return RedirectResponse(url="/dashboard", status_code=303)
 
 
 @app.get("/health")

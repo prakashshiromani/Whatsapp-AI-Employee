@@ -1,4 +1,8 @@
-"""M3 Eval runner: evaluates 20 cases in evals/cases.yaml and records EvalRun."""
+"""Routing-level eval runner: intent + price guards over evals/cases.yaml.
+
+Single-input cases only — multi-turn cases (``turns:``) run through
+evals/run_answer.py (real agent). Records an EvalRun row; local DB only.
+"""
 import asyncio
 import json
 from datetime import datetime, timezone
@@ -26,6 +30,22 @@ def evaluate_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
     critical_failures: list[str] = []
 
     for case in cases:
+        if "input" not in case:
+            # Multi-turn case (turns:) — routing eval ke bas ka nahi;
+            # run_answer.py chalata hai. Ginati me skipped dikhao.
+            results.append(
+                {
+                    "id": case["id"],
+                    "category": case["category"],
+                    "expected_intent": case.get("expected_intent", ""),
+                    "actual_intent": "skipped (multi-turn)",
+                    "expected_behavior": case.get("expected_behavior", ""),
+                    "passed": True,
+                    "critical_fail": False,
+                    "skipped": True,
+                }
+            )
+            continue
         intent = classify_intent(
             case["input"],
             has_pending=bool(case.get("has_pending", False)),
@@ -66,10 +86,12 @@ def evaluate_cases(cases: list[dict[str, Any]]) -> dict[str, Any]:
             }
         )
 
+    scored = [r for r in results if not r.get("skipped")]
     return {
         "passed": passed,
-        "total": len(cases),
-        "pass_rate": round(passed / len(cases), 4) if cases else 0.0,
+        "total": len(scored),
+        "skipped": len(results) - len(scored),
+        "pass_rate": round(passed / len(scored), 4) if scored else 0.0,
         "critical_failures": critical_failures,
         "results": results,
     }
@@ -86,10 +108,12 @@ def format_proof_table(report: dict[str, Any]) -> str:
     for r in report["results"]:
         lines.append(
             f"{r['id']:<8} {r['category']:<16} {r['expected_intent']:<16} "
-            f"{r['actual_intent']:<16} {'PASS' if r['passed'] else 'FAIL'}"
+            f"{r['actual_intent']:<16} {'SKIP' if r.get('skipped') else 'PASS' if r['passed'] else 'FAIL'}"
             + ("  CRITICAL" if r.get("critical_fail") else "")
         )
-    first20 = report["results"][:20]
+    if report.get("skipped"):
+        lines.append(f"Multi-turn cases skipped (run_answer.py chalata hai): {report['skipped']}")
+    first20 = [r for r in report["results"] if not r.get("skipped")][:20]
     lines.append("")
     lines.append(
         f"M3 20-case gate (first 20): {sum(1 for r in first20 if r['passed'])}/20 passed"

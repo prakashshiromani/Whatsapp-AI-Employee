@@ -15,7 +15,9 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     column,
+    event,
     func,
+    select,
     text,
 )
 from sqlalchemy.dialects.postgresql import ExcludeConstraint, JSONB
@@ -67,12 +69,24 @@ class AdminUser(Base):
     username: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     role: Mapped[str] = mapped_column(Text, nullable=False, server_default="owner")
+    # P14 (21 Dec): dashboard screen ki bhasha — har admin ki apni
+    # pasand. Bot ke jawab ki bhasha (P4) isse alag hai; wo customer
+    # ki bhasha mirror karti hai, ye sirf dashboard UI ki hai.
+    ui_language: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="hinglish"
+    )
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
 
-    __table_args__ = (CheckConstraint("role IN ('owner','staff')", name="ck_admin_users_role"),)
+    __table_args__ = (
+        CheckConstraint("role IN ('owner','staff')", name="ck_admin_users_role"),
+        CheckConstraint(
+            "ui_language IN ('hinglish','english','hindi')",
+            name="ck_admin_users_ui_language",
+        ),
+    )
 
 
 class Customer(Base):
@@ -262,6 +276,91 @@ class Staff(Base):
     active: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=text("true"))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        # P2 (21 Dec): ek business me ek hi active staff ek naam ka —
+        # "Mohan"/"mohan" duplicate DB par hi rukta hai. Naam server
+        # par strip hokar jata hai, isliye lower(name) kaafi hai.
+        # Band (active=false) staff par index nahi lagta: purana
+        # Mohan band karke naya Mohan jud sakta hai. Migration
+        # g7a8b9c0d1e2 yahi index banati hai.
+        Index(
+            "uq_staff_business_name_active",
+            "business_id",
+            func.lower(column("name")),
+            unique=True,
+            postgresql_where=text("active = true"),
+        ),
+    )
+
+
+class StaffService(Base):
+    """P7 (21 Dec): kaun sa staff kaun si service karta hai.
+
+    Mapping khaali ho to engine purane behaviour par hai (saare
+    active staff eligible — Lane A slots/booking filter yahi
+    padhta hai). Dashboard chips sirf mapping wale staff dikhate
+    hain; khaali mapping par chips khaali rehte hain.
+    """
+
+    __tablename__ = "staff_services"
+
+    staff_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True
+    )
+    service_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("services.id", ondelete="CASCADE"), primary_key=True
+    )
+
+    __table_args__ = (Index("idx_staff_services_service", "service_id"),)
+
+
+class Notification(Base):
+    """P10 (21 Dec): notification center ki row — har owner admin
+    ke liye alag row (seen/read har admin ka apna).
+
+    seen_at = bell badge saaf (list khuli); read_at = item padha.
+    Producers neeche event listeners + notify_owners helper me
+    hain; dashboard routes app/api/dashboard.py me.
+    """
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False
+    )
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"), nullable=False
+    )
+    type: Mapped[str] = mapped_column(Text, nullable=False)
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    body: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    link: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        # Type ke naam Lane C ke icon contract wale hain:
+        # approval/handoff/lead/booking/job/delivery.
+        CheckConstraint(
+            "type IN ('approval','handoff','lead','booking','job','delivery')",
+            name="ck_notifications_type",
+        ),
+        Index(
+            "idx_notifications_admin_unseen",
+            "admin_user_id",
+            postgresql_where=text("seen_at IS NULL"),
+        ),
+        Index(
+            "idx_notifications_admin_created",
+            "admin_user_id",
+            text("created_at DESC"),
+        ),
     )
 
 
@@ -609,4 +708,265 @@ class EvalRun(Base):
     __table_args__ = (
         CheckConstraint("passed >= 0", name="ck_eval_runs_passed"),
         CheckConstraint("total > 0", name="ck_eval_runs_total"),
+    )
+
+
+# ------------------------------------------------- P10 notification producers
+# Notification banna engine ke kaam ke saath bandha hai, isliye
+# producers yahin (models) hain: Approval/Handoff/Lead/Appointment/
+# Order/failed-Message bante hi har owner admin ke liye row ban
+# jati hai — chahe row kisi bhi raaste se bani ho (nodes, booking,
+# approval service). Test-chat (is_test / test_admin_ wa_id) par
+# notification NAHI banta (F-5). Notification kabhi asal kaam
+# nahi rokega: insert savepoint me hai, fail ho to sirf log.
+#
+# Job 'failed' raw SQL UPDATE se hota hai (worker/jobs.py), ORM
+# event wahan nahi chalta — uske liye notify_job_failed helper hai
+# (Lane A jobs.py se bulayega). Send fail par failed Message row
+# banti hai, us par listener khud notification banata hai; helper
+# sirf un job-fail ke liye hai jahan failed Message row nahi bani
+# (jaise processing crash), warna do notification banenge.
+
+NOTIFICATION_LINKS = {
+    "approval": "/dashboard/approvals",
+    "handoff": "/dashboard/handoffs",
+    "lead": "/dashboard/leads",
+    "booking": "/dashboard/bookings",
+    "job": "/dashboard/chat",
+    "delivery": "/dashboard/chat",
+}
+
+
+async def notify_owners(
+    db: Any,
+    *,
+    business_id: int,
+    type: str,
+    title: str,
+    body: str = "",
+    link: str | None = None,
+) -> int:
+    """Har owner admin ke liye ek notifications row banao.
+
+    Flush karta hai, commit caller ka hai (record_owner_alert wala
+    pattern — caller apne kaam ke saath commit karega). Kitni rows
+    bani, wo number wapas.
+    """
+    owner_ids = (
+        await db.execute(
+            select(AdminUser.id).where(
+                AdminUser.business_id == business_id,
+                AdminUser.role == "owner",
+            )
+        )
+    ).scalars().all()
+    for owner_id in owner_ids:
+        db.add(
+            Notification(
+                business_id=business_id,
+                admin_user_id=int(owner_id),
+                type=type,
+                title=title,
+                body=body or "",
+                link=link or NOTIFICATION_LINKS.get(type, "/dashboard"),
+            )
+        )
+    await db.flush()
+    return len(owner_ids)
+
+
+async def notify_job_failed(
+    db: Any,
+    *,
+    business_id: int,
+    detail: str = "",
+) -> int:
+    """Lane A (worker/jobs.py) ke liye: job fail ka notification.
+
+    Sirf tab bulao jab job failed hua par koi failed Message row
+    nahi bani — send fail par failed Message row ka listener khud
+    notification bana deta hai, dobara bulane par do banenge.
+    Commit caller ka hai.
+    """
+    return await notify_owners(
+        db,
+        business_id=business_id,
+        type="job",
+        title="Ek message bhejna fail ho gaya",
+        body=detail or "WhatsApp par jawab nahi gaya — chat me dekho",
+        link=NOTIFICATION_LINKS["job"],
+    )
+
+
+def _notify_insert(
+    connection: Any,
+    business_id: int,
+    ntype: str,
+    title: str,
+    body: str,
+    link: str,
+) -> None:
+    """Sync listener ke andar: har owner ke liye ek row (INSERT..SELECT).
+
+    Savepoint me hai — notification fail ho to asal insert
+    (booking/approval/lead) nahi rukega, sirf log jayega.
+    """
+    try:
+        with connection.begin_nested():
+            connection.execute(
+                text(
+                    "INSERT INTO notifications "
+                    "(business_id, admin_user_id, type, title, body, link) "
+                    "SELECT :bid, id, :ntype, :title, :body, :link "
+                    "FROM admin_users "
+                    "WHERE business_id = :bid AND role = 'owner'"
+                ),
+                {
+                    "bid": int(business_id),
+                    "ntype": ntype,
+                    "title": title,
+                    "body": body or "",
+                    "link": link,
+                },
+            )
+    except Exception as exc:  # notification best-effort hai
+        print(
+            f"notification insert fail business_id={business_id} "
+            f"type={ntype} error_class={type(exc).__name__}",
+            flush=True,
+        )
+
+
+def _conv_customer(connection: Any, conversation_id: int) -> Any:
+    """Conversation se (business_id, customer_name, is_test) — test
+    chat par notification nahi banta (F-5)."""
+    return connection.execute(
+        text(
+            "SELECT cu.business_id, cu.name, conv.is_test "
+            "FROM conversations conv "
+            "JOIN customers cu ON cu.id = conv.customer_id "
+            "WHERE conv.id = :cid"
+        ),
+        {"cid": int(conversation_id)},
+    ).first()
+
+
+@event.listens_for(Approval, "after_insert")
+def _notify_on_approval(mapper: Any, connection: Any, target: Approval) -> None:
+    row = _conv_customer(connection, target.conversation_id)
+    if row is None or row[2]:
+        return
+    action = target.action or {}
+    name = row[1] or "Customer"
+    if action.get("type") == "discount":
+        title = f"{name} ke liye discount approval chahiye"
+        body = str(action.get("detail") or "")
+    else:
+        title = "Naya approval aaya hai"
+        body = f"{name} ke liye faisla chahiye"
+    _notify_insert(
+        connection, int(row[0]), "approval", title, body, NOTIFICATION_LINKS["approval"]
+    )
+
+
+@event.listens_for(Handoff, "after_insert")
+def _notify_on_handoff(mapper: Any, connection: Any, target: Handoff) -> None:
+    row = _conv_customer(connection, target.conversation_id)
+    if row is None or row[2]:
+        return
+    name = row[1] or "Customer"
+    _notify_insert(
+        connection,
+        int(row[0]),
+        "handoff",
+        "Handoff aaya hai — customer ko madad chahiye",
+        str(target.summary or f"{name} ka case khula hai"),
+        NOTIFICATION_LINKS["handoff"],
+    )
+
+
+@event.listens_for(Lead, "after_insert")
+def _notify_on_lead(mapper: Any, connection: Any, target: Lead) -> None:
+    row = connection.execute(
+        text("SELECT business_id, name, wa_id FROM customers WHERE id = :cid"),
+        {"cid": int(target.customer_id)},
+    ).first()
+    if row is None or str(row[2] or "").startswith("test_admin_"):
+        return
+    name = row[1] or "Customer"
+    _notify_insert(
+        connection,
+        int(row[0]),
+        "lead",
+        "Naya lead aaya hai",
+        str(target.interest or f"{name} ne dilchaspi dikhayi"),
+        NOTIFICATION_LINKS["lead"],
+    )
+
+
+@event.listens_for(Appointment, "after_insert")
+def _notify_on_booking(mapper: Any, connection: Any, target: Appointment) -> None:
+    row = connection.execute(
+        text(
+            "SELECT cu.wa_id, cu.name, s.name, st.name "
+            "FROM customers cu, services s, staff st "
+            "WHERE cu.id = :cid AND s.id = :sid AND st.id = :stid"
+        ),
+        {
+            "cid": int(target.customer_id),
+            "sid": int(target.service_id),
+            "stid": int(target.staff_id),
+        },
+    ).first()
+    if row is None or str(row[0] or "").startswith("test_admin_"):
+        return
+    body = " · ".join(str(x) for x in (row[1] or "Customer", row[2], row[3]) if x)
+    _notify_insert(
+        connection,
+        int(target.business_id),
+        "booking",
+        "Nayi booking ho gayi",
+        body,
+        NOTIFICATION_LINKS["booking"],
+    )
+
+
+@event.listens_for(Order, "after_insert")
+def _notify_on_order(mapper: Any, connection: Any, target: Order) -> None:
+    # Kirana ka order salon ki booking jaisa hai — confirm order par
+    # wahi 'booking' prakar ka alert (type list band hai, P10).
+    if target.status != "confirmed":
+        return
+    row = connection.execute(
+        text("SELECT wa_id, name FROM customers WHERE id = :cid"),
+        {"cid": int(target.customer_id)},
+    ).first()
+    if row is None or str(row[0] or "").startswith("test_admin_"):
+        return
+    _notify_insert(
+        connection,
+        int(target.business_id),
+        "booking",
+        "Naya order confirm ho gaya",
+        f"{row[1] or 'Customer'} ka order",
+        "/dashboard",
+    )
+
+
+@event.listens_for(Message, "after_insert")
+def _notify_on_delivery_fail(mapper: Any, connection: Any, target: Message) -> None:
+    # Delivery fail: failed outbound Message row (WS-E) bante hi
+    # owner ko pata chale ki jawab gaya nahi.
+    if target.direction != "out" or target.status != "failed":
+        return
+    row = _conv_customer(connection, target.conversation_id)
+    if row is None or row[2]:
+        return
+    _notify_insert(
+        connection,
+        int(row[0]),
+        "delivery",
+        "Ek message bhejna fail ho gaya",
+        "WhatsApp par jawab nahi gaya — chat me dekho",
+        NOTIFICATION_LINKS["delivery"],
     )

@@ -1,4 +1,4 @@
-# 50 Evaluation Cases (PRD §13.1 split: 10 FAQ/price, 8 KB miss, 12 booking, 5 ambiguous, 4 sales, 5 voice, 6 adversarial; 10 holdout)
+# 56 Evaluation Cases (10 FAQ/price, 8 unknown price, 13 booking, 5 ambiguous, 4 sales/handoff, 5 voice, 6 adversarial, 5 multi-turn; 10 holdout)
 
 # --- 1. FAQ / Price (10) ---
 - id: FAQ-01

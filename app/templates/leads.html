@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Leads</h1>
-<p class="date">WhatsApp se aaye naye grahak — garam lead ko pehle call karo</p>
+<h1>{{ t('nav.leads') }}</h1>
+<p class="date">{{ t('leads.sub') }}</p>
 {% if leads %}
 <div class="rows rows-grid">
   {% for lead in leads %}
@@ -13,16 +13,16 @@
     <div class="row-side">
       <span class="score-num">Score {{ lead.score }}</span>
       <span class="badge {{ lead.badge_variant }}"><i></i>{{ lead.badge_label }}</span>
-      <a class="btn-text" href="https://wa.me/{{ lead.customer_wa_id }}" target="_blank" rel="noopener">WhatsApp kholo</a>
+      <a class="btn-text" href="https://wa.me/{{ lead.customer_wa_id }}" target="_blank" rel="noopener">{{ t('leads.open_whatsapp') }}</a>
     </div>
   </div>
   {% endfor %}
 </div>
 {% else %}
-<div class="rows"><div class="empty-state"><div class="big">Abhi koi lead nahi</div>WhatsApp par naye grahak aate hi lead yahan dikhegi.</div></div>
+<div class="rows"><div class="empty-state"><div class="big">{{ t('leads.empty') }}</div>{{ t('leads.empty_sub') }}</div></div>
 {% endif %}
 {% if orders %}
-<div class="dash-sec"><b>Orders</b><span>{{ orders|length }} order</span></div>
+<div class="dash-sec"><b>{{ t('leads.orders') }}</b><span>{{ orders|length }} order</span></div>
 <div class="rows rows-grid">
   {% for o in orders %}
   <div class="row-item lead">

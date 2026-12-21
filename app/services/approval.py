@@ -28,9 +28,26 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Approval, Business, Conversation, Customer, SecurityEvent
+from app.services.lang import normalize_language, t
 
 DEFAULT_DISCOUNT_LIMIT_INR = 500
 APPROVAL_TTL = timedelta(hours=24)
+
+
+def is_high_discount(price_inr: int, discount_inr: int) -> bool:
+    """G6: discount price ke 50% se zyada ho to high discount.
+
+    Approval payload me `high_discount: true` jata hai; dashboard
+    approve endpoint (Lane B) is par extra `confirm_high_discount`
+    maangega — galti se 90% discount ek tap me approve nahi hoga.
+    Price 0/na mile to high nahi (number invent kabhi nahi).
+    """
+    try:
+        price = int(price_inr)
+        discount = int(discount_inr)
+    except (TypeError, ValueError):
+        return False
+    return price > 0 and discount * 2 > price
 
 
 def _as_utc(now: datetime | None) -> datetime:
@@ -60,27 +77,49 @@ APPROVAL_EXPIRED_REPLY = (
 
 
 def approval_expired_reply(
-    service_name: str, price_inr: int, *, booking_type: bool = True
+    service_name: str,
+    price_inr: int,
+    *,
+    booking_type: bool = True,
+    lang: str | None = None,
 ) -> str:
     """Expiry par sach wala jawab: samay khatm hua, admin ne mana nahi kiya.
 
     Asal price ke saath aage ka raasta bhi hai — bina discount booking
     ya discount request dobara. Node resume aur fallback dono yahi
     line bolte hain taaki customer ko har raaste par ek hi sach mile.
+    P4: jawab customer ki bhasha me (default Hinglish — purani copy
+    hu-bahu, golden tests surakshit).
     """
-    if not booking_type:
+    lang = normalize_language(lang)
+    if lang == "hinglish":
+        if not booking_type:
+            return (
+                "Maafi, is discount request ka samay khatm ho gaya hai — admin "
+                f"ka faisla samay par nahi mil paaya. *{service_name}* ka price "
+                f"*₹{price_inr}* hai — kya main is price par order bana "
+                "doon, ya discount ki request dobara bhejun?"
+            )
         return (
             "Maafi, is discount request ka samay khatm ho gaya hai — admin "
             f"ka faisla samay par nahi mil paaya. *{service_name}* ka price "
-            f"*₹{price_inr}* hai — kya main is price par order bana "
-            "doon, ya discount ki request dobara bhejun?"
+            f"*₹{price_inr}* hai — kya main is price par appointment book "
+            "kar doon, ya discount ki request dobara bhejun?"
         )
-    return (
-        "Maafi, is discount request ka samay khatm ho gaya hai — admin "
-        f"ka faisla samay par nahi mil paaya. *{service_name}* ka price "
-        f"*₹{price_inr}* hai — kya main is price par appointment book "
-        "kar doon, ya discount ki request dobara bhejun?"
-    )
+    price_line = t(lang, "price_reply", name=service_name, price=f"₹{price_inr}")
+    if lang == "en":
+        nxt = (
+            "Shall I book the appointment at this price, or send the discount request again?"
+            if booking_type
+            else "Shall I place the order at this price, or send the discount request again?"
+        )
+    else:
+        nxt = (
+            "क्या मैं इस कीमत पर अपॉइंटमेंट बुक कर दूँ, या छूट की request दोबारा भेजूँ?"
+            if booking_type
+            else "क्या मैं इस कीमत पर ऑर्डर बना दूँ, या छूट की request दोबारा भेजूँ?"
+        )
+    return f"{t(lang, 'discount_expired')} {price_line} {nxt}"
 
 _DISCOUNT_WORDS = (
     "discount",
@@ -547,6 +586,9 @@ async def supersede_discount_approval(
     action["discount_inr"] = new_discount
     action["final_price_inr"] = final_price
     action["amount_inr"] = new_discount
+    # G6: amount badla to high_discount bhi naye amount se bane —
+    # purana flag naye amount par jhooth nahi bolega.
+    action["high_discount"] = is_high_discount(price, new_discount)
     action["superseded_from"] = old_discount
     action["superseded_at"] = now.isoformat()
     action["customer_message"] = (customer_message or "")[:300]
@@ -658,6 +700,13 @@ async def create_discount_approval(
         "discount_inr": int(request["discount_inr"]),
         "final_price_inr": int(request["final_price_inr"]),
         "amount_inr": int(request["discount_inr"]),
+        # G6: discount price ke 50% se zyada ho to dashboard approve
+        # par extra confirm lagega (Lane B `confirm_high_discount`
+        # check karega). Key hamesha rehti hai taaki endpoint ko
+        # missing-key ka andaza na lagana pade.
+        "high_discount": is_high_discount(
+            int(request["price_inr"]), int(request["discount_inr"])
+        ),
         "detail": (
             f"{request['service_name']} par ₹{request['discount_inr']} discount "
             f"(₹{request['price_inr']} → ₹{request['final_price_inr']})"
@@ -737,7 +786,11 @@ def _action_int(action: dict[str, Any], key: str) -> int | None:
 
 
 def fallback_resume_reply(
-    action: dict[str, Any], decision: str, *, booking_type: bool = True
+    action: dict[str, Any],
+    decision: str,
+    *,
+    booking_type: bool = True,
+    lang: str | None = None,
 ) -> tuple[str, list[str]]:
     """Checkpoint na mile to bhi customer ko sach wala jawab mile.
 
@@ -747,7 +800,10 @@ def fallback_resume_reply(
     jaisa invented number bolna jhooth hai (Step 3 Fix 3: purane
     seeded approval me amount nahi tha aur jawab "₹0 discount"
     bol gaya tha). Amount na mile to jawab number-free rehta hai.
+    P4: `lang` customer ki bhasha hai (default Hinglish — purani
+    copy hu-bahu).
     """
+    lang = normalize_language(lang)
     name = str(action.get("service_name") or "Service")
     price = _action_int(action, "price_inr")
     discount = _action_int(action, "discount_inr")
@@ -767,51 +823,89 @@ def fallback_resume_reply(
         sources.append(f"discount {discount}")
     if decision == "expired":
         if price is not None:
-            return approval_expired_reply(name, price, booking_type=booking_type), sources
-        return (
-            "Maafi, is discount request ka samay khatm ho gaya hai — admin "
-            "ka faisla samay par nahi mil paaya. "
-            + (
+            return (
+                approval_expired_reply(name, price, booking_type=booking_type, lang=lang),
+                sources,
+            )
+        if lang == "en":
+            nxt = (
+                "Shall I book your appointment, or send the discount request again?"
+                if booking_type
+                else "Shall I place your order, or send the discount request again?"
+            )
+        elif lang == "hi":
+            nxt = (
+                "क्या मैं आपका अपॉइंटमेंट बुक कर दूँ, या छूट की request दोबारा भेजूँ?"
+                if booking_type
+                else "क्या मैं आपका ऑर्डर बना दूँ, या छूट की request दोबारा भेजूँ?"
+            )
+        else:
+            nxt = (
                 "Kya main aapki appointment book kar doon, ya discount ki request dobara bhejun?"
                 if booking_type
                 else "Kya main aapka order bana doon, ya discount ki request dobara bhejun?"
-            ),
-            sources,
-        )
+            )
+        return f"{t(lang, 'discount_expired')} {nxt}", sources
     if decision == "approved":
-        parts = ["Badhaai ho!"]
-        if discount is not None:
-            parts.append(f"Admin ne *{name}* par *₹{discount}* discount approve kar diya hai.")
+        if lang == "hinglish":
+            parts = ["Badhaai ho!"]
+            if discount is not None:
+                parts.append(f"Admin ne *{name}* par *₹{discount}* discount approve kar diya hai.")
+            else:
+                parts.append(f"Admin ne *{name}* par discount approve kar diya hai.")
+        elif discount is not None:
+            parts = [t(lang, "discount_approved_service", name=name, discount=discount)]
         else:
-            parts.append(f"Admin ne *{name}* par discount approve kar diya hai.")
+            parts = [t(lang, "discount_approved_plain", name=name)]
         if final_price is not None:
-            parts.append(f"Aapke liye price *₹{final_price}* rahega.")
+            parts.append(t(lang, "discount_final_price", final=final_price))
         parts.append(
-            "Kis din aur kis samay appointment book karoon?"
+            t(lang, "discount_book_ask")
             if booking_type
-            else "Team jald sampark karke delivery pakka karegi."
+            else t(lang, "handoff_line_delivery").strip()
         )
         return " ".join(parts), sources
     if price is not None:
-        return (
-            f"Maafi, admin ne is discount ko approve nahi kiya. *{name}* ka "
-            f"price *₹{price}* hai — "
-            + (
+        if lang == "en":
+            nxt = (
+                "shall I book the appointment at this price?"
+                if booking_type
+                else "shall I place the order at this price?"
+            )
+        elif lang == "hi":
+            nxt = (
+                "क्या मैं इस कीमत पर अपॉइंटमेंट बुक कर दूँ?"
+                if booking_type
+                else "क्या मैं इस कीमत पर ऑर्डर बना दूँ?"
+            )
+        else:
+            nxt = (
                 "kya main is price par appointment book kar doon?"
                 if booking_type
                 else "kya main is price par order bana doon?"
-            ),
-            sources,
+            )
+        price_line = t(lang, "price_reply", name=name, price=f"₹{price}")
+        sep = " — " if lang == "hinglish" else " "
+        return f"{t(lang, 'discount_rejected')} {price_line}{sep}{nxt}", sources
+    if lang == "en":
+        nxt = (
+            "Shall I book your appointment?"
+            if booking_type
+            else "Shall I place your order?"
         )
-    return (
-        "Maafi, admin ne is discount ko approve nahi kiya. "
-        + (
+    elif lang == "hi":
+        nxt = (
+            "क्या मैं आपका अपॉइंटमेंट बुक कर दूँ?"
+            if booking_type
+            else "क्या मैं आपका ऑर्डर बना दूँ?"
+        )
+    else:
+        nxt = (
             "Kya main aapki appointment book kar doon?"
             if booking_type
             else "Kya main aapka order bana doon?"
-        ),
-        sources,
-    )
+        )
+    return f"{t(lang, 'discount_rejected')} {nxt}", sources
 
 
 async def mark_approval_resume_failed(db: AsyncSession, *, approval_id: int) -> None:

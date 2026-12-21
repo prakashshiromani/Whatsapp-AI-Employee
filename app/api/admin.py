@@ -1006,35 +1006,9 @@ async def _send_approval_customer_message_locked(
         cust_db = await db.get(Customer, cust_id, populate_existing=True)
         conv_db = await db.get(Conversation, conv_id, populate_existing=True)
         action = appr_action
-        if (
-            decision == "approved"
-            and pending_offer
-            and len(pending_offer.get("slots") or []) >= 2
-            and action.get("discount_inr") is not None
-            and action.get("final_price_inr") is not None
-        ):
-            news = (
-                f"Badhaai ho! Admin ne *₹{action.get('discount_inr')}* discount approve "
-                f"kar diya hai. *{action.get('service_name') or 'Service'}* ab "
-                f"*₹{action.get('final_price_inr')}* me milega — apna slot choose karein:"
-            )
-            news_result = await wa_sender.send_text(cust_wa_id, news)
-            db.add(
-                Message(
-                    conversation_id=conv_id,
-                    wa_message_id=extract_wa_message_id(news_result),
-                    direction="out",
-                    type="text",
-                    body=news,
-                    status="sent",
-                )
-            )
-            await db.commit()
-            # Commit ke baad taaza rows (Fix18) — worker send ko
-            # expire hue objects kabhi mat do.
-            cust_db = await db.get(Customer, cust_id, populate_existing=True)
-            conv_db = await db.get(Conversation, conv_id, populate_existing=True)
-
+        # G1: alag khabar-text yahan nahi jata — worker send
+        # (_send_whatsapp_reply) khabar + card + slots ek hi
+        # message me bhejta hai. Ek turn = ek khabar, ek card.
         await _send_whatsapp_reply(
             db,
             sender=wa_sender,
@@ -1183,6 +1157,10 @@ class ApprovalDecision(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     decision: Literal["approved", "rejected"]
+    # G6 (21 Dec): 50% se zyada discount approve karne ke liye owner
+    # ko alag se confirm karna hoga (dashboard form field
+    # confirm_high_discount). Reject par iski zaroorat nahi.
+    confirm_high_discount: bool = False
 
 
 @router.post("/approvals/{approval_id}")
@@ -1248,6 +1226,25 @@ async def decide_approval(
         raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")
     if appr.status != "pending":
         raise HTTPException(status_code=409, detail="Approval pehle hi decide ho chuka hai")
+    # G6 (21 Dec): 50% se zyada discount bina extra confirm ke
+    # approve nahi hoga — galti se bada discount na chala jaye.
+    # Payload ka high_discount flag (Lane A set karta hai) ya
+    # price/discount ka hisaab, dono me se jo bhi bada bole.
+    if payload.decision == "approved":
+        _action = appr.action or {}
+        _high_discount = bool(_action.get("high_discount"))
+        if not _high_discount:
+            try:
+                _price = int(_action.get("price_inr") or 0)
+                _disc = int(_action.get("discount_inr") or 0)
+                _high_discount = _price > 0 and _disc * 2 > _price
+            except (TypeError, ValueError):
+                _high_discount = False
+        if _high_discount and not payload.confirm_high_discount:
+            raise HTTPException(
+                status_code=400,
+                detail="50% se zyada discount hai — confirm karke approve karo",
+            )
     _exp = appr.expires_at
     if _exp is not None and _exp.tzinfo is None:
         _exp = _exp.replace(tzinfo=timezone.utc)
@@ -1586,6 +1583,10 @@ async def patch_business(
     if payload.ai is not None:
         merged = dict(settings.get("ai") or {})
         merged.update(payload.ai)
+        # P4 (21 Dec): jawab ki bhasha setting band hai — bot
+        # customer ki bhasha mirror karta hai. Purani saved value
+        # bhi saaf ho jati hai taaki koi use padh na le.
+        merged.pop("language", None)
         settings["ai"] = merged
     if payload.notifications is not None:
         merged_n = dict(settings.get("notifications") or {})
@@ -1654,10 +1655,37 @@ async def create_staff(
     admin: AdminUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    biz = await db.get(Business, admin.business_id)
+    # P2 (21 Dec): naam trim (beech ke zyada space bhi ek) +
+    # case-insensitive duplicate check. DB par unique index bhi
+    # hai (uq_staff_business_name_active) — do saath POST aaye to
+    # IntegrityError yahin pakda jata hai, 500 nahi banta.
+    name_clean = " ".join(payload.name.split())
+    if not name_clean:
+        raise HTTPException(status_code=422, detail="Staff ka naam likho")
+    business_id = admin.business_id
+    existing = (
+        await db.execute(
+            select(Staff).where(
+                Staff.business_id == business_id,
+                Staff.active.is_(True),
+                func.lower(Staff.name) == name_clean.lower(),
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise HTTPException(
+            status_code=409, detail=f"{name_clean} pehle se hai"
+        )
+    biz = await db.get(Business, business_id)
     hours = payload.working_hours or (biz.opening_hours if biz else {})
-    staff = Staff(business_id=admin.business_id, name=payload.name.strip(), working_hours=hours, active=True)
+    staff = Staff(business_id=business_id, name=name_clean, working_hours=hours, active=True)
     db.add(staff)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409, detail=f"{name_clean} pehle se hai"
+        )
     await db.refresh(staff)
     return {"id": staff.id, "name": staff.name, "working_hours": staff.working_hours, "active": staff.active}

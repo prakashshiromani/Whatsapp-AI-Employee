@@ -46,10 +46,12 @@ from app.db.models import (
     Service,
     Staff,
     UsageLog,
+    notify_job_failed,
 )
 
 IST = ZoneInfo("Asia/Kolkata")
 from app.providers.llm import LLMProvider
+from app.services.lang import detect_language, normalize_language, t as _lt
 from app.providers.tracing import flush_tracing, trace_voice_event
 from app.providers.voice import (
     VoiceProvider,
@@ -803,6 +805,103 @@ async def _record_failed_outbound(
             pass
 
 
+async def _conversation_message_watermark(
+    db: AsyncSession, conversation_id: int
+) -> int:
+    """Conversation ka sabse bada message id — fail-notify ka nishan.
+
+    Job process hone se pehle ye watermark pakad lo; baad me isse
+    bada failed outbound mile to matlab is turn me send fail hua
+    aur failed Message row ban chuki hai (uska delivery listener
+    khud notification bana deta hai).
+    """
+    value = (
+        await db.execute(
+            text(
+                "SELECT COALESCE(MAX(id), 0) FROM messages "
+                "WHERE conversation_id = :cid"
+            ),
+            {"cid": int(conversation_id)},
+        )
+    ).scalar()
+    return int(value or 0)
+
+
+async def _maybe_notify_job_failed(
+    db: AsyncSession,
+    *,
+    business_id: int | None,
+    conversation_id: int | None,
+    after_message_id: int,
+    detail: str,
+    job_id: int | None = None,
+) -> bool:
+    """P10: job fail par owner notification — sirf jab zaroori ho.
+
+    Send fail par _record_failed_outbound status='failed' wali
+    Message row banata hai aur models.py ka delivery listener usi
+    par notification bana deta hai. Isliye yahan pehle dekho ki
+    watermark ke baad koi failed outbound row bani hai ya nahi:
+    bani ho to chup raho (dobara notification nahi), na bani ho
+    (processing crash, claim fail) to notify_job_failed bulao.
+    Test conversation par bhi chup (F-5 — listener wala hi niyam).
+    Notification savepoint me hai: notification fail ho jaye to
+    job ki fail-marking kabhi nahi rukegi. Commit caller ka hai.
+    """
+    if not business_id:
+        print(
+            f"job_id={job_id} job-fail notification skip — business nahi mila",
+            flush=True,
+        )
+        return False
+    try:
+        # Jaanch + notification dono savepoint me: kuch bhi fail ho
+        # to sirf savepoint rollback hoga, bahari fail-marking
+        # transaction saaf rahega.
+        async with db.begin_nested():
+            if conversation_id:
+                is_test = (
+                    await db.execute(
+                        text(
+                            "SELECT is_test FROM conversations "
+                            "WHERE id = :cid"
+                        ),
+                        {"cid": int(conversation_id)},
+                    )
+                ).scalar_one_or_none()
+                if is_test:
+                    return False
+                failed_row = (
+                    await db.execute(
+                        text(
+                            "SELECT 1 FROM messages "
+                            "WHERE conversation_id = :cid "
+                            "AND direction = 'out' AND status = 'failed' "
+                            "AND id > :after LIMIT 1"
+                        ),
+                        {
+                            "cid": int(conversation_id),
+                            "after": int(after_message_id or 0),
+                        },
+                    )
+                ).first()
+                if failed_row is not None:
+                    # Delivery listener pehle hi notification bana
+                    # chuka hai — dusra mat banao.
+                    return False
+            await notify_job_failed(
+                db, business_id=int(business_id), detail=detail
+            )
+        return True
+    except Exception as exc:
+        print(
+            f"job_id={job_id} job-fail notification fail "
+            f"{type(exc).__name__}",
+            flush=True,
+        )
+        return False
+
+
 async def _send_voice_note(
     db: AsyncSession,
     *,
@@ -899,12 +998,15 @@ def _page_sections(
     page: int,
     kind: str,
     section_title: str,
+    lang: str | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
     """Ek page ke sections banao (G11): 9 rows + "Aur ..." row.
 
     Return (sections, page_items, has_more). 10 ya kam items hon to
     ek hi page me sab rows (koi pagination row nahi) — purana
-    behaviour bilkul waisa hi.
+    behaviour bilkul waisa hi. G2 (2026-12-21): customer ko
+    "slots" jargon ki jagah "Aur samay" dikhta hai; row id wahi
+    rehta hai taaki tap mapping na toote.
     """
     if len(items) <= 10:
         return [{"title": section_title, "rows": list(items)}], list(items), False
@@ -914,10 +1016,26 @@ def _page_sections(
     rows = list(page_items)
     if has_more:
         _aur = {
-            "slot": (build_slot_page_row_id(page + 1), "Aur slots", "Baaki slots dekhein"),
-            "service": (build_service_page_row_id(page + 1), "Aur services", "Baaki services dekhein"),
-            "booking": (f"booking_page_{page + 1}", "Aur bookings", "Baaki bookings dekhein"),
-            "staff": (f"staff_page_{page + 1}", "Aur options", "Baaki options dekhein"),
+            "slot": (
+                build_slot_page_row_id(page + 1),
+                _lt(lang, "more_slots_row"),
+                _lt(lang, "more_slots_row_desc"),
+            ),
+            "service": (
+                build_service_page_row_id(page + 1),
+                _lt(lang, "more_services_row"),
+                _lt(lang, "more_services_row_desc"),
+            ),
+            "booking": (
+                f"booking_page_{page + 1}",
+                _lt(lang, "more_bookings_row"),
+                _lt(lang, "more_bookings_row_desc"),
+            ),
+            "staff": (
+                f"staff_page_{page + 1}",
+                _lt(lang, "more_options_row"),
+                _lt(lang, "more_options_row_desc"),
+            ),
         }.get(kind)
         if _aur is not None:
             rows.append({"id": _aur[0], "title": _aur[1], "description": _aur[2]})
@@ -926,6 +1044,9 @@ def _page_sections(
 
 def _slot_list_full(
     pending_offer: dict[str, Any] | None,
+    *,
+    announcement: str | None = None,
+    include_card: bool = True,
 ) -> tuple[str, list[dict[str, Any]], str] | None:
     """Poori slot list (body, saare items, section title) — G11.
 
@@ -934,6 +1055,15 @@ def _slot_list_full(
     from pending_offer, which the offer builders filled from check_slots
     + the Service row — never from the LLM — so the list stays
     grounding/price-safe by construction.
+
+    G1 (2026-12-21): discount khabar + card + slots EK hi message me
+    jate hain. ``announcement`` (nodes ke reply ki Badhaai lead)
+    card ke upar judti hai; caller ne pehle se khabar bhej di ho to
+    ``include_card=False`` par sirf slots header jata hai — khabar
+    aur card do baar kabhi nahi.
+    P7: har row ka id usi staff ka hai jis ka wo slot hai
+    (pending_offer.slot_staff); purane offer par staff_id fallback.
+    P4: body customer ki bhasha me (pending_offer.lang).
     """
     if not pending_offer:
         return None
@@ -941,6 +1071,8 @@ def _slot_list_full(
     staff_id = pending_offer.get("staff_id")
     if len(slots) < 2 or staff_id is None:
         return None
+    lang = normalize_language(pending_offer.get("lang"))
+    slot_staff = pending_offer.get("slot_staff") or {}
     human_date = str(pending_offer.get("human_date") or "")
     service_name = str(pending_offer.get("service_name") or "")
     price = str(pending_offer.get("price_inr") or "")
@@ -950,9 +1082,25 @@ def _slot_list_full(
             dt = datetime.fromisoformat(iso)
         except ValueError:
             continue
+        # P7 FixFull: row id = slot ke asal staff ka id, offer ke
+        # ek staff ka nahi — tap par booking usi staff ko jayegi
+        # jis ka slot customer ne chuna. Map ki keys IST isoformat
+        # hain (nodes._slot_staff_map); offer iso UTC bhi ho sakta
+        # hai, isliye IST roop bhi try karo.
+        _ist_iso = (
+            dt.astimezone(IST).isoformat()
+            if dt.tzinfo
+            else dt.replace(tzinfo=IST).isoformat()
+        )
+        row_staff = (
+            slot_staff.get(iso)
+            or slot_staff.get(dt.isoformat())
+            or slot_staff.get(_ist_iso)
+            or staff_id
+        )
         items.append(
             {
-                "id": build_slot_row_id(dt, int(staff_id)),
+                "id": build_slot_row_id(dt, int(row_staff)),
                 # Fix18: title hamesha IST wall time (row id bhi IST hai).
                 # dt UTC-aware ho to seedha strftime UTC samay dikhata tha
                 # aur typed-number ka user_text bhi galat samay ban jata.
@@ -964,9 +1112,8 @@ def _slot_list_full(
         return None
     # Bold lives in the body only: Meta renders list row/section titles
     # as plain text (asterisks would show literally there).
-    body = (
-        f"*{human_date}* ke available slots — *{service_name}* (*₹{price}*). "
-        "Apna slot choose karein:"
+    body = _lt(
+        lang, "slot_offer_header", date=human_date, name=service_name, price=f"₹{price}"
     )
     # Discount Card (Resolve-Requeue fix): pending_offer me discount
     # fields hon to list body me pehle poora card dikhao — Total,
@@ -974,44 +1121,67 @@ def _slot_list_full(
     _live = pending_offer.get("live_price_inr")
     _disc = pending_offer.get("discount_inr")
     _final = pending_offer.get("final_price_inr")
-    if _live is not None and _disc is not None and _final is not None:
-        body = (
-            f"*{service_name}*\n"
-            f"Total price: *₹{_live}*\n"
-            f"Discount: *₹{_disc}*\n"
-            f"Actual price: *₹{_final}*\n"
-            f"*{human_date}* ke available slots — *{service_name}* (*₹{price}*). "
-            "Apna slot choose karein:"
+    if include_card and _live is not None and _disc is not None and _final is not None:
+        body = _lt(
+            lang,
+            "slot_offer_header_discount",
+            date=human_date,
+            name=service_name,
+            price=f"₹{price}",
+            live=f"₹{_live}",
+            discount=_disc,
+            final=f"₹{_final}",
         )
-    # Slot-taken jaisi zaroori pehli line (pending_offer.list_lead)
-    # list body me sabse pehle — warna customer ko sirf list dikhti
-    # hai aur "maanga samay kyun nahi hai" ka jawab gayab ho jata
-    # hai (g37, 21 Dec: reply_text ki lead list raaste par girti thi).
-    _lead = str(pending_offer.get("list_lead") or "").strip()
-    if _lead:
-        body = f"{_lead}\n{body}"
+        if announcement:
+            body = f"{announcement.strip()}\n{body}"
+    # Slot-taken wajah (nodes list_lead): pehle ye list body me
+    # aati hi nahi thi — customer ko pata hi nahi chalta tha ki
+    # maanga gaya slot bhar gaya hai. Kram: khabar pehle, phir
+    # slot-taken wajah, phir card/slots.
+    _list_lead = str(pending_offer.get("list_lead") or "").strip()
+    if _list_lead:
+        if announcement and body.startswith(announcement.strip()):
+            body = (
+                f"{announcement.strip()}\n{_list_lead} "
+                + body[len(announcement.strip()):].lstrip("\n")
+            )
+        else:
+            body = f"{_list_lead} {body}"
     if len(items) > 10:
-        # G11 pagination: "Aur slots" row agla page kholta hai; time
-        # likh kar bhejna bhi chalta hai (typed-time matcher).
-        body += " Aur slots ke liye 'Aur slots' chunein, ya time likh kar bhej dijiye."
+        # G11 pagination: "Aur samay" row agla page kholta hai; time
+        # likh kar bhejna bhi chalta hai (typed-time matcher). G2:
+        # line chhoti aur customer ke shabdon me.
+        body += _lt(lang, "more_slots_hint")
     return body, items, truncate_list_title(human_date, 24)
 
 
-def _paged_list_body(body: str, *, kind: str, page: int) -> str:
-    """UX fix 2: page 2+ ka header page 1 se alag dikhe.
+def _paged_list_body(
+    body: str, *, kind: str, page: int, lang: str | None = None
+) -> str:
+    """UX fix 2 + G2: agle page ka header pehle page se alag dikhe.
 
     Pehle har page par wahi body jata tha — customer ko lagta tha
-    wahi message repeat ho gaya (phone proof 2026-12-20). Slot
-    list par "baaki slots (page N)" lagta hai; baaki kinds par
-    sirf page nishan. Page 0 ka body waisa hi rehta hai.
+    wahi message repeat ho gaya (phone proof 2026-12-20). G2
+    (2026-12-21): "(page 2)" jargon customer ko kabhi nahi dikhega
+    — slot list par "baaki samay" lagta hai, baaki kinds par
+    "aur ... neeche hain" wali saaf line. Page 0 ka body waisa hi
+    rehta hai.
     """
     if page <= 0:
         return body
-    if kind == "slot" and "ke available slots" in body:
-        return body.replace(
-            "ke available slots", f"ke baaki slots (page {page + 1})", 1
-        )
-    return f"{body} (page {page + 1})"
+    lang = normalize_language(lang)
+    if kind == "slot":
+        _more = _lt(lang, "more_times_header")
+        for _phrase in ("ke available slots", "Available times", "उपलब्ध समय"):
+            if _phrase in body:
+                return body.replace(_phrase, _more, 1)
+        return body + _lt(lang, "more_suffix", word="samay" if lang == "hinglish" else "times" if lang == "en" else "समय")
+    _word = {
+        "service": "services",
+        "booking": "bookings",
+        "staff": "options",
+    }.get(kind, "options")
+    return body + _lt(lang, "more_suffix", word=_word)
 
 
 def _slot_list_payload(
@@ -1023,10 +1193,11 @@ def _slot_list_payload(
     if full is None:
         return None
     body, items, section_title = full
+    _lang = normalize_language((pending_offer or {}).get("lang"))
     sections, _page_items, _has_more = _page_sections(
-        items, page=page, kind="slot", section_title=section_title
+        items, page=page, kind="slot", section_title=section_title, lang=_lang
     )
-    return _paged_list_body(body, kind="slot", page=page), sections
+    return _paged_list_body(body, kind="slot", page=page, lang=_lang), sections
 
 
 def _service_list_full(
@@ -1101,15 +1272,16 @@ def _numbered_fallback_text(
     body: str,
     items: list[dict[str, Any]],
     page: int = 0,
+    lang: str | None = None,
 ) -> str:
     """List send fail ho to numbered text (G11/W07).
 
     Customer number likh kar choose kar sakta hai — worker typed
     number ko wahi tap samajhta hai. Numbers sirf items (server
-    data) se aate hain.
+    data) se aate hain. G2: "slots" jargon ki jagah "samay".
     """
     _sections, page_items, has_more = _page_sections(
-        items, page=page, kind=kind, section_title=""
+        items, page=page, kind=kind, section_title="", lang=lang
     )
     lines = [body]
     for i, it in enumerate(page_items, start=1):
@@ -1117,20 +1289,26 @@ def _numbered_fallback_text(
         lines.append(f"{i}) {it.get('title')}" + (f" — {desc}" if desc else ""))
     if has_more:
         lines.append(
-            {
-                "slot": "Aur slots ke liye 'aur' likhein.",
-                "service": "Aur services ke liye 'aur' likhein.",
-                "booking": "Aur bookings ke liye 'aur' likhein.",
-                "staff": "Aur options ke liye 'aur' likhein.",
-            }.get(kind, "Aur ke liye 'aur' likhein.")
+            _lt(
+                lang,
+                {
+                    "slot": "numbered_more",
+                    "service": "numbered_more_service",
+                    "booking": "numbered_more_booking",
+                    "staff": "numbered_more_staff",
+                }.get(kind, "numbered_more"),
+            )
         )
     lines.append(
-        {
-            "slot": "Slot chunne ke liye number likh dijiye.",
-            "service": "Service chunne ke liye number likh dijiye.",
-            "booking": "Booking chunne ke liye number likh dijiye.",
-            "staff": "Staff chunne ke liye number likh dijiye.",
-        }.get(kind, "Number likh dijiye.")
+        _lt(
+            lang,
+            {
+                "slot": "numbered_pick_slot",
+                "service": "numbered_pick_service",
+                "booking": "numbered_pick_booking",
+                "staff": "numbered_pick_staff",
+            }.get(kind, "numbered_pick"),
+        )
     )
     return "\n".join(lines)
 
@@ -1145,10 +1323,11 @@ def _store_last_list(
     button_text: str,
     page: int,
     now: datetime,
+    lang: str | None = None,
 ) -> None:
     """Last-shown list customer preferences me rakho (G11).
 
-    Typed number ("2") aur "Aur slots" tap isi se resolve hote hain.
+    Typed number ("2") aur "Aur samay" tap isi se resolve hote hain.
     JSONB me hai — koi migration nahi. Naya list aate hi purana
     badal jata hai; non-list jawab par worker ise saaf kar deta hai
     taaki purana number naye context me na lage.
@@ -1161,6 +1340,7 @@ def _store_last_list(
         "body": body,
         "section_title": section_title,
         "button_text": button_text,
+        "lang": normalize_language(lang),
         "shown_at": now.isoformat(),
     }
     customer.preferences = prefs
@@ -1214,14 +1394,16 @@ async def _send_list_page(
     conversation_id = int(conversation.id)
     kind = str(stored.get("kind") or "slot")
     items = list(stored.get("items") or [])
+    _lang = normalize_language(stored.get("lang"))
     body = body_override or _paged_list_body(
-        str(stored.get("body") or ""), kind=kind, page=page
+        str(stored.get("body") or ""), kind=kind, page=page, lang=_lang
     )
     sections, _page_items, _has_more = _page_sections(
         items,
         page=page,
         kind=kind,
         section_title=str(stored.get("section_title") or ""),
+        lang=_lang,
     )
     send_list = getattr(sender, "send_list_message", None)
     sent_body = body
@@ -1232,7 +1414,7 @@ async def _send_list_page(
             res = await send_list(
                 wa_id,
                 body,
-                str(stored.get("button_text") or "Dekhein"),
+                str(stored.get("button_text") or _lt(_lang, "see_btn")),
                 sections,
             )
         except Exception as exc:
@@ -1242,7 +1424,7 @@ async def _send_list_page(
             sent_wa_message_id = extract_wa_message_id(res)
     if not sent_interactive:
         sent_body = _numbered_fallback_text(
-            kind=kind, body=body, items=items, page=page
+            kind=kind, body=body, items=items, page=page, lang=_lang
         )
         try:
             _text_res = await sender.send_text(wa_id, sent_body)
@@ -1272,9 +1454,10 @@ async def _send_list_page(
         body=str(stored.get("body") or body),
         items=items,
         section_title=str(stored.get("section_title") or ""),
-        button_text=str(stored.get("button_text") or "Dekhein"),
+        button_text=str(stored.get("button_text") or _lt(_lang, "see_btn")),
         page=page,
         now=now,
+        lang=_lang,
     )
     await db.commit()
     print(
@@ -1283,6 +1466,103 @@ async def _send_list_page(
         flush=True,
     )
     return True
+
+
+_ANNOUNCE_MARKERS = ("Badhaai ho", "Good news", "बधाई हो")
+
+
+def _discount_announcement(
+    reply_text: str,
+    pending_offer: dict[str, Any] | None,
+    discount_context: dict[str, Any] | None,
+) -> tuple[str | None, int | None]:
+    """Is reply me discount khabar (Badhaai lead) hai kya — G1.
+
+    Return (announcement_line, discount_inr). Announcement nodes ke
+    reply ki pehli line hai (server-side wording, yahan invent
+    nahi hoti); discount amount pending_offer/discount_context ke
+    server numbers se aata hai.
+    """
+    text = (reply_text or "").lstrip()
+    announcement = None
+    for marker in _ANNOUNCE_MARKERS:
+        if text.startswith(marker):
+            # Pehla vaakya hi khabar hai ("... approve kar diya hai.").
+            head = text.split("\n", 1)[0]
+            for sep in (". ", "। "):
+                if sep in head:
+                    head = head.split(sep, 1)[0] + sep.strip()
+                    break
+            announcement = head.strip()
+            break
+    discount = None
+    for src in (pending_offer or {}, discount_context or {}):
+        raw = src.get("discount_inr")
+        if raw is not None:
+            try:
+                discount = int(raw)
+            except (TypeError, ValueError):
+                discount = None
+            break
+    return announcement, discount
+
+
+async def _discount_already_announced(
+    db: AsyncSession, *, conversation_id: int, discount_inr: int | None
+) -> bool:
+    """G1: yahi discount khabar abhi-abhi ja chuki hai kya?
+
+    Approval resume par admin raasta pehle ek khabar-text bhejta
+    tha aur phir worker send wahi Badhaai lead + card dobara bhej
+    deta tha — customer ko price message aur card do baar milta
+    tha. Yahan aakhri outbound message check hota hai: wahi
+    khabar (marker + wahi ₹amount) pehle se gayi ho to is turn ka
+    send sirf slots/confirm bhejega, khabar+card dobara nahi.
+    Ek turn = ek khabar, ek card.
+    """
+    if discount_inr is None:
+        return False
+    last = (
+        await db.execute(
+            select(Message)
+            .where(
+                Message.conversation_id == conversation_id,
+                Message.direction == "out",
+            )
+            .order_by(Message.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if last is None or not last.body:
+        return False
+    body = str(last.body)
+    if f"₹{int(discount_inr)}" not in body:
+        return False
+    return any(marker in body for marker in _ANNOUNCE_MARKERS)
+
+
+def _strip_discount_announcement(reply_text: str) -> str:
+    """Reply se Badhaai lead + discount card hatao (G1 dedupe).
+
+    Card ki aakhri line ("Actual price: ...") tak ka hissa khabar
+    hai; uske baad ka offer/confirm text asal jawab hai. Card na
+    ho to sirf pehla khabar-vaakya hatega.
+    """
+    text = reply_text or ""
+    for marker in ("Actual price:", "असली कीमत:"):
+        idx = text.find(marker)
+        if idx >= 0:
+            line_end = text.find("\n", idx)
+            return text[line_end + 1:].lstrip() if line_end >= 0 else ""
+    stripped = text.lstrip()
+    for marker in _ANNOUNCE_MARKERS:
+        if stripped.startswith(marker):
+            for sep in (". ", "। "):
+                pos = stripped.find(sep)
+                if pos >= 0:
+                    return stripped[pos + len(sep):].lstrip()
+            return ""
+    return text
 
 
 async def _send_whatsapp_reply(
@@ -1355,16 +1635,43 @@ async def _send_whatsapp_reply(
     # raaste paraspar exclusive hain; fail wala raasta fallback
     # text se badal jata hai) — isliye ek hi variable kaafi hai.
     sent_wa_message_id: str | None = None
+    # P4: is turn ki bhasha pending state se (nodes builders
+    # pending_offer.lang rakhte hain); na mile to Hinglish default.
+    _lang = normalize_language(
+        (pending_offer or {}).get("lang")
+        or (pending_order or {}).get("lang")
+        or (pending_booking_context or {}).get("lang")
+    )
+    # G1: discount khabar ek hi baar. Khabar is reply me ho aur
+    # aakhri outbound me wahi khabar pehle se gayi ho (approval
+    # resume ka alag khabar-text), to yahan khabar+card dobara
+    # nahi jayega — sirf slots/confirm jayega. Khabar pehle na
+    # gayi ho to slot list ke ek hi message me khabar+card+slots
+    # jayenge (announcement _slot_list_full ko jata hai).
+    _announcement, _ann_discount = _discount_announcement(
+        reply_text, pending_offer, discount_context
+    )
+    _announced_already = False
+    if _announcement is not None:
+        _announced_already = await _discount_already_announced(
+            db, conversation_id=conversation_id, discount_inr=_ann_discount
+        )
+        if _announced_already:
+            # Slot list raaste par list body khabar ke bina jata
+            # hai; confirm/text raaste par reply_text se khabar+
+            # card hat jata hai. Dono me khabar sirf ek baar.
+            reply_text = _strip_discount_announcement(reply_text)
+            sent_body = reply_text
     if reply_kind == "service_list":
         svc_full = _service_list_full(pending_booking_context, reply_text)
         send_list = getattr(sender, "send_list_message", None)
         if svc_full is not None and send_list is not None:
             svc_body, svc_items, svc_title = svc_full
             svc_sections, _pi, _hm = _page_sections(
-                svc_items, page=0, kind="service", section_title=svc_title
+                svc_items, page=0, kind="service", section_title=svc_title, lang=_lang
             )
             try:
-                svc_res = await send_list(wa_id, svc_body, "Services dekhein", svc_sections)
+                svc_res = await send_list(wa_id, svc_body, _lt(_lang, "services_btn"), svc_sections)
             except Exception as exc:
                 svc_res = {"ok": False, "error": type(exc).__name__}
             if isinstance(svc_res, dict) and svc_res.get("ok"):
@@ -1376,7 +1683,7 @@ async def _send_whatsapp_reply(
                 # G11: list fail -> numbered text; typed number chalega.
                 print(f"job_id={job_id} send service list fail -> numbered fallback", flush=True)
                 sent_body = _numbered_fallback_text(
-                    kind="service", body=svc_body, items=svc_items, page=0
+                    kind="service", body=svc_body, items=svc_items, page=0, lang=_lang
                 )
                 try:
                     _svc_text_res = await sender.send_text(wa_id, sent_body)
@@ -1397,9 +1704,10 @@ async def _send_whatsapp_reply(
                 body=svc_body,
                 items=svc_items,
                 section_title=svc_title,
-                button_text="Services dekhein",
+                button_text=_lt(_lang, "services_btn"),
                 page=0,
                 now=now,
+                lang=_lang,
             )
             list_stored = True
     if reply_kind == "time_choice" and pending_offer:
@@ -1424,15 +1732,21 @@ async def _send_whatsapp_reply(
                 )
                 raise
     if reply_kind == "slot_list":
-        list_full = _slot_list_full(pending_offer)
+        # G1: khabar pehle ja chuki ho to card dobara nahi; na gayi
+        # ho to khabar+card+slots ek hi list message me.
+        list_full = _slot_list_full(
+            pending_offer,
+            announcement=None if _announced_already else _announcement,
+            include_card=not _announced_already,
+        )
         send_list = getattr(sender, "send_list_message", None)
         if list_full is not None and send_list is not None:
             list_body, list_items, list_title = list_full
             list_sections, _pi, _hm = _page_sections(
-                list_items, page=0, kind="slot", section_title=list_title
+                list_items, page=0, kind="slot", section_title=list_title, lang=_lang
             )
             try:
-                list_res = await send_list(wa_id, list_body, "Slots dekhein", list_sections)
+                list_res = await send_list(wa_id, list_body, _lt(_lang, "slots_btn"), list_sections)
             except Exception as exc:
                 list_res = {"ok": False, "error": type(exc).__name__}
             if isinstance(list_res, dict) and list_res.get("ok"):
@@ -1447,7 +1761,7 @@ async def _send_whatsapp_reply(
                 # dikhte hain.
                 print(f"job_id={job_id} send list fail -> numbered fallback", flush=True)
                 sent_body = _numbered_fallback_text(
-                    kind="slot", body=list_body, items=list_items, page=0
+                    kind="slot", body=list_body, items=list_items, page=0, lang=_lang
                 )
                 try:
                     _slot_text_res = await sender.send_text(wa_id, sent_body)
@@ -1468,9 +1782,10 @@ async def _send_whatsapp_reply(
                 body=list_body,
                 items=list_items,
                 section_title=list_title,
-                button_text="Slots dekhein",
+                button_text=_lt(_lang, "slots_btn"),
                 page=0,
                 now=now,
+                lang=_lang,
             )
             list_stored = True
 
@@ -1497,10 +1812,10 @@ async def _send_whatsapp_reply(
         send_list = getattr(sender, "send_list_message", None)
         if _items_b and send_list is not None:
             _sections_b, _pi, _hm = _page_sections(
-                _items_b, page=0, kind="booking", section_title="Aapki bookings"
+                _items_b, page=0, kind="booking", section_title=_lt(_lang, "bookings_section"), lang=_lang
             )
             try:
-                _res_b = await send_list(wa_id, reply_text, "Bookings dekhein", _sections_b)
+                _res_b = await send_list(wa_id, reply_text, _lt(_lang, "bookings_btn"), _sections_b)
             except Exception as exc:
                 _res_b = {"ok": False, "error": type(exc).__name__}
             if isinstance(_res_b, dict) and _res_b.get("ok"):
@@ -1528,10 +1843,11 @@ async def _send_whatsapp_reply(
                 kind="booking",
                 body=reply_text,
                 items=_items_b,
-                section_title="Aapki bookings",
-                button_text="Bookings dekhein",
+                section_title=_lt(_lang, "bookings_section"),
+                button_text=_lt(_lang, "bookings_btn"),
                 page=0,
                 now=now,
+                lang=_lang,
             )
             list_stored = True
         elif _items_b:
@@ -1540,10 +1856,11 @@ async def _send_whatsapp_reply(
                 kind="booking",
                 body=reply_text,
                 items=_items_b,
-                section_title="Aapki bookings",
-                button_text="Bookings dekhein",
+                section_title=_lt(_lang, "bookings_section"),
+                button_text=_lt(_lang, "bookings_btn"),
                 page=0,
                 now=now,
+                lang=_lang,
             )
             list_stored = True
     if reply_kind == "staff_choice":
@@ -1590,10 +1907,10 @@ async def _send_whatsapp_reply(
                 send_list = getattr(sender, "send_list_message", None)
                 if send_list is not None:
                     _sections_s, _pi, _hm = _page_sections(
-                        _items_s, page=0, kind="staff", section_title="Staff options"
+                        _items_s, page=0, kind="staff", section_title=_lt(_lang, "staff_section"), lang=_lang
                     )
                     try:
-                        _res_s = await send_list(wa_id, reply_text, "Options dekhein", _sections_s)
+                        _res_s = await send_list(wa_id, reply_text, _lt(_lang, "options_btn"), _sections_s)
                     except Exception as exc:
                         _res_s = {"ok": False, "error": type(exc).__name__}
                     if isinstance(_res_s, dict) and _res_s.get("ok"):
@@ -1620,10 +1937,11 @@ async def _send_whatsapp_reply(
                 kind="staff",
                 body=reply_text,
                 items=_items_s,
-                section_title="Staff options",
-                button_text="Options dekhein",
+                section_title=_lt(_lang, "staff_section"),
+                button_text=_lt(_lang, "options_btn"),
                 page=0,
                 now=now,
+                lang=_lang,
             )
             list_stored = True
 
@@ -1637,7 +1955,7 @@ async def _send_whatsapp_reply(
                 _order_res = await sender.send_interactive_buttons(
                     wa_id,
                     reply_text,
-                    [("order_confirm", "Order confirm"), ("order_later", "Baad me bataunga")],
+                    [("order_confirm", _lt(_lang, "order_confirm_btn")), ("order_later", _lt(_lang, "order_later_btn"))],
                 )
                 sent_interactive = True
                 sent_wa_message_id = extract_wa_message_id(_order_res)
@@ -1659,12 +1977,12 @@ async def _send_whatsapp_reply(
             # "confirm": slot tap ke baad ka pakka sawal. "slot_list"
             # yahan tab aata hai jab list nahi gayi (ek hi slot ya
             # list send fail) — tab Haan/Nahi hi sahi raasta hai.
-            # UX fix 1: confirm card par teesra "Slots dekhein"
+            # UX fix 1: confirm card par teesra "Aur samay dekhein"
             # button — customer pakka samay bolkar confirm par hai,
             # par dusre samay dekhna chahe to list khulti hai
             # (show_slots tap -> picker slot-ask raasta). List tabhi
             # arth rakhti hai jab offer me 2+ slots hon.
-            _confirm_buttons = [("confirm_yes", "Haan, Confirm")]
+            _confirm_buttons = [("confirm_yes", _lt(_lang, "confirm_yes_btn"))]
             if (
                 reply_kind == "confirm"
                 and str((pending_action or {}).get("tool_name") or "")
@@ -1672,8 +1990,8 @@ async def _send_whatsapp_reply(
                 and pending_offer
                 and len(list(pending_offer.get("slots") or [])) >= 2
             ):
-                _confirm_buttons.append(("show_slots", "Slots dekhein"))
-            _confirm_buttons.append(("confirm_no", "Nahi, Cancel"))
+                _confirm_buttons.append(("show_slots", _lt(_lang, "slots_btn")))
+            _confirm_buttons.append(("confirm_no", _lt(_lang, "confirm_no_btn")))
             try:
                 _confirm_res = await sender.send_interactive_buttons(
                     wa_id,
@@ -2656,7 +2974,10 @@ def _typed_list_choice(
     _sections, page_items, has_more = _page_sections(
         items, page=page, kind=str(stored.get("kind") or "slot"), section_title=""
     )
-    if low in ("aur", "aur slots", "aur services", "more", "next", "aage"):
+    if low in (
+        "aur", "aur slots", "aur samay", "aur services", "more",
+        "more times", "next", "aage",
+    ):
         if has_more:
             return ("page", page + 1)
         return ("page", page)
@@ -2777,6 +3098,18 @@ async def _process_claimed_job(
     )
 
     group_job_ids: list[int] = [job_id]
+    # P10: fail-notify ka watermark — is turn me bani failed
+    # Message row isse badi id legi. Query fail ho to inbound id
+    # hi nishan hai (purani failed rows aam taur par isse chhoti
+    # hoti hain).
+    fail_watermark = msg_id
+    try:
+        async with db.begin_nested():
+            fail_watermark = max(
+                msg_id, await _conversation_message_watermark(db, conv_id)
+            )
+    except Exception:
+        pass
     try:
         # G3: burst siblings ikatthe karo. Interactive tap group me ho
         # to coalescing band — tap apna alag turn hai (pehla message
@@ -2957,7 +3290,7 @@ async def _process_claimed_job(
                 )
                 return await _done()
             # List context gaya — agent turn contextual jawab dega
-            # (user_text = "Aur slots" title).
+            # (user_text = "Aur samay" title).
             print(f"job_id={job_id} page tap bina list context — agent turn", flush=True)
 
         # G4: double-tap guards (agent turn se pehle, DB sach se).
@@ -3024,7 +3357,7 @@ async def _process_claimed_job(
                 return await _done()
         if msg.type == "interactive" and msg.reply_id == "show_slots":
             # UX fix 1 stale guard: booking ke baad purane card ka
-            # "Slots dekhein" tap list dobara nahi kholta — wahi
+            # "Aur samay dekhein" tap list dobara nahi kholta — wahi
             # already-booked jawab. Booking se pehle ka tap dup
             # guard se nikal kar agent slot-ask raaste par jata hai.
             dup = await _booking_duplicate_reply(
@@ -3374,6 +3707,21 @@ async def _process_claimed_job(
                 ).bindparams(bindparam("ids", expanding=True)),
                 {"ids": [int(i) for i in group_job_ids], "err": err_repr},
             )
+            # P10: owner ko khabar — par send fail par failed
+            # Message row ka delivery listener pehle hi
+            # notification bana chuka hota hai; helper wahi
+            # jaanch karke dobara nahi banata.
+            await _maybe_notify_job_failed(
+                db,
+                business_id=biz_id,
+                conversation_id=conv_id,
+                after_message_id=fail_watermark,
+                detail=(
+                    "Customer ke message ka jawab taiyaar nahi ho "
+                    "paya — chat me dekho"
+                ),
+                job_id=job_id,
+            )
             await db.commit()
             await _sync_job_identity(db, [int(i) for i in group_job_ids])
         except Exception as handler_exc:
@@ -3416,7 +3764,7 @@ async def process_job(
             await db.execute(
                 text(
                     """
-                    SELECT j.message_id, c.customer_id
+                    SELECT j.message_id, c.customer_id, c.id
                     FROM jobs j
                     JOIN messages m ON m.id = j.message_id
                     JOIN conversations c ON c.id = m.conversation_id
@@ -3439,6 +3787,10 @@ async def process_job(
     if peek is None:
         return False
     customer_id = int(peek[1])
+    peek_conversation_id = int(peek[2])
+    # P10 fail-notify ke nishan: claim ke baad pakde jate hain.
+    fail_watermark = 0
+    claimed_business_id: int | None = None
 
     # G3 deferral retry (fixfull 2026-12-20, failure 10): ek round
     # me job settle na ho (interactive deferral ne use pending
@@ -3491,12 +3843,56 @@ async def process_job(
                 else:
                     claimed_ours = True
                     await _sync_job_identity(db, [int(job_id)])
+                    # P10: is claim ke baad bani failed Message row
+                    # hi is turn ki hogi — watermark yahin pakdo.
+                    fail_watermark = int(claimed[1])
+                    try:
+                        async with db.begin_nested():
+                            fail_watermark = max(
+                                fail_watermark,
+                                await _conversation_message_watermark(
+                                    db, peek_conversation_id
+                                ),
+                            )
+                    except Exception:
+                        pass
 
                     msg = await db.get(Message, claimed[1])
                     if msg is None:
+                        _biz_missing = None
+                        try:
+                            async with db.begin_nested():
+                                _biz_missing = (
+                                    await db.execute(
+                                        text(
+                                            "SELECT cu.business_id FROM "
+                                            "conversations c JOIN customers "
+                                            "cu ON cu.id = c.customer_id "
+                                            "WHERE c.id = :cid"
+                                        ),
+                                        {"cid": peek_conversation_id},
+                                    )
+                                ).scalar_one_or_none()
+                        except Exception:
+                            _biz_missing = None
                         await db.execute(
                             text("UPDATE jobs SET status = 'failed', last_error = 'message missing' WHERE id = :id"),
                             {"id": job_id},
+                        )
+                        await _maybe_notify_job_failed(
+                            db,
+                            business_id=(
+                                int(_biz_missing)
+                                if _biz_missing is not None
+                                else None
+                            ),
+                            conversation_id=peek_conversation_id,
+                            after_message_id=fail_watermark,
+                            detail=(
+                                "Customer ka message process nahi ho "
+                                "paya — chat me dekho"
+                            ),
+                            job_id=job_id,
                         )
                         await db.commit()
                         await _sync_job_identity(db, [int(job_id)])
@@ -3505,10 +3901,23 @@ async def process_job(
                     conv = await db.get(Conversation, msg.conversation_id)
                     cust = await db.get(Customer, conv.customer_id) if conv else None
                     biz = await db.get(Business, cust.business_id) if cust else None
+                    if cust is not None:
+                        claimed_business_id = int(cust.business_id)
                     if not conv or not cust or not biz:
                         await db.execute(
                             text("UPDATE jobs SET status = 'failed', last_error = 'conversation/customer/business missing' WHERE id = :id"),
                             {"id": job_id},
+                        )
+                        await _maybe_notify_job_failed(
+                            db,
+                            business_id=claimed_business_id,
+                            conversation_id=peek_conversation_id,
+                            after_message_id=fail_watermark,
+                            detail=(
+                                "Customer ka message process nahi ho "
+                                "paya — chat me dekho"
+                            ),
+                            job_id=job_id,
                         )
                         await db.commit()
                         await _sync_job_identity(db, [int(job_id)])
@@ -3558,12 +3967,50 @@ async def process_job(
             try:
                 await db.rollback()
                 if claimed_ours:
-                    await db.execute(
+                    _fail_res = await db.execute(
                         text(
                             "UPDATE jobs SET status = 'failed', last_error = :err, updated_at = now() WHERE id = :id AND status = 'processing'"
                         ),
                         {"id": job_id, "err": err_repr},
                     )
+                    if _fail_res.rowcount:
+                        # P10: claim-phase fail me aam taur par koi
+                        # send hua hi nahi hota — phir bhi helper
+                        # failed Message row jaanch kar hi
+                        # notification banata hai.
+                        _biz_claim = claimed_business_id
+                        if _biz_claim is None:
+                            try:
+                                async with db.begin_nested():
+                                    _biz_claim = (
+                                        await db.execute(
+                                            text(
+                                                "SELECT cu.business_id FROM "
+                                                "conversations c JOIN "
+                                                "customers cu "
+                                                "ON cu.id = c.customer_id "
+                                                "WHERE c.id = :cid"
+                                            ),
+                                            {"cid": peek_conversation_id},
+                                        )
+                                    ).scalar_one_or_none()
+                            except Exception:
+                                _biz_claim = None
+                        await _maybe_notify_job_failed(
+                            db,
+                            business_id=(
+                                int(_biz_claim)
+                                if _biz_claim is not None
+                                else None
+                            ),
+                            conversation_id=peek_conversation_id,
+                            after_message_id=fail_watermark,
+                            detail=(
+                                "Customer ka message process nahi ho "
+                                "paya — chat me dekho"
+                            ),
+                            job_id=job_id,
+                        )
                     await db.commit()
                     await _sync_job_identity(db, [int(job_id)])
             except Exception as handler_exc:

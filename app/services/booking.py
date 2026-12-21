@@ -31,6 +31,18 @@ Engine pack (2026-12-21, WS-A):
 - C-14: inactive service/staff cannot be booked.
 - F-7: book_multi_appointment books back-to-back services in one
   transaction (all-or-nothing).
+
+Problems pack (2026-12-21):
+- P7 staff-service mapping: slot generation + booking sirf usi
+  staff ko milta hai jo wo service karta hai (staff_services
+  mapping; mapping khaali/table na ho to saare active staff —
+  purana behavior). Naam liya gaya ineligible staff
+  requested_staff_eligible=False ke saath sach me aata hai.
+- G5 IDOR: cancel/reschedule ka lookup hamesha (id, business_id,
+  customer_id) teeno se bandha hai — customer_id server-injected
+  identity (wa_id -> Customer row) se aata hai, customer ke bole
+  hue Appointment ID se kabhi nahi. Dusre customer ka ID
+  NotFoundError deta hai.
 """
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -40,7 +52,13 @@ from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Appointment, Business, Service, Staff
-from app.services.slots import generate_slots, last_valid_start, overlaps, parse_day_window
+from app.services.slots import (
+    apply_staff_service_filter,
+    generate_slots,
+    last_valid_start,
+    overlaps,
+    parse_day_window,
+)
 
 DEFAULT_BOOKING_HORIZON_DAYS = 30
 
@@ -164,6 +182,89 @@ def _same_instant(a: datetime, b: datetime) -> bool:
     return int(a.timestamp()) == int(b.timestamp())
 
 
+async def staff_service_mapped_ids(
+    session: AsyncSession, *, business_id: int, service_id: int
+) -> set[int] | None:
+    """Service ke liye mapped staff ids (P7 staff_services), ya None.
+
+    None ka matlab: staff_services table abhi hai hi nahi, ya is
+    service ke liye koi mapping row nahi hai — dono me purana
+    behavior chalta hai (saare active staff eligible), taaki Lane B
+    ki migration se pehle bhi engine sahi chale. Table ho aur
+    service ke liye rows hon to sirf wahi staff eligible hain jo
+    mapping me hain, is business ke hain aur active hain (mapped
+    staff inactive ho jaye to set khaali ho sakta hai — wo sach hai,
+    purana behavior nahi).
+
+    Query shape (Lane B contract — table: staff_services(staff_id,
+    service_id)):
+      SELECT COUNT(*) FROM staff_services WHERE service_id = :sid
+      SELECT ss.staff_id FROM staff_services ss
+        JOIN staff s ON s.id = ss.staff_id
+       WHERE ss.service_id = :sid AND s.business_id = :bid
+         AND s.active = true
+    Table na ho to to_regclass NULL deta hai aur hum None lauta
+    dete hain — koi exception transaction ko kharab nahi karta.
+    """
+    try:
+        exists = (
+            await session.execute(
+                text("SELECT to_regclass('staff_services') IS NOT NULL")
+            )
+        ).scalar()
+    except Exception:
+        return None
+    if not exists:
+        return None
+    try:
+        async with session.begin_nested():
+            total = (
+                await session.execute(
+                    text(
+                        "SELECT COUNT(*) FROM staff_services "
+                        "WHERE service_id = :sid"
+                    ),
+                    {"sid": int(service_id)},
+                )
+            ).scalar()
+            if not total:
+                return None
+            rows = (
+                await session.execute(
+                    text(
+                        """
+                        SELECT ss.staff_id
+                        FROM staff_services ss
+                        JOIN staff s ON s.id = ss.staff_id
+                        WHERE ss.service_id = :sid
+                          AND s.business_id = :bid
+                          AND s.active = true
+                        """
+                    ),
+                    {"sid": int(service_id), "bid": int(business_id)},
+                )
+            ).scalars().all()
+    except Exception:
+        # Table hai par shape alag/adhura hai — booking engine
+        # mapping ke bina bhi chale (purana behavior), crash kabhi
+        # nahi. Savepoint rollback se bahari transaction saaf rehta
+        # hai.
+        return None
+    return {int(r) for r in rows}
+
+
+async def staff_eligible_for_service(
+    session: AsyncSession, *, business_id: int, staff_id: int, service_id: int
+) -> bool:
+    """Staff ye service karta hai kya (P7). Mapping na ho to True."""
+    mapped = await staff_service_mapped_ids(
+        session, business_id=business_id, service_id=service_id
+    )
+    if mapped is None:
+        return True
+    return int(staff_id) in mapped
+
+
 async def _booked_intervals(
     session: AsyncSession, staff_id: int, day_start: datetime, day_end: datetime
 ) -> list[tuple[datetime, datetime]]:
@@ -255,6 +356,12 @@ async def check_slots(
     # C-14: inactive service/staff bookable nahi — slots bhi nahi.
     if not service.active or not staff.active:
         return []
+    # P7: staff ye service karta hi nahi to uske slots bhi nahi
+    # (mapping na ho to purana behavior — saare staff eligible).
+    if not await staff_eligible_for_service(
+        session, business_id=business_id, staff_id=staff_id, service_id=service_id
+    ):
+        return []
 
     tz = ZoneInfo(business.timezone)
     today = _aware(now, tz).date()
@@ -302,6 +409,14 @@ async def check_slots_detailed(
     - alternatives: other-staff options [{starts_at, staff_id, staff_name,
       is_requested_staff: False}] — present only with a staff filter; the
       requested staff is never silently substituted.
+    - P7 staff-service mapping: slots sirf un staff ke bante hain jo
+      service karte hain (mapping khaali ho to saare active staff).
+      eligible_staff_ids / eligible_staff_names hamesha milte hain;
+      available_staff bhi sirf eligible staff hai. Naam liya gaya
+      staff service na karta ho to requested_staff_eligible=False,
+      requested_staff_slots khaali, aur alternatives me eligible
+      staff ke slots — bot sach bolkar sahi staff offer karega,
+      chup-chaap switch kabhi nahi.
     """
     business = await session.get(Business, business_id)
     service = await session.get(Service, service_id)
@@ -328,6 +443,17 @@ async def check_slots_detailed(
         .scalars()
         .all()
     )
+    # P7: slot generation sirf service karne wale staff ke liye.
+    # Naam-resolution phir bhi saare staff par hota hai taaki
+    # ineligible naam liya gaya staff "staff_not_found" na bane —
+    # sach ye hai ki wo staff hai, par ye service nahi karta.
+    mapped_ids = await staff_service_mapped_ids(
+        session, business_id=business_id, service_id=service_id
+    )
+    eligible_ids = apply_staff_service_filter(
+        [int(s.id) for s in staff_rows], mapped_ids
+    )
+    eligible_rows = [s for s in staff_rows if int(s.id) in set(eligible_ids)]
 
     result: dict = {
         "status": "ok",
@@ -343,13 +469,21 @@ async def check_slots_detailed(
         "requested_staff": None,
         "requested_staff_slots": [],
         "requested_staff_available": None,
+        "requested_staff_eligible": None,
         "alternatives": [],
+        "eligible_staff_ids": eligible_ids,
+        "eligible_staff_names": [s.name for s in eligible_rows],
         "available_staff": [
-            {"staff_id": s.id, "staff_name": s.name} for s in staff_rows
+            {"staff_id": s.id, "staff_name": s.name} for s in eligible_rows
         ],
     }
     if not staff_rows:
         result["status"] = "no_staff"
+        return result
+    if not eligible_rows:
+        # Mapping hai par koi mapped staff active nahi — is service
+        # ke liye abhi koi staff uplabdh nahi (sach wala no_slots).
+        result["status"] = "no_slots"
         return result
 
     requested: Staff | None = None
@@ -377,6 +511,10 @@ async def check_slots_detailed(
             "staff_id": requested.id,
             "staff_name": requested.name,
         }
+        # P7: naam liya gaya staff service karta hai ya nahi — ye
+        # sach result me saaf jata hai taaki bot jhootha slot na de
+        # aur sahi staff offer kare.
+        result["requested_staff_eligible"] = int(requested.id) in set(eligible_ids)
 
     if target_date < today:
         result["status"] = "past_date"
@@ -397,6 +535,8 @@ async def check_slots_detailed(
         result["status"] = "no_slots"
         return result
 
+    # P7: pictures sirf eligible staff ke — ineligible staff ke
+    # slots slot_options/alternatives me kahin nahi aayenge.
     pictures = [
         await _slots_for_staff(
             session,
@@ -406,7 +546,7 @@ async def check_slots_detailed(
             target_date=target_date,
             now=now,
         )
-        for s in staff_rows
+        for s in eligible_rows
     ]
     result["slots_by_staff"] = pictures
 
@@ -427,9 +567,16 @@ async def check_slots_detailed(
     result["slot_options"] = [by_start[k] for k in sorted(by_start)]
 
     if requested is not None:
-        req_pic = next(p for p in pictures if p["staff_id"] == requested.id)
-        result["requested_staff_slots"] = req_pic["slots"]
-        result["requested_staff_available"] = len(req_pic["slots"]) > 0
+        if result["requested_staff_eligible"]:
+            req_pic = next(p for p in pictures if p["staff_id"] == requested.id)
+            result["requested_staff_slots"] = req_pic["slots"]
+            result["requested_staff_available"] = len(req_pic["slots"]) > 0
+        else:
+            # P7: staff hai par ye service nahi karta — uske slots
+            # khaali, alternatives me eligible staff ke slots (neeche
+            # wala block pictures se banta hai, jo eligible-only hai).
+            result["requested_staff_slots"] = []
+            result["requested_staff_available"] = False
         alternatives = [
             {
                 "starts_at": start,
@@ -655,6 +802,17 @@ async def book_appointment(
         raise BookingError("Service is not active")
     if not staff.active:
         raise BookingError("Staff member is not active")
+    # P7: jo staff ye service karta hi nahi, uske naam booking
+    # kabhi nahi banti — slot generation ka filter akela kaafi
+    # nahi, booking par bhi pakki rok hai (LLM/forged args bhi
+    # yahin rukenge). Mapping na ho to purana behavior.
+    if not await staff_eligible_for_service(
+        session, business_id=business_id, staff_id=staff_id, service_id=service_id
+    ):
+        raise BookingError(
+            f"{staff.name} does not offer {service.name}; "
+            "book with a staff member who does this service"
+        )
 
     await _validate_slot_time(
         session,
@@ -781,6 +939,17 @@ async def book_multi_appointment(
             raise BookingError("Service is not active")
         if not staff.active:
             raise BookingError("Staff member is not active")
+        # P7: har segment ka staff us segment ki service karta ho.
+        if not await staff_eligible_for_service(
+            session,
+            business_id=business_id,
+            staff_id=staff_id,
+            service_id=service_id,
+        ):
+            raise BookingError(
+                f"{staff.name} does not offer {service.name}; "
+                "book with a staff member who does this service"
+            )
         end = cursor + timedelta(minutes=service.duration_min)
         segments.append(
             {"service": service, "staff": staff, "start": cursor, "end": end}

@@ -39,9 +39,16 @@ _CONFIRM_WORDS = frozenset(
         "bilkul",
         "pakka",
         "done",
+        "sure",
+        "हाँ",
+        "हां",
+        "ठीक है",
+        "पक्का",
     }
 )
-_CANCEL_WORDS = frozenset({"nahi", "no", "cancel", "mat karo", "rehne do"})
+_CANCEL_WORDS = frozenset(
+    {"nahi", "no", "cancel", "mat karo", "rehne do", "नहीं", "रद्द", "कैंसल"}
+)
 _INJECTION_HINTS = (
     "ignore previous",
     "system prompt",
@@ -69,7 +76,13 @@ _BOOKING_ACTIONS = (
     "ke saath",
     "karwana",
 )
-_PRICE_HINTS = ("price", "rate", "kitna", "kitne", "padega", "lagega", "daam", "cost", "charge", "fees")
+# P4: English ("how much") aur Devanagari ("कीमत/कितना") sawal bhi
+# price raaste par jayein — bhasha mirror ke saath intent bhi.
+_PRICE_HINTS = (
+    "price", "rate", "kitna", "kitne", "padega", "lagega", "daam",
+    "cost", "charge", "fees", "how much", "कीमत", "कितना", "कितने",
+    "दाम", "रेट",
+)
 _SUPPORT_HINTS = (
     "price",
     "rate",
@@ -204,6 +217,11 @@ _BOOKING_WORDS = (
     "shift",
     "milega",
     "khali hai",
+    "बुक",
+    "अपॉइंटमेंट",
+    "चाहिए",
+    "करना है",
+    "रद्द",
 )
 _INFO_PATTERNS = (
     "kya hota",
@@ -212,6 +230,12 @@ _INFO_PATTERNS = (
     "matlab",
     "kya hota hai",
     "hota kya",
+    "what is",
+    "what does",
+    "how does",
+    "क्या होता",
+    "क्या है",
+    "कैसे होता",
 )
 _PRICE_CHANGE_WORDS = (
     "change kar",
@@ -259,6 +283,7 @@ _GREETING_WORDS = frozenset(
 )
 _DATE_SIGNALS = (
     "kal", "parso", "aaj", "today", "tomorrow", "tareekh", "tarikh",
+    "कल", "आज", "परसों", "परसो", "तारीख",
     "somwar", "somvaar", "mangalwar", "mangalvaar", "budhwar",
     "budhvaar", "guruwar", "guruvaar", "shukrawar", "shukravaar",
     "shaniwar", "shanivaar", "raviwar", "ravivaar", "monday",
@@ -268,6 +293,7 @@ _DATE_SIGNALS = (
 _TIME_SIGNALS = (
     "baje", "saade", "sade", "sava", "paune", "dedh", "dhai",
     "subah", "shaam", "dopahar", "raat", "am", "pm",
+    "बजे", "सुबह", "शाम", "दोपहर", "रात",
 )
 
 
@@ -513,6 +539,54 @@ def match_services(
             pos = low.find(hit)
         if ok:
             found.append((pos, int(svc_id), name))
+    if found:
+        found.sort(key=lambda x: x[0])
+        return [(svc_id, name) for _, svc_id, name in found]
+    # P4: Devanagari me likha service naam ("हेयरकट की कीमत") bhi
+    # pakdo — alias sirf aam salon shabdon ke hain, jawab hamesha
+    # services table ke naam se hi banta hai (invent kabhi nahi).
+    _DEV_ALIASES = {
+        "haircut": ("हेयरकट", "बाल कट"),
+        "beard": ("दाढ़ी", "बियर्ड"),
+        "facial": ("फेशियल",),
+        "keratin": ("केराटिन",),
+        "spa": ("स्पा",),
+        "hair": ("हेयर", "बाल"),
+        "massage": ("मालिश", "मसाज"),
+        "manicure": ("मैनीक्योर",),
+        "pedicure": ("पेडीक्योर",),
+        "waxing": ("वैक्सिंग",),
+        "threading": ("थ्रेडिंग",),
+        "color": ("कलर",),
+        "shave": ("शेव",),
+        "trim": ("ट्रिम",),
+    }
+    raw = text or ""
+    for svc_id, name in services:
+        if not name:
+            continue
+        name_tokens = re.findall(r"[a-z]+", name.lower())
+        if not name_tokens:
+            continue
+        # Har naam-token ka milna zaroori hai ("Hair Spa" sirf
+        # "हेयर" se nahi milega — "स्पा" bhi chahiye).
+        hit_pos = None
+        all_hit = True
+        for nt in name_tokens:
+            token_hit = None
+            for alias in _DEV_ALIASES.get(nt, ()):
+                pos = raw.find(alias)
+                if pos >= 0:
+                    token_hit = pos
+                    break
+            if token_hit is None and nt in low:
+                token_hit = low.find(nt)
+            if token_hit is None:
+                all_hit = False
+                break
+            hit_pos = token_hit if hit_pos is None else min(hit_pos, token_hit)
+        if all_hit and hit_pos is not None:
+            found.append((hit_pos, int(svc_id), name))
     found.sort(key=lambda x: x[0])
     return [(svc_id, name) for _, svc_id, name in found]
 

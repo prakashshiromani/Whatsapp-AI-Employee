@@ -373,9 +373,12 @@ def test_dashboard_all_screens_render_with_real_data(monkeypatch):
             # '<div class="menu-list">' dhoondhna ValueError deta tha.
             menu_start = more.text.index("menu-list")
             menu_html = more.text[menu_start:]
+            # P9 grouped menu order (href se jaancho — shabd header me
+            # bhi aa sakte hain): Handoff -> Services -> Documents ->
+            # Report -> Evals -> Test Chat -> Settings -> Setup dobara.
             order_idx = [
-                menu_html.index(x)
-                for x in ["Services &amp; Price", "Documents", "Report", "Evals", "Handoff", "Test Chat", "Settings"]
+                menu_html.index(f'href="{x}"')
+                for x in ["/dashboard/handoffs", "/dashboard/services", "/dashboard/documents", "/dashboard/report", "/dashboard/evals", "/dashboard/chat", "/dashboard/settings", "/dashboard/onboarding"]
             ]
             assert order_idx == sorted(order_idx)
 
@@ -1065,7 +1068,10 @@ def test_dashboard_preview_match_visual_values():
     assert "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" in base  # bell
     assert "M12.22 2h-.44a2 2 0 0 0-2 2v.18" in base  # gear (preview exact path)
     assert base.index("gear-btn") < base.index('class="bell"')  # gear pehle, bell baad me
-    assert "AI employee active hai" in base
+    # P14: shabd i18n.py me hain, base.html key use karta hai.
+    assert "t('base.ai_on')" in base
+    _i18n = (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "AI employee active hai" in _i18n
 
     approvals = tpl("approvals.html")
     assert "M20 6 9 17l-5-5" in approvals  # approve check
@@ -1141,8 +1147,10 @@ def test_dashboard_db_change_test_list_a_fixes():
         assert f'<input type="hidden" name="{key}"' in settings, key
     assert settings.count("abhi bot se judi nahi hai") >= 3
     assert "Step 6 me aayega" in settings
-    assert '<input type="hidden" name="language"' in settings
-    assert "Hinglish me jawab deta hai" in settings
+    # P4 (21 Dec): "Jawab ki bhasha" setting gayi — bot customer ki
+    # bhasha mirror karta hai; settings me sirf sach wali note hai.
+    assert 'name="language"' not in settings
+    assert "settings.reply_language_note" in settings
     # Asal toggles chalu rahen (AI master + notifications + discount)
     assert 'name="ai_enabled"' in settings
     assert 'name="approval_alert"' in settings
@@ -1201,12 +1209,14 @@ def test_dashboard_3bucket_audit_v2_text_claims():
     # Login hint v2.8: owner ab Settings se staff password badal sakta
     # hai (Signup Option B) — purani "reset nahi hota" line isliye hati.
     assert "owner Settings se dashboard access ka password badal sakta hai" in templates["login.html"]
-    assert "customer ko WhatsApp par alag se bata dein" in templates["bookings.html"]
+    assert "bookings.cancel_note" in templates["bookings.html"]
+    assert "customer ko WhatsApp par alag se bata dein" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     # #16: window band par template-queue ka jhootha vaada gaya —
     # sach ye hai ki message gaya hi nahi (queue hai hi nahi).
     assert "Customer ka 24h window band hai, message nahi gaya" in py
     assert "message template ka intezaar karega" not in py
-    assert "usage_log" in templates["report.html"]
+    assert "report.cost_measured" in templates["report.html"]
+    assert "usage_log" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "Step 6 me aayegi" in settings  # WhatsApp report ka sach
 
     # Notification toggles ab JS sound/toast bhi gate karte hain (F-1)
@@ -1249,17 +1259,20 @@ def test_dashboard_login_ui_and_security_markup():
     css = (root / "app" / "static" / "dashboard.css").read_text(encoding="utf-8")
 
     # S-1 UI: icons, eye (aria-pressed), remember, loading, autofocus
-    assert 'placeholder="Username likho"' in login
+    assert "login.username_ph" in login
+    assert "Username likho" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert 'placeholder="owner"' not in login
     # Preview S-1 me plain inputs hain — field icons nahi (21 Dec loginfix)
     assert 'class="field-icon"' not in login
     assert "data-eye-toggle" in login and 'aria-pressed="false"' in login
-    assert 'name="remember"' in login and "Signed in rakho" in login
+    assert 'name="remember"' in login and "login.remember" in login
+    assert "Signed in rakho" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "data-login-btn" in login and "data-login-form" in login
     assert "autofocus" in login
     assert 'autocomplete="username"' in login and 'autocomplete="current-password"' in login
     assert 'name="next"' in login
-    assert "Session khatam, dobara login karo" in login
+    assert "login.session_expired" in login
+    assert "Session khatam, dobara login karo" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "field-error shake" in login
     assert "initLogin" in js and "Login ho raha hai" in js and "aria-busy" in js
     assert ".field-icon-wrap" in css and ".remember-row" in css
@@ -1279,7 +1292,9 @@ def test_dashboard_login_ui_and_security_markup():
     assert "Google" not in login and "Apple" not in login
     assert "Or continue" not in login
     assert "Email or phone" not in login
-    assert "signup" not in login.lower()
+    # P13: "Naya setup shuru karo" signup link asal route hai
+    # (Prakash ka demo exception) — fake nahi.
+    assert "/dashboard/signup" in login
     assert "OTP" not in login
 
     # Rate limit + security log + timing dummy verify (code saboot)
@@ -1327,17 +1342,18 @@ def test_dashboard_login_ui_and_security_markup():
         "/dashboard/approvals/decide",
     ):
         assert endpoint in py, endpoint
-    # Staff ko owner buttons nahi dikhte (UI sach)
-    assert "badlav sirf owner kar sakta hai" in settings
+    # Staff ko owner buttons nahi dikhte (UI sach) — wording i18n me hai
+    assert "settings.staff_note" in settings
     services = templates["services.html"]
-    assert "badlav sirf owner kar sakta hai" in services
-    assert "Document upload sirf owner kar sakta hai" in templates["documents.html"]
+    assert "services.sub_staff" in services
+    assert "badlav sirf owner kar sakta hai" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "documents.owner_only" in templates["documents.html"]
 
     # Password change (apna) + sach line
     assert 'action="/dashboard/settings/password"' in settings
     assert '"/settings/password"' in py
     assert "Purana password galat hai" in py
-    assert "is device ka login chalta rahega" in settings
+    assert "settings.password_note" in settings
 
 
 def test_dashboard_login_rate_limit_cookie_and_next(monkeypatch):
@@ -1805,10 +1821,11 @@ def test_dashboard_role_matrix_and_team_login_delete(monkeypatch):
                         return row.status
 
                 assert asyncio.run(_appt_status()) == "completed"
-                # Staff ko owner buttons nahi dikhte
+                # Staff ko owner buttons nahi dikhte — P9b gate use
+                # home par owner-only err ke saath wapas bhejta hai.
                 settings_text = staff_client.get("/dashboard/settings").text
                 assert "Badlav save karo" not in settings_text
-                assert "badlav sirf owner kar sakta hai" in settings_text
+                assert "Ye page sirf owner ke liye hai" in settings_text
                 services_text = staff_client.get("/dashboard/services").text
                 assert "data-price-toggle" not in services_text
 
@@ -1914,8 +1931,8 @@ def test_dashboard_f5_testchat_isolation_file_asserts():
     # Har group ka filter sahi ginati me
     assert py.count("real_customer()") == 8
     assert py.count("Conversation.is_test.is_not(True)") == 12
-    assert py.count("notin_(test_customer_ids())") == 11
-    assert py.count("# F-5") == 31
+    assert py.count("notin_(test_customer_ids())") == 12
+    assert py.count("# F-5") == 32
 
     # Sound wale raaste bhi band hain: test booking se ding nahi,
     # test message se pop nahi, test lead se alert nahi
@@ -2285,11 +2302,12 @@ def test_dashboard_wa_connected_setup_pending_to_connected(monkeypatch):
             before = client.get("/dashboard/settings")
             assert before.status_code == 200
             assert "Setup pending — abhi tak koi customer message nahi aaya" in before.text
-            assert "<i></i>Connected</span>" not in before.text
+            assert "Connected</b>" not in before.text
 
             asyncio.run(_add_inbound_message(Session, info["business_id"]))
             after = client.get("/dashboard/settings")
-            assert "<i></i>Connected</span>" in after.text
+            assert "Connected</b>" in after.text
+            assert "Live</span>" in after.text
             assert "Aakhri customer message:" in after.text
             assert "Setup pending — abhi tak" not in after.text
     finally:
@@ -2775,14 +2793,14 @@ def test_dashboard_go_live_checklist_db_ticks(monkeypatch):
             assert "Abhi price list upload nahi hui" in section
             assert "24h window ke bahar message ke liye Meta template approval chahiye" in section
             assert "Abhi test number par hai; asal number ke liye Meta business verification chahiye" in section
-            assert "Setup pending" in page.text
+            assert "Baaki hai" in page.text
 
             asyncio.run(_add_inbound_message(Session, info["business_id"]))
             page2 = client.get("/dashboard/onboarding")
             section2 = page2.text[page2.text.index("Go-live checklist"):]
             assert "Pehla message" in section2 and "ko aaya" in section2
             assert "Abhi tak koi customer message nahi aaya" not in section2
-            assert "<i></i>Connected</span>" in page2.text
+            assert "Setup ho gaya" in page2.text
     finally:
         asyncio.run(_delete_business(Session, info["business_id"]))
         _cleanup_client(engine)
@@ -2806,38 +2824,43 @@ def test_dashboard_enginepack_wsc_file_asserts():
     assert "message nahi gaya — customer ko WhatsApp par alag se bata dein" in py
     # #4 Connected health
     assert "wa_setup_pending" in py
-    assert "Setup pending — abhi tak koi customer message nahi aaya" in tpl["settings.html"]
-    assert "Setup pending" in tpl["onboarding.html"]
+    assert "settings.wa_setup_pending" in tpl["settings.html"]
+    assert "Setup pending — abhi tak koi customer message nahi aaya" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "onboarding.step4_pending_badge" in tpl["onboarding.html"]
     assert 'Message.direction == "in"' in py
     # #15 failed jobs
     assert '"failed_jobs"' in py and "Job.status == \"failed\"" in py
     assert "message fail hue hain — Settings dekhein" in tpl["home.html"]
-    assert "Fail hue message" in tpl["settings.html"]
+    assert "settings.failed_msgs" in tpl["settings.html"]
+    assert "Fail hue message" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "setLiveNumber('failed_jobs'" in js
     # #5 badge + retry
     assert '"/chat/retry/{message_id}"' in py
-    assert "Fail — customer ko nahi gaya" in tpl["chat.html"]
+    assert "chat.failed_badge" in tpl["chat.html"]
+    assert "Fail — customer ko nahi gaya" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "Fail — customer ko nahi gaya" in tpl["handoffs.html"]
-    assert "Dobara bhejo" in tpl["chat.html"]
+    assert "chat.retry" in tpl["chat.html"]
     # #18 Free
     assert "effective_is_free" in py and "Free service set ho gayi" in py
     assert "{% if s.effective_is_free %}Free" in tpl["services.html"]
     # #19a no-show
     assert 'status == "no_show"' in py
-    assert 'value="no_show"' in tpl["bookings.html"] and "No-show" in tpl["bookings.html"]
+    assert 'value="no_show"' in tpl["bookings.html"] and "bookings.no_show" in tpl["bookings.html"]
     # #19b band din
     assert '"/settings/closed-dates"' in py and '"/settings/closed-dates/remove"' in py
-    assert "Band din (chhutti)" in tpl["settings.html"]
+    # P1: "Khaas chhutti (tarikh)" — weekly band din se alag saaf shabd
+    assert "settings.special_holiday" in tpl["settings.html"]
+    assert "Khaas chhutti" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     # #19c breaks
     assert '"/settings/staff/{staff_id}/breaks"' in py
     assert 'hours["breaks"]' in py
-    assert "Break save karo" in tpl["settings.html"]
+    assert "settings.break_save" in tpl["settings.html"]
     # #19d reschedule
     assert '"/bookings/{appt_id}/reschedule"' in py
     assert "reschedule_appointment_detailed" in py
-    assert "Time badlo" in tpl["bookings.html"]
+    assert "bookings.reschedule" in tpl["bookings.html"]
     # #19e checklist
-    assert "Go-live checklist" in tpl["onboarding.html"]
+    assert "onboarding.checklist_title" in tpl["onboarding.html"]
     assert "go_live_checklist" in py
     # #19f booking settings + contract shape
     assert 'name="min_lead_minutes"' in tpl["settings.html"]

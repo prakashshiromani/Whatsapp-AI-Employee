@@ -1,38 +1,38 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Test Chat (WhatsApp ke bina)</h1>
-<p class="date">AI employee ko khud parakho — yeh test chat hai, asal customer ki chat nahi</p>
+<h1>{{ t('chat.title') }}</h1>
+<p class="date">{{ t('chat.sub') }}</p>
 <div class="browser-bar" aria-hidden="true">
   <span class="bdots"><i></i><i></i><i></i></span>
   <span class="burl mono">/dashboard/chat</span>
 </div>
 <div id="chat-box" class="tc-msgs" aria-live="polite">
-  <div class="tc-msg bot">Agent test karne ke liye neeche message likhein.</div>
+  <div class="tc-msg bot">{{ t('chat.welcome') }}</div>
 </div>
 <form id="chat-form" class="tc-input">
-  <input id="chat-input" type="text" required placeholder="Kal shaam ko haircut ka slot hai?" autocomplete="off" aria-label="Test message">
-  <button type="submit" class="btn-primary small">Send</button>
+  <input id="chat-input" type="text" required placeholder="{{ t('chat.input_ph') }}" autocomplete="off" aria-label="{{ t('chat.input_label') }}">
+  <button type="submit" class="btn-primary small">{{ t('handoffs.send') }}</button>
 </form>
 <div class="btn-row" style="margin-top: 12px;">
-  <button type="button" class="btn-ghost small" id="chat-reset">Chat saaf karo</button>
-  <a class="btn-ghost small" href="/dashboard">Home par jao</a>
+  <button type="button" class="btn-ghost small" id="chat-reset">{{ t('chat.clear') }}</button>
+  <a class="btn-ghost small" href="/dashboard">{{ t('chat.go_home') }}</a>
 </div>
-<div class="dash-sec"><b>Fail hue message</b><span>{{ failed_messages|length if failed_messages else 0 }} fail</span></div>
+<div class="dash-sec"><b>{{ t('chat.failed_title') }}</b><span>{{ failed_messages|length if failed_messages else 0 }} fail</span></div>
 {% if failed_messages %}
 <div class="rows">
   {% for fm in failed_messages %}
   <div class="row-item">
     <div class="who"><b>{{ fm.customer_name }}</b><span>{{ fm.body }} · {{ fm.when }}</span></div>
-    <span class="badge cancel"><i></i>Fail — customer ko nahi gaya</span>
+    <span class="badge cancel"><i></i>{{ t('chat.failed_badge') }}</span>
     <form method="post" action="/dashboard/chat/retry/{{ fm.id }}">
       <input type="hidden" name="back" value="chat">
-      <button type="submit" class="mini-btn ok">Dobara bhejo</button>
+      <button type="submit" class="mini-btn ok">{{ t('chat.retry') }}</button>
     </form>
   </div>
   {% endfor %}
 </div>
 {% else %}
-<p class="small muted">Koi fail hua message nahi hai — saare message customer tak gaye hain.</p>
+<p class="small muted">{{ t('chat.no_failed') }}</p>
 {% endif %}
 <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Yahan ke jawab <b>asal AI employee</b> ke hi hote hain — price table aur documents se. Ye test chat hai, asal customer ki chat nahi.</span></div>
 <script>
@@ -48,7 +48,7 @@
   document.getElementById('chat-reset').addEventListener('click', () => {
     convId = null;
     box.innerHTML = '';
-    addMsg('bot', 'Agent test karne ke liye neeche message likhein.');
+    addMsg('bot', {{ t('chat.welcome')|tojson }});
   });
   document.getElementById('chat-form').addEventListener('submit', async (e) => {
     e.preventDefault();

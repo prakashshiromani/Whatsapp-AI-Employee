@@ -1,40 +1,49 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Evals</h1>
-<p class="date">Ye screen tumhare liye hai — aakhri eval run ka asal result.</p>
-{% if eval %}
-{% if eval.total is not none %}
-<div class="stats">
-  <div class="stat g"><b data-count="{{ eval.total }}">{{ eval.total }}</b><span class="lb">Total sawal</span></div>
-  <div class="stat g"><b data-count="{{ eval.passed }}">{{ eval.passed }}</b><span class="lb">Sahi</span><span class="dl">{{ eval.pct }}% pass</span></div>
-  <div class="stat r"><b data-count="{{ eval.failed_count }}">{{ eval.failed_count }}</b><span class="lb">Galat</span><span class="dl">{% if eval.failed_count %}Sudharna hai{% else %}Sab pass{% endif %}</span></div>
-</div>
-<div class="panel">
-  <div class="panel-head"><b>Pass rate</b><span>{{ eval.file }}</span></div>
+<h1>{{ t('evals.title') }}</h1>
+<p class="date">{{ t('evals.subtitle') }}</p>
+{% if eval_run_error %}<div class="note err-note" role="alert"><span>{{ t('evals.run_failed') }}</span></div>{% endif %}
+{% if eval and eval.total is not none %}
+<div class="panel eval-summary">
+  <div class="panel-head"><b>{{ eval.last_run_label }}</b><span class="amt eval-pct">{{ eval.pct }}%</span></div>
+  <p class="eval-line"><b>{{ eval.total }}</b> cases · <b class="ok-t">{{ eval.passed }} pass</b> · <b class="bad-t">{{ eval.failed_count }} fail</b> · {{ eval.handoffs }} handoff</p>
   <div class="progress big"><i style="width: {{ eval.pct }}%"></i></div>
-  <p class="cost-line">Handoff wale cases: <b>{{ eval.handoffs }}</b></p>
+  {% if eval_running %}
+  <button type="button" class="btn-primary" disabled>{{ t('evals.running') }}</button>
+  <p class="small muted">{{ t('evals.running_note') }}</p>
+  {% else %}
+  <form method="post" action="/dashboard/evals/run"><button type="submit" class="btn-primary">{{ t('evals.rerun') }}</button></form>
+  {% endif %}
 </div>
-<div class="dash-sec"><b>Galat jawab wale sawal</b></div>
-{% if eval.failed %}
+<div class="dash-sec"><b>{{ t('evals.failed_cases') }}</b>{% if eval.failed_shown %}<span class="eval-showing">{{ t('evals.showing', n=eval.failed_shown|length) }}</span>{% endif %}</div>
+{% if eval.failed_shown %}
 <div class="rows">
-  {% for f in eval.failed %}
-  <div class="row-item lead">
-    <div class="who"><b>{{ f.id }}</b><span>{{ f.input }}{% if f.reason %} · {{ f.reason }}{% endif %}</span></div>
-    <span class="badge cancel"><i></i>Galat</span>
+  {% for f in eval.failed_shown %}
+  <div class="row-item eval-fail">
+    <div class="who"><b>{{ f.title }}</b><span>{{ f.line }}</span></div>
+    <span class="badge cancel"><i></i>{{ t('evals.fail_pill') }}</span>
   </div>
   {% endfor %}
 </div>
 {% else %}
-<div class="rows"><div class="empty-state"><div class="big">Koi galat jawab nahi — sab pass</div></div></div>
+<div class="rows"><div class="empty-state"><div class="big">{{ t('evals.all_pass') }}</div></div></div>
 {% endif %}
-{% else %}
+{% elif eval %}
 <div class="card">
   <h2>Eval proof ({{ eval.file }})</h2>
   <pre class="raw">{{ eval.raw }}</pre>
 </div>
-{% endif %}
 {% else %}
-<div class="rows"><div class="empty-state"><div class="big">Abhi koi eval run nahi mila</div>Eval runner chalane par result yahan dikhega (evals/results me JSON banta hai).</div></div>
+<div class="panel eval-summary">
+  <p class="eval-line">{{ t('evals.empty') }}</p>
+  {% if eval_running %}
+  <button type="button" class="btn-primary" disabled>{{ t('evals.running') }}</button>
+  <p class="small muted">{{ t('evals.running_note') }}</p>
+  {% else %}
+  <form method="post" action="/dashboard/evals/run"><button type="submit" class="btn-primary">{{ t('evals.rerun') }}</button></form>
+  {% endif %}
+</div>
 {% endif %}
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>Eval me AI se asal sawal poochhe jate hain — <b>galat price ya galat booking</b> turant pakad me aati hai.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg><span>{{ t('evals.note') }}</span></div>
+{% if eval_running %}<span data-eval-poll hidden></span>{% endif %}
 {% endblock %}

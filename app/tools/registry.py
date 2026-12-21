@@ -412,6 +412,11 @@ async def execute_tool(
                 "requested_staff_slots": [s.isoformat() for s in detail["requested_staff_slots"]],
                 "requested_staff_human_slots": [_fmt_time(s) for s in detail["requested_staff_slots"]],
                 "requested_staff_available": detail["requested_staff_available"],
+                # P7: staff-service eligibility — nodes isse sach bolta hai
+                # (galat staff maanga to sahi staff offer hota hai).
+                "requested_staff_eligible": detail.get("requested_staff_eligible"),
+                "eligible_staff_ids": detail.get("eligible_staff_ids") or [],
+                "eligible_staff_names": detail.get("eligible_staff_names") or [],
                 "alternatives": alternatives_out,
                 "available_staff": detail["available_staff"],
                 "next_open_date": next_open_date,

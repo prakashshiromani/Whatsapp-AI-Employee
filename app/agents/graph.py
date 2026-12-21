@@ -28,6 +28,7 @@ from app.db.models import Approval, Business, Customer, SecurityEvent, UsageLog
 from app.providers.llm import LLMProvider, get_llm_client
 from app.security.grounding import extract_numbers, grounding_check, price_guard_check
 from app.services.handoff import request_handoff
+from app.services.lang import detect_language, t as _lt
 from app.services.run_summary import RunSummary, build_run_summary
 from app.services.slots import parse_hinglish_datetime
 from app.tools.registry import ToolContext
@@ -147,20 +148,13 @@ async def _approval_wait_node(state: AgentState) -> AgentState:
     svc_name = str(pa.get("service_name") or "aapki service")
     discount = pa.get("discount_inr")
     price_outputs = list(state.get("price_outputs", []))
+    _lang_w = detect_language(state.get("user_message", ""))
     if discount:
-        reply = (
-            f"*{svc_name}* par *₹{discount}* discount ki request admin "
-            "ke paas hai — unka faisla aate hi main aapko bata dunga. "
-            "Tab tak koi booking pakki nahi hai."
-        )
+        reply = _lt(_lang_w, "approval_wait_discount", name=svc_name, discount=discount)
         price_outputs.append(f"{svc_name} discount {discount}")
         price_outputs.append(reply)
     else:
-        reply = (
-            "Aapki discount request admin ke paas hai — unka faisla "
-            "aate hi main aapko bata dunga. Tab tak koi booking "
-            "pakki nahi hai."
-        )
+        reply = _lt(_lang_w, "approval_wait_plain")
     return {
         "reply": reply,
         "reply_kind": None,
@@ -182,23 +176,17 @@ async def _approval_switch_node(state: AgentState) -> AgentState:
     sw_name = str(sw.get("service_name") or "nayi service")
     sw_price = str(sw.get("price_inr") or "")
     price_outputs = list(state.get("price_outputs", []))
+    _lang_sw = detect_language(state.get("user_message", ""))
     if discount:
-        status_line = (
-            f"*{svc_name}* par *₹{discount}* discount ki request admin "
-            "ke paas hai — unka faisla abhi baki hai."
-        )
+        status_line = _lt(_lang_sw, "approval_wait_status_discount", name=svc_name, discount=discount)
         price_outputs.append(f"{svc_name} discount {discount}")
     else:
-        status_line = "Aapki discount request admin ke paas hai — unka faisla abhi baki hai."
+        status_line = _lt(_lang_sw, "approval_wait_status_plain")
     reply = status_line
     if sw_price:
-        reply += f" *{sw_name}* ka price *₹{sw_price}* hai."
+        reply += " " + _lt(_lang_sw, "price_reply", name=sw_name, price=f"₹{sw_price}")
         price_outputs.append(f"{sw_name} {sw_price}")
-    reply += (
-        " Aap chahein to admin ke faisle ka intezaar karein, ya discount "
-        f"request withdraw karke *{sw_name}* ki booking shuru kar dein — "
-        "uske liye 'switch kar do' likh dijiye."
-    )
+    reply += " " + _lt(_lang_sw, "approval_switch_ask", name=sw_name)
     price_outputs.append(reply)
     return {
         "reply": reply,
@@ -226,14 +214,11 @@ async def _approval_switch_confirm_node(state: AgentState, *, ctx: ToolContext) 
         ctx.db, conversation_id=ctx.conversation_id, reason="customer_withdrawn", now=ctx.now
     )
     booking_type = ctx.business_type in ("salon", "clinic", "coaching")
-    reply = "Discount ki request withdraw kar di hai."
+    _lang_sc = detect_language(state.get("user_message", ""))
+    reply = _lt(_lang_sc, "switch_done")
     if sw_price:
-        reply += f" *{sw_name}* ka price *₹{sw_price}* hai — "
-    reply += (
-        "kaun se din aur kitne baje appointment book karoon?"
-        if booking_type
-        else "kya main is price par order bana doon?"
-    )
+        reply += " " + _lt(_lang_sc, "price_reply", name=sw_name, price=f"₹{sw_price}") + " — "
+    reply += _lt(_lang_sc, "ask_day_time") if booking_type else _lt(_lang_sc, "order_ask_at_price")
     price_outputs = list(state.get("price_outputs", []))
     if sw_price:
         price_outputs.append(f"{sw_name} {sw_price}")
@@ -751,7 +736,7 @@ async def run_agent_turn(
                 reason="grounding_fail",
                 summary=f"Unverified numbers in reply: {sorted(invented_all)}",
             )
-            reply = "Main aapko exact details ke liye hamari team se connect kar raha hoon."
+            reply = _lt(detect_language(user_message), "grounding_handoff")
             handoff = True
             # Reply badal gaya hai (handoff text) — purane reply ke
             # buttons is par nahi lagne chahiye.
@@ -966,7 +951,7 @@ async def _build_db_order_resume_card(
             "delivery_context": prev.get("delivery_context"),
         }
         reply = (
-            f"Badhaai ho! Admin ne *₹{discount}* discount approve kar diya hai.\n"
+            _lt(detect_language(str(action.get("customer_message") or "")), "discount_approved", discount=discount) + "\n"
             + _order_summary_text(
                 business_name or "Salon",
                 order_items,
@@ -996,10 +981,13 @@ async def _build_db_order_resume_card(
         pending_card = _full_price_pending_order(
             order_items, prev, live_total_str=str(live_price)
         )
+        _lang_rj = detect_language(str(action.get("customer_message") or ""))
         reply = (
-            f"Maafi, admin ne is discount ko approve nahi kiya. "
-            f"*{svc_name}* ka price *₹{live_price}* hai — "
-            "kya main is price par order bana doon?"
+            _lt(_lang_rj, "discount_rejected")
+            + " "
+            + _lt(_lang_rj, "price_reply", name=svc_name, price=f"₹{live_price}")
+            + " — "
+            + _lt(_lang_rj, "order_ask_at_price")
         )
     return {
         "reply": reply,
@@ -1590,7 +1578,7 @@ async def resume_approval_turn(
                 reason="grounding_fail",
                 summary=f"Approval resume unverified numbers: {sorted(invented_all)}",
             )
-            reply = "Main aapko exact details ke liye hamari team se connect kar raha hoon."
+            reply = _lt(detect_language(_resume_msg), "grounding_handoff")
             final_state = {**final_state, "reply_kind": None}
     # Fix8-C: resumed_at nishan sirf safal resume ke BAAD lagta
     # hai (pehle approval_node card banne se pehle hi stamp +

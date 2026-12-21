@@ -1,43 +1,73 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>Report</h1>
+<h1>{{ t('more.report') }}</h1>
+<p class="date">{{ t('report.subtitle') }}</p>
+{# P17: preview wale period tabs — Aaj / 7 din / Mahina #}
+<div class="period-tabs" role="tablist" aria-label="{{ t('report.subtitle') }}">
+  <a class="period-tab{% if period == 'today' %} active{% endif %}" href="/dashboard/report?period=today">{{ t('report.period_today') }}</a>
+  <a class="period-tab{% if period == 'week' %} active{% endif %}" href="/dashboard/report?period=week">{{ t('report.period_week') }}</a>
+  <a class="period-tab{% if period == 'month' %} active{% endif %}" href="/dashboard/report?period=month">{{ t('report.period_month') }}</a>
+</div>
+{# P17b (21 Dec): tarikh wala form khula hi rahega — Prakash ne kaha ye sahi hai #}
 <p class="date">{{ range_label }}</p>
 <form method="get" action="/dashboard/report" class="range-form">
-  <label class="field"><span>Shuruaat</span><input type="date" id="date_from" name="date_from" value="{{ date_from }}"></label>
-  <label class="field"><span>Ant</span><input type="date" id="date_to" name="date_to" value="{{ date_to }}"></label>
-  <button type="submit" class="btn-primary small">Report dekho</button>
+  <label class="field"><span>{{ t('report.from') }}</span><input type="date" id="date_from" name="date_from" value="{{ date_from }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+  <label class="field"><span>{{ t('report.to') }}</span><input type="date" id="date_to" name="date_to" value="{{ date_to }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+  <button type="submit" class="btn-primary small">{{ t('report.view') }}</button>
 </form>
 {% if report_range_note %}<div class="note" role="status"><span>{{ report_range_note }}</span></div>{% endif %}
+{# P17: preview ke 4 card, 2x2 #}
 <div class="stats stats-2">
-  <div class="stat g">
+  <a class="stat g" href="/dashboard/bookings">
     <b data-count="{{ stats.total }}">{{ stats.total }}</b>
-    <span class="lb">Total {{ tpl.action_label|lower }}</span>
-    <span class="dl">{{ stats.completed }} complete · {{ stats.remaining }} baaki · {{ stats.cancelled }} cancel</span>
-  </div>
+    <span class="lb">{{ tpl.action_label }}</span>
+    <span class="dl">{{ stats.delta_label }}</span>
+  </a>
+  <a class="stat g" href="/dashboard/bookings">
+    <b data-count="{{ stats.completed }}">{{ stats.completed }}</b>
+    <span class="lb">{{ t('report.complete_card') }}</span>
+    <span class="dl">{{ t('report.remaining_line', n=stats.remaining) }}{% if stats.cancelled %} · {{ t('report.cancelled_line', n=stats.cancelled) }}{% endif %}</span>
+  </a>
   <div class="stat g">
     <b>{{ stats.collection }}</b>
-    <span class="lb">Collection</span>
-    <span class="dl">is range me</span>
+    <span class="lb">{{ t('report.collection') }}</span>
+    <span class="dl">{{ stats.best_day_label }}</span>
   </div>
+  <a class="stat r" href="/dashboard/leads">
+    <b data-count="{{ stats.leads }}">{{ stats.leads }}</b>
+    <span class="lb">{{ t('report.new_leads') }}</span>
+    <span class="dl">{{ t('report.hot_line', n=stats.hot) }}</span>
+  </a>
 </div>
 <div class="panel">
-  <div class="panel-head"><b>Is hafte ka collection</b><span class="amt">{{ week_total }}</span></div>
+  <div class="panel-head"><b>{{ t('home.week_collection') }}</b><span class="amt">{{ week_total }}</span></div>
   <div class="chart">
     {% for day in week_chart %}
     <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
     {% endfor %}
   </div>
 </div>
-<div class="panel">
-  <div class="panel-head"><b>Roz ki {{ tpl.action_label|lower }}</b><span>chune hue range me</span></div>
-  <div class="chart">
-    {% for day in daily %}
-    <div class="col"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.date }}</span></div>
+<div class="panel cost-card">
+  <div class="panel-head"><b>{{ t('report.ai_cost') }}</b><span class="amt">₹{{ ai_cost }}</span></div>
+  <p class="cost-line">{{ t('report.ai_today_line', cost=ai_cost, n=ai_conversations, per=per_conversation) }}</p>
+  <p class="cost-line">{{ t('report.avg_reply', avg=avg_s, p95=p95_s) }}</p>
+  <div class="chart cost-chart">
+    {% for day in cost_chart %}
+    <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
     {% endfor %}
   </div>
+  <p class="cost-note">{{ t('report.cost_measured', week=cost_week) }}</p>
+  {% if hourly_bars %}
+  <div class="dash-sec"><b>{{ t('report.hourly') }}</b></div>
+  <div class="chart cost-chart">
+    {% for hb in hourly_bars %}
+    <div class="col"><div class="bar" style="height: {{ hb.pct }}%"></div><span>{{ hb.hour }}</span></div>
+    {% endfor %}
+  </div>
+  {% endif %}
 </div>
 <div class="panel">
-  <div class="panel-head"><b>Top {{ tpl.item_label|lower }}</b><span>is range me</span></div>
+  <div class="panel-head"><b>{{ t('report.top_services') }}</b><span>{% if period == 'week' %}{{ t('report.this_week') }}{% else %}{{ range_label }}{% endif %}</span></div>
   {% if top_services %}
   <div class="rows" style="border:0; box-shadow:none;">
     {% for svc in top_services %}
@@ -48,31 +78,16 @@
     {% endfor %}
   </div>
   {% else %}
-  <p class="small muted">Is range me koi {{ tpl.action_singular }} nahi hui.</p>
+  <p class="small muted">{{ t('report.empty') }}</p>
   {% endif %}
-</div>
-<div class="panel cost-card">
-  <div class="panel-head"><b>AI ka kharcha</b><span>AI Cost · usage_log se</span></div>
-  <p class="cost-line">Aaj: <b>₹{{ ai_cost }}</b> · 7 din: <b>₹{{ cost_week }}</b> · ₹{{ per_conversation }}/conversation ({{ ai_conversations }} conversation)</p>
-  <p class="cost-line">Jawab ki speed: average <b>{{ avg_ms }}</b> · p95 <b>{{ p95_ms }}</b></p>
-  <div class="chart cost-chart">
-    {% for day in cost_chart %}
-    <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
-    {% endfor %}
-  </div>
-  {% if hourly_bars %}
-  <div class="dash-sec"><b>Aaj ghante ke hisaab se</b></div>
-  <div class="chart cost-chart">
-    {% for hb in hourly_bars %}
-    <div class="col"><div class="bar" style="height: {{ hb.pct }}%"></div><span>{{ hb.hour }}</span></div>
-    {% endfor %}
-  </div>
-  {% endif %}
-  <p class="cost-note">Kharcha har AI jawab ke usage_log se ginna jata hai.</p>
 </div>
 <div class="panel">
-  <div class="panel-head"><b>Leads</b><span>is range me</span></div>
-  <p class="cost-line">Naye leads: <b>{{ stats.leads }}</b> · Garam leads: <b>{{ stats.hot }}</b></p>
+  <div class="panel-head"><b>Roz ki {{ tpl.action_label|lower }}</b><span>{{ t('report.chosen_range') }}</span></div>
+  <div class="chart">
+    {% for day in daily %}
+    <div class="col"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.date }}</span></div>
+    {% endfor %}
+  </div>
 </div>
 <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M8 17V9M13 17V5M18 17v-7"/></svg><span>Report live data se banti hai — {{ tpl.action_singular }} ya kharcha badalte hi nayi report me dikh jata hai.</span></div>
 {% endblock %}

@@ -464,7 +464,7 @@ def test_slot_list_payload_caps_10_and_notes_more():
     assert len(rows) == 10
     assert "likh kar bhej dijiye" in body
     # UX fix 2: page 2 ka header alag (baaki slots), page 1 waisa hi.
-    assert "baaki slots" not in body, body
+    assert "baaki samay" not in body, body
     payload2 = _slot_list_payload(
         {
             "slots": slots,
@@ -477,7 +477,7 @@ def test_slot_list_payload_caps_10_and_notes_more():
     )
     assert payload2 is not None
     body2, _sections2 = payload2
-    assert "baaki slots (page 2)" in body2, body2
+    assert "baaki samay" in body2, body2
 
 
 def test_service_list_payload_and_row_id():

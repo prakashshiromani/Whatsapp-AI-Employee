@@ -1,30 +1,31 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="login">
-  <div class="login-mark avatar" aria-hidden="true">{{ initials|default('AI', true) }}</div>
-  <h1>Admin Login</h1>
-  <p class="date">{{ business_name|default('WhatsApp AI Employee OS', true) }} ka dashboard</p>
-  {% if session_expired %}<div class="login-info" role="status">Session khatam, dobara login karo.</div>{% endif %}
+  <div class="login-mark avatar" aria-hidden="true">AI</div>
+  <h1>{{ t('login.title') }}</h1>
+  <p class="date">{{ t('login.sub') }}</p>
+  {% if session_expired %}<div class="login-info" role="status">{{ t('login.session_expired') }}</div>{% endif %}
   {% if error %}<div class="field-error shake" role="alert">{{ error }}</div>{% endif %}
   <form method="post" action="/dashboard/login" data-login-form>
     <input type="hidden" name="next" value="{{ next_path|default('/dashboard', true) }}">
-    <label class="field"><span>Username</span>
+    <label class="field"><span>{{ t('login.username') }}</span>
       <span class="field-icon-wrap">
-        <input id="username" name="username" type="text" required autocomplete="username" autofocus placeholder="Username likho">
+        <input id="username" name="username" type="text" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" autofocus placeholder="{{ t('login.username_ph') }}">
       </span>
     </label>
-    <label class="field"><span>Password</span>
+    <label class="field"><span>{{ t('login.password') }}</span>
       <span class="field-icon-wrap">
-        <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Password likho">
-        <button type="button" class="eye-btn" data-eye-toggle aria-pressed="false" aria-label="Password dikhao">
+        <input id="password" name="password" type="password" required autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" placeholder="{{ t('login.password_ph') }}">
+        <button type="button" class="eye-btn" data-eye-toggle aria-pressed="false" aria-label="{{ t('login.show_password') }}">
           <svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
           <svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.9 4.24A9.5 9.5 0 0 1 12 4c6.5 0 10 8 10 8a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/><path d="M2 2l20 20"/><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/></svg>
         </button>
       </span>
     </label>
-    <label class="remember-row"><input type="checkbox" name="remember" value="1"><span>Signed in rakho — 7 din tak login rahega</span></label>
-    <button class="btn-primary btn-block" type="submit" data-login-btn>Login karo</button>
+    <label class="remember-row"><input type="checkbox" name="remember" value="1"><span>{{ t('login.remember') }}</span></label>
+    <button class="btn-primary btn-block" type="submit" data-login-btn>{{ t('login.submit') }}</button>
   </form>
   <p class="login-hint">Password bhool gaye to owner se sampark karo — owner Settings se dashboard access ka password badal sakta hai.</p>
+  <p class="login-alt">{{ t('login.new_here') }} <a href="/dashboard/signup">{{ t('login.signup_link') }}</a></p>
 </div>
 {% endblock %}
