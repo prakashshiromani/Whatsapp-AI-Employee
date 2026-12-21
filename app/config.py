@@ -1,9 +1,55 @@
 """Centralized application settings loaded from .env (TRD §9 / §13)."""
 import os
 from functools import lru_cache
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import model_validator
+from pydantic import field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _normalize_database_url(url: str) -> str:
+    """Neon/libpq style DATABASE_URL ko asyncpg ke hisaab se theek karo.
+
+    Neon ka copy-paste URL `sslmode=require&channel_binding=require`
+    ke saath aata hai. asyncpg in dono naam ko nahi pehchanta
+    (TypeError: connect() got an unexpected keyword argument
+    'sslmode'), isliye migration aur app dono connection par hi
+    ruk jaate hain. Yahan ek hi jagah normalization hai taaki
+    Alembic (env.py) aur app engine (connection.py) dono ko hamesha
+    chalne wala URL mile:
+
+    - postgres:// ya postgresql:// -> postgresql+asyncpg://
+    - sslmode=<mode> -> ssl=<mode> (agar ssl pehle se hai to wahi
+      jeetega, sslmode gir jayega)
+    - channel_binding gir jayega (asyncpg use nahi karta)
+    - baaki sab (host, password, db naam, dusre params) waise ke
+      waise; local localhost wala URL bilkul nahi badlega.
+    """
+    raw = (url or "").strip().strip('"').strip("'")
+    if not raw:
+        return raw
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    if scheme in ("postgres", "postgresql"):
+        scheme = "postgresql+asyncpg"
+    if scheme != "postgresql+asyncpg":
+        return raw
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    ssl_seen = any(k.lower() == "ssl" for k, _ in pairs)
+    out: list[tuple[str, str]] = []
+    for key, value in pairs:
+        lowered = key.lower()
+        if lowered == "channel_binding":
+            continue
+        if lowered == "sslmode":
+            if not ssl_seen:
+                out.append(("ssl", value or "require"))
+                ssl_seen = True
+            continue
+        out.append((key, value))
+    return urlunsplit(
+        (scheme, parts.netloc, parts.path, urlencode(out), parts.fragment)
+    )
 
 
 class Settings(BaseSettings):
@@ -55,6 +101,13 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "https://us.cloud.langfuse.com"
     tavily_api_key: str = ""
     template_dry_run: bool = True
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def _db_url_asyncpg_ready(cls, value: object) -> object:
+        if isinstance(value, str):
+            return _normalize_database_url(value)
+        return value
 
     @model_validator(mode="after")
     def _jwt_secret_strong_in_prod(self) -> "Settings":
