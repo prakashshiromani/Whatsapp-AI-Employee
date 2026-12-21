@@ -13,15 +13,15 @@
     </div>
     <h5>{{ a.title }}</h5>
     <p>{{ a.detail }}</p>
+    {% if a.customer_message %}<p class="appr-quote">Customer ne likha: “{{ a.customer_message }}”</p>{% endif %}
+    {% if a.high_discount %}<p class="appr-warn">Dhyaan dein: ye {{ a.pct_off }}% discount hai — aadhi keemat se zyada. Approve karne se pehle customer ke shabd dobara padh lein.</p>{% endif %}
     {% if a.old_price and a.new_price %}
     <div class="price-row">
       <span class="old">{{ a.old_price }}</span>
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
       <span class="new amount-big">{{ a.new_price }}</span>
-      {% if a.save_label %}<span class="save">{{ a.save_label }}</span>{% endif %}
+      {% if a.save_label %}<span class="save">{{ a.save_label }}{% if a.pct_off %} · {{ a.pct_off }}% off{% endif %}</span>{% endif %}
     </div>
-    {% elif a.amount %}
-    <div class="price-row"><span class="new amount-big">{{ a.amount }}</span></div>
     {% endif %}
     <div class="expiry"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ a.expires_in }}</div>
     {% if admin and (admin.role or 'owner') == 'owner' %}

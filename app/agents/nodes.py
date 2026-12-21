@@ -3059,13 +3059,15 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
     )
     if scope == "order":
         pending_reply = (
-            f"*{svc_name}* order par *₹{discount}* discount ki request admin ko bhej di hai. "
+            f"*{svc_name}* order par *₹{discount}* discount ki request admin ko bhej di hai — "
+            f"Total ₹{live_price} se *₹{final_price}* ho jayega. "
             + APPROVAL_PENDING_REPLY
         )
         sources = _order_discount_sources(order_items, live_price, discount, final_price)
     else:
         pending_reply = (
-            f"*{svc_name}* par *₹{discount}* discount ki request admin ko bhej di hai. "
+            f"*{svc_name}* par *₹{discount}* discount ki request admin ko bhej di hai — "
+            f"₹{live_price} se *₹{final_price}* ho jayega. "
             + APPROVAL_PENDING_REPLY
         )
         sources = _discount_price_sources(svc_name, live_price, discount, final_price)
@@ -4079,7 +4081,14 @@ async def _run_tool_loop(
         _detected_p = [int(i) for i in (state.get("detected_service_ids") or [])]
         _tap_service_id = parse_service_row_id(state.get("service_tap_id"))
         _dc_p = state.get("discount_context") or {}
-        _discount_fresh_turn = bool(_dc_p.get("final_price_inr") is not None and "discount" in _plow)
+        # 21 Dec discountfix (g43): ask_amount turn bhi discount turn
+        # hai — warna upar wale booking branches ("1900" ko typed time
+        # samajh kar) din-samay sawal pehle de dete the aur clarify
+        # kabhi aata hi nahi tha.
+        _discount_fresh_turn = bool(
+            (_dc_p.get("final_price_inr") is not None and "discount" in _plow)
+            or _dc_p.get("ask_amount")
+        )
         _cancel_words = any(w in _plow for w in ("cancel", "reschedule", "shift", "badal", "change", "radd"))
         _slot_ask = any(w in _plow for w in ("slot", "available", "khali", "khaali", "time", "samay"))
         # Order flow (multi-service/add-on/pending order faisle) picker
@@ -5135,11 +5144,23 @@ async def _run_tool_loop(
             )
             _live_now_str = str(int(_live_now)) if _live_now == int(_live_now) else str(_live_now)
             if _odc.get("ask_amount"):
-                _reply_od = (
-                    f"Aapke order ka Total *{_price_disp(_live_now_str)}* hai. "
-                    "Aap kitna discount chahte hain? Amount bata dijiye — "
-                    "main koshish karta hoon."
-                )
+                _amb_od = _odc.get("ambiguous_inr")
+                if _amb_od:
+                    # 21 Dec discountfix: number ka matlab saaf nahi —
+                    # andaza nahi, customer se poochho final price ya discount.
+                    _amb_od = int(_amb_od)
+                    _reply_od = (
+                        f"Aapke order ka Total *{_price_disp(_live_now_str)}* hai. "
+                        f"Aap *₹{_amb_od}* final price chahte hain "
+                        f"(₹{int(_live_now) - _amb_od} discount), ya "
+                        f"*₹{_amb_od}* discount? Bata dijiye."
+                    )
+                else:
+                    _reply_od = (
+                        f"Aapke order ka Total *{_price_disp(_live_now_str)}* hai. "
+                        "Aap kitna discount chahte hain? Amount bata dijiye — "
+                        "main koshish karta hoon."
+                    )
                 _src_od = [f"Total {_live_now_str}", _reply_od]
                 return {
                     "reply": _reply_od,
@@ -5317,11 +5338,22 @@ async def _run_tool_loop(
             _svc_ask = await ctx.db.get(Service, _dc_service)
             if _svc_ask is not None:
                 _live = int(_svc_ask.offer_price_inr if _svc_ask.offer_price_inr is not None else _svc_ask.price_inr)
-                _reply = (
-                    f"*{_svc_ask.name}* ka price *{_price_disp(_live)}* hai. Aap kitna "
-                    "discount chahte hain? Amount bata dijiye — main koshish "
-                    "karta hoon."
-                )
+                _amb_ask = _dc.get("ambiguous_inr")
+                if _amb_ask:
+                    # 21 Dec discountfix: clarify — final price ya discount?
+                    _amb_ask = int(_amb_ask)
+                    _reply = (
+                        f"*{_svc_ask.name}* ka price *{_price_disp(_live)}* hai. "
+                        f"Aap *₹{_amb_ask}* final price chahte hain "
+                        f"(₹{_live - _amb_ask} discount), ya "
+                        f"*₹{_amb_ask}* discount? Bata dijiye."
+                    )
+                else:
+                    _reply = (
+                        f"*{_svc_ask.name}* ka price *{_price_disp(_live)}* hai. Aap kitna "
+                        "discount chahte hain? Amount bata dijiye — main koshish "
+                        "karta hoon."
+                    )
                 _src = [f"{_svc_ask.name} {_live}", _reply]
                 return {
                     "reply": _reply,
@@ -5336,7 +5368,9 @@ async def _run_tool_loop(
                     "no_change_reason": no_change_reason,
                     "pending_action": pending_action,
                     "pending_offer": pending_offer,
-                    "discount_context": None,
+                    # Ask context rehta hai taaki jawab ("final price",
+                    # "500 kar do") supervisor resolver se bane.
+                    "discount_context": _dc,
                     "handoff": handoff,
                     "handoff_reason": handoff_reason,
                     "llm_usage": llm_usage,

@@ -1251,8 +1251,8 @@ def test_dashboard_login_ui_and_security_markup():
     # S-1 UI: icons, eye (aria-pressed), remember, loading, autofocus
     assert 'placeholder="Username likho"' in login
     assert 'placeholder="owner"' not in login
-    assert "field-icon" in login and "M19 21v-2a4 4 0 0 0-4-4H9" in login  # user icon
-    assert 'x="3" y="11" width="18" height="11"' in login  # lock icon
+    # Preview S-1 me plain inputs hain — field icons nahi (21 Dec loginfix)
+    assert 'class="field-icon"' not in login
     assert "data-eye-toggle" in login and 'aria-pressed="false"' in login
     assert 'name="remember"' in login and "Signed in rakho" in login
     assert "data-login-btn" in login and "data-login-form" in login
@@ -1263,6 +1263,17 @@ def test_dashboard_login_ui_and_security_markup():
     assert "field-error shake" in login
     assert "initLogin" in js and "Login ho raha hai" in js and "aria-busy" in js
     assert ".field-icon-wrap" in css and ".remember-row" in css
+    # Login page par dashboard topbar nahi (preview S-1 standalone; 21 Dec loginfix)
+    base_tpl = templates["base.html"]
+    assert '{% if admin %}<header class="topbar">' in base_tpl
+    assert "no-nav" in base_tpl and "body.no-nav" in css
+    assert "dashboard.css?v=" in base_tpl  # cache-bust version
+    # 21 Dec discountfix: approval card par % off, bada-discount warning
+    # aur customer ke asal shabd (galat parse owner turant pakde)
+    approvals_tpl = templates["approvals.html"]
+    assert "appr-warn" in approvals_tpl and "appr-quote" in approvals_tpl
+    assert "pct_off" in approvals_tpl and "high_discount" in py
+    assert "customer_message" in approvals_tpl
 
     # List A login items nahi hain (fake button nahi banega)
     assert "Google" not in login and "Apple" not in login

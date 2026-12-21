@@ -11,9 +11,9 @@
 <title>{{ title or "Admin Dashboard" }} · {{ business.name if business else "WhatsApp AI OS" }}</title>
 <link rel="manifest" href="/dashboard/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/dashboard/static/icons/icon-180.png">
-<link rel="stylesheet" href="/static/dashboard.css">
+<link rel="stylesheet" href="/static/dashboard.css?v=20261221c">
 </head>
-<body{% if admin %} class="has-sidebar"{% endif %}{% if msg %} data-msg="{{ msg }}"{% endif %}{% if err %} data-err="{{ err }}"{% endif %}{% if message %} data-msg="{{ message }}"{% endif %}{% if msg or err or message %} data-sound="{{ toast_sound|default('success') }}"{% endif %}{% if admin %} data-notif-approval="{{ 1 if notif_approval else 0 }}" data-notif-lead="{{ 1 if notif_lead else 0 }}" data-notif-handoff="{{ 1 if notif_handoff else 0 }}" data-notif-report="{{ 1 if notif_report else 0 }}"{% endif %}>
+<body class="{{ 'has-sidebar' if admin else 'no-nav' }}"{% if msg %} data-msg="{{ msg }}"{% endif %}{% if err %} data-err="{{ err }}"{% endif %}{% if message %} data-msg="{{ message }}"{% endif %}{% if msg or err or message %} data-sound="{{ toast_sound|default('success') }}"{% endif %}{% if admin %} data-notif-approval="{{ 1 if notif_approval else 0 }}" data-notif-lead="{{ 1 if notif_lead else 0 }}" data-notif-handoff="{{ 1 if notif_handoff else 0 }}" data-notif-report="{{ 1 if notif_report else 0 }}"{% endif %}>
 {% if admin %}
 <aside class="sidebar" aria-label="Dashboard navigation">
   <div class="sidebar-brand">
@@ -32,7 +32,7 @@
   <a href="/dashboard/settings" class="side-link {{ 'active' if nav == 'settings' else '' }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/></svg><span>Settings</span></a>
 </aside>
 {% endif %}
-<header class="topbar">
+{% if admin %}<header class="topbar">
   <div class="brand-wrap">
     <div class="avatar brand">{{ tpl.avatar if tpl else "GS" }}</div>
     <div>
@@ -46,7 +46,7 @@
     <a class="bell" href="/dashboard/approvals" aria-label="Approvals — {{ pending_approvals }} pending"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg><span class="bell-badge" data-pending-badge {% if not pending_approvals %}hidden{% endif %}>{{ pending_approvals }}</span></a>
   </div>
   {% endif %}
-</header>
+</header>{% endif %}
 <main class="container{% block main_class %}{% endblock %}">
 {% if err %}<div class="alert-err">{{ err }}</div>{% endif %}
 {% if msg %}<div class="alert-ok">{{ msg }}</div>{% endif %}
@@ -72,6 +72,6 @@
     </div>
   </div>
 </div>
-<script src="/dashboard/static/dashboard.js"></script>
+<script src="/dashboard/static/dashboard.js?v=20261221c"></script>
 </body>
 </html>

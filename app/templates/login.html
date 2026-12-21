@@ -2,21 +2,19 @@
 {% block content %}
 <div class="login">
   <div class="login-mark avatar" aria-hidden="true">{{ initials|default('AI', true) }}</div>
-  <h1>{{ business_name|default('WhatsApp AI Employee OS', true) }}</h1>
-  <p class="date">Admin Login — apne Admin account se login karo.</p>
+  <h1>Admin Login</h1>
+  <p class="date">{{ business_name|default('WhatsApp AI Employee OS', true) }} ka dashboard</p>
   {% if session_expired %}<div class="login-info" role="status">Session khatam, dobara login karo.</div>{% endif %}
   {% if error %}<div class="field-error shake" role="alert">{{ error }}</div>{% endif %}
   <form method="post" action="/dashboard/login" data-login-form>
     <input type="hidden" name="next" value="{{ next_path|default('/dashboard', true) }}">
     <label class="field"><span>Username</span>
       <span class="field-icon-wrap">
-        <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
         <input id="username" name="username" type="text" required autocomplete="username" autofocus placeholder="Username likho">
       </span>
     </label>
     <label class="field"><span>Password</span>
       <span class="field-icon-wrap">
-        <svg class="field-icon" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
         <input id="password" name="password" type="password" required autocomplete="current-password" placeholder="Password likho">
         <button type="button" class="eye-btn" data-eye-toggle aria-pressed="false" aria-label="Password dikhao">
           <svg class="eye-open" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -27,6 +25,6 @@
     <label class="remember-row"><input type="checkbox" name="remember" value="1"><span>Signed in rakho — 7 din tak login rahega</span></label>
     <button class="btn-primary btn-block" type="submit" data-login-btn>Login karo</button>
   </form>
-  <p class="login-hint">Login ke baad Aaj ka Din khulega. Bina login dashboard ka koi data nahi dikhta. Password bhool gaye to owner se sampark karo — owner Settings se dashboard access ka password badal sakta hai.</p>
+  <p class="login-hint">Password bhool gaye to owner se sampark karo — owner Settings se dashboard access ka password badal sakta hai.</p>
 </div>
 {% endblock %}

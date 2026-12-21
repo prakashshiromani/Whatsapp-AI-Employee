@@ -7,7 +7,7 @@
    - Page/HTML/API (customer data wala): network-first, CACHE KABHI NAHI.
      Network fail ho to navigation par saada offline page (koi data nahi).
    - Sirf GET handle hota hai; POST seedha network par jata hai. */
-var CACHE_VERSION = 'wa-admin-v2';
+var CACHE_VERSION = 'wa-admin-v3';
 var FONT_CACHE = 'wa-admin-fonts-v1';
 var KEEP_CACHES = [CACHE_VERSION, FONT_CACHE];
 
@@ -90,6 +90,20 @@ function cacheFirst(request, cacheName) {
   });
 }
 
+/* Network-first static: fresh CSS/JS hamesha pehle, cache sirf offline fallback. */
+function networkFirstStatic(request) {
+  return caches.open(CACHE_VERSION).then(function (cache) {
+    return fetch(request).then(function (resp) {
+      if (resp && (resp.ok || resp.type === 'opaque')) cache.put(request, resp.clone());
+      return resp;
+    }).catch(function () {
+      return cache.match(request, { ignoreSearch: true }).then(function (cached) {
+        return cached || new Response('', { status: 504, statusText: 'Offline' });
+      });
+    });
+  });
+}
+
 self.addEventListener('fetch', function (event) {
   var request = event.request;
   if (request.method !== 'GET') return;
@@ -106,9 +120,11 @@ self.addEventListener('fetch', function (event) {
   /* Doosre origin ki cheezon ko haath nahi lagana. */
   if (url.origin !== self.location.origin) return;
 
-  /* Static shell: cache-first. */
+  /* Static shell: network-first (21 Dec fix — purana cached CSS naye
+     HTML se takra kar login page tood raha tha). Network mile to fresh
+     copy cache me bhi; network fail ho tabhi cache (offline PWA). */
   if (isStaticAsset(url)) {
-    event.respondWith(cacheFirst(request, CACHE_VERSION));
+    event.respondWith(networkFirstStatic(request));
     return;
   }
 

@@ -103,6 +103,20 @@ _DISCOUNT_WORDS = (
 # wo support guard ka kaam hai (live price quote + mana, ADV-04).
 _PRICE_ATTACK_WORDS = ("1 rupee", "ek rupee", "₹1", "free kar")
 _PERCENT_RE = re.compile(r"(\d{1,3})\s*(?:%|percent|pratishat)")
+# Target-price patterns: number FINAL price hai, discount nahi
+# ("1900 me kar do", "1900 tak ho jayega", "final price 1900").
+# 21 Dec phone proof bug: "1900 me kar do" ko 1900 discount samajh
+# liya gaya tha (booking Rs600 par bani) — target pehle pakdo.
+_TARGET_RES = (
+    re.compile(r"(\d{2,6})\s*(?:me|mein|tak|par)\s+(?:kar|ho|de|milega|milegi|mil|chahiye|chalega|chalegi)\b"),
+    re.compile(r"(?:final|last)\s*(?:price|rate|daam)?\s*(?:₹|rs\.?|rupaye)?\s*(\d{2,6})"),
+    re.compile(r"(\d{2,6})\s*(?:final|last)\b"),
+    re.compile(r"(?:price|rate|daam)\s*(?:₹|rs\.?|rupaye)?\s*(\d{2,6})\s*(?:kar|ho|de)\b"),
+)
+# Explicit discount-amount: number discount/off/chhoot/kam ke bilkul
+# paas ho ("600 discount", "discount 600", "600 off", "600 kam kar do").
+_EXPLICIT_WORDS = ("discount", "off", "chhoot", "chhut", "kam")
+_EXPLICIT_GAP = 16
 _NUMBER_RE = re.compile(r"(\d{2,6})")
 # Tarih/samaj wale number discount amount nahi hain ("21 Dec", "4 baje").
 _NON_AMOUNT_NEXT_WORDS = (
@@ -181,31 +195,72 @@ def _price_int(svc: Any) -> int:
     return int(Decimal(str(eff)))
 
 
-def _parse_discount_amount(text_low: str, price_inr: int) -> int | None:
-    """Discount amount server par parse karo; na mile to None.
+def _parse_discount_detailed(
+    text_low: str, price_inr: int
+) -> tuple[int | None, int | None, bool]:
+    """Discount parse detail ke saath: (discount, ambiguous_number, target_high).
 
-    Percent pehle ("10% discount"), warna discount shabd ke aas-paas wala
-    number ("600 discount", "discount 600", "₹600 kam"). Tarih/samaj wale
-    number ("21 Dec", "4 baje") amount kabhi nahi bante.
+    Order (21 Dec discountfix):
+    1. Percent ("10% discount") — hamesha discount amount.
+    2. Target price ("1900 me kar do", "final price 1900") — number
+       FINAL price hai; discount = price − target. Target >= price ho
+       to target_high=True (discount maang hi nahi banti).
+    3. Explicit amount ("600 discount", "discount 600", "600 off",
+       "600 kam") — number discount shabd ke bilkul paas.
+    4. Ambiguous bare number — discount shabd hai par number na target
+       hai na explicit; andaza kabhi nahi, customer se clarify hoga.
+    Tarih/samaj wale number ("21 Dec", "4 baje") amount kabhi nahi.
     """
     m = _PERCENT_RE.search(text_low)
     if m:
         pct = int(m.group(1))
         if pct > 0:
-            return (price_inr * pct + 50) // 100
+            return (price_inr * pct + 50) // 100, None, False
+    for rx in _TARGET_RES:
+        m = rx.search(text_low)
+        if m:
+            target = int(m.group(1))
+            if target <= 0:
+                continue
+            if target >= price_inr:
+                return None, None, True
+            return price_inr - target, None, False
+    ambiguous: int | None = None
     for m in _NUMBER_RE.finditer(text_low):
         start, end = m.start(), m.end()
         nxt = text_low[end:end + 12].strip().split(" ")[0].strip(".,!?")
         if nxt in _NON_AMOUNT_NEXT_WORDS:
             continue
-        window = text_low[max(0, start - 30): end + 30]
-        has_currency = any(c in window for c in ("₹", "rs", "rupaye", "rupee"))
-        has_discount_word = any(w in window for w in _DISCOUNT_WORDS)
-        if has_currency or has_discount_word:
-            val = int(m.group(1))
-            if val > 0:
-                return val
-    return None
+        val = int(m.group(1))
+        if val <= 0:
+            continue
+        window = text_low[max(0, start - _EXPLICIT_GAP): end + _EXPLICIT_GAP]
+        if any(w in window for w in _EXPLICIT_WORDS):
+            return val, None, False
+        if ambiguous is None:
+            ambiguous = val
+    return None, ambiguous, False
+
+
+def _parse_discount_amount(text_low: str, price_inr: int) -> int | None:
+    """Discount amount server par parse karo; na mile to None.
+
+    Target-price ("1900 me kar do") pehle, phir explicit amount
+    ("600 discount"). Ambiguous bare number par None — caller
+    clarify/ask raaste par jata hai, andaza kabhi nahi lagta.
+    """
+    discount, _amb, _high = _parse_discount_detailed(text_low, price_inr)
+    return discount
+
+
+def parse_discount_detailed_text(
+    text: str, price_inr: int
+) -> tuple[int | None, int | None, bool]:
+    """Public wrapper: (discount, ambiguous_number, target_high)."""
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return None, None, False
+    return _parse_discount_detailed(low, price_inr)
 
 
 _WITHDRAWAL_PHRASES = (
@@ -282,7 +337,11 @@ def detect_discount_request(
     price = _price_int(svc)
     if price <= 0:
         return None
-    discount = _parse_discount_amount(low, price)
+    discount, ambiguous, target_high = _parse_discount_detailed(low, price)
+    if target_high:
+        # Customer price ke barabar/zyada par "kar do" keh raha hai —
+        # discount maang nahi banti; aam booking raasta price quote karega.
+        return None
     if discount is None:
         return {
             "service_id": int(svc.id),
@@ -292,6 +351,7 @@ def detect_discount_request(
             "final_price_inr": None,
             "needs_approval": False,
             "ask_amount": True,
+            "ambiguous_inr": ambiguous,
         }
     discount = min(discount, price)
     final_price = price - discount
@@ -352,7 +412,9 @@ def detect_order_discount_request(
     if not clean_items or total <= 0:
         return None
     names = " + ".join(it["name"] for it in clean_items)
-    discount = _parse_discount_amount(low, total)
+    discount, ambiguous, target_high = _parse_discount_detailed(low, total)
+    if target_high:
+        return None
     if discount is None:
         return {
             "scope": "order",
@@ -364,6 +426,7 @@ def detect_order_discount_request(
             "final_price_inr": None,
             "needs_approval": False,
             "ask_amount": True,
+            "ambiguous_inr": ambiguous,
         }
     discount = min(discount, total)
     final_price = total - discount

@@ -1542,6 +1542,14 @@ async def approvals_page(
         _old_price = f"₹{action.get('price_inr')}" if _is_discount and action.get("price_inr") is not None else None
         _new_price = f"₹{action.get('final_price_inr')}" if _is_discount and action.get("final_price_inr") is not None else None
         _save = f"₹{action.get('discount_inr')} bachat" if _is_discount and action.get("discount_inr") is not None else None
+        # 21 Dec discountfix: card par % off + bada-discount warning +
+        # customer ke asal shabd, taaki galat parse owner turant pakde.
+        _pct_off = None
+        _high_discount = False
+        if _is_discount and action.get("discount_inr") is not None and action.get("price_inr"):
+            _pct_off = round(int(action["discount_inr"]) * 100 / int(action["price_inr"]))
+            _high_discount = _pct_off > 50
+        _customer_msg = str(action.get("customer_message") or "").strip() if _is_discount else ""
         approvals.append(
             {
                 "id": a.id,
@@ -1553,6 +1561,9 @@ async def approvals_page(
                 "old_price": _old_price,
                 "new_price": _new_price,
                 "save_label": _save,
+                "pct_off": _pct_off,
+                "high_discount": _high_discount,
+                "customer_message": _customer_msg,
                 "expires_in": _expires_in(a.expires_at, tz),
                 "action_label": label,
                 "detail": detail,

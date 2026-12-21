@@ -71,7 +71,18 @@ def test_vector_store_down_rag_fails_safe_while_booking_and_prices_work(monkeypa
         try:
             async with Session() as s:
                 await seed_demo_salon(s)
-                biz = (await s.execute(select(Business).limit(1))).scalar_one()
+                # 21 Dec degradefix: demo business ko uski seed key se
+                # chuno. limit(1) koi bhi pehli business utha leta tha —
+                # dashboard tests ki banayi test-business pehle aa jaye
+                # to us par "Haircut" nahi milta aur scalar_one gir
+                # jata tha (NoResultFound, suite order par nirbhar).
+                biz = (
+                    await s.execute(
+                        select(Business).where(
+                            Business.wa_phone_number_id == "demo_salon_phone_id"
+                        )
+                    )
+                ).scalar_one()
                 svc = (
                     await s.execute(select(Service).where(Service.business_id == biz.id, Service.name == "Haircut"))
                 ).scalar_one()

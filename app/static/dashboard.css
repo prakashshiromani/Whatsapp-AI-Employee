@@ -40,6 +40,7 @@ body {
   -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
 }
 body.motion-kam { --dur: 1ms; }
+body.no-nav { padding-bottom: 24px; }
 @media (prefers-reduced-motion: reduce) { body:not(.motion-full) { --dur: 1ms; } }
 button { font: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent;
   transition: background .18s var(--ease), color .18s var(--ease), border-color .18s var(--ease),
@@ -291,6 +292,9 @@ pre.raw { white-space: pre-wrap; font-size: 13px; background: var(--brand-soft);
 .appr .expiry svg { width: 14px; height: 14px; stroke: currentColor; }
 .appr-btns { display: grid; grid-template-columns: 1.25fr 1fr; gap: 10px; }
 .appr-btns form { display: contents; }
+.appr-quote { margin: 6px 0 0; font-size: 13px; font-weight: 600; color: var(--muted); font-style: italic; }
+.appr-warn { margin: 8px 0 0; font-size: 13px; font-weight: 700; color: var(--bad); background: var(--bad-bg);
+  border: 1px solid #fecaca; border-radius: 10px; padding: 9px 12px; }
 .appr-btns button { border: 0; border-radius: 12px; font-size: 15px; font-weight: 700; min-height: 48px;
   display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; }
 .appr-btns button svg { width: 17px; height: 17px; stroke: currentColor; }
@@ -432,7 +436,6 @@ pre.raw { white-space: pre-wrap; font-size: 13px; background: var(--brand-soft);
 .field-icon-wrap { position: relative; display: block; }
 .field-icon-wrap .field-icon { position: absolute; left: 13px; top: 50%; transform: translateY(-50%);
   width: 19px; height: 19px; stroke: var(--muted); pointer-events: none; }
-.field-icon-wrap input { padding-left: 42px; }
 .field-icon-wrap:has(.eye-btn) input { padding-right: 48px; }
 .eye-btn { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 40px; height: 40px;
   display: grid; place-items: center; background: none; border: 0; cursor: pointer; color: var(--muted); }

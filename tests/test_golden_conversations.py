@@ -3656,3 +3656,146 @@ def test_g41_closed_date_clear_reply():
             await s.commit()
 
     _run(_case)
+
+
+# ---------------------------------------------------------------------------
+# 21 Dec discountfix: target-price ("1900 me kar do" = final price)
+# Phone proof bug: bot ne 1900 ko discount samjha, booking Rs600 par bani.
+# ---------------------------------------------------------------------------
+
+
+def test_discount_parser_target_vs_amount():
+    """Parser: target price, explicit amount, percent, ambiguous, target-high."""
+    from app.services.approval import parse_discount_detailed_text
+
+    cases = [
+        ("Keratin karwana hai, 1900 me kar do, discount chahiye", 2500, (600, None, False)),
+        ("Keratin par 600 discount do", 2500, (600, None, False)),
+        ("Keratin par 1900 discount do", 2500, (1900, None, False)),
+        ("10% discount do", 2500, (250, None, False)),
+        ("3000 me kar do, discount chahiye", 2500, (None, None, True)),
+        ("Keratin karwana hai, kuch discount kar do, 1900 chalega", 2500, (None, 1900, False)),
+        ("discount chahiye", 2500, (None, None, False)),
+        ("final price 1900 kar do", 2500, (600, None, False)),
+        ("600 kam kar do", 2500, (600, None, False)),
+        ("kal 22 dec ko Keratin par 600 discount do", 2500, (600, None, False)),
+    ]
+    for text, price, expected in cases:
+        got = parse_discount_detailed_text(text, price)
+        assert got == expected, f"{text!r}: {got} != {expected}"
+
+
+def test_g42_target_price_discount_approval_card():
+    """Dirty-state: "1900 me kar do" -> Rs600 discount approval -> card
+    Total 2500 / Discount 600 / Actual 1900 -> confirm -> ID (21 Dec
+    phone-proof wala asal message, ulta matlab kabhi nahi)."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g42-target")
+        cust_ids.append(cust.id)
+        admin = await _owner_admin(s, biz)
+        message, slot_ist = await _free_keratin_slot(s, biz)
+        message = message.replace("600 discount do", "1900 me kar do, discount chahiye")
+
+        r = await _turn(s, biz, cust, conv, message)
+        assert r.get("approval_pending") is True, r
+        reply_flat = r["reply"].replace(",", "")
+        assert "600" in reply_flat and "1900" in reply_flat, r["reply"]
+        assert "1900 discount" not in reply_flat, r["reply"]
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None
+        _assert_approval_fresh(appr)
+        action = dict(appr.action or {})
+        assert int(action.get("discount_inr") or 0) == 600, action
+        assert int(action.get("final_price_inr") or 0) == 1900, action
+        assert await _appointments(s, cust) == []
+
+        fake = _FakeSender()
+        out = await decide_approval(
+            appr.id,
+            payload=ApprovalDecision(decision="approved"),
+            admin=admin,
+            db=s,
+            sender=fake,
+        )
+        assert out["customer_message_sent"] is True, out
+        card = " ".join(t for _, t, _ in fake.buttons).replace(",", "")
+        assert "Total price" in card and "₹2500" in card, card
+        assert "Discount" in card and "₹600" in card, card
+        assert "Actual price" in card and "₹1900" in card, card
+        assert "₹600" not in card.split("Actual price")[-1], card
+        assert await _appointments(s, cust) == []
+
+        r = await _turn(s, biz, cust, conv, "haan")
+        assert "Appointment ID" in r["reply"], r["reply"]
+        assert "1900" in r["reply"].replace(",", ""), r["reply"]
+        appts = await _appointments(s, cust)
+        assert len(appts) == 1 and appts[0].status == "confirmed", appts
+        assert appts[0].starts_at.astimezone(IST) == slot_ist
+
+    _run(_case)
+
+
+def test_g43_ambiguous_discount_clarify_then_final():
+    """Ambiguous number par andaza nahi: bot poochhe final price ya
+    discount; customer "final price" bole to wahi number target bane."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g43-clarify")
+        cust_ids.append(cust.id)
+        r = await _turn(
+            s, biz, cust, conv,
+            "Keratin karwana hai, kuch discount kar do, 1900 chalega",
+        )
+        assert r.get("approval_pending") is not True, r
+        reply_flat = r["reply"].replace(",", "")
+        assert "final price" in reply_flat and "1900" in reply_flat, r["reply"]
+        assert "600" in reply_flat, r["reply"]
+        assert await _appointments(s, cust) == []
+
+        r = await _turn(s, biz, cust, conv, "final price")
+        assert r.get("approval_pending") is True, r
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None
+        action = dict(appr.action or {})
+        assert int(action.get("discount_inr") or 0) == 600, action
+        assert int(action.get("final_price_inr") or 0) == 1900, action
+
+    _run(_case)
+
+
+def test_g44_explicit_big_discount_stays_amount():
+    """Explicit "1900 discount do" discount amount hi rahega (1900) —
+    target samajh kar 600 kabhi nahi banega; approval gate par jayega."""
+
+    async def _case(s, biz, cust_ids):
+        cust, conv = await _new_customer(s, biz, "g44-explicit")
+        cust_ids.append(cust.id)
+        r = await _turn(s, biz, cust, conv, "Keratin par 1900 discount do")
+        assert r.get("approval_pending") is True, r
+        appr = (
+            await s.execute(
+                select(Approval).where(
+                    Approval.conversation_id == conv.id, Approval.status == "pending"
+                )
+            )
+        ).scalars().first()
+        assert appr is not None
+        action = dict(appr.action or {})
+        assert int(action.get("discount_inr") or 0) == 1900, action
+        assert int(action.get("final_price_inr") or 0) == 600, action
+        assert await _appointments(s, cust) == []
+
+    _run(_case)

@@ -565,6 +565,50 @@ def _has_cancel(text: str) -> bool:
     )
 
 
+def _resolve_discount_ask_reply(
+    msg: str, price_inr: int, prev_dc: dict
+) -> tuple[int | None, int | None]:
+    """Discount-ask ke jawab se (discount, ambiguous_number) nikalo.
+
+    21 Dec discountfix: clarify ke baad customer "final price" bole to
+    purana ambiguous number TARGET price hai; "discount" bole to wahi
+    number discount amount hai. Aam ask ("kitna discount?") ke baad
+    akela number discount amount hai (g24), par target pattern
+    ("1900 me kar do") hamesha final price. Clarify ke baad phir se
+    akela number aaye to andaza nahi — dobara clarify.
+    """
+    from app.services.approval import parse_discount_detailed_text
+
+    low = " ".join((msg or "").lower().split())
+    if not low or price_inr <= 0:
+        return None, None
+    discount, _amb, _high = parse_discount_detailed_text(msg, price_inr)
+    if discount is not None:
+        return min(int(discount), price_inr), None
+    _bare = re.search(
+        r"\b(\d{2,6})\b(?!\s*(?:baje|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|am|pm|tareekh|tarikh)\b)",
+        low,
+    )
+    bare = int(_bare.group(1)) if _bare is not None else None
+    prev_amb = prev_dc.get("ambiguous_inr")
+    if prev_amb:
+        prev_amb = int(prev_amb)
+        if "final" in low or "last" in low:
+            target = bare if bare is not None else prev_amb
+            if 0 < target < price_inr:
+                return price_inr - target, None
+            return None, prev_amb
+        if any(w in low for w in ("discount", "off", "chhoot", "chhut", "kam")):
+            amount = bare if bare is not None else prev_amb
+            return max(0, min(amount, price_inr)), None
+        if bare is not None:
+            return None, bare
+        return None, prev_amb
+    if bare is not None:
+        return max(0, min(bare, price_inr)), None
+    return None, None
+
+
 def classify_intent(
     message: str,
     has_pending: bool,
@@ -1156,25 +1200,32 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                 # state me hai, amount live total se parse hota hai.
                 _prev_dc = state.get("discount_context") or {}
                 if _prev_dc.get("scope") == "order" and _prev_dc.get("ask_amount"):
-                    from app.services.approval import parse_discount_amount_text
-
                     _live_total_ask = sum(
                         int(float(it["price_inr"])) for it in _po_items if it.get("price_inr") is not None
                     )
-                    _amt = parse_discount_amount_text(msg, _live_total_ask) if _live_total_ask > 0 else None
-                    if _amt is None and _live_total_ask > 0:
-                        # Fix38 G (g24): ask ke baad akela amount
-                        # ("500 kar do") me discount shabd nahi hota,
-                        # isliye aam parser use amount nahi manta.
-                        # Ask context server state me pakka hai, isliye
-                        # bare number yahan amount hai (tarih/samaj
-                        # wale number kabhi nahi).
-                        _bare = re.search(
-                            r"\b(\d{2,6})\b(?!\s*(?:baje|dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|am|pm|tareekh|tarikh)\b)",
-                            " ".join((msg or "").lower().split()),
-                        )
-                        if _bare is not None:
-                            _amt = int(_bare.group(1))
+                    # 21 Dec discountfix: ask-jawab resolver — target
+                    # pattern final price, clarify ke baad "final"/
+                    # "discount" shabd purane number ka matlab tay
+                    # karta hai; aam ask par akela number discount
+                    # amount hai (g24 barkarar).
+                    _amt, _amb_ask = (
+                        _resolve_discount_ask_reply(msg, _live_total_ask, _prev_dc)
+                        if _live_total_ask > 0
+                        else (None, None)
+                    )
+                    if _amt is None and _amb_ask is not None:
+                        req = {
+                            "scope": "order",
+                            "items": _po_items,
+                            "service_id": 0,
+                            "service_name": " + ".join(it["name"] for it in _po_items),
+                            "price_inr": _live_total_ask,
+                            "discount_inr": None,
+                            "final_price_inr": None,
+                            "needs_approval": False,
+                            "ask_amount": True,
+                            "ambiguous_inr": _amb_ask,
+                        }
                     if _amt is not None:
                         _amt = max(0, min(int(_amt), _live_total_ask))
                         _limit_ask = discount_limit_inr(biz_row)
@@ -1198,6 +1249,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "service_name": req["service_name"],
                         "price_inr": req["price_inr"],
                         "ask_amount": True,
+                        "ambiguous_inr": req.get("ambiguous_inr"),
                         "source": "discount_ask",
                     }
                 elif req.get("needs_approval"):
@@ -1215,7 +1267,62 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "source": "within_limit",
                     }
         matched_rows = [s for s in service_rows if int(s.id) in detected]
-        if biz_row is not None and matched_rows and not has_pending_order:
+        # 21 Dec discountfix: single-service discount-ask ka jawab.
+        # Jawab me service ka naam nahi hota ("final price", "500 kar
+        # do"), isliye matched_rows par nirbhar nahi — purana ask
+        # context (service + price server state me) hi sach hai.
+        _prev_dc_svc = state.get("discount_context") or {}
+        _ask_reply_handled = False
+        if (
+            biz_row is not None
+            and not has_pending_order
+            and _prev_dc_svc.get("ask_amount")
+            and _prev_dc_svc.get("scope") != "order"
+            and _prev_dc_svc.get("service_id")
+        ):
+            _price_ask = int(_prev_dc_svc.get("price_inr") or 0)
+            _amt_s, _amb_s = (
+                _resolve_discount_ask_reply(msg, _price_ask, _prev_dc_svc)
+                if _price_ask > 0
+                else (None, None)
+            )
+            if _amt_s is not None:
+                _limit_s = discount_limit_inr(biz_row)
+                _req_s = {
+                    "service_id": int(_prev_dc_svc["service_id"]),
+                    "service_name": _prev_dc_svc.get("service_name") or "Service",
+                    "price_inr": _price_ask,
+                    "discount_inr": _amt_s,
+                    "final_price_inr": _price_ask - _amt_s,
+                    "needs_approval": _amt_s > _limit_s or _amt_s >= _price_ask,
+                    "ask_amount": False,
+                }
+                _ask_reply_handled = True
+                if _req_s["needs_approval"]:
+                    intent = "approval"
+                    approval_request = _req_s
+                else:
+                    intent = "booking"
+                    discount_fresh = {
+                        "service_id": _req_s["service_id"],
+                        "service_name": _req_s["service_name"],
+                        "price_inr": _price_ask,
+                        "discount_inr": _amt_s,
+                        "final_price_inr": _req_s["final_price_inr"],
+                        "source": "within_limit",
+                    }
+            elif _amb_s is not None:
+                _ask_reply_handled = True
+                intent = "booking"
+                discount_fresh = {
+                    "service_id": int(_prev_dc_svc["service_id"]),
+                    "service_name": _prev_dc_svc.get("service_name") or "Service",
+                    "price_inr": _price_ask,
+                    "ask_amount": True,
+                    "ambiguous_inr": _amb_s,
+                    "source": "discount_ask",
+                }
+        if biz_row is not None and matched_rows and not has_pending_order and not _ask_reply_handled:
             req = detect_discount_request(
                 msg, matched_rows, limit_inr=discount_limit_inr(biz_row)
             )
@@ -1227,6 +1334,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "service_name": req["service_name"],
                         "price_inr": req["price_inr"],
                         "ask_amount": True,
+                        "ambiguous_inr": req.get("ambiguous_inr"),
                         "source": "discount_ask",
                     }
                 elif req.get("needs_approval"):
