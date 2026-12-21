@@ -147,10 +147,21 @@ _PERCENT_RE = re.compile(r"(\d{1,3})\s*(?:%|percent|pratishat)")
 # 21 Dec phone proof bug: "1900 me kar do" ko 1900 discount samajh
 # liya gaya tha (booking Rs600 par bani) — target pehle pakdo.
 _TARGET_RES = (
-    re.compile(r"(\d{2,6})\s*(?:me|mein|tak|par)\s+(?:kar|ho|de|milega|milegi|mil|chahiye|chalega|chalegi)\b"),
+    re.compile(r"(\d{2,6})\s*(?:me|mein|mai|tak|par)\s+(?:kar|ho|de|milega|milegi|mil|chahiye|chalega|chalegi|sakta|sakti|jayega|jayegi)\b"),
     re.compile(r"(?:final|last)\s*(?:price|rate|daam)?\s*(?:₹|rs\.?|rupaye)?\s*(\d{2,6})"),
     re.compile(r"(\d{2,6})\s*(?:final|last)\b"),
     re.compile(r"(?:price|rate|daam)\s*(?:₹|rs\.?|rupaye)?\s*(\d{2,6})\s*(?:kar|ho|de)\b"),
+    # Devanagari target: "1800 में हो जाएगा" ("me" wala roop saaf hai).
+    re.compile(r"(\d{2,6})\s*(?:में|मे)\s*(?:हो|कर|मिलेगा|मिलेगी|चलेगा|चलेगी)"),
+)
+# Counter-offer-only target roop: negotiation context me "1800 chalega" /
+# "1800 ho jayega" FINAL price ka offer hai (Q13). Fresh discount maang
+# me yahi roop ambiguous rehta hai — g43 contract: "1900 chalega" par
+# bot final-price-vs-discount clarify poochhta hai, andaza nahi lagata.
+# Isliye ye patterns sirf detect_counter_offer (counter_offer=True) par
+# chalte hain, aam parser par nahi.
+_COUNTER_TARGET_RES = (
+    re.compile(r"(\d{2,6})\s+(?:chalega|chalegi|ho\s+jayega|ho\s+jayegi|ho\s+sakta|ho\s+sakti|milega|milegi)\b"),
 )
 # Explicit discount-amount: number discount/off/chhoot/kam ke bilkul
 # paas ho ("600 discount", "discount 600", "600 off", "600 kam kar do").
@@ -235,7 +246,7 @@ def _price_int(svc: Any) -> int:
 
 
 def _parse_discount_detailed(
-    text_low: str, price_inr: int
+    text_low: str, price_inr: int, *, counter_offer: bool = False
 ) -> tuple[int | None, int | None, bool]:
     """Discount parse detail ke saath: (discount, ambiguous_number, target_high).
 
@@ -244,6 +255,9 @@ def _parse_discount_detailed(
     2. Target price ("1900 me kar do", "final price 1900") — number
        FINAL price hai; discount = price − target. Target >= price ho
        to target_high=True (discount maang hi nahi banti).
+       counter_offer=True (negotiation context) par bare counter roop
+       ("1800 chalega", "1800 ho jayega") bhi target hain; fresh maang
+       me wahi roop ambiguous rehta hai (g43) — clarify hoga.
     3. Explicit amount ("600 discount", "discount 600", "600 off",
        "600 kam") — number discount shabd ke bilkul paas.
     4. Ambiguous bare number — discount shabd hai par number na target
@@ -255,7 +269,8 @@ def _parse_discount_detailed(
         pct = int(m.group(1))
         if pct > 0:
             return (price_inr * pct + 50) // 100, None, False
-    for rx in _TARGET_RES:
+    target_res = _TARGET_RES + (_COUNTER_TARGET_RES if counter_offer else ())
+    for rx in target_res:
         m = rx.search(text_low)
         if m:
             target = int(m.group(1))
@@ -293,13 +308,17 @@ def _parse_discount_amount(text_low: str, price_inr: int) -> int | None:
 
 
 def parse_discount_detailed_text(
-    text: str, price_inr: int
+    text: str, price_inr: int, *, counter_offer: bool = False
 ) -> tuple[int | None, int | None, bool]:
-    """Public wrapper: (discount, ambiguous_number, target_high)."""
+    """Public wrapper: (discount, ambiguous_number, target_high).
+
+    counter_offer=True sirf negotiation context ke liye hai (bare
+    "1800 chalega" target); default fresh-maang wala g43 contract hai.
+    """
     low = " ".join((text or "").lower().split())
     if not low:
         return None, None, False
-    return _parse_discount_detailed(low, price_inr)
+    return _parse_discount_detailed(low, price_inr, counter_offer=counter_offer)
 
 
 _WITHDRAWAL_PHRASES = (
@@ -405,6 +424,101 @@ def detect_discount_request(
         "final_price_inr": final_price,
         "needs_approval": needs_approval,
         "ask_amount": False,
+    }
+
+
+# Counter-offer parse se pehle samay/tareekh wale number hata do —
+# "11:30" ka 11 ya "21 tarikh" ka 21 kabhi paise ka signal nahi hai.
+_COUNTER_STRIP_RES = (
+    re.compile(r"\d{1,2}:\d{2}"),
+    re.compile(r"\b\d{1,2}\s*(?:baje|am|pm)\b"),
+    re.compile(
+        r"\b\d{1,2}\s*(?:dec|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|tarikh|tareekh)\b"
+    ),
+)
+
+
+def detect_counter_offer(
+    text: str,
+    *,
+    service_id: int,
+    service_name: str,
+    price_inr: int,
+    limit_inr: int,
+    allow_bare: bool = False,
+) -> dict[str, Any] | None:
+    """Negotiation context me customer ka counter-offer pakdo (Q13).
+
+    detect_discount_request se farak: yahan "discount" shabd zaroori
+    nahi — service + price server state (negotiation context) se aata
+    hai, isliye "1800 mai ho sakta hai" jaisa jawab bhi paise ka
+    signal hai. Parse wahi _parse_discount_detailed hai (target pehle,
+    phir explicit, percent sabse pehle) — doosri parsing nahi banti.
+    Yahan counter_offer=True hai: bare "1800 chalega" negotiation me
+    target offer hai, jabki fresh maang me wahi ambiguous hai (g43).
+
+    Return:
+    - None: paise ka koi signal nahi (aam booking raasta chalega).
+    - {"signal": "withdrawn"}: customer ne discount maang wapas li.
+    - {"signal": "full_price"}: target price ke barabar/zyada hai —
+      customer poori keemat par raazi hai, discount maang nahi banti.
+    - warna detect_discount_request jaisa req dict (+ counter_offer
+      nishan): needs_approval / ask_amount / within-limit.
+
+    allow_bare: akela number ("1800") sirf asal negotiation context
+    (reject/expire ke baad, ya discount card khula ho) me ambiguous
+    clarify banta hai. Sirf price-offer marker par akela number
+    signal nahi hai — tareekh/samaj ke number galti se clarify na
+    ban jayein. Ambiguous number 100 se chhota ya price se bada ho
+    to signal nahi (samaj/ginti/phone jaisa number).
+    """
+    low = " ".join((text or "").lower().split())
+    if not low or price_inr <= 0:
+        return None
+    if is_discount_withdrawal(low):
+        return {"signal": "withdrawn"}
+    if any(w in low for w in _PRICE_ATTACK_WORDS):
+        return None
+    cleaned = low
+    for rx in _COUNTER_STRIP_RES:
+        cleaned = rx.sub(" ", cleaned)
+    discount, ambiguous, target_high = _parse_discount_detailed(
+        cleaned, price_inr, counter_offer=True
+    )
+    if target_high:
+        return {"signal": "full_price"}
+    if discount is None:
+        if (
+            allow_bare
+            and ambiguous is not None
+            and 100 <= ambiguous <= price_inr
+        ):
+            return {
+                "service_id": int(service_id),
+                "service_name": service_name,
+                "price_inr": price_inr,
+                "discount_inr": None,
+                "final_price_inr": None,
+                "needs_approval": False,
+                "ask_amount": True,
+                "ambiguous_inr": ambiguous,
+                "counter_offer": True,
+            }
+        return None
+    if discount <= 0:
+        return None
+    discount = min(discount, price_inr)
+    final_price = price_inr - discount
+    needs_approval = discount > limit_inr or discount >= price_inr
+    return {
+        "service_id": int(service_id),
+        "service_name": service_name,
+        "price_inr": price_inr,
+        "discount_inr": discount,
+        "final_price_inr": final_price,
+        "needs_approval": needs_approval,
+        "ask_amount": False,
+        "counter_offer": True,
     }
 
 

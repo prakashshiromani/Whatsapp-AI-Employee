@@ -628,6 +628,88 @@ def _badge(status: str) -> tuple[str, str]:
     return _STATUS_BADGES.get(status or "", ("cold", status or "—"))
 
 
+# UI fix pack 21 Dec (Q4/Q5): booking status ke rang + bhasha-wise label.
+# Confirmed neela, Completed grey, Cancelled laal, No-show amber —
+# rang ke saath text label hamesha hai (sirf rang par bharosa nahi).
+_BOOKING_BADGE_VARIANTS = {
+    "confirmed": "info",
+    "completed": "done",
+    "cancelled": "cancel",
+    "no_show": "noshow",
+}
+
+
+def _title_name(name: str | None) -> str:
+    """Q10: customer naam display ke liye Title Case ("prakash" ->
+    "Prakash"). Sirf display hai — DB ka naam nahi badalta. Number
+    (wa_id) waisa ka waisa rehta hai."""
+    text = (name or "").strip()
+    if not text or text[0].isdigit():
+        return text
+    return " ".join(w[:1].upper() + w[1:] for w in text.split())
+
+
+def _bold_parts(text: str, pattern: str) -> list[dict[str, Any]]:
+    """Text ko (sadharan, bold) tukdon me baanto — template <b> lagata
+    hai. Q10: quote ke number/rakam aur expiry ki duration bold."""
+    parts: list[dict[str, Any]] = []
+    pos = 0
+    for m in re.finditer(pattern, text or ""):
+        if m.start() > pos:
+            parts.append({"text": text[pos : m.start()], "bold": False})
+        parts.append({"text": m.group(0), "bold": True})
+        pos = m.end()
+    if pos < len(text or ""):
+        parts.append({"text": text[pos:], "bold": False})
+    return parts or [{"text": text or "", "bold": False}]
+
+
+def _booking_badge(status: str, lang: str) -> tuple[str, str]:
+    """Booking status ka (variant, label) admin ki bhasha me."""
+    variant = _BOOKING_BADGE_VARIANTS.get(status or "")
+    if variant is None:
+        return _badge(status)
+    return variant, translate(lang, f"bookings.status_{status}")
+
+
+def _group_bookings(
+    items: list[dict[str, Any]], is_today: bool
+) -> list[dict[str, Any]]:
+    """Bookings ko sections me baanto (Q4).
+
+    Aaj ke din: time beet chuki confirmed bookings "needs_update" me
+    sabse upar, phir aane wali confirmed ("upcoming"), phir ho chuki
+    ("earlier" — completed/cancelled/no-show). Dusre dinon par ek hi
+    chronological list rehti hai (koi grouping nahi).
+
+    Har item me "status" aur "is_past" (starts_at < abhi) hona chahiye.
+    Khaali sections nahi bante.
+    """
+    if not is_today:
+        return [{"key": "all", "title_key": None, "items": items}] if items else []
+    needs_update = [
+        a for a in items if a["status"] == "confirmed" and a["is_past"]
+    ]
+    upcoming = [
+        a for a in items if a["status"] == "confirmed" and not a["is_past"]
+    ]
+    earlier = [a for a in items if a["status"] != "confirmed"]
+    sections = []
+    if needs_update:
+        sections.append(
+            {"key": "needs_update", "title_key": "bookings.needs_update", "items": needs_update}
+        )
+    if upcoming:
+        sections.append(
+            {"key": "upcoming", "title_key": "bookings.upcoming", "items": upcoming}
+        )
+    if earlier:
+        sections.append(
+            {"key": "earlier", "title_key": "bookings.earlier", "items": earlier}
+        )
+    return sections
+
+
 _WEEK_LABELS = ["Som", "Mangal", "Budh", "Guru", "Shukra", "Shani", "Ravi"]
 _DAY_KEYS_I18N = ["day.mon", "day.tue", "day.wed", "day.thu", "day.fri", "day.sat", "day.sun"]
 _DAYFULL_KEYS_I18N = ["dayfull.mon", "dayfull.tue", "dayfull.wed", "dayfull.thu", "dayfull.fri", "dayfull.sat", "dayfull.sun"]
@@ -1348,7 +1430,8 @@ async def home_page(
     for a, c, s in rows:
         _letter, _icls = _ini(c.name or c.wa_id)
         _hm, _ampm = _time_split(a.starts_at, tz)
-        _bv, _bl = _badge(a.status)
+        # Q5: home par bhi wahi status rang/label jo Bookings par hai
+        _bv, _bl = _booking_badge(a.status, _admin_lang(admin))
         today_list.append(
             {
                 "id": a.id,
@@ -1382,12 +1465,10 @@ async def home_page(
         )
     ).scalar_one()
     _diff = len(today_list) - int(_yesterday_count)
-    if _diff > 0:
-        delta_bookings = f"+{_diff} kal se"
-    elif _diff < 0:
-        delta_bookings = f"{_diff} kal se"
+    if _diff != 0:
+        delta_bookings = _msg(admin, "report.delta_yesterday", delta=f"{_diff:+d}")
     else:
-        delta_bookings = "Kal jitni hi"
+        delta_bookings = _msg(admin, "home.delta_same")
     week_chart, week_total = await _week_collection_chart(db, biz.id, tz, admin)
     _cost_7d_start, _ = _day_bounds(today - timedelta(days=6), tz)
     _cost_7d = (
@@ -1649,7 +1730,10 @@ async def bookings_page(
     except ValueError:
         sel_date = today
 
-    # Din chips — aaj se 7 din, har din ka asal count
+    # Din chips — aaj se 7 din, har din ka asal count (Q3: ek-line strip;
+    # band din par laal nishan, P6 calendar wala hi data)
+    _closed_dates = _booking_settings(biz)["closed_dates"]
+    _closed_wd = _closed_weekdays(biz)
     chips: list[dict[str, Any]] = []
     for i in range(7):
         d = today + timedelta(days=i)
@@ -1668,8 +1752,14 @@ async def bookings_page(
             {
                 "date": d.isoformat(),
                 "label": d.strftime("%a %d %b"),
+                "dow": d.strftime("%a"),
+                "dnum": d.day,
                 "count": cnt,
                 "active": d == sel_date,
+                "is_today": d == today,
+                # JS weekday number (0=Sunday) — _closed_weekdays jaisa.
+                "closed": d.isoformat() in _closed_dates
+                or ((d.weekday() + 1) % 7) in _closed_wd,
             }
         )
 
@@ -1689,11 +1779,13 @@ async def bookings_page(
             .order_by(Appointment.starts_at.asc())
         )
     ).all()
+    _lang = _admin_lang(admin)
+    _now = datetime.now(tz)
     appointments = []
     for a, c, s, stf in rows:
         _letter, _icls = _ini(c.name or c.wa_id)
         _hm, _ampm = _time_split(a.starts_at, tz)
-        _bv, _bl = _badge(a.status)
+        _bv, _bl = _booking_badge(a.status, _lang)
         appointments.append(
             {
                 "id": a.id,
@@ -1712,10 +1804,15 @@ async def bookings_page(
                 "badge_variant": _bv,
                 "badge_label": _bl,
                 "can_act": a.status == "confirmed",
+                # Q4: business timezone me time beet gaya?
+                "is_past": a.starts_at.astimezone(tz) < _now,
+                "date_label": a.starts_at.astimezone(tz).strftime("%a, %d %b"),
                 "start_date": a.starts_at.astimezone(tz).date().isoformat(),
                 "start_hhmm": a.starts_at.astimezone(tz).strftime("%H:%M"),
             }
         )
+    _is_today = sel_date == today
+    sections = _group_bookings(appointments, _is_today)
     ctx = await _ctx(
         db,
         admin,
@@ -1727,10 +1824,14 @@ async def bookings_page(
             "sel_date": sel_date.isoformat(),
             "sel_label": sel_date.strftime("%A, %d %B"),
             "appointments": appointments,
+            # Q1-Q4: sections (needs_update/upcoming/earlier) + aaj ka flag
+            "sections": sections,
+            "is_today": _is_today,
+            "total_count": len(appointments),
             # P6 calendar: band din ke nishan (khaas chhutti +
             # hafte ke band din, 0=Sunday wale number).
-            "closed_dates": _booking_settings(biz)["closed_dates"],
-            "closed_weekdays": _closed_weekdays(biz),
+            "closed_dates": _closed_dates,
+            "closed_weekdays": _closed_wd,
             "msg": msg,
             "err": err,
         },
@@ -1921,7 +2022,9 @@ async def approvals_page(
     approvals = []
     for a, c in rows:
         action = a.action or {}
-        _first_name = (c.name or "Customer").split()[0]
+        # Q10: naam display me Title Case ("prakash" -> "Prakash"); DB nahi badalta
+        _display_name = _title_name(c.name or c.wa_id)
+        _first_name = _display_name.split()[0] if _display_name else "Customer"
         if action.get("type") == "discount":
             label = f"Discount ₹{action.get('discount_inr')} — {action.get('service_name') or 'Service'}"
             # P20: preview wala body — price strip me rakam pehle se hai,
@@ -1970,10 +2073,11 @@ async def approvals_page(
         # decide_approval me hai.
         _high_discount = _high_discount or bool(action.get("high_discount"))
         _customer_msg = str(action.get("customer_message") or "").strip() if _is_discount else ""
+        _expires_text = _expires_in(a.expires_at, tz, admin)
         approvals.append(
             {
                 "id": a.id,
-                "customer_name": c.name or c.wa_id,
+                "customer_name": _display_name,
                 "ini": _letter,
                 "ini_class": _icls,
                 "tag": _tag,
@@ -1984,7 +2088,12 @@ async def approvals_page(
                 "pct_off": _pct_off,
                 "high_discount": _high_discount,
                 "customer_message": _customer_msg,
-                "expires_in": _expires_in(a.expires_at, tz, admin),
+                # Q10: quote ke number/rakam bold; expiry ki duration bold
+                "customer_message_parts": _bold_parts(
+                    _customer_msg, r"₹?\d[\d,]*(?:\.\d+)?%?"
+                ),
+                "expires_in": _expires_text,
+                "expires_parts": _bold_parts(_expires_text, r"\d+\s*\S+"),
                 "action_label": label,
                 "detail": detail,
                 "amount": _money(Decimal(str(action["amount_inr"] if action.get("amount_inr") is not None else action["discount_inr"]))) if (action.get("amount_inr") is not None or action.get("discount_inr") is not None) else None,
@@ -2014,7 +2123,7 @@ async def approvals_page(
             "ini_class": _ini(c.name or c.wa_id)[1],
             "status_label": _badge("withdrawn" if (a.action or {}).get("withdrawn") else a.status)[1],
             "when_rel": _rel_time(a.decided_at or a.created_at, tz),
-            "customer_name": c.name or c.wa_id,
+            "customer_name": _title_name(c.name or c.wa_id),
             "action_label": (
                 (
                     f"Discount ₹{(a.action or {}).get('discount_inr')} — {(a.action or {}).get('service_name') or 'Service'}"
@@ -2636,7 +2745,7 @@ async def report_page(
             # Report khulte hi shaant report chime + toast (demo: Subah
             # Report). Sirf default range par — date badal kar dekhne par
             # baar-baar nahi bajega.
-            **({"msg": "Report taiyaar hai"} if not date_from and not date_to and not _period_param else {}),
+            **({"msg": _msg(admin, "report.ready")} if not date_from and not date_to and not _period_param else {}),
             "date_from": d_from.isoformat(),
             "date_to": d_to.isoformat(),
             # P6 calendar: band din ke nishan (bookings wala hi data).
@@ -3123,7 +3232,7 @@ async def services_page(
             "name": s.name,
             "ini": _ini(s.name)[0],
             "ini_class": _ini(s.name)[1],
-            "state_label": "Chalu" if s.active else "Band",
+            "state_label": _msg(admin, "settings.staff_active") if s.active else _msg(admin, "settings.staff_inactive"),
             "active": s.active,
             "working_hours": s.working_hours or {},
         }
@@ -3346,7 +3455,7 @@ async def settings_page(
                 "name": s.name,
                 "ini": _ini(s.name)[0],
                 "ini_class": _ini(s.name)[1],
-                "state_label": "Chalu" if s.active else "Band",
+                "state_label": _msg(admin, "settings.staff_active") if s.active else _msg(admin, "settings.staff_inactive"),
                 "active": s.active,
                 "break_start": _break_start,
                 "break_end": _break_end,
@@ -3449,7 +3558,7 @@ async def settings_page(
             "booking_min_lead_minutes": booking_cfg["min_lead_minutes"],
             "booking_buffer_min": booking_cfg["buffer_min"],
             "closed_dates_rows": closed_dates_rows,
-            "wa_number_masked": ("••••" + str(biz.wa_phone_number_id)[-4:]) if biz.wa_phone_number_id else "—",
+            "wa_number_masked": ("••••" + str(biz.wa_phone_number_id)[-4:]) if str(biz.wa_phone_number_id or "").isdigit() and len(str(biz.wa_phone_number_id)) >= 4 else "—",
             "wa_window_open": wa_window_open,
             "wa_last_msg": wa_last_msg,
             "wa_window_closes": wa_window_closes,
@@ -4237,7 +4346,8 @@ async def onboarding_page(
             # "number connect nahi hai" line dikhata hai.
             "wa_number_masked": (
                 "••••" + str(biz.wa_phone_number_id)[-4:]
-                if biz.wa_phone_number_id
+                if str(biz.wa_phone_number_id or "").isdigit()
+                and len(str(biz.wa_phone_number_id)) >= 4
                 else ""
             ),
             "wa_connected": _wa_connected,

@@ -7,7 +7,7 @@
    - Page/HTML/API (customer data wala): network-first, CACHE KABHI NAHI.
      Network fail ho to navigation par saada offline page (koi data nahi).
    - Sirf GET handle hota hai; POST seedha network par jata hai. */
-var CACHE_VERSION = 'wa-admin-v4';
+var CACHE_VERSION = 'wa-admin-v5';
 var FONT_CACHE = 'wa-admin-fonts-v1';
 var KEEP_CACHES = [CACHE_VERSION, FONT_CACHE];
 

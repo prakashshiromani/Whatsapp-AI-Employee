@@ -24,11 +24,11 @@
   </a>
 </div>
 {% if failed_jobs %}
-<a class="note" href="/dashboard/settings"><span><b data-live="failed_jobs">{{ failed_jobs }}</b> message fail hue hain — Settings dekhein, wahan se Chat par dobara bhejne ka button milega.</span></a>
+<a class="note" href="/dashboard/settings"><span><b data-live="failed_jobs">{{ failed_jobs }}</b>{{ t('home.failed_note_post') }}</span></a>
 {% endif %}
-<a class="doc-strip" href="/dashboard/documents" aria-label="Documents: sthiti dekho">
+<a class="doc-strip" href="/dashboard/documents" aria-label="{{ t('home.docs_aria') }}">
   <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
-  <span class="set-main"><b>{{ t('more.documents') }}</b><span>{% if docs_ready %}<i class="doc-dot ok"></i>{{ docs_ready }} {{ t('home.docs_ready') }}{% endif %}{% if docs_ready and docs_processing %} · {% endif %}{% if docs_processing %}<i class="doc-dot pend"></i>{{ docs_processing }} {{ t('home.docs_reading') }}{% endif %}{% if not docs_ready and not docs_processing %}{{ t('home.no_docs') }}{% endif %}{% if docs_stuck %} — ek document 10 minute se zyada atka hai{% endif %}</span></span>
+  <span class="set-main"><b>{{ t('more.documents') }}</b><span>{% if docs_ready %}<i class="doc-dot ok"></i>{{ docs_ready }} {{ t('home.docs_ready') }}{% endif %}{% if docs_ready and docs_processing %} · {% endif %}{% if docs_processing %}<i class="doc-dot pend"></i>{{ docs_processing }} {{ t('home.docs_reading') }}{% endif %}{% if not docs_ready and not docs_processing %}{{ t('home.no_docs') }}{% endif %}{% if docs_stuck %}{{ t('home.docs_stuck') }}{% endif %}</span></span>
   <span class="chev"><svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span>
 </a>
 <div class="shortcut-grid">
@@ -41,15 +41,14 @@
     <span class="set-main"><b>{{ t('home.add_document') }}</b><span>{{ t('home.upload_pdf') }}</span></span>
   </a>
 </div>
-{# P18: hafte ke collection wala box tap karne par Report khule #}
-<a class="panel panel-link" href="/dashboard/report">
-  <div class="panel-head"><b>{{ t('home.week_collection') }}</b><span class="amt">{{ week_total }}</span><svg class="chev" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></div>
+<div class="panel">
+  <div class="panel-head"><b>{{ t('home.week_collection') }}</b><span class="amt">{{ week_total }}</span></div>
   <div class="chart">
     {% for day in week_chart %}
     <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
     {% endfor %}
   </div>
-</a>
+</div>
 <div class="dash-sec"><b>{{ t('home.today_action_list', action=tpl.action_label) }} ({{ bookings_count }})</b><a href="/dashboard/bookings">{{ t('home.see_all') }}</a></div>
 {% if today_list %}
 <div class="rows">
@@ -70,11 +69,11 @@
 <div class="rows"><div class="empty-state"><div class="big">{{ t('home.no_action_today', action=tpl.action_singular) }}</div>{{ t('home.no_action_hint', action=tpl.action_singular) }}</div></div>
 {% endif %}
 <div class="cost-strip">
-  <span><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg>Aaj ka AI kharcha: <b>₹{{ ai_cost_inr }}</b> · ₹{{ per_conversation_inr }}/conversation · 7 din: <b>₹{{ cost_7d }}</b></span>
-  <span><a href="/dashboard/report">{{ t('home.see_report') }}</a></span>
+  <div class="cost-main"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><div class="cost-lines"><div>{{ t('home.cost_today') }}: <b>₹{{ ai_cost_inr }}</b></div><div class="cost-sub">{{ t('home.cost_per', amt=per_conversation_inr) }} · {{ t('home.cost_7d') }}: <b>₹{{ cost_7d }}</b></div></div></div>
+  <a class="cost-link" href="/dashboard/report">{{ t('home.see_report') }}</a>
 </div>
 {% if open_handoffs %}
-<a class="note" href="/dashboard/handoffs"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg><span><b>{{ open_handoffs }} customer</b> insaan ka jawab maang rahe hain — Handoff queue kholo.</span></a>
+<a class="note" href="/dashboard/handoffs"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>{{ t('home.handoff_note', n=open_handoffs) }}</span></a>
 {% endif %}
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg><span><b>Price ya PDF badla?</b> Price {{ tpl.item_label }} me badlo — AI turant naya price bolega. PDF padhne ke baad uski jaankari jawab me aayegi.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg><span><b>{{ t('home.price_note_bold') }}</b>{{ t('home.price_note_post', item=tpl.item_label) }}</span></div>
 {% endblock %}

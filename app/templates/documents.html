@@ -6,9 +6,17 @@
   <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 16l-4-4-4 4M12 12v9"/><path d="M20.4 18.1A5 5 0 0 0 18 9h-1.3A8 8 0 1 0 4 15.3"/></svg>
   <b>{{ t('documents.drop_title') }}</b>
   <span>{{ t('documents.drop_sub') }}</span>
-  <form method="post" action="/dashboard/documents/upload" enctype="multipart/form-data" data-upload-form>
-    <input type="file" id="doc-file" name="file" accept="application/pdf,.pdf" required data-file-input hidden>
-    <button type="button" class="btn-primary" data-choose-file>{{ t('documents.choose_file') }}</button>
+  <form method="post" action="/dashboard/documents/upload" enctype="multipart/form-data">
+    <label class="field"><span>{{ t('documents.kind_label') }}</span>
+      <select name="kind">
+        <option value="price_list">{{ t('documents.kind_price_list') }}</option>
+        <option value="faq">{{ t('documents.kind_faq') }}</option>
+        <option value="policy">{{ t('documents.kind_policy') }}</option>
+        <option value="menu">{{ t('documents.kind_menu') }}</option>
+      </select>
+    </label>
+    <input type="file" id="doc-file" name="file" accept="application/pdf,.pdf" required data-file-input>
+    <button type="submit" class="btn-primary btn-block">{{ t('documents.upload') }}</button>
   </form>
   <p class="upload-note" data-file-name hidden></p>
 </div>
@@ -16,27 +24,18 @@
 <div class="note"><span>{{ t('documents.owner_only') }}</span></div>
 {% endif %}
 {% if documents %}
-<div class="rows doc-rows">
+<div class="dash-sec"><b>{{ t('documents.uploaded_title', n=documents|length) }}</b></div>
+<div class="rows">
   {% for doc in documents %}
   <div class="row-item doc{% if doc.status == 'superseded' %} doc-off{% endif %}">
     <span class="sic {{ doc.sic_class }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
-    <div class="who doc-who">
-      <b>{{ doc.filename }}</b>
-      <span class="badge {{ doc.badge_variant }} doc-badge"><i></i>{{ doc.status_label }}</span>
-      <span class="doc-line">{{ doc.status_line }}</span>
-      {% if doc.processing %}<span class="progress indet"><i></i></span>{% endif %}
-      {% if doc.show_draft %}<a class="btn-draft" href="/dashboard/services">{{ t('documents.draft_button') }}</a>{% endif %}
-    </div>
-    {% if is_owner %}
-    <form method="post" action="/dashboard/documents/{{ doc.id }}/delete" data-confirm="{{ t('documents.delete_confirm') }}">
-      <button type="submit" class="icon-btn doc-del" aria-label="Document hatao"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg></button>
-    </form>
-    {% endif %}
+    <div class="who"><b>{{ doc.filename }}</b><span>{{ doc.kind_label }} · {{ doc.when }}</span>{% if doc.processing %}<span class="progress indet"><i></i></span>{% endif %}</div>
+    <span class="badge {{ doc.badge_variant }} doc-badge"><i></i>{{ doc.status_label }}</span>
   </div>
   {% endfor %}
 </div>
 {% else %}
 <div class="rows"><div class="empty-state"><div class="big">{{ t('documents.empty') }}</div>{{ t('documents.empty_sub') }}</div></div>
 {% endif %}
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/></svg><span><b>Price hamesha {{ tpl.item_label }} table se aata hai</b> — PDF sirf jaankari ke liye hai, price ke liye nahi.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/></svg><span><b>{{ t('documents.price_note_bold', item=tpl.item_label) }}</b>{{ t('documents.price_note_post') }}</span></div>
 {% endblock %}

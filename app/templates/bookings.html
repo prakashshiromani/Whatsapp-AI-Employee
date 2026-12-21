@@ -1,55 +1,132 @@
 {% extends "base.html" %}
 {% block content %}
-<h1>{{ tpl.action_label }}</h1>
-<p class="date">{{ sel_label }} · {{ appointments|length }} {{ tpl.action_label|lower }}</p>
-<div class="chips">
-  {% for chip in chips %}
-  <a class="chip-btn{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}">{{ chip.label }} <span class="chip-count">({{ chip.count }})</span></a>
-  {% endfor %}
+<div class="bk-head">
+  <h1>{{ tpl.action_label }}</h1>
+  {% if is_today %}<span class="bk-today-pill">{{ t('bookings.today_count', count=total_count) }}</span>{% endif %}
 </div>
-<form method="get" action="/dashboard/bookings" class="range-form">
-  <label class="field"><span>{{ t('bookings.pick_day') }}</span><input type="date" name="date_q" value="{{ sel_date }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
-  <button type="submit" class="btn-primary small">{{ t('bookings.view') }}</button>
-</form>
-{% if appointments %}
-<div class="rows rows-grid">
-  {% for a in appointments %}
-  <div class="row-item bk">
-    <div class="time"><b>{{ a.time_hm }}</b><span>{{ a.ampm }}</span></div>
-    <div class="vline"></div>
-    <div class="ini {{ a.ini_class }}">{{ a.ini }}</div>
-    <div class="who"><b>{{ a.customer_name }}</b><span>{{ a.detail }}</span></div>
-    <span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span>
+<p class="date">{{ sel_label }} · {{ total_count }} {{ tpl.action_label|lower }}</p>
+
+{# Q3: ek-line date strip + end me calendar button (P6 picker khulta hai) #}
+<div class="bk-strip-wrap">
+  <div class="bk-strip" data-bk-strip>
+    {% for chip in chips %}
+    <a class="bk-chip{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}"{% if chip.active %} aria-current="date" data-bk-chip-active{% endif %}>
+      <span class="bk-chip-dow">{{ t('common.today') if chip.is_today else chip.dow }}</span>
+      <span class="bk-chip-num">{{ chip.dnum }}</span>
+      {% if chip.count %}<span class="bk-chip-count">{{ chip.count }}</span>{% endif %}
+      {% if chip.closed %}<span class="bk-chip-closed" aria-hidden="true"></span>{% endif %}
+    </a>
+    {% endfor %}
   </div>
+  <form method="get" action="/dashboard/bookings" class="bk-cal-form" data-bk-cal-form>
+    <input type="date" name="date_q" value="{{ sel_date }}" aria-label="{{ t('bookings.pick_day') }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}>
+    <button type="submit" class="sr-only">{{ t('bookings.view') }}</button>
+  </form>
+</div>
+
+{% macro bk_row(a, sec_key) %}
+<div class="bk-row{% if a.status == 'cancelled' %} is-cancelled{% endif %}{% if sec_key == 'needs_update' %} is-late{% endif %}" data-bk-row>
+  <button type="button" class="bk-main" data-open-sheet="bk-sheet-{{ a.id }}" aria-haspopup="dialog" aria-label="{{ t('bookings.open_details', singular=tpl.action_singular) }}: {{ a.customer_name }}, {{ a.time }}">
+    <span class="bk-time"><b>{{ a.time_hm }}</b><span>{{ a.ampm }}</span></span>
+    <span class="ini {{ a.ini_class }}" aria-hidden="true">{{ a.ini }}</span>
+    <span class="who"><b>{{ a.customer_name }}</b><span class="bk-detail"><span class="bk-detail-txt">{{ a.service_name }} · {{ a.staff_name }} · <span class="bk-price">₹{{ a.price }}</span></span><span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span></span></span>
+  </button>
   {% if a.can_act %}
-  <div class="bk-actions">
-    <form method="post" action="/dashboard/bookings/{{ a.id }}/status">
+  <div class="bk-row-acts">
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/status" class="bk-done-form">
       <input type="hidden" name="status" value="completed">
       <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <button type="submit" class="mini-btn ok">{{ t('bookings.complete') }}</button>
+      <button type="submit" class="bk-done">{{ t('bookings.done') }}</button>
     </form>
-    <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Ye {{ tpl.action_singular }} cancel kar dein? Slot turant free ho jayega.">
-      <input type="hidden" name="status" value="cancelled">
-      <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <button type="submit" class="mini-btn no">{{ t('bookings.cancel') }}</button>
-    </form>
-    <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="Customer nahi aaya? Ye {{ tpl.action_singular }} no-show mark kar dein?">
-      <input type="hidden" name="status" value="no_show">
-      <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <button type="submit" class="mini-btn no">{{ t('bookings.no_show') }}</button>
-    </form>
-    <form method="post" action="/dashboard/bookings/{{ a.id }}/reschedule" class="reschedule-form">
-      <input type="hidden" name="date_q" value="{{ sel_date }}">
-      <label class="field"><span>{{ t('bookings.new_day') }}</span><input type="date" name="new_date" value="{{ a.start_date }}" required aria-label="{{ t('bookings.pick_new_day') }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
-      <label class="field"><span>{{ t('bookings.new_time') }}</span><input type="time" name="new_time" value="{{ a.start_hhmm }}" required aria-label="{{ t('bookings.pick_new_time') }}"></label>
-      <button type="submit" class="mini-btn ok">{{ t('bookings.reschedule') }}</button>
-    </form>
+    <button type="button" class="bk-dots" data-bk-menu-btn aria-haspopup="true" aria-expanded="false" aria-label="{{ t('bookings.more_actions') }}">
+      <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+    </button>
+    <div class="bk-menu" data-bk-menu hidden role="menu">
+      <button type="button" class="bk-menu-item" role="menuitem" data-menu-reschedule data-open-sheet="bk-sheet-{{ a.id }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+        {{ t('bookings.reschedule') }}
+      </button>
+      <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_cancel_q', singular=tpl.action_singular) }}">
+        <input type="hidden" name="status" value="cancelled">
+        <input type="hidden" name="date_q" value="{{ sel_date }}">
+        <button type="submit" class="bk-menu-item danger" role="menuitem">{{ t('bookings.cancel') }}</button>
+      </form>
+      <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_noshow_q', singular=tpl.action_singular) }}">
+        <input type="hidden" name="status" value="no_show">
+        <input type="hidden" name="date_q" value="{{ sel_date }}">
+        <button type="submit" class="bk-menu-item danger" role="menuitem">{{ t('bookings.no_show') }}</button>
+      </form>
+    </div>
   </div>
   {% endif %}
-  {% endfor %}
 </div>
-{% else %}
-<div class="rows"><div class="empty-state"><div class="big">Is din koi {{ tpl.action_singular }} nahi</div>WhatsApp par {{ tpl.action_singular }} aate hi yahan dikh jayegi.</div></div>
+{% endmacro %}
+
+{% if appointments %}
+{% for sec in sections %}
+{% if sec.title_key %}
+<div class="bk-sec-head{% if sec.key == 'needs_update' %} is-late{% endif %}">
+  <b>{{ t(sec.title_key) }}</b><span class="bk-sec-count">{{ sec['items']|length }}</span>
+  {% if sec.key == 'needs_update' %}<span class="bk-sec-sub">{{ t('bookings.needs_update_sub') }}</span>{% endif %}
+</div>
 {% endif %}
+<div class="rows bk-rows">
+  {% for a in sec['items'] %}{{ bk_row(a, sec.key) }}{% endfor %}
+</div>
+{% endfor %}
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">{{ t('bookings.empty_big', singular=tpl.action_singular) }}</div>{{ t('bookings.empty_sub', singular=tpl.action_singular) }}</div></div>
+{% endif %}
+
+{# Q1: har booking ki bottom sheet — row tap par khulti hai #}
+{% for a in appointments %}
+<div class="bk-sheet-backdrop" id="bk-sheet-{{ a.id }}" hidden>
+  <div class="bk-sheet" role="dialog" aria-modal="true" aria-label="{{ a.customer_name }} — {{ a.service_name }}">
+    <div class="bk-sheet-handle" aria-hidden="true"></div>
+    <div class="bk-sheet-head">
+      <div class="bk-sheet-when"><b>{{ a.time }}</b><span>{{ a.date_label }}</span></div>
+      <span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span>
+      <button type="button" class="bk-sheet-close" data-close-sheet aria-label="{{ t('common.close') }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <dl class="bk-summary">
+      <div><dt>{{ t('bookings.customer') }}</dt><dd>{{ a.customer_name }}</dd></div>
+      <div><dt>{{ t('bookings.service') }}</dt><dd>{{ a.service_name }}</dd></div>
+      <div><dt>{{ t('bookings.staff') }}</dt><dd>{{ a.staff_name }}</dd></div>
+      <div><dt>{{ t('bookings.price') }}</dt><dd>₹{{ a.price }}</dd></div>
+    </dl>
+    {% if a.can_act %}
+    <form method="post" action="/dashboard/bookings/{{ a.id }}/status" class="bk-sheet-primary">
+      <input type="hidden" name="status" value="completed">
+      <input type="hidden" name="date_q" value="{{ sel_date }}">
+      <button type="submit" class="btn-primary btn-block">{{ t('bookings.complete') }}</button>
+    </form>
+    <div class="bk-resched">
+      <h3>{{ t('bookings.reschedule') }}</h3>
+      <form method="post" action="/dashboard/bookings/{{ a.id }}/reschedule" class="reschedule-form">
+        <input type="hidden" name="date_q" value="{{ sel_date }}">
+        <label class="field"><span>{{ t('bookings.new_day') }}</span><input type="date" name="new_date" value="{{ a.start_date }}" required aria-label="{{ t('bookings.pick_new_day') }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+        <label class="field"><span>{{ t('bookings.new_time') }}</span><input type="time" name="new_time" value="{{ a.start_hhmm }}" required aria-label="{{ t('bookings.pick_new_time') }}"></label>
+        <button type="submit" class="btn-ghost btn-block">{{ t('bookings.reschedule') }}</button>
+      </form>
+    </div>
+    <div class="bk-danger-row">
+      <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_cancel_q', singular=tpl.action_singular) }}">
+        <input type="hidden" name="status" value="cancelled">
+        <input type="hidden" name="date_q" value="{{ sel_date }}">
+        <button type="submit" class="btn-text btn-text-danger">{{ t('bookings.cancel') }}</button>
+      </form>
+      <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_noshow_q', singular=tpl.action_singular) }}">
+        <input type="hidden" name="status" value="no_show">
+        <input type="hidden" name="date_q" value="{{ sel_date }}">
+        <button type="submit" class="btn-text btn-text-danger">{{ t('bookings.no_show') }}</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endfor %}
+
 <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('bookings.cancel_note') }}</span></div>
 {% endblock %}

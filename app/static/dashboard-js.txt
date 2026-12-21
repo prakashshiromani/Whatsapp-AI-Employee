@@ -167,12 +167,14 @@
   }
 
   /* ---------------- Pending approvals badge ---------------- */
+  function badgeText(n) { return n > 99 ? '99+' : String(n); }
+
   function updatePendingBadges(count) {
     var n = parseInt(count, 10);
     if (isNaN(n)) return;
     /* P19: sirf Approvals wale badge — bell ka count notifications ka hai */
     document.querySelectorAll('[data-pending-badge]').forEach(function (b) {
-      b.textContent = String(n);
+      b.textContent = badgeText(n);
       if (n <= 0) { b.setAttribute('hidden', ''); b.style.display = 'none'; }
       else { b.removeAttribute('hidden'); b.style.display = ''; }
     });
@@ -185,7 +187,7 @@
     var n = parseInt(count, 10);
     if (isNaN(n)) return;
     document.querySelectorAll('[data-notif-badge]').forEach(function (b) {
-      b.textContent = String(n);
+      b.textContent = badgeText(n);
       if (n <= 0) { b.setAttribute('hidden', ''); b.style.display = 'none'; }
       else { b.removeAttribute('hidden'); b.style.display = ''; }
     });
@@ -255,13 +257,13 @@
           if (rejected) {
             /* Demo: reject par shake + error buzz, phir card hatao. */
             playSound('error');
-            showToast(data.message || 'Reject ho gaya', true);
+            showToast(data.message || txt('rejected', 'Reject ho gaya'), true);
             if (card) { card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake'); }
             setTimeout(finishDecide, settings.motion === 'kam' ? 60 : 680);
           } else {
             /* Demo: approve par check-draw + success sound, phir card hatao. */
             playSound('success');
-            showToast(data.message || 'Faisla save ho gaya', true);
+            showToast(data.message || txt('decision-saved', 'Faisla save ho gaya'), true);
             if (card) {
               var chk = document.createElement('div');
               chk.className = 'checkwrap pop-in';
@@ -328,7 +330,7 @@
     if (stored === reportDate) return;
     try { window.localStorage.setItem(REPORT_CHIME_KEY, reportDate); } catch (e) { /* ignore */ }
     playSound('report');
-    showToast('Subah ki report taiyaar hai', true);
+    showToast(txt('morning-report', 'Subah ki report taiyaar hai'), true);
   }
   function livePoll() {
     if (!window.fetch) return;
@@ -631,8 +633,8 @@
       soundToggle.addEventListener('change', function () {
         settings.sound = soundToggle.checked;
         save();
-        if (settings.sound) { playSound('success', true); showToast('Sound chalu ho gaya', true); }
-        else showToast('Sound band ho gaya', true);
+        if (settings.sound) { playSound('success', true); showToast(txt('sound-on', 'Sound chalu ho gaya'), true); }
+        else showToast(txt('sound-off', 'Sound band ho gaya'), true);
       });
     }
     if (volumeSlider) {
@@ -649,7 +651,7 @@
         settings.motion = motionToggle.checked ? 'kam' : 'full';
         save();
         applyMotion();
-        showToast(settings.motion === 'kam' ? 'Motion kam ho gaya' : 'Motion full ho gaya');
+        showToast(settings.motion === 'kam' ? txt('motion-less', 'Motion kam ho gaya') : txt('motion-full', 'Motion full ho gaya'));
       });
     }
 
@@ -660,7 +662,7 @@
         unlockAudio();
         var name = btn.getAttribute('data-sound-test');
         playSound(name, true);
-        showToast('Ye "' + btn.textContent.trim() + '" wala sound hai', true);
+        showToast(txt('this-sound', 'Ye "{name}" wala sound hai').replace('{name}', btn.textContent.trim()), true);
       });
     });
 
@@ -673,6 +675,7 @@
     initLogin();
     initSubmitGuard();
     initDateTimePickers();
+    initBookings();
     initNotifRead();
     initHistoryBack();
   });
@@ -1257,8 +1260,124 @@
   }
 
 
+  /* ---------------- Bookings redesign (Q1-Q3): sheet + menu + strip ----
+     Row tap -> bottom sheet; ⋯ -> chhota menu (Cancel/No-show par
+     maujuda data-confirm modal hi pakka-step hai); strip ka calendar
+     button P6 picker kholta hai, din chunte hi page us din par jata hai. */
+  function initBookings() {
+    var strip = document.querySelector('[data-bk-strip]');
+    if (!strip && !document.querySelector('[data-bk-row]')) return;
+
+    /* Strip: chuna hua din dikhai de (beech me lao) */
+    var activeChip = strip ? strip.querySelector('[data-bk-chip-active]') : null;
+    if (activeChip && activeChip.scrollIntoView) {
+      var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      activeChip.scrollIntoView({ inline: 'center', block: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' });
+    }
+
+    /* Calendar form: picker se din chuna -> wahi GET form submit */
+    var calForm = document.querySelector('[data-bk-cal-form]');
+    if (calForm) {
+      var calInput = calForm.querySelector('input[name="date_q"]');
+      if (calInput) calInput.addEventListener('change', function () {
+        if (calInput.value) calForm.submit();
+      });
+    }
+
+    /* Sheet backdrop ko body me le jao — .container ka animation
+       transform fixed bachchon ko container ke andar band kar deta
+       hai (sheet bottom nav ke peeche kat jati thi). */
+    document.querySelectorAll('.bk-sheet-backdrop').forEach(function (bd) {
+      document.body.appendChild(bd);
+    });
+
+    var openBackdrop = null;
+    var lastOpener = null;
+
+    function closeSheet() {
+      if (!openBackdrop) return;
+      openBackdrop.hidden = true;
+      openBackdrop = null;
+      document.body.style.overflow = '';
+      if (lastOpener && lastOpener.focus) lastOpener.focus();
+      lastOpener = null;
+    }
+
+    function openSheet(id, opener, focusReschedule) {
+      var bd = document.getElementById(id);
+      if (!bd) return;
+      closeMenus();
+      if (openBackdrop && openBackdrop !== bd) openBackdrop.hidden = true;
+      openBackdrop = bd;
+      lastOpener = opener || null;
+      bd.hidden = false;
+      document.body.style.overflow = 'hidden';
+      playSound('pop');
+      var sheet = bd.querySelector('.bk-sheet');
+      if (focusReschedule) {
+        var disp = bd.querySelector('.bk-resched [data-dt-display]');
+        if (disp) { disp.focus(); disp.scrollIntoView({ block: 'center' }); return; }
+      }
+      var closeBtn = bd.querySelector('[data-close-sheet]');
+      if (closeBtn) closeBtn.focus();
+      else if (sheet) { sheet.setAttribute('tabindex', '-1'); sheet.focus(); }
+    }
+
+    document.querySelectorAll('[data-open-sheet]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        openSheet(btn.getAttribute('data-open-sheet'), btn, btn.hasAttribute('data-menu-reschedule'));
+      });
+    });
+
+    document.querySelectorAll('.bk-sheet-backdrop').forEach(function (bd) {
+      bd.addEventListener('click', function (ev) {
+        if (ev.target === bd) closeSheet();
+      });
+      var closeBtn = bd.querySelector('[data-close-sheet]');
+      if (closeBtn) closeBtn.addEventListener('click', closeSheet);
+    });
+
+    /* ⋯ menu: ek samay par ek hi khula; bahar tap / Esc par band */
+    function closeMenus() {
+      document.querySelectorAll('[data-bk-menu]').forEach(function (m) { m.hidden = true; });
+      document.querySelectorAll('[data-bk-menu-btn]').forEach(function (b) { b.setAttribute('aria-expanded', 'false'); });
+    }
+
+    document.querySelectorAll('[data-bk-menu-btn]').forEach(function (btn) {
+      btn.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        var row = btn.closest('[data-bk-row]');
+        var menu = row ? row.querySelector('[data-bk-menu]') : null;
+        if (!menu) return;
+        var willOpen = menu.hidden;
+        closeMenus();
+        if (willOpen) {
+          menu.hidden = false;
+          btn.setAttribute('aria-expanded', 'true');
+          var first = menu.querySelector('.bk-menu-item');
+          if (first) first.focus();
+        }
+      });
+    });
+
+    document.addEventListener('click', function (ev) {
+      if (!ev.target.closest('[data-bk-menu]') && !ev.target.closest('[data-bk-menu-btn]')) closeMenus();
+    });
+
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape') return;
+      /* dt picker ya confirm modal khula ho to unka Esc pehle kaam kare */
+      if (document.querySelector('.dt-backdrop')) return;
+      var confirmBd = document.getElementById('confirm-modal');
+      if (confirmBd && confirmBd.classList.contains('show')) return;
+      closeMenus();
+      closeSheet();
+    });
+  }
+
+
   /* P15: tap ripple + press class (pointerdown par shuru — click par page badal jata hai) */
-  var PRESS_SEL = 'button, .btn-primary, .btn-ghost, .btn-text, .chip-btn, .mini-btn, nav.bottom-nav a, .sidebar a.side-link, .more-opt, .data-row, .notif-item, .row-item, .gear-btn, .bell, .type-card, a.stat';
+  var PRESS_SEL = 'button, .btn-primary, .btn-ghost, .btn-text, .chip-btn, .mini-btn, nav.bottom-nav a, .sidebar a.side-link, .more-opt, .data-row, .notif-item, .row-item, .gear-btn, .bell, .type-card, a.stat, .bk-chip, .bk-main, .bk-done, .bk-dots, .bk-menu-item, .bk-sheet-close';
   document.addEventListener('pointerdown', function (ev) {
     var el = ev.target.closest(PRESS_SEL);
     if (!el || el.disabled) return;
@@ -1300,4 +1419,29 @@
         })
         .catch(function () { /* agla poll phir try karega */ });
     }, 5000);
+  })();
+
+  /* Q17: Report custom-range toggle — band form kholo/band karo */
+  (function () {
+    var btn = document.querySelector('[data-range-toggle]');
+    var form = document.getElementById('range-form');
+    if (!btn || !form) return;
+    btn.addEventListener('click', function () {
+      var open = form.hidden;
+      form.hidden = !open;
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  })();
+
+  /* Q26: browser bar aane-jaane par bottom nav screen ke andar rakho */
+  (function () {
+    if (!window.visualViewport) return;
+    var vv = window.visualViewport;
+    function fixGap() {
+      var gap = window.innerHeight - vv.height - vv.offsetTop;
+      document.documentElement.style.setProperty('--vv-gap', Math.max(0, Math.round(gap)) + 'px');
+    }
+    vv.addEventListener('resize', fixGap);
+    vv.addEventListener('scroll', fixGap);
+    fixGap();
   })();

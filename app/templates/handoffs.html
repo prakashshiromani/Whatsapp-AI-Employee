@@ -15,7 +15,7 @@
     {% if h.messages %}
     <div class="thread">
       {% for m in h.messages %}
-      <div class="tb {{ m.tone }}"><span class="when" style="text-align:left;margin:0 0 2px;">{% if m.direction == "in" %}Customer{% else %}Bot/Admin{% endif %}</span>{{ m.body }}{% if m.failed %}<span class="badge cancel"><i></i>Fail — customer ko nahi gaya</span><form method="post" action="/dashboard/chat/retry/{{ m.id }}"><input type="hidden" name="back" value="handoffs"><button type="submit" class="mini-btn ok">Dobara bhejo</button></form>{% endif %}<span class="when">{{ m.when }}</span></div>
+      <div class="tb {{ m.tone }}"><span class="tb-who">{% if m.direction == "in" %}{{ t('handoffs.who_customer') }}{% else %}{{ t('handoffs.who_bot') }}{% endif %}</span>{{ m.body }}{% if m.failed %}<span class="badge cancel"><i></i>{{ t('handoffs.fail_badge') }}</span><form method="post" action="/dashboard/chat/retry/{{ m.id }}"><input type="hidden" name="back" value="handoffs"><button type="submit" class="mini-btn ok">{{ t('handoffs.retry') }}</button></form>{% endif %}<span class="when">{{ m.when }}</span></div>
       {% endfor %}
     </div>
     {% endif %}
@@ -33,5 +33,5 @@
 {% else %}
 <div class="rows"><div class="empty-state"><div class="big">{{ t('handoffs.empty') }}</div>{{ t('handoffs.empty_sub') }}</div></div>
 {% endif %}
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Resolve karte hi AI employee chat phir se sambhal leta hai — customer ko dobara message bhejne ki zaroorat nahi.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('handoffs.resolve_note') }}</span></div>
 {% endblock %}

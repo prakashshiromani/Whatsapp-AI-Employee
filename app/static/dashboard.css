@@ -228,10 +228,10 @@ a.note { text-decoration: none; }
 .shortcut-card .set-main span { font-size: 12px; white-space: nowrap; }
 
 /* ============ Buttons / chips / inputs (preview) ============ */
-.btn-primary { background: linear-gradient(135deg, #1d7fe0, #1668c4); color: #fff; border: 0; border-radius: 12px; font-weight: 700;
+.btn-primary { background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; border: 0; border-radius: 12px; font-weight: 700; box-shadow: 0 6px 16px rgba(29,127,224,.22);
   font-size: 15px; min-height: 48px; padding: 12px 20px; box-shadow: 0 4px 14px rgba(29,127,224,.30);
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; }
-.btn-primary:hover { background: linear-gradient(135deg, #1668c4, #14509e); }
+.btn-primary:hover { background: linear-gradient(135deg, #38a5e8, #1973cc); }
 .btn-primary.small { min-height: 44px; padding: 10px 16px; font-size: 14px; }
 .btn-ghost { background: #fff; border: 1.5px solid var(--brand-line); color: var(--brand-deep);
   border-radius: 12px; font-weight: 700; font-size: 14.5px; min-height: 48px; padding: 12px;
@@ -587,16 +587,20 @@ nav.bottom-nav .nav-badge { position: absolute; top: 0; left: calc(50% + 4px); b
   font-size: 10.5px; font-weight: 700; min-width: 18px; height: 18px; border-radius: 999px; display: grid; place-items: center;
   padding: 0 4px; border: 2px solid #fff; }
 
-/* Toast (preview .set-toast) */
-#toast { position: fixed; left: 16px; right: 16px; bottom: 104px; z-index: 50; background: #14532d; color: #fff;
-  border-radius: 14px; padding: 13px 15px 13px 46px; font-size: 14px; font-weight: 700;
-  box-shadow: var(--shadow-lift); opacity: 0; transform: translateY(26px) scale(.98); pointer-events: none;
-  transition: opacity .3s var(--ease), transform .35s cubic-bezier(.2,1.2,.4,1); }
-#toast::before { content: ""; position: absolute; left: 14px; top: 50%; width: 20px; height: 20px; transform: translateY(-50%);
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8.5 12.2 2.4 2.4 4.6-5'/%3E%3C/svg%3E") center/contain no-repeat; }
-#toast.show { opacity: 1; transform: translateY(0) scale(1); }
-#toast.err { background: #7f1d1d; }
-#toast.err::before { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='2.2' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M18 6 6 18M6 6l12 12'/%3E%3C/svg%3E"); }
+/* Toast — Q21: compact floating card, nav ke upar, content nahi dhakta */
+#toast { position: fixed; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); z-index: 50;
+  width: max-content; max-width: min(440px, calc(100% - 32px));
+  background: var(--surface); color: var(--ink); border: 1px solid var(--border);
+  border-radius: 14px; padding: 12px 16px 12px 52px; font-size: 14px; font-weight: 700;
+  box-shadow: 0 12px 32px rgba(15,42,80,.18); opacity: 0; transform: translate(-50%, 18px) scale(.98); pointer-events: none;
+  transition: opacity .25s var(--ease), transform .3s cubic-bezier(.2,1.2,.4,1); }
+#toast::before { content: ""; position: absolute; left: 12px; top: 50%; width: 28px; height: 28px; transform: translateY(-50%);
+  border-radius: 50%; background-color: #dcfce7;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2315803d' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m8 12.5 2.6 2.6L16 9.5'/%3E%3C/svg%3E");
+  background-size: 17px; background-position: center; background-repeat: no-repeat; }
+#toast.show { opacity: 1; transform: translate(-50%, 0) scale(1); }
+#toast.err::before { background-color: #fee2e2;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23b91c1c' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M9 9l6 6M15 9l-6 6'/%3E%3C/svg%3E"); }
 
 /* Pakka modal (preview tokens) */
 .modal-backdrop { position: fixed; inset: 0; background: rgba(20,80,158,.28); z-index: 40;
@@ -644,7 +648,8 @@ nav.bottom-nav .nav-badge { position: absolute; top: 0; left: calc(50% + 4px); b
   .container { max-width: 1200px; padding: 20px 28px 24px; }
   nav.bottom-nav { display: none; }
   .save-bar { bottom: 16px; }
-  #toast { left: auto; right: 24px; bottom: 24px; max-width: 420px; }
+  #toast { left: auto; right: 24px; bottom: 24px; transform: translateY(18px) scale(.98); }
+  #toast.show { transform: translateY(0) scale(1); }
 
   .sidebar { display: flex; flex-direction: column; gap: 4px;
     position: fixed; left: 0; top: 0; bottom: 0; width: 248px; z-index: 30;
@@ -961,9 +966,19 @@ nav.bottom-nav a.active::after {
 @keyframes rippleFx { to { transform: translate(-50%,-50%) scale(1); opacity: 0; } }
 
 /* P17: Report period tabs (preview S-7) */
-.period-tabs { display: flex; gap: 8px; margin: 4px 0 12px; }
-.period-tab { flex: 1; text-align: center; padding: 10px 6px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-weight: 600; font-size: 14px; text-decoration: none; }
-.period-tab.active { background: var(--brand); border-color: var(--brand); color: #fff; }
+.period-tabs { display: flex; gap: 4px; margin: 4px 0 12px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 14px; padding: 4px; }
+.period-tab { flex: 1; text-align: center; padding: 10px 6px; border-radius: 10px; background: transparent; border: 0; color: var(--muted); font-weight: 700; font-size: 14px; text-decoration: none; }
+.period-tab.active { background: var(--brand); color: #fff; box-shadow: 0 4px 12px rgba(29,127,224,.28); }
+.range-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; }
+.range-label { font-size: 13.5px; font-weight: 700; color: var(--muted); }
+.range-toggle { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; padding: 8px 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: var(--surface); color: var(--brand-deep); font: inherit; font-size: 13.5px; font-weight: 700; cursor: pointer; }
+.range-toggle svg { width: 17px; height: 17px; stroke: var(--brand); }
+.range-toggle[aria-expanded="true"] { background: var(--surface-2); border-color: var(--brand); }
+.range-form .dt-wrap { flex-wrap: nowrap; }
+.range-form .dt-wrap input { min-width: 0; }
+.range-form .range-submit { flex: 1 1 100%; min-height: 50px; }
+.stat .dl-amber { color: #b45309; font-weight: 700; }
+.stat .dl-red { color: #c2410c; font-weight: 700; }
 .custom-range { margin-bottom: 12px; }
 .custom-range summary { cursor: pointer; color: var(--muted); font-size: 13.5px; padding: 6px 2px; }
 .custom-range .range-form { margin-top: 8px; }
@@ -1024,3 +1039,462 @@ a.panel-link { display: block; text-decoration: none; color: inherit; }
 .hours-row .day { flex: 0 0 88px; }
 .hours-inputs { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .hours-inputs input[type="time"] { width: 104px; min-width: 0; flex: 1; }
+
+/* ============ UI fix pack 21 Dec 2026 — Q1-Q8 (login + bookings) ============ */
+
+/* Q7: bottom nav ke peeche kuch na chhupe — safe-area ke saath padding */
+body { padding-bottom: calc(108px + env(safe-area-inset-bottom)); }
+.container { padding-bottom: 24px; }
+
+/* Confirm modal sheet (z 50) aur dt picker (z 60) ke upar rahe */
+.modal-backdrop { z-index: 70; }
+
+/* Q6: calendar/clock icon field ke ANDAR (absolute), neeche nahi girta.
+   dt picker ka button ab input ke right side andar baithta hai. */
+.dt-wrap { position: relative; display: block; flex: 1; min-width: 0; }
+.dt-wrap input[data-dt-display] { width: 100%; padding-right: 50px; margin-bottom: 0; }
+.dt-btn { position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 44px; height: 44px; min-height: 44px; border: 0; border-radius: 10px;
+  background: transparent; display: grid; place-items: center; padding: 0; cursor: pointer; }
+.dt-btn:hover { background: var(--surface-2); }
+.dt-btn svg { width: 20px; height: 20px; stroke: var(--brand); }
+.hours-inputs .dt-wrap input[data-dt-display] { min-height: 44px; padding: 8px 42px 8px 10px; font-size: 13px; font-weight: 600; }
+.hours-inputs .dt-btn { width: 38px; height: 38px; min-height: 38px; right: 2px; }
+.reschedule-form .dt-wrap { flex: 1; min-width: 0; }
+
+/* Q5: status badge rang — Confirmed neela, Completed grey, No-show amber
+   (Cancelled laal pehle se hai). Rang ke saath text label hamesha hai. */
+.badge.info { background: var(--info-bg); color: var(--brand-deep); }
+.badge.done { background: #eef2f7; color: #475569; }
+.badge.noshow { background: var(--warn-bg); color: var(--warn); }
+
+/* ---------- Q8: Login redesign (centered card, gradient bg) ---------- */
+body.no-nav {
+  background:
+    radial-gradient(560px 380px at 12% -6%, rgba(56,189,248,.22), rgba(56,189,248,0) 62%),
+    radial-gradient(520px 360px at 96% 8%, rgba(29,127,224,.16), rgba(29,127,224,0) 60%),
+    linear-gradient(160deg, #e0f2fe 0%, #f5faff 52%, #eff6ff 100%);
+  background-attachment: fixed;
+}
+.login { min-height: calc(100dvh - 40px); display: flex; flex-direction: column;
+  align-items: center; justify-content: center; padding: 24px 0 8px; max-width: none; }
+.login-card { width: 100%; max-width: 420px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-lift);
+  padding: 28px 24px 24px; animation: fxSlide .32s var(--ease) both; }
+.login-brand { text-align: center; margin-bottom: 22px; }
+.login-mark { width: 56px; height: 56px; border-radius: 16px; margin: 0 auto 14px;
+  font-size: 20px; }
+.login-brand h1 { font-size: 26px; margin: 0 0 4px; }
+.login-sub { margin: 0; color: var(--muted); font-size: 13.5px; font-weight: 500; }
+.login .field { margin-bottom: 16px; }
+.login .field-icon-wrap input { padding-left: 44px; min-height: 52px; }
+.login .field-icon-wrap .field-icon { left: 14px; }
+.login .remember-row { min-height: 44px; margin: 0 0 18px; padding: 4px 2px;
+  align-items: center; border-radius: 10px; }
+.login .remember-row input[type="checkbox"] { width: 20px; height: 20px; }
+.login .btn-primary { min-height: 52px; font-size: 16px; border-radius: 14px; }
+.login-hint { text-align: center; margin: 16px 4px 0; font-size: 12.5px; line-height: 1.55; }
+.login-divider { display: flex; align-items: center; margin: 20px 0 16px; }
+.login-divider span { flex: 1; height: 1px; background: var(--line); }
+.login-alt { text-align: center; margin: 0 0 10px; font-size: 13.5px; }
+.login-signup { min-height: 50px; border-radius: 14px; }
+.login-foot { margin: 18px 0 0; text-align: center; font-size: 12px; font-weight: 600; color: var(--faint); }
+.login .field-error { margin: 0 0 16px; }
+.login .login-info { margin: 0 0 16px; }
+
+/* ---------- Q1-Q4: Bookings redesign ---------- */
+.bk-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.bk-today-pill { flex: 0 0 auto; background: var(--surface-3); color: var(--brand-ink);
+  font-size: 12.5px; font-weight: 800; border-radius: var(--r-pill); padding: 5px 12px;
+  font-variant-numeric: tabular-nums; }
+
+/* Q3: ek-line date strip */
+.bk-strip-wrap { display: flex; gap: 8px; align-items: stretch; margin-bottom: 16px; }
+.bk-strip { flex: 1; min-width: 0; display: flex; gap: 8px; overflow-x: auto;
+  scroll-snap-type: x proximity; padding: 9px 6px 6px 2px; scrollbar-width: none; }
+.bk-strip::-webkit-scrollbar { display: none; }
+.bk-chip { flex: 0 0 auto; scroll-snap-align: start; position: relative;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0;
+  min-width: 56px; min-height: 60px; padding: 7px 8px 6px; border-radius: 14px;
+  border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink-2);
+  text-decoration: none; }
+.bk-chip-dow { font-size: 11px; font-weight: 700; color: var(--muted); line-height: 1.2; text-transform: uppercase; letter-spacing: .03em; }
+.bk-chip-num { font-size: 17px; font-weight: 800; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.bk-chip-count { position: absolute; top: -6px; right: -4px; min-width: 19px; height: 19px;
+  padding: 0 5px; border-radius: 999px; background: var(--brand); color: #fff;
+  font-size: 11px; font-weight: 800; display: grid; place-items: center;
+  border: 2px solid var(--surface-2); font-variant-numeric: tabular-nums; }
+.bk-chip.on { background: var(--brand); border-color: var(--brand); color: #fff;
+  box-shadow: 0 4px 12px rgba(29,127,224,.30); }
+.bk-chip.on .bk-chip-dow { color: rgba(255,255,255,.85); }
+.bk-chip.on .bk-chip-count { background: #fff; color: var(--brand-deep); border-color: var(--brand); }
+.bk-chip-closed { position: absolute; left: 50%; bottom: 4px; transform: translateX(-50%);
+  width: 5px; height: 5px; border-radius: 50%; background: var(--bad); }
+.bk-chip.on .bk-chip-closed { background: #fff; }
+.bk-cal-form { flex: 0 0 auto; display: flex; align-items: stretch; margin: 0; }
+.bk-cal-form .dt-wrap { display: flex; }
+.bk-cal-form .dt-wrap input[data-dt-display] { display: none; }
+.bk-cal-form .dt-btn { position: static; transform: none; width: 52px; height: auto; min-height: 60px;
+  border: 1px solid var(--line-strong); border-radius: 14px; background: var(--surface); }
+.bk-cal-form .dt-btn:hover { background: var(--surface-2); }
+.bk-cal-form input[type="date"] { width: 52px; min-height: 60px; margin: 0; padding: 6px; }
+
+/* Sections (Q4) */
+.bk-sec-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 18px 2px 9px; }
+.bk-sec-head:first-of-type { margin-top: 2px; }
+.bk-sec-head b { font-size: 14.5px; font-weight: 800; letter-spacing: -.01em; color: var(--ink-2); }
+.bk-sec-head.is-late b { color: var(--warn); }
+.bk-sec-count { background: var(--surface-3); color: var(--brand-ink); font-size: 11.5px; font-weight: 800;
+  min-width: 21px; height: 21px; padding: 0 6px; border-radius: 999px; display: inline-grid; place-items: center;
+  font-variant-numeric: tabular-nums; }
+.bk-sec-head.is-late .bk-sec-count { background: var(--warn-bg); color: var(--warn); }
+.bk-sec-sub { flex-basis: 100%; font-size: 12.5px; font-weight: 600; color: var(--warn); }
+
+/* Collapsed rows (Q1/Q2) */
+.bk-rows { margin-bottom: 4px; }
+.bk-row { position: relative; display: flex; align-items: center; gap: 4px;
+  padding: 6px 8px 6px 4px; border-bottom: 1px solid var(--line); }
+.bk-row:last-child { border-bottom: 0; }
+.bk-row.is-late { box-shadow: inset 3px 0 0 var(--warn); }
+.bk-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 9px;
+  background: none; border: 0; text-align: left; padding: 8px 6px; min-height: 56px;
+  border-radius: 12px; color: var(--ink-2); }
+.bk-time { flex: 0 0 46px; line-height: 1.25; }
+.bk-time b { display: block; font-size: 15px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.bk-time span { font-size: 11px; font-weight: 600; color: var(--faint); letter-spacing: .04em; }
+.bk-row .who b { font-size: 15px; }
+.bk-row .who span { font-size: 12.5px; white-space: normal; }
+.bk-row.is-cancelled .bk-time, .bk-row.is-cancelled .ini, .bk-row.is-cancelled .who { opacity: .55; }
+.bk-row-acts { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
+.bk-done-form { display: flex; }
+.bk-done { min-height: 44px; padding: 9px 16px; border: 0; border-radius: 11px;
+  background: var(--ok); color: #fff; font-size: 13.5px; font-weight: 700;
+  box-shadow: 0 3px 10px rgba(21,128,61,.25); }
+.bk-done:hover { background: #166534; }
+.bk-dots { width: 44px; height: 44px; border: 0; border-radius: 11px; background: none;
+  display: grid; place-items: center; color: var(--muted); padding: 0; }
+.bk-dots:hover { background: var(--surface-2); }
+.bk-dots svg { width: 20px; height: 20px; }
+.bk-dots[aria-expanded="true"] { background: var(--surface-3); color: var(--brand-ink); }
+
+/* ⋯ menu */
+.bk-menu { position: absolute; right: 10px; top: calc(100% - 6px); z-index: 30; min-width: 208px;
+  background: var(--surface); border: 1px solid var(--line); border-radius: 14px;
+  box-shadow: var(--shadow-lift); padding: 6px; animation: fxPop .18s var(--ease) both; }
+.bk-menu form { display: block; }
+.bk-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 46px;
+  padding: 10px 12px; border: 0; border-radius: 10px; background: none; text-align: left;
+  font-size: 14px; font-weight: 700; color: var(--ink-2); }
+.bk-menu-item svg { width: 17px; height: 17px; stroke: var(--brand-deep); flex: 0 0 auto; }
+.bk-menu-item:hover { background: var(--surface-2); }
+.bk-menu-item.danger { color: var(--bad); }
+.bk-menu-item.danger:hover { background: var(--bad-bg); }
+
+/* Bottom sheet (Q1) */
+.bk-sheet-backdrop { position: fixed; inset: 0; background: rgba(20,80,158,.30); z-index: 50;
+  display: flex; align-items: flex-end; justify-content: center; animation: fxFade .2s ease both; }
+.bk-sheet-backdrop[hidden] { display: none !important; }
+.bk-sheet { background: var(--surface); width: min(480px, 100%); border-radius: 20px 20px 0 0;
+  box-shadow: var(--shadow-lift); padding: 8px 20px calc(20px + env(safe-area-inset-bottom));
+  max-height: 88dvh; overflow-y: auto; animation: fxSheet .3s cubic-bezier(.2,1.2,.4,1) both; }
+.bk-sheet-handle { width: 42px; height: 5px; border-radius: 99px; background: var(--line-strong);
+  margin: 6px auto 14px; }
+.bk-sheet-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.bk-sheet-when { flex: 1; min-width: 0; line-height: 1.3; }
+.bk-sheet-when b { display: block; font-size: 19px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+.bk-sheet-when span { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.bk-sheet-close { flex: 0 0 auto; width: 44px; height: 44px; border-radius: 12px;
+  border: 1px solid var(--line); background: var(--surface-2); display: grid; place-items: center; padding: 0; }
+.bk-sheet-close svg { width: 17px; height: 17px; stroke: var(--muted); }
+.bk-summary { margin: 0 0 18px; background: var(--surface-2); border: 1px solid var(--line);
+  border-radius: 14px; padding: 6px 14px; }
+.bk-summary > div { display: flex; align-items: baseline; justify-content: space-between; gap: 14px;
+  padding: 9px 0; border-bottom: 1px solid var(--line); }
+.bk-summary > div:last-child { border-bottom: 0; }
+.bk-summary dt { font-size: 12.5px; font-weight: 700; color: var(--muted); }
+.bk-summary dd { margin: 0; font-size: 14.5px; font-weight: 700; color: var(--ink-2); text-align: right;
+  font-variant-numeric: tabular-nums; }
+.bk-sheet-primary { margin-bottom: 18px; }
+.bk-sheet-primary .btn-primary { min-height: 52px; font-size: 16px; }
+.bk-resched { border-top: 1px solid var(--line); padding-top: 16px; margin-bottom: 6px; }
+.bk-resched h3 { margin: 0 0 12px; }
+.bk-resched .reschedule-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.bk-resched .reschedule-form .field { flex: 1 1 140px; min-width: 0; margin-bottom: 0; }
+.bk-resched .reschedule-form .btn-ghost { flex: 1 1 100%; }
+.bk-danger-row { display: flex; gap: 6px; justify-content: center; border-top: 1px solid var(--line);
+  margin-top: 14px; padding-top: 8px; }
+.bk-danger-row form { display: flex; }
+
+/* P15 press glow — naye tappables par bhi */
+.bk-main, .bk-done, .bk-dots, .bk-menu-item, .bk-sheet-close, .bk-cal-form .dt-btn {
+  position: relative; overflow: hidden; isolation: isolate; -webkit-tap-highlight-color: transparent; }
+/* chip par overflow visible — count badge bahar nikalta hai, katna nahi chahiye */
+.bk-chip { isolation: isolate; -webkit-tap-highlight-color: transparent; }
+.bk-main::before, .bk-done::before, .bk-dots::before, .bk-chip::before,
+.bk-menu-item::before, .bk-sheet-close::before, .bk-cal-form .dt-btn::before {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: rgba(29,127,224,.14); pointer-events: none; z-index: -1;
+  opacity: 0; transform: scale(.6);
+  transition: transform var(--tap-dur) var(--ease), opacity var(--tap-dur) var(--ease); }
+.bk-main:active::before, .bk-done:active::before, .bk-dots:active::before, .bk-chip:active::before,
+.bk-menu-item:active::before, .bk-sheet-close:active::before, .bk-cal-form .dt-btn:active::before,
+.bk-main.tap-press::before, .bk-done.tap-press::before, .bk-dots.tap-press::before,
+.bk-chip.tap-press::before, .bk-menu-item.tap-press::before { opacity: 1; transform: scale(1); }
+
+/* Desktop: sheet centered modal, rows 2-column */
+@media (min-width: 1024px) {
+  .bk-sheet-backdrop { align-items: center; padding: 24px; }
+  .bk-sheet { border-radius: 20px; max-height: 86dvh; }
+  .bk-sheet-handle { display: none; }
+  .bk-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bk-rows > .bk-row:nth-child(odd) { border-right: 1px solid var(--line); }
+  .bk-rows > .bk-row:nth-last-child(-n+2) { border-bottom: 0; }
+  .login { min-height: calc(100dvh - 48px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bk-sheet-backdrop, .bk-sheet, .bk-menu, .login-card { animation: none !important; transition: none !important; }
+}
+body.motion-kam .bk-sheet-backdrop, body.motion-kam .bk-sheet, body.motion-kam .bk-menu { animation: none !important; }
+
+/* ---------- Q9: Global checkbox/radio fix ----------
+   Root cause: global `input { width:100%; min-height:50px; padding:13px }`
+   checkbox ko lamba khaali dabba bana deta tha (login remember-me +
+   approvals hd-confirm dono par). Ab har checkbox/radio ka size bandha
+   hai; chhupe hue pattern (switch/chip/type-card) dobara pakke kiye. */
+input[type="checkbox"], input[type="radio"] {
+  width: 20px; height: 20px; min-height: 0; padding: 0; margin: 0;
+  flex: none; accent-color: var(--brand); cursor: pointer; }
+.switch input[type="checkbox"] { width: 100%; height: 100%; min-height: 0; padding: 0; }
+.chip input, .type-card input { width: 1px; height: 1px; min-height: 0; padding: 0; }
+.remember-row input[type="checkbox"] { width: 20px; height: 20px; }
+.appr-btns .hd-confirm { align-items: center; min-height: 48px; }
+.appr-btns .hd-confirm input[type="checkbox"] { width: 20px; height: 20px; margin: 0; }
+
+/* ---------- Q11: Bell badge clip fix ----------
+   Root cause: P15 press-glow rule `.bell { overflow: hidden }` badge ko
+   kaat raha tha (badge top:-6px/right:-6px par hai) — laal blob dikhta
+   tha, number nahi. Bell par overflow visible; glow ::before inset:0
+   hai isliye glow par asar nahi. */
+.bell { overflow: visible; }
+.bell-badge { z-index: 2; white-space: nowrap; }
+.nav-badge, .sidebar .side-badge { white-space: nowrap; }
+
+/* ---------- Q10: Approvals bold hierarchy ---------- */
+.appr h5 b { font-weight: 800; color: var(--ink); }
+.appr-quote b { font-weight: 800; color: var(--ink-2); }
+.appr-warn b { font-weight: 800; }
+.appr .expiry b { font-weight: 800; }
+.appr .price-row .new { font-size: 21px; }
+.appr .price-row .save { font-weight: 800; }
+
+/* ---------- Bookings row: badge detail-line me, price bold (Q10) ---------- */
+.bk-detail { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.bk-detail .bk-price { font-weight: 800; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.bk-detail .badge { margin-left: 1px; }
+/* .who span {display:block} badge/price ko block bana deta tha — override */
+.bk-row .who .bk-detail { display: flex; }
+.bk-row .who .bk-detail .bk-price { display: inline; }
+.bk-row .who .bk-detail .bk-detail-txt { display: inline; }
+.bk-row .who .bk-detail .badge { display: inline-flex; }
+.bk-row .who b { font-weight: 700; }
+.bk-strip-wrap { align-items: flex-start; }
+.bk-cal-form { margin-top: 9px; }
+.bk-cal-form .dt-btn { height: 60px; }
+
+/* Q19: Working hours — mobile par do-line row (din+toggle upar, samay
+   fields poori chaudi line me) taaki "10:00 AM" kate nahi. */
+.hours-row { flex-wrap: wrap; }
+.hours-row .day { flex: 1 1 auto; }
+.hours-row .set-switch { order: 2; margin-left: auto; }
+.hours-row .hours-inputs { order: 3; flex: 1 1 100%; margin-top: 8px; }
+.hours-inputs .dt-wrap input[data-dt-display] { text-align: center; font-size: 14px; }
+@media (min-width: 1024px) {
+  .hours-row { flex-wrap: nowrap; }
+  .hours-row .day { flex: 0 0 120px; }
+  .hours-row .hours-inputs { order: 0; flex: 1 1 auto; margin-top: 0; }
+  .hours-row .set-switch { order: 0; margin-left: 0; }
+}
+
+/* Q22: Business type chips — compact, barabar chaudi, professional */
+.type-block .type-chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 10px; }
+.type-block .type-chips .chip { padding: 9px 6px; min-height: 38px; font-size: 13.5px; font-weight: 700;
+  border-radius: 12px; text-align: center; justify-content: center; }
+@media (max-width: 380px) {
+  .type-block .type-chips { grid-template-columns: 1fr 1fr; }
+}
+
+/* Q24: har staff member ka apna card — saaf partition */
+.staff-list { display: flex; flex-direction: column; gap: 14px; margin-bottom: 14px; }
+.staff-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px;
+  padding: 14px; box-shadow: 0 2px 10px rgba(15,42,80,.05); }
+.staff-card.is-off { opacity: .75; }
+.staff-head { display: flex; align-items: center; gap: 12px; }
+.staff-head .set-main b { font-size: 16px; }
+.staff-head .badge { margin-left: auto; }
+.staff-sec { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
+.staff-sec-title { font-size: 13.5px; font-weight: 800; color: var(--ink-2); margin-bottom: 4px; }
+.staff-sec .set-note { margin: 0 0 8px; }
+.staff-sec .svc-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.staff-sec .svc-chip-row .chip { min-height: 38px; padding: 8px 14px; font-size: 13.5px; }
+.break-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
+.break-grid .field { margin-bottom: 0; }
+.staff-card .staff-deact-form { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 8px; text-align: left; }
+.staff-add-card .staff-add { border-top: 0; background: transparent; }
+
+/* Q25: fill karne wali jagah vs button — inputs halke neele-safed,
+   save buttons bhare hue neele (btn-primary) taaki farak saaf dikhe */
+.set-card .field input, .staff-card .field input { background: #fbfdff; }
+
+/* Q26: bottom nav tap/scroll par neeche na dhakele — visual viewport
+   ke hisaab se nav upar adjust hota hai (JS --vv-gap set karta hai) */
+nav.bottom-nav { transform: translateY(calc(-1 * var(--vv-gap, 0px))); will-change: transform; }
+nav.bottom-nav a { touch-action: manipulation; }
+#toast { bottom: calc(96px + env(safe-area-inset-bottom) + var(--vv-gap, 0px)); }
+body { min-height: 100dvh; }
+
+/* Q28: business type buttons gol-pill nahi — baaki buttons jaise
+   rounded rectangle (12px), chuna hua wahi halka gradient */
+.type-chips .chip { border-radius: 12px; }
+.type-chips .chip.active, .type-chips .chip:has(input:checked) {
+  background: linear-gradient(135deg, #4db2f0, #1d7fe0); border-color: transparent;
+  color: #fff; box-shadow: 0 4px 12px rgba(29,127,224,.22);
+}
+/* Q29: Report ke 4 boxes ki height kam — compact padding aur number */
+.stats-2 .stat { padding: 9px 11px; }
+.stats-2 .stat b { font-size: 21px; }
+.stats-2 .stat .lb { margin-top: 2px; }
+.stats-2 .stat .dl { margin-top: 3px; }
+@media (min-width: 1024px) {
+  .stats-2 .stat { padding: 12px 14px; }
+  .stats-2 .stat b { font-size: 24px; }
+}
+
+/* ============ Q30+ Senior UI/UX audit (21 Dec) ============ */
+
+/* Q30: avatar/icon ka default rang — koi class miss ho to bhi circle dikhe */
+.ini { background: #e0f2fe; color: #14509e; }
+.svc .sic, .doc .sic { background: var(--accent-soft); }
+.svc .sic svg, .doc .sic svg { stroke: var(--accent-deep); }
+
+/* Q31: Home stat cards — delta line neeche pin, cards balanced */
+.container.home .stat { display: flex; flex-direction: column; }
+.container.home .stat .lb { font-size: 11.5px; }
+.container.home .stat .dl { margin-top: auto; padding-top: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Q32: week chart — baseline taaki bars zameen par khade lagein */
+.chart { background: linear-gradient(var(--line-strong), var(--line-strong)) bottom 21px left 0 / 100% 1px no-repeat; }
+.chart .bar { border-radius: 5px 5px 0 0; }
+
+/* Q33: Home shortcut cards compact */
+.shortcut-card { padding: 12px; gap: 6px; }
+.dash-sec a { padding: 8px 4px; margin: -8px -4px; }
+
+/* Q34: cost strip — do saaf lines + report link bada tap target */
+.cost-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cost-main { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.cost-lines { display: flex; flex-direction: column; gap: 1px; }
+.cost-sub { font-size: 12px; color: #075985; font-weight: 500; }
+.cost-link { flex: 0 0 auto; padding: 8px 12px; border-radius: 10px; background: #fff; border: 1px solid #bae6fd; text-decoration: none; }
+
+/* Q35: Leads — WhatsApp button asal button, interest 2-line clamp */
+.wa-btn { border-radius: 12px; min-height: 40px; padding: 8px 12px; display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; }
+.wa-btn svg { width: 15px; height: 15px; stroke: var(--brand-deep); }
+.lead .who > span:first-of-type { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+@media (min-width: 1024px) {
+  .rows-grid > .row-item { height: 100%; align-items: flex-start; }
+  .rows-grid .row-side { align-self: stretch; }
+  .rows-grid .wa-btn { margin-top: auto; }
+}
+
+/* Q36: Documents — dropzone compact, file button styled, filename ellipsis */
+.dropzone { padding: 18px 16px 16px; }
+.dropzone .field { text-align: left; margin-bottom: 10px; }
+.dropzone input[type="file"] { max-width: none; margin-bottom: 12px; }
+input[type="file"]::file-selector-button { border: 1px solid var(--line-strong); background: var(--surface-2); color: var(--brand-deep); font: inherit; font-weight: 700; font-size: 13px; border-radius: 9px; padding: 7px 12px; margin-right: 10px; cursor: pointer; }
+.doc .who b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.doc-badge { flex: 0 0 auto; align-self: center; }
+
+/* Q37: Evals — reason alag line, file context chhota */
+.eval-reason { color: #b45309 !important; font-size: 12px !important; margin-top: 2px; }
+.stat .dl.eval-file { color: var(--muted); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Q38: More — language chips nayi bhasha (radius 12 + gradient) */
+.more-lang-chips { display: flex; flex-wrap: wrap; gap: 8px; padding: 2px 6px 6px; align-items: center; }
+.more-lang-chips .chip { border-radius: 12px; min-height: 44px; }
+.more-lang-chips .chip:has(input:checked) { background: linear-gradient(135deg, #4db2f0, #1d7fe0); border-color: transparent; box-shadow: 0 4px 12px rgba(29,127,224,.22); }
+
+/* Q39: Notifications — body 2-line, button nowrap, time contrast */
+.notif-main span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notif-main b { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.notif-time { color: var(--muted); }
+.notif-head .btn-ghost { white-space: nowrap; flex: 0 0 auto; }
+
+/* Q40: Handoffs/Chat — mini-btn chhota pill (poori chaudi block nahi) */
+.thread .mini-btn, .row-item .mini-btn { flex: 0 0 auto; width: auto; min-height: 40px; padding: 8px 14px; border-radius: 10px; margin-top: 6px; }
+.mini-btn.ok { background: linear-gradient(135deg, #22c55e, #16a34a); }
+.tb-who { display: block; text-align: left; margin: 0 0 2px; font-size: 11px; font-weight: 700; color: var(--ink-2); opacity: .75; }
+.tb .badge { margin-top: 6px; }
+
+/* Q41: Onboarding — type card compact, step tap area 44px */
+.type-card { min-height: 96px; padding: 12px; }
+.type-card span { font-size: 11.5px; }
+.ob-steps li { min-height: 44px; justify-content: flex-start; padding-top: 2px; }
+
+/* Q42: Services — price edit affordance, off contrast, naam 2-line */
+.price-display { display: inline-flex; align-items: center; gap: 5px; }
+.pr-edit { width: 13px; height: 13px; stroke: var(--faint); flex: 0 0 auto; }
+.svc.off .who, .svc.off .pr, .svc.off .sic { opacity: .62; }
+.svc .who b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Q43: Chat — failed row me naam/body hamesha dikhe, dots palette me */
+.fail-row .who { min-width: 140px; }
+.fail-row .who span { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.bdots i:first-child { background: #fca5a5; } .bdots i:nth-child(2) { background: #fcd34d; } .bdots i:nth-child(3) { background: #6ee7b7; }
+
+/* Q44: Approvals — Approve naram gradient, Reject saaf bordered button */
+.btn-approve { background: linear-gradient(135deg, #22c55e, #16a34a); border-radius: 12px; }
+.btn-approve:hover { background: linear-gradient(135deg, #16a34a, #15803d); }
+.btn-reject { background: #fff; border: 1.5px solid #f3c2c2; border-radius: 12px; }
+.btn-reject:hover { background: var(--bad-bg); }
+
+/* Q45: Bookings — Done gradient primary (sheet ke Mark complete jaisa),
+   calendar button strip ke saath aligned, detail ek line */
+.bk-done { background: linear-gradient(135deg, #4db2f0, #1d7fe0); border-radius: 12px; box-shadow: 0 4px 12px rgba(29,127,224,.22); }
+.bk-done:hover { background: linear-gradient(135deg, #38a5e8, #1973cc); }
+.bk-strip-wrap { align-items: flex-start; }
+.bk-cal-form { margin-top: 9px; }
+.bk-cal-form .dt-btn { height: 60px; }
+.bk-chip.on { background: linear-gradient(135deg, #4db2f0, #1d7fe0); border-color: transparent; }
+.bk-detail-txt { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+.bk-row .who { min-width: 0; }
+
+/* Q46: desktop sidebar badge kinare se chipka na rahe */
+.sidebar .side-badge { margin-right: 2px; }
+
+/* Q31/Q34/Q35 sudhaar: delta wrap ho (katna nahi), cost lines block,
+   lead ka samay stage ke saath hamesha dikhe */
+.container.home .stat .dl { white-space: normal; overflow: visible; text-overflow: clip; font-size: 11px; line-height: 1.35; }
+.cost-main { align-items: flex-start; }
+.cost-lines > span { display: block; }
+.lead .who > span.lead-interest { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.lead-when { font-size: 11.5px; color: var(--faint); font-weight: 600; background: none; border: 0; padding: 0; align-self: center; }
+
+/* Q43/Q44 sudhaar: fail-row do line me saaf, Reject border specificity */
+.fail-row { flex-wrap: wrap; }
+.fail-row .who { flex: 1 1 100%; }
+.fail-row .row-side { flex-direction: row; width: 100%; justify-content: space-between; align-items: center; margin-top: 6px; }
+.fail-row .mini-btn { margin-top: 0; }
+.appr-btns .btn-reject { border: 1.5px solid #f3c2c2; }
+.appr-btns .btn-approve { border-radius: 12px; }
+
+/* Q45 sudhaar: press-glow ka position:relative calendar button par
+   top:50% laga raha tha (30px neeche) — static pakka karo */
+.bk-cal-form .dt-btn { position: static; top: auto; }
+
+/* Q34 sudhaar: cost strip ke divs par purana span-flex rule na lage */
+.cost-strip .cost-main { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+.cost-strip .cost-lines { display: flex; flex-direction: column; gap: 1px; }
+.cost-strip .cost-lines > div { display: block; }
+
+.fail-row .mini-btn { white-space: nowrap; }
+.fail-row .badge { white-space: normal; text-align: center; }

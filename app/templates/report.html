@@ -8,12 +8,15 @@
   <a class="period-tab{% if period == 'week' %} active{% endif %}" href="/dashboard/report?period=week">{{ t('report.period_week') }}</a>
   <a class="period-tab{% if period == 'month' %} active{% endif %}" href="/dashboard/report?period=month">{{ t('report.period_month') }}</a>
 </div>
-{# P17b (21 Dec): tarikh wala form khula hi rahega — Prakash ne kaha ye sahi hai #}
-<p class="date">{{ range_label }}</p>
-<form method="get" action="/dashboard/report" class="range-form">
+{# Q17 (21 Dec): custom range band rehta hai — Custom dabane par khulta hai; custom period par khula #}
+<div class="range-line">
+  <span class="range-label">{{ range_label }}</span>
+  <button type="button" class="range-toggle" data-range-toggle aria-expanded="{{ 'true' if period == 'custom' else 'false' }}" aria-controls="range-form"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>{{ t('report.custom') }}</button>
+</div>
+<form method="get" action="/dashboard/report" class="range-form" id="range-form"{% if period != 'custom' %} hidden{% endif %}>
   <label class="field"><span>{{ t('report.from') }}</span><input type="date" id="date_from" name="date_from" value="{{ date_from }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
   <label class="field"><span>{{ t('report.to') }}</span><input type="date" id="date_to" name="date_to" value="{{ date_to }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
-  <button type="submit" class="btn-primary small">{{ t('report.view') }}</button>
+  <button type="submit" class="btn-primary range-submit">{{ t('report.view') }}</button>
 </form>
 {% if report_range_note %}<div class="note" role="status"><span>{{ report_range_note }}</span></div>{% endif %}
 {# P17: preview ke 4 card, 2x2 #}
@@ -26,7 +29,7 @@
   <a class="stat g" href="/dashboard/bookings">
     <b data-count="{{ stats.completed }}">{{ stats.completed }}</b>
     <span class="lb">{{ t('report.complete_card') }}</span>
-    <span class="dl">{{ t('report.remaining_line', n=stats.remaining) }}{% if stats.cancelled %} · {{ t('report.cancelled_line', n=stats.cancelled) }}{% endif %}</span>
+    <span class="dl"><span class="dl-amber">{{ t('report.remaining_line', n=stats.remaining) }}</span>{% if stats.cancelled %} · <span class="dl-red">{{ t('report.cancelled_line', n=stats.cancelled) }}</span>{% endif %}</span>
   </a>
   <div class="stat g">
     <b>{{ stats.collection }}</b>
@@ -72,7 +75,7 @@
   <div class="rows" style="border:0; box-shadow:none;">
     {% for svc in top_services %}
     <div class="row-item svc">
-      <div class="who"><b>{{ svc.name }}</b><span>₹{{ svc.revenue }} collection</span><span class="svc-bar"><i style="width: {{ svc.pct }}%"></i></span></div>
+      <div class="who"><b>{{ svc.name }}</b><span>{{ t('report.svc_collection', amt=svc.revenue) }}</span><span class="svc-bar"><i style="width: {{ svc.pct }}%"></i></span></div>
       <span class="count">{{ svc.count }}</span>
     </div>
     {% endfor %}
@@ -82,12 +85,12 @@
   {% endif %}
 </div>
 <div class="panel">
-  <div class="panel-head"><b>Roz ki {{ tpl.action_label|lower }}</b><span>{{ t('report.chosen_range') }}</span></div>
+  <div class="panel-head"><b>{{ t('report.daily_title', action=tpl.action_label|lower) }}</b><span>{{ t('report.chosen_range') }}</span></div>
   <div class="chart">
     {% for day in daily %}
     <div class="col"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.date }}</span></div>
     {% endfor %}
   </div>
 </div>
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M8 17V9M13 17V5M18 17v-7"/></svg><span>Report live data se banti hai — {{ tpl.action_singular }} ya kharcha badalte hi nayi report me dikh jata hai.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M8 17V9M13 17V5M18 17v-7"/></svg><span>{{ t('report.live_note', action=tpl.action_singular) }}</span></div>
 {% endblock %}

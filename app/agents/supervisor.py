@@ -1244,6 +1244,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     ):
         from app.db.models import Business
         from app.services.approval import (
+            detect_counter_offer,
             detect_discount_request,
             detect_order_discount_request,
             discount_limit_inr,
@@ -1314,6 +1315,49 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                             "needs_approval": _amt > _limit_ask or _amt >= _live_total_ask,
                             "ask_amount": False,
                         }
+            if req is None:
+                # Q13: order par counter-offer ("1800 mai ho jayega")
+                # bina discount shabd ke bhi paise ka signal hai —
+                # pending order ka live total hi context hai. Akela
+                # number sirf asal negotiation (order negotiating /
+                # discount card khula) par clarify banta hai.
+                _live_total_co = sum(
+                    int(float(it["price_inr"])) for it in _po_items if it.get("price_inr") is not None
+                )
+                _dc_o = state.get("discount_context") or {}
+                _bare_o = bool(
+                    _dc_o.get("scope") == "order"
+                    and (_dc_o.get("negotiating") or _dc_o.get("discount_inr") is not None)
+                )
+                _co_o = (
+                    detect_counter_offer(
+                        msg,
+                        service_id=0,
+                        service_name=" + ".join(it["name"] for it in _po_items),
+                        price_inr=_live_total_co,
+                        limit_inr=discount_limit_inr(biz_row),
+                        allow_bare=_bare_o,
+                    )
+                    if _live_total_co > 0
+                    else None
+                )
+                if _co_o is not None:
+                    if _co_o.get("signal") in ("withdrawn", "full_price"):
+                        if _dc_o.get("negotiating") and _dc_o.get("discount_inr") is None:
+                            detection["discount_context"] = None
+                    else:
+                        req = {
+                            "scope": "order",
+                            "items": _po_items,
+                            "service_id": 0,
+                            "service_name": _co_o["service_name"],
+                            "price_inr": _co_o["price_inr"],
+                            "discount_inr": _co_o.get("discount_inr"),
+                            "final_price_inr": _co_o.get("final_price_inr"),
+                            "needs_approval": bool(_co_o.get("needs_approval")),
+                            "ask_amount": bool(_co_o.get("ask_amount")),
+                            "ambiguous_inr": _co_o.get("ambiguous_inr"),
+                        }
             if req is not None:
                 if req.get("ask_amount"):
                     intent = "booking"
@@ -1325,6 +1369,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "ask_amount": True,
                         "ambiguous_inr": req.get("ambiguous_inr"),
                         "source": "discount_ask",
+                        "fresh_turn": True,
                     }
                 elif req.get("needs_approval"):
                     intent = "approval"
@@ -1339,6 +1384,8 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "discount_inr": req["discount_inr"],
                         "final_price_inr": req["final_price_inr"],
                         "source": "within_limit",
+                        "fresh_turn": True,
+                        "negotiating": True,
                     }
         matched_rows = [s for s in service_rows if int(s.id) in detected]
         # 21 Dec discountfix: single-service discount-ask ka jawab.
@@ -1384,6 +1431,8 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "discount_inr": _amt_s,
                         "final_price_inr": _req_s["final_price_inr"],
                         "source": "within_limit",
+                        "fresh_turn": True,
+                        "negotiating": True,
                     }
             elif _amb_s is not None:
                 _ask_reply_handled = True
@@ -1395,8 +1444,107 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                     "ask_amount": True,
                     "ambiguous_inr": _amb_s,
                     "source": "discount_ask",
+                    "fresh_turn": True,
                 }
-        if biz_row is not None and matched_rows and not has_pending_order and not _ask_reply_handled:
+        # Q13 (21 Dec live bug): counter-offer intercept. Reject ke
+        # baad customer "1800 mai ho sakta hai" bole to service ka
+        # naam bhi nahi hota aur "discount" shabd bhi nahi — purana
+        # detection matched_rows par atka tha, isliye bot "Zaroor!"
+        # bolkar full-price booking aage badha deta tha. Ab server
+        # state me service+price (negotiation context) ho aur message
+        # me paise ka signal ho to wahi resolver chalta hai jo asal
+        # discount maang par chalta hai: limit se upar approval,
+        # limit ke andar discount card, ambiguous par clarify. Ye
+        # intercept LLM/booking jawab se pehle hai — bina approval
+        # keemat par "haan" mumkin nahi.
+        _counter_handled = False
+        if biz_row is not None and not has_pending_order and not _ask_reply_handled:
+            _dc_q = state.get("discount_context") or {}
+            _neg_sid = 0
+            _neg_bare = False
+            if (
+                _dc_q.get("service_id")
+                and _dc_q.get("scope") != "order"
+                and (_dc_q.get("negotiating") or _dc_q.get("discount_inr") is not None)
+            ):
+                _neg_sid = int(_dc_q["service_id"])
+                _neg_bare = True
+            if not _neg_sid:
+                _marker_q = state.get("pending_booking_service") or {}
+                if _marker_q.get("service_id"):
+                    _neg_sid = int(_marker_q["service_id"])
+            if not _neg_sid:
+                _offer_q = state.get("pending_offer") or {}
+                if _offer_q.get("service_id"):
+                    _neg_sid = int(_offer_q["service_id"])
+            if not _neg_sid:
+                _act_q = (state.get("pending_action") or {}).get("arguments") or {}
+                if _act_q.get("service_id"):
+                    _neg_sid = int(_act_q["service_id"])
+            if not _neg_sid:
+                _bctx_q = state.get("pending_booking_context") or {}
+                if _bctx_q.get("service_id"):
+                    _neg_sid = int(_bctx_q["service_id"])
+            # Dusri service ka naam = naya topic: purana negotiation
+            # band, aam detection chalega.
+            if _neg_sid and detected and _neg_sid not in detected:
+                if _dc_q.get("negotiating") and _dc_q.get("discount_inr") is None:
+                    detection["discount_context"] = None
+                _neg_sid = 0
+            if _neg_sid:
+                _row_q = next(
+                    (s for s in service_rows if int(s.id) == _neg_sid), None
+                )
+                if _row_q is not None:
+                    _live_q = int(
+                        _row_q.offer_price_inr
+                        if _row_q.offer_price_inr is not None
+                        else _row_q.price_inr
+                    )
+                    _co = detect_counter_offer(
+                        msg,
+                        service_id=_neg_sid,
+                        service_name=_row_q.name,
+                        price_inr=_live_q,
+                        limit_inr=discount_limit_inr(biz_row),
+                        allow_bare=_neg_bare,
+                    )
+                    if _co is not None:
+                        if _co.get("signal") in ("withdrawn", "full_price"):
+                            # Maang wapas li / poori keemat par raazi:
+                            # negotiation band, aam booking raasta.
+                            if _dc_q.get("negotiating") and _dc_q.get("discount_inr") is None:
+                                detection["discount_context"] = None
+                        elif _co.get("ask_amount"):
+                            _counter_handled = True
+                            intent = "booking"
+                            discount_fresh = {
+                                "service_id": _neg_sid,
+                                "service_name": _row_q.name,
+                                "price_inr": _live_q,
+                                "ask_amount": True,
+                                "ambiguous_inr": _co.get("ambiguous_inr"),
+                                "source": "discount_ask",
+                                "fresh_turn": True,
+                            }
+                        elif _co.get("needs_approval"):
+                            _counter_handled = True
+                            intent = "approval"
+                            approval_request = _co
+                        else:
+                            _counter_handled = True
+                            intent = "booking"
+                            discount_fresh = {
+                                "service_id": _neg_sid,
+                                "service_name": _row_q.name,
+                                "price_inr": _live_q,
+                                "discount_inr": _co["discount_inr"],
+                                "final_price_inr": _co["final_price_inr"],
+                                "source": "within_limit",
+                                "fresh_turn": True,
+                                "negotiating": True,
+                            }
+        if biz_row is not None and matched_rows and not has_pending_order and not _ask_reply_handled and not _counter_handled:
             req = detect_discount_request(
                 msg, matched_rows, limit_inr=discount_limit_inr(biz_row)
             )
@@ -1410,6 +1558,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "ask_amount": True,
                         "ambiguous_inr": req.get("ambiguous_inr"),
                         "source": "discount_ask",
+                        "fresh_turn": True,
                     }
                 elif req.get("needs_approval"):
                     intent = "approval"
@@ -1423,6 +1572,8 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "discount_inr": req["discount_inr"],
                         "final_price_inr": req["final_price_inr"],
                         "source": "within_limit",
+                        "fresh_turn": True,
+                        "negotiating": True,
                     }
     # Fix18 (g25): resume rebuild invoke (graph.resume_approval_turn
     # jab parked interrupt checkpoint me na mile) approval_request
@@ -1446,6 +1597,16 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     if intent in ("offtopic", "handoff"):
         detection["pending_booking_service"] = None
         detection["pending_booking_context"] = None
+        # Q13: topic badla to khaali negotiation context bhi band —
+        # discount card wala context (discount_inr ke saath) yahan
+        # nahi chhuta, uska lifecycle booking node ke paas hai.
+        _dc_life = state.get("discount_context") or {}
+        if (
+            _dc_life.get("negotiating")
+            and _dc_life.get("discount_inr") is None
+            and "discount_context" not in detection
+        ):
+            detection["discount_context"] = None
     # Greeting ban (Slot/Service Picker fix): mid-booking me unclear
     # fragment ("11:00", "11:") greeting sawal par nahi jayega —
     # booking node contextual jawab dega (slot/service list dobara).

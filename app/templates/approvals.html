@@ -12,10 +12,10 @@
       <div class="who"><b>{{ a.customer_name }}</b><span>{{ t('approvals.whatsapp_line', when=a.when_rel) }}</span></div>
       <span class="tag">{{ a.tag }}</span>
     </div>
-    <h5>{{ a.title }}</h5>
+    <h5>{% if a.pct_off %}{% set _tp = a.title.split(a.pct_off|string + '%') %}{{ _tp[0] }}<b>{{ a.pct_off }}%</b>{{ _tp[1] if _tp|length > 1 }}{% else %}{{ a.title }}{% endif %}</h5>
     <p>{{ a.detail }}</p>
-    {% if a.customer_message %}<p class="appr-quote">{{ t('approvals.customer_wrote') }} “{{ a.customer_message }}”</p>{% endif %}
-    {% if a.high_discount %}<p class="appr-warn">Dhyaan dein: ye {{ a.pct_off }}% discount hai — aadhi keemat se zyada. Approve karne se pehle customer ke shabd dobara padh lein.</p>{% endif %}
+    {% if a.customer_message %}<p class="appr-quote">{{ t('approvals.customer_wrote') }} “{% for p in a.customer_message_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}”</p>{% endif %}
+    {% if a.high_discount %}<p class="appr-warn">{{ t('approvals.high_discount_warn_pre') }} <b>{{ a.pct_off }}%</b> {{ t('approvals.high_discount_warn_post') }}</p>{% endif %}
     {% if a.old_price and a.new_price %}
     <div class="price-row">
       <span class="old">{{ a.old_price }}</span>
@@ -24,15 +24,15 @@
       {% if a.save_label %}<span class="save">{{ a.save_label }}</span>{% endif %}
     </div>
     {% endif %}
-    <div class="expiry"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>{{ a.expires_in }}</div>
+    <div class="expiry"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{% for p in a.expires_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}</span></div>
     {% if admin and (admin.role or 'owner') == 'owner' %}
     <div class="appr-btns">
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="Approve kar dein? Customer ko WhatsApp par jawab chala jayega.">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{{ t('approvals.confirm_approve') }}">
         <input type="hidden" name="decision" value="approved">
         {% if a.high_discount or (a.pct_off and a.pct_off|int > 50) %}<label class="hd-confirm"><input type="checkbox" name="confirm_high_discount" value="true" required><span>{{ t('approvals.high_discount_confirm') }}</span></label>{% endif %}
         <button type="submit" class="btn-approve"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>{{ t('approvals.approve') }}</button>
       </form>
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="Reject kar dein? Customer ko WhatsApp par jawab chala jayega.">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{{ t('approvals.confirm_reject') }}">
         <input type="hidden" name="decision" value="rejected">
         <button type="submit" class="btn-reject"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>{{ t('approvals.reject') }}</button>
       </form>

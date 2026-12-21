@@ -3481,6 +3481,23 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
             lang=_lang(state),
         )
         out = _base_return(expired_reply, sources)
+        # Q13: samay khatm hone ke baad bhi negotiation context rehta
+        # hai — customer counter-offer kare to supervisor wahi
+        # resolver chalaye (bina approval keemat par haan kabhi nahi).
+        _neg_ctx_exp = {
+            "scope": "order",
+            "service_id": 0,
+            "service_name": svc_name,
+            "price_inr": live_price,
+            "negotiating": True,
+            "source": "expired",
+        } if scope == "order" else {
+            "service_id": int(svc.id) if svc else int(action.get("service_id") or 0),
+            "service_name": svc_name,
+            "price_inr": live_price,
+            "negotiating": True,
+            "source": "expired",
+        }
         if scope == "order":
             pending_full = _full_price_pending_order(
                 order_items, prev_order, live_total_str=str(live_price)
@@ -3494,6 +3511,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                     "pending_action": None,
                     "pending_booking_context": None,
                     "pending_booking_service": None,
+                    "discount_context": _neg_ctx_exp,
                 }
             )
         else:
@@ -3508,6 +3526,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                         "service_name": svc_name,
                         "price_inr": str(live_price),
                     },
+                    "discount_context": _neg_ctx_exp,
                 }
             )
         return out
@@ -3546,6 +3565,27 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                 )
             )
         out = _base_return(reply, sources)
+        # Q13 (21 Dec live bug): reject ke baad negotiation context
+        # server state me rehta hai. Customer counter-offer kare
+        # ("1800 mai ho sakta hai") to supervisor paise ka signal
+        # pakadkar naya approval / discount card / clarify chalata
+        # hai — bina context ke bot "Zaroor!" bolkar full-price
+        # booking aage badha deta tha. Context me discount nahi hai,
+        # isliye booking par koi purana discount nahi lag sakta.
+        _neg_ctx = {
+            "scope": "order",
+            "service_id": 0,
+            "service_name": svc_name,
+            "price_inr": live_price,
+            "negotiating": True,
+            "source": "rejected",
+        } if scope == "order" else {
+            "service_id": int(svc.id) if svc else int(action.get("service_id") or 0),
+            "service_name": svc_name,
+            "price_inr": live_price,
+            "negotiating": True,
+            "source": "rejected",
+        }
         if scope == "order":
             pending_full = _full_price_pending_order(
                 order_items, prev_order, live_total_str=str(live_price)
@@ -3559,6 +3599,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                     "pending_action": None,
                     "pending_booking_context": None,
                     "pending_booking_service": None,
+                    "discount_context": _neg_ctx,
                 }
             )
         else:
@@ -3570,6 +3611,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                         "service_name": svc_name,
                         "price_inr": str(live_price),
                     },
+                    "discount_context": _neg_ctx,
                 }
             )
         return out
@@ -3632,6 +3674,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
                     "final_price_inr": final_price,
                     "source": "approved",
                     "approval_id": appr.id,
+                    "negotiating": True,
                 },
             }
         )
@@ -3658,6 +3701,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
             "final_price_inr": final_price,
             "source": "approved",
             "approval_id": appr.id,
+            "negotiating": True,
         },
         "pending_action": built["pending_action"],
         "pending_offer": built["pending_offer"],
@@ -4325,9 +4369,21 @@ async def _run_tool_loop(
         # hai — warna upar wale booking branches ("1900" ko typed time
         # samajh kar) din-samay sawal pehle de dete the aur clarify
         # kabhi aata hi nahi tha.
+        # Q13b: fresh discriminator ab supervisor ka explicit
+        # fresh_turn nishan hai (is turn par money signal resolve
+        # hua). Purana "discount shabd" wala test counter-offer
+        # ("2100 me kar do") ko miss kar deta tha aur branch 3
+        # full-price din-samay sawal de deta tha. Card dikh jaane
+        # ke baad fresh_turn saaf ho jata hai (neeche returns me),
+        # isliye baad wale slot-tap/explicit-time turn picker ke
+        # discounted raaston (branch 1/2) se hi chalte hain, card
+        # loop nahi hota.
         _discount_fresh_turn = bool(
-            (_dc_p.get("final_price_inr") is not None and "discount" in _plow)
-            or _dc_p.get("ask_amount")
+            _dc_p.get("ask_amount")
+            or (
+                _dc_p.get("final_price_inr") is not None
+                and _dc_p.get("fresh_turn")
+            )
         )
         _cancel_words = any(w in _plow for w in ("cancel", "reschedule", "shift", "badal", "change", "radd"))
         _slot_ask = any(w in _plow for w in ("slot", "available", "khali", "khaali", "time", "samay"))
@@ -4484,7 +4540,7 @@ async def _run_tool_loop(
         )
         if pending_offer and _typed is not None and not _cancel_words and not _rev_service_p and not _rev_date_p:
             if _dc_p.get("final_price_inr") is not None and int(_dc_p.get("service_id") or 0) == int(pending_offer.get("service_id") or 0):
-                _dc_keep_p = _dc_p
+                _dc_keep_p = {k: v for k, v in _dc_p.items() if k != "fresh_turn"}
             _slots_p = list(pending_offer.get("slots") or [])
             _matches = _match_typed_time(_slots_p, _typed)
             _svc_name_p = str(pending_offer.get("service_name") or "Service")
@@ -4756,11 +4812,15 @@ async def _run_tool_loop(
 
         # G2/G5/G8: discount residue sirf usi service par rehta hai
         # jis par discount bana tha; service badli to discount gaya.
-        _dc_keep_p = _dc_p if (
-            _dc_p.get("final_price_inr") is not None
-            and _svc_id_p is not None
-            and int(_dc_p.get("service_id") or 0) == _svc_id_p
-        ) else None
+        _dc_keep_p = (
+            {k: v for k, v in _dc_p.items() if k != "fresh_turn"}
+            if (
+                _dc_p.get("final_price_inr") is not None
+                and _svc_id_p is not None
+                and int(_dc_p.get("service_id") or 0) == _svc_id_p
+            )
+            else None
+        )
         # G8/G5: horizon/past ka faisla check_slots contract karta
         # hai (availability_status) — nodes sirf sach wala jawab
         # nearest_bookable_date se banata hai (neeche).
@@ -5379,24 +5439,51 @@ async def _run_tool_loop(
                             extra=_src_d,
                             marker=_marker_d,
                         )
+                # Q13b: discount card dikh chuka ho (dc final isi
+                # service par) to din-samay sawal bhi discounted
+                # keemat par hoga — full-price sawal customer ko
+                # lagega discount gaya. Card lines lead me, sawal
+                # me final price.
+                _disc3 = _dc_keep_p or {}
+                _final3 = _disc3.get("final_price_inr")
+                _price_disp_d = _price_disp(_final3) if _final3 is not None else _price_disp(_price_d)
+                _card3 = (
+                    _discount_card_lines(
+                        _svc_obj2.name,
+                        int(_disc3.get("price_inr") or _final3),
+                        int(_disc3.get("discount_inr") or 0),
+                        int(_final3),
+                    )
+                    if _final3 is not None
+                    else ""
+                )
                 if _eff_time_cand is not None and (_typed is not None or _confirm_resume_p):
                     _tlabel_d = f"{_eff_time_cand['hour12']}:{int(_eff_time_cand['minute']):02d}"
-                    _reply_d = (
-                        f"*{_svc_obj2.name}* (*{_price_disp(_price_d)}*) *{_tlabel_d}* par — "
+                    _reply_d = _card3 + (
+                        f"*{_svc_obj2.name}* (*{_price_disp_d}*) *{_tlabel_d}* par — "
                         "kaun se din ka appointment book karoon?"
                     )
                 elif _confirm_resume_p and _tap_service_id is None:
-                    _reply_d = (
-                        f"*{_svc_obj2.name}* (*{_price_disp(_price_d)}*) ke liye "
+                    _reply_d = _card3 + (
+                        f"*{_svc_obj2.name}* (*{_price_disp_d}*) ke liye "
                         "kaun se din aur kitne baje ka appointment book karoon?"
                     )
                 else:
-                    _reply_d = (
-                        _lt(_lang(state), "price_reply", name=_svc_obj2.name, price=_price_disp(_price_d))
+                    _reply_d = _card3 + (
+                        _lt(_lang(state), "price_reply", name=_svc_obj2.name, price=_price_disp_d)
                         + " "
                         + _lt(_lang(state), "book_ask")
                     )
-                _src_d = [f"{_svc_obj2.name} {_price_d}", _reply_d]
+                _src_d = (
+                    _discount_price_sources(
+                        _svc_obj2.name,
+                        int(_disc3.get("price_inr") or _final3),
+                        int(_disc3.get("discount_inr") or 0),
+                        int(_final3),
+                    )
+                    if _final3 is not None
+                    else [f"{_svc_obj2.name} {_price_d}"]
+                ) + [_reply_d]
                 _marker_d = {
                     "service_id": int(_svc_obj2.id),
                     "service_name": _svc_obj2.name,
@@ -5498,7 +5585,7 @@ async def _run_tool_loop(
                     "reply_kind": None,
                     # Ask context rehta hai taaki agla akela amount
                     # ("500 kar do") bhi order discount bane.
-                    "discount_context": _odc,
+                    "discount_context": {k: v for k, v in _odc.items() if k != "fresh_turn"},
                     "handoff": handoff,
                     "handoff_reason": handoff_reason,
                     "llm_usage": llm_usage,
@@ -5528,7 +5615,7 @@ async def _run_tool_loop(
                     "reply_kind": "order",
                     "pending_booking_context": None,
                     "pending_booking_service": None,
-                    "discount_context": _odc,
+                    "discount_context": {k: v for k, v in _odc.items() if k != "fresh_turn"},
                     "handoff": handoff,
                     "handoff_reason": handoff_reason,
                     "llm_usage": llm_usage,
@@ -5697,7 +5784,7 @@ async def _run_tool_loop(
                     "pending_offer": pending_offer,
                     # Ask context rehta hai taaki jawab ("final price",
                     # "500 kar do") supervisor resolver se bane.
-                    "discount_context": _dc,
+                    "discount_context": {k: v for k, v in _dc.items() if k != "fresh_turn"},
                     "handoff": handoff,
                     "handoff_reason": handoff_reason,
                     "llm_usage": llm_usage,
@@ -5709,6 +5796,16 @@ async def _run_tool_loop(
                 _lead = f"Admin ke approve kiye hue *₹{_discount}* discount ke saath "
             else:
                 _lead = f"Theek hai! *₹{_discount}* discount ke saath "
+            # Q13b: fresh turn me customer ne pakka din+samay bhi
+            # bola ho ("kal 5 baje 2100 me kar do") to card ke
+            # saath wahi slot confirm bane — _build_discount_offer
+            # requested_iso ko match karke confirm_ready karta hai.
+            _req_iso_dc: str | None = None
+            _parsed_dc = parse_hinglish_datetime(state.get("user_message", ""), ctx.now)
+            if _parsed_dc.target_date is not None and _parsed_dc.target_time is not None:
+                _req_iso_dc = datetime.combine(
+                    _parsed_dc.target_date, _parsed_dc.target_time, tzinfo=IST
+                ).isoformat()
             _built = await _build_discount_offer(
                 ctx,
                 state,
@@ -5717,6 +5814,7 @@ async def _run_tool_loop(
                 final_price_inr=_final,
                 lead_text=_lead,
                 step_no=step_no,
+                requested_iso=_req_iso_dc,
             )
             return {
                 "reply": _built["reply"],
@@ -5747,7 +5845,9 @@ async def _run_tool_loop(
                 ),
                 "pending_booking_service": None,
                 "pending_booking_context": None,
-                "discount_context": _dc,
+                # Q13b: card dikh gaya — fresh_turn saaf, warna agla
+                # turn bhi fresh samjha jayega aur card loop hoga.
+                "discount_context": {k: v for k, v in _dc.items() if k != "fresh_turn"},
                 "handoff": handoff,
                 "handoff_reason": handoff_reason,
                 "llm_usage": llm_usage,

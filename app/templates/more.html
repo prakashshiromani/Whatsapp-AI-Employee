@@ -64,12 +64,12 @@
 
 
   <form method="post" action="/dashboard/settings/ui-language" class="more-lang-form">
-    <div class="more-account-line">{{ t('settings.ui_language') }}</div>
-    <div class="svc-chip-row" style="display:flex;flex-wrap:wrap;gap:8px;padding:2px 6px 6px;">
+    <div class="more-group-label">{{ t('settings.ui_language') }}</div>
+    <div class="svc-chip-row more-lang-chips">
       <label class="chip"><input type="radio" name="ui_language" value="hinglish" {% if lang is not defined or lang == 'hinglish' %}checked{% endif %}>Hinglish</label>
       <label class="chip"><input type="radio" name="ui_language" value="english" {% if lang is defined and lang == 'english' %}checked{% endif %}>English</label>
       <label class="chip"><input type="radio" name="ui_language" value="hindi" {% if lang is defined and lang == 'hindi' %}checked{% endif %}>Hindi</label>
-      <button class="btn-ghost small" type="submit">{{ t('settings.ui_language_save') }}</button>
+      <button class="btn-primary small" type="submit">{{ t('settings.ui_language_save') }}</button>
     </div>
   </form>
   <div class="more-logout-sec">

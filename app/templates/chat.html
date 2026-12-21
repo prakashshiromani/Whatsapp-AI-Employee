@@ -17,24 +17,26 @@
   <button type="button" class="btn-ghost small" id="chat-reset">{{ t('chat.clear') }}</button>
   <a class="btn-ghost small" href="/dashboard">{{ t('chat.go_home') }}</a>
 </div>
-<div class="dash-sec"><b>{{ t('chat.failed_title') }}</b><span>{{ failed_messages|length if failed_messages else 0 }} fail</span></div>
+<div class="dash-sec"><b>{{ t('chat.failed_title') }}</b><span>{{ t('chat.failed_count', n=failed_messages|length if failed_messages else 0) }}</span></div>
 {% if failed_messages %}
 <div class="rows">
   {% for fm in failed_messages %}
-  <div class="row-item">
+  <div class="row-item fail-row">
     <div class="who"><b>{{ fm.customer_name }}</b><span>{{ fm.body }} · {{ fm.when }}</span></div>
-    <span class="badge cancel"><i></i>{{ t('chat.failed_badge') }}</span>
-    <form method="post" action="/dashboard/chat/retry/{{ fm.id }}">
-      <input type="hidden" name="back" value="chat">
-      <button type="submit" class="mini-btn ok">{{ t('chat.retry') }}</button>
-    </form>
+    <div class="row-side">
+      <span class="badge cancel"><i></i>{{ t('chat.failed_badge') }}</span>
+      <form method="post" action="/dashboard/chat/retry/{{ fm.id }}">
+        <input type="hidden" name="back" value="chat">
+        <button type="submit" class="mini-btn ok">{{ t('chat.retry') }}</button>
+      </form>
+    </div>
   </div>
   {% endfor %}
 </div>
 {% else %}
 <p class="small muted">{{ t('chat.no_failed') }}</p>
 {% endif %}
-<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Yahan ke jawab <b>asal AI employee</b> ke hi hote hain — price table aur documents se. Ye test chat hai, asal customer ki chat nahi.</span></div>
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('chat.note_pre') }}<b>{{ t('chat.note_bold') }}</b>{{ t('chat.note_post') }}</span></div>
 <script>
   let convId = null;
   const box = document.getElementById('chat-box');
