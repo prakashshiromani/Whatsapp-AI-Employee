@@ -1,1 +1,32 @@
-{"background_color":"#F5FAFF","display":"standalone","icons":[{"purpose":"any","sizes":"192x192","src":"/dashboard/static/icons/icon-192.png","type":"image/png"},{"purpose":"any","sizes":"512x512","src":"/dashboard/static/icons/icon-512.png","type":"image/png"},{"purpose":"maskable","sizes":"512x512","src":"/dashboard/static/icons/icon-maskable-512.png","type":"image/png"},{"purpose":"any","sizes":"180x180","src":"/dashboard/static/icons/icon-180.png","type":"image/png"}],"lang":"hi","name":"WhatsApp AI Employee OS — Admin","scope":"/dashboard/","short_name":"AI Employee","start_url":"/dashboard","theme_color":"#1D7FE0"}
+{
+  "name": "WhatsApp AI Employee OS — Admin",
+  "short_name": "AI Employee",
+  "start_url": "/dashboard",
+  "scope": "/dashboard/",
+  "display": "standalone",
+  "background_color": "#F5FAFF",
+  "theme_color": "#1D7FE0",
+  "icons": [
+    {
+      "src": "/dashboard/static/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/dashboard/static/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/dashboard/static/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/dashboard/static/icons/icon-180.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

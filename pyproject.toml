@@ -5,3 +5,9 @@ requires-python = ">=3.11"
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
+markers = [
+    "matrix_core: state x intent core cells (har proof gate par)",
+    "matrix_variants: ek hi iraade ke alag likhne ke tareeke (Hinglish/spelling)",
+    "matrix_probe: naye state/intent par sirf invariants (expectation nahi)",
+    "matrix_random: seeded random lambi conversations",
+]

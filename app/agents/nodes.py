@@ -450,6 +450,14 @@ async def _resolve_prefetch_service_id(ctx: ToolContext, state: AgentState) -> i
     if matches:
         # Longest name wins if names overlap (e.g. 'Beard trim' vs a shorter name).
         return int(max(matches, key=lambda s: len(s.name)).id)
+    # Variant fix (22 Dec): supervisor ka match_services vowel-drop
+    # / alias likhawat pehchanta hai ("krtn", "bal katne hai") par
+    # yahan sirf exact naam milta tha — clarify reply generic ho
+    # jata tha aur context me service kho jati thi. Ek hi detected
+    # service ho to wahi sach hai (table se aayi hai, invent nahi).
+    _detected = [int(i) for i in (state.get("detected_service_ids") or [])]
+    if len(_detected) == 1 and any(int(s.id) == _detected[0] for s in rows):
+        return _detected[0]
     # Price-offer continuity: price jawab ke baad "Haan"/din-samay aaya
     # ho to service wahi hai jo price jawab me offer hui thi.
     marker = state.get("pending_booking_service") or {}
@@ -1814,6 +1822,7 @@ async def _addon_choice_context(
     *,
     date_iso: str | None = None,
     time_cand: dict[str, Any] | None = None,
+    origin: str | None = None,
 ) -> dict[str, Any]:
     """Add-on loop context: chuni services + baaki options + Bas row.
 
@@ -1837,6 +1846,11 @@ async def _addon_choice_context(
     total_str, _dur, _names = _multi_totals(services)
     return {
         "kind": "addon_choice",
+        # g32 (groupC): service-info list tap se khula loop —
+        # wahan sawal "book kar doon?" tha, isliye Haan aage
+        # badhayega. Multi-booking text se khule loop me origin
+        # nahi hota, wahan Haan list dobara hi dega (matrix).
+        "origin": origin,
         "service_id": chosen_ids[0] if chosen_ids else None,
         "service_ids": chosen_ids,
         "chosen": _draft_snapshot(services),
@@ -2328,6 +2342,27 @@ _ORDINAL_WORDS = {
 }
 
 
+# Samay/tareekh wale shabd ke andar ka ank list-choice number nahi hota.
+# Bug (matrix, 22 Dec): list khuli ho aur customer bole "dopahar 1 baje"
+# to "1" pehla option ban jata tha -> galat booking par cancel confirm.
+_MONTHS_RE = (
+    r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*"
+)
+_TIME_DATE_TOKEN_RE = re.compile(
+    r"\b\d{1,2}(?::\d{2})?\s*(?:baje|bje|bajey|am|pm|a\.m\.|p\.m\.|o'?clock)\b"
+    r"|\b\d{1,2}:\d{2}\b"
+    r"|\b(?:subah|savere|dopahar|dophar|shaam|sham|raat|morning|afternoon|evening|night)\s+\d{1,2}\b"
+    rf"|\b\d{{1,2}}\s*{_MONTHS_RE}\b"
+    rf"|\b{_MONTHS_RE}\s*\d{{1,2}}\b"
+    r"|\b\d{1,2}\s*(?:tarikh|tareekh|date)\b"
+)
+
+
+def _strip_time_date_tokens(low: str) -> str:
+    """Samay/tareekh ke ank hata do, taaki wo option number na ban jayein."""
+    return _TIME_DATE_TOKEN_RE.sub(" ", low)
+
+
 def _choice_from_text(
     text: str, options: list[dict[str, Any]]
 ) -> dict[str, Any] | None:
@@ -2337,7 +2372,7 @@ def _choice_from_text(
     low = " ".join(normalize_digits(text or "").lower().split())
     if not low or not options:
         return None
-    m = re.search(r"\b(\d{1,2})\b", low)
+    m = re.search(r"\b(\d{1,2})\b", _strip_time_date_tokens(low))
     # Appointment id seedha bola ho to wahi option (apni list se).
     for opt in options:
         aid = _safe_int_id(opt.get("appointment_id"))
@@ -5344,6 +5379,13 @@ async def _run_tool_loop(
                 or _is_addon_done_text(_plow)
                 or "book kar" in _plow
                 or "appointment book" in _plow
+                # g32: info-list tap wale loop me "book kar doon?"
+                # ke jawab me Haan = aage badho, list dobara nahi.
+                or (
+                    _pctx.get("origin") == "service_info_tap"
+                    and _has_confirm(_plow)
+                    and not _has_cancel(_plow)
+                )
             )
             _date_proceed_p = (
                 _parsed_p.target_date is not None
@@ -5455,6 +5497,7 @@ async def _run_tool_loop(
                     ctx, _addon_svcs,
                     date_iso=_eff_date.isoformat() if _eff_date else None,
                     time_cand=_eff_time_cand,
+                    origin=_pctx.get("origin"),
                 )
                 _extra_a += [
                     f"{o['name']} {o['price_inr']}"
@@ -6231,7 +6274,8 @@ async def _run_tool_loop(
                 # (g9/g11 Fix38 contract).
                 if _tap_service_id is not None and not _order_turn_p:
                     _ctx_addon_d = await _addon_choice_context(
-                        ctx, [_svc_obj2], time_cand=_eff_time_cand
+                        ctx, [_svc_obj2], time_cand=_eff_time_cand,
+                        origin="service_info_tap",
                     )
                     _remaining_d = [
                         o for o in _ctx_addon_d["services"] if int(o.get("id") or 0)

@@ -6,28 +6,31 @@
 {% if approvals %}
 <div class="card-stagger">
   {% for a in approvals %}
-  <article class="appr" data-approval-card data-sound="approval">
+  <article class="appr" data-approval-card data-sound="approval" aria-label="{{ a.customer_name }} — {{ a.service_name or a.title }}">
     <div class="appr-top">
       <div class="ini {{ a.ini_class }}">{{ a.ini }}</div>
-      <div class="who"><b>{{ a.customer_name }}</b><span>{{ t('approvals.whatsapp_line', when=a.when_rel) }}</span></div>
+      <div class="who"><b>{{ a.customer_name }}</b><span>{{ t('approvals.whatsapp_line', when=a.when_rel) }}{% if a.history_line %} · {{ a.history_line }}{% endif %}</span></div>
       <span class="tag">{{ a.tag }}</span>
     </div>
-    <h5>{% if a.pct_off %}{% set _tp = a.title.split(a.pct_off|string + '%') %}{{ _tp[0] }}<b>{{ a.pct_off }}%</b>{{ _tp[1] if _tp|length > 1 }}{% else %}{{ a.title }}{% endif %}</h5>
-    <p>{{ a.detail }}</p>
-    {% if a.customer_message %}<p class="appr-quote">{{ t('approvals.customer_wrote') }} “{% for p in a.customer_message_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}”</p>{% endif %}
+    <h2 class="appr-title">{% if a.pct_off %}{% set _tp = a.title.split(a.pct_off|string + '%') %}{{ _tp[0] }}<b>{{ a.pct_off }}%</b>{{ _tp[1] if _tp|length > 1 }}{% else %}{{ a.title }}{% endif %}</h2>
+    {% if a.customer_message %}<div class="appr-evidence"><span class="appr-evidence-label">{{ t('approvals.customer_wrote') }}</span><p class="appr-quote">“{% for p in a.customer_message_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}”</p></div>{% endif %}
+    {% if a.detail %}<p class="appr-ai-detail"><span class="appr-evidence-label">{{ t('approvals.ai_understood') }}:</span> {{ a.detail }}</p>{% endif %}
     {% if a.high_discount %}<p class="appr-warn">{{ t('approvals.high_discount_warn_pre') }} <b>{{ a.pct_off }}%</b> {{ t('approvals.high_discount_warn_post') }}</p>{% endif %}
     {% if a.old_price and a.new_price %}
     <div class="price-row">
-      <span class="old">{{ a.old_price }}</span>
+      <span class="sr-only">{{ t('approvals.old_price') }} {{ a.old_price }}, {{ t('approvals.new_price') }} {{ a.new_price }}.</span>
+      <span class="old" aria-hidden="true">{{ a.old_price }}</span>
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
-      <span class="new amount-big">{{ a.new_price }}</span>
-      {% if a.save_label %}<span class="save">{{ a.save_label }}</span>{% endif %}
+      <span class="new amount-big" aria-hidden="true">{{ a.new_price }}</span>
+      {% if a.save_label %}<span class="save save-neutral">{{ a.save_label }}</span>{% endif %}
     </div>
+    {% if a.list_inr is not none and a.final_inr is not none %}<dl class="appr-breakdown"><div><dt>{{ t('approvals.old_price') }}</dt><dd>₹{{ a.list_inr }}</dd></div><div><dt>Discount</dt><dd>− ₹{{ a.discount_inr }}</dd></div><div><dt>{{ t('approvals.new_price') }}</dt><dd>₹{{ a.final_inr }}</dd></div></dl>{% endif %}
+    {% if a.final_inr is not none and a.discount_inr %}<p class="appr-you-get">{{ t('approvals.you_get', amt=a.final_inr, less=a.discount_inr) }}{% if a.limit_over %} · {{ t('approvals.limit_over', limit=a.limit_inr, over=a.limit_over) }}{% else %} · {{ t('approvals.limit_within') }}{% endif %}</p>{% endif %}
     {% endif %}
-    <div class="expiry"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{% for p in a.expires_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}</span></div>
+    <div class="expiry" data-expires-epoch="{{ a.expires_epoch }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{% for p in a.expires_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}</span></div>
     {% if admin and (admin.role or 'owner') == 'owner' %}
     <div class="appr-btns">
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{{ t('approvals.confirm_approve') }}">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{% if a.final_inr is not none %}{{ t('approvals.confirm_approve', service=a.service_name or a.title, list=a.list_inr, amt=a.final_inr) }}{% else %}{{ t('approvals.confirm_approve', service=a.title, list='', amt='') }}{% endif %}">
         <input type="hidden" name="decision" value="approved">
         {% if a.high_discount or (a.pct_off and a.pct_off|int > 50) %}<label class="hd-confirm"><input type="checkbox" name="confirm_high_discount" value="true" required><span>{{ t('approvals.high_discount_confirm') }}</span></label>{% endif %}
         <button type="submit" class="btn-approve"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>{{ t('approvals.approve') }}</button>
@@ -44,7 +47,7 @@
   {% endfor %}
 </div>
 {% else %}
-<div class="rows"><div class="empty-state"><div class="big">{{ t('approvals.empty') }}</div>{{ t('approvals.empty_sub') }}</div></div>
+<div class="rows"><div class="empty-state"><div class="big">{{ t('approvals.empty') }}</div>{{ t('approvals.empty_sub') }}<p style="margin-top:12px"><a class="btn-ghost small" href="/dashboard/settings#sec-ai">{{ t('approvals.limit_link') }} ›</a></p></div></div>
 {% endif %}
 {% if decided %}
 <div class="dash-sec"><b>{{ t('approvals.decided') }}</b></div>
@@ -52,7 +55,7 @@
   {% for d in decided %}
   <div class="row-item lead">
     <div class="ini {{ d.ini_class }}">{{ d.ini }}</div>
-    <div class="who"><b>{{ d.customer_name }}</b><span>{{ d.action_label }} · {{ d.when_rel }}</span></div>
+    <div class="who"><b>{{ d.customer_name }}</b><span>{{ d.action_label }} · {{ d.when_rel }}</span>{% if d.price_line %}<span class="appr-price-line">{{ d.price_line }}</span>{% endif %}</div>
     <span class="badge badge-{{ d.badge }}"><i></i>{{ d.status_label }}</span>
   </div>
   {% endfor %}

@@ -63,7 +63,7 @@
   </div>
 
 
-  <form method="post" action="/dashboard/settings/ui-language" class="more-lang-form">
+  <form method="post" action="/dashboard/settings/ui-language" class="more-lang-form" data-autosave>
     <div class="more-group-label">{{ t('settings.ui_language') }}</div>
     <div class="svc-chip-row more-lang-chips">
       <label class="chip"><input type="radio" name="ui_language" value="hinglish" {% if lang is not defined or lang == 'hinglish' %}checked{% endif %}>Hinglish</label>

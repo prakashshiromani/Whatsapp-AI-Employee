@@ -15,22 +15,47 @@
     <p class="date">{{ t('notifications.sub') }}</p>
   </div>
   {% if notifications %}
-  <form method="post" action="/dashboard/notifications/read-all">
-    <button type="submit" class="btn-ghost small">{{ t('notifications.mark_all_read') }}</button>
-  </form>
+  <span class="notif-actions">
+    <form method="post" action="/dashboard/notifications/clear-all" data-confirm="{{ t('notifications.clear_confirm', n=notifications_total) }}">
+      <button type="submit" class="btn-ghost small">{{ t('notifications.clear_all') }}</button>
+    </form>
+  </span>
   {% endif %}
 </div>
 {% if notifications %}
+{% if notifications_action %}<div class="dash-sec"><b>{{ t('notifications.action_group') }}</b><span class="bk-sec-count">{{ notifications_action|length }}</span></div>
 <div class="rows">
-  {% for n in notifications %}
-  <a class="notif-item{% if n.unread %} is-unread{% endif %}" href="{{ n.link|default('/dashboard', true) }}" data-notif-read="{{ n.id }}">
+  {% for n in notifications_action %}
+  <a class="notif-item is-action{% if n.unread %} is-unread{% endif %}" href="{{ n.link|default('/dashboard', true) }}" data-notif-read="{{ n.id }}">
     <span class="notif-ic t-{{ n.type }}">{{ _icons.get(n.type, _bell)|safe }}</span>
-    <span class="notif-main"><b>{{ n.title }}</b>{% if n.body %}<span>{{ n.body }}</span>{% endif %}</span>
+    <span class="notif-main"><b>{{ n.title }}</b>{% if n.body %}<span class="notif-body">{{ n.body }}</span>{% endif %}</span>
     <span class="notif-time">{{ n.created_label }}</span>
     {% if n.unread %}<span class="notif-dot" aria-label="{{ t('notifications.unread') }}"></span>{% endif %}
   </a>
   {% endfor %}
-</div>
+</div>{% endif %}
+{% if notifications_new %}<div class="dash-sec"><b>{{ t('notifications.new_group') }}</b><span class="bk-sec-count">{{ notifications_new|length }}</span></div>
+<div class="rows">
+  {% for n in notifications_new %}
+  <a class="notif-item{% if n.unread %} is-unread{% endif %}" href="{{ n.link|default('/dashboard', true) }}" data-notif-read="{{ n.id }}">
+    <span class="notif-ic t-{{ n.type }}">{{ _icons.get(n.type, _bell)|safe }}</span>
+    <span class="notif-main"><b>{{ n.title }}</b>{% if n.body %}<span class="notif-body">{{ n.body }}</span>{% endif %}</span>
+    <span class="notif-time">{{ n.created_label }}</span>
+    {% if n.unread %}<span class="notif-dot" aria-label="{{ t('notifications.unread') }}"></span>{% endif %}
+  </a>
+  {% endfor %}
+</div>{% endif %}
+{% if notifications_old %}<div class="dash-sec"><b>{{ t('notifications.old_group') }}</b></div>
+<div class="rows">
+  {% for n in notifications_old %}
+  <a class="notif-item{% if n.unread %} is-unread{% endif %}" href="{{ n.link|default('/dashboard', true) }}" data-notif-read="{{ n.id }}">
+    <span class="notif-ic t-{{ n.type }}">{{ _icons.get(n.type, _bell)|safe }}</span>
+    <span class="notif-main"><b>{{ n.title }}</b>{% if n.body %}<span class="notif-body">{{ n.body }}</span>{% endif %}</span>
+    <span class="notif-time">{{ n.created_label }}</span>
+    {% if n.unread %}<span class="notif-dot" aria-label="{{ t('notifications.unread') }}"></span>{% endif %}
+  </a>
+  {% endfor %}
+</div>{% endif %}
 {% else %}
 <div class="rows"><div class="empty-state"><div class="big">{{ t('notifications.empty') }}</div>{{ t('notifications.empty_sub') }}</div></div>
 {% endif %}

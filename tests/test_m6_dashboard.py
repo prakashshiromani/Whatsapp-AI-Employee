@@ -205,6 +205,7 @@ async def _seed_dashboard_rows(Session) -> dict:
         s.add(appt)
         await s.flush()
         ids["appointment_id"] = appt.id
+        ids["appointment_start"] = start
 
         lead = Lead(customer_id=cust.id, interest="Keratin", score="hot", stage="new")
         s.add(lead)
@@ -314,13 +315,20 @@ def test_dashboard_all_screens_render_with_real_data(monkeypatch):
             bookings = client.get("/dashboard/bookings")
             assert bookings.status_code == 200
             assert "Bookings" in bookings.text
-            # Seeded appointment aaj ya kal ki date par dikhni chahiye
-            found = ids["customer_name"] in bookings.text
-            if not found:
-                tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).date().isoformat()
-                bookings2 = client.get(f"/dashboard/bookings?date_q={tomorrow}")
-                found = ids["customer_name"] in bookings2.text
-            assert found, "Seeded appointment S-3 par nahi dikhi"
+            # Seeded appointment apni asal date par dikhni chahiye. Seed
+            # takraav se bachne ke liye slot aage khiska sakta hai (local DB
+            # me purani bookings), isliye aaj/kal maan kar nahi — appointment
+            # ki apni IST date ka page kholo (fix61 v3, 22 Dec).
+            from zoneinfo import ZoneInfo
+
+            appt_date = ids["appointment_start"].astimezone(
+                ZoneInfo("Asia/Kolkata")
+            ).date().isoformat()
+            bookings_day = client.get(f"/dashboard/bookings?date_q={appt_date}")
+            assert bookings_day.status_code == 200
+            assert ids["customer_name"] in bookings_day.text, (
+                "Seeded appointment S-3 par nahi dikhi"
+            )
 
             approvals = client.get("/dashboard/approvals")
             assert approvals.status_code == 200
@@ -717,7 +725,10 @@ def test_login_page_shows_business_branding(monkeypatch):
             # Generic naam card par, business ka asal naam kahin nahi
             assert "WhatsApp AI Employee OS" in card
             assert biz_name not in lp.text
-            assert "avatar" in card
+            # 2026-12-22 update: Q8 login redesign (ui-fix spec-v1.md
+            # Q8) me generic avatar ki jagah 56px gradient "AI" badge
+            # (login-mark) hai — generic branding ka saboot wahi hai.
+            assert "login-mark" in card
             assert ">AI<" in card  # generic initials
     finally:
         _cleanup_client(engine)
@@ -734,9 +745,14 @@ def test_dashboard_design_fix_markup(monkeypatch):
 
             leads = client.get("/dashboard/leads")
             assert leads.status_code == 200
-            # Seeded lead hot hai -> "Score 80" numeric + hot badge dono
-            assert re.search(r"Score\D{0,40}80", leads.text), "Leads par numeric score nahi dikha"
+            # Numeric score q60 me jaan-boojh kar hataya gaya (spec-q60
+            # Leads A-LD2: DB me sirf hot/warm/cold band hai, number
+            # dikhana List A tha). Ab band hi sach hai: hot badge dikhe,
+            # bana hua numeric score na dikhe (fix61 v3, 22 Dec).
             assert "hot" in leads.text
+            assert not re.search(r"Score\D{0,40}80", leads.text), (
+                "Leads par bana hua numeric score dikha — band hi sach hai"
+            )
 
             services = client.get("/dashboard/services")
             assert services.status_code == 200
@@ -940,11 +956,22 @@ def test_dashboard_sound_recipes_demo_exact():
 
     # S-11: demo ke 8 sound, demo wale naam (click tick spec ke
     # khilaf tha — 2026-12-21 ko hataya gaya, ui.md §5.1)
-    for label in (
-        "Nayi Booking", "Naya Message", "Success", "Approval Alert",
-        "Handoff Alert", "Error", "Order / Payment", "Subah Report",
+    # 2026-12-22 update: sound labels i18n keys se aate hain
+    # (settings.snd_*, delta-q60 spec §9 P14 pattern) — template me
+    # key, Hinglish label i18n.py me; demo naam dono jagah pakke.
+    _i18n_snd = (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    for key, label in (
+        ("settings.snd_booking", "Nayi Booking"),
+        ("settings.snd_message", "Naya Message"),
+        ("settings.snd_success", "Success"),
+        ("settings.snd_approval", "Approval Alert"),
+        ("settings.snd_handoff", "Handoff Alert"),
+        ("settings.snd_error", "Error"),
+        ("settings.snd_order", "Order / Payment"),
+        ("settings.snd_report", "Subah Report"),
     ):
-        assert label in settings_html
+        assert key in settings_html, key
+        assert label in _i18n_snd, label
     assert 'data-sound-test="pop"' in settings_html
     assert settings_html.count("data-sound-test=") == 8
     assert "Click Tick" not in settings_html
@@ -1019,8 +1046,13 @@ def test_dashboard_preview_match_visual_values():
     # Preview final-cascade tokens (ui-preview.html se exact)
     for token in (
         "--bg: #f5faff", "--surface-2: #eff6ff", "--surface-3: #e0f2fe",
-        "--ink: #14509e", "--ink-2: #334155", "--muted: #5b7a99",
-        "--faint: #6d8cab", "--line: #dbeafe", "--line-strong: #bfdbfe",
+        "--ink: #14509e", "--ink-2: #334155",
+        # 2026-12-22 update: --muted/--faint preview se gehre hain —
+        # jaan-boojh kar, Contrast AA ke liye (delta-q60 spec-q60.md
+        # §1 "Contrast AA" + review-v1.md faint lagbhag #4d6f8f).
+        # Preview ke halke rang (#5b7a99/#6d8cab) AA fail the.
+        "--muted: #45698c", "--faint: #4d6f8f",
+        "--line: #dbeafe", "--line-strong: #bfdbfe",
         "--brand: #1d7fe0", "--brand-deep: #1668c4", "--azure: #38bdf8",
         "--accent-deep: #0369a1", "--ok: #15803d", "--ok-bg: #e7f6ec",
         "--warn: #b45309", "--warn-bg: #fef3d8", "--bad: #dc2626",
@@ -1048,8 +1080,12 @@ def test_dashboard_preview_match_visual_values():
     # Chart bar preview rang
     assert "background: #7dd3fc" in css
     assert "linear-gradient(180deg, #38bdf8, #1d7fe0)" in css
-    # Toast preview hara
-    assert "background: #14532d" in css
+    # 2026-12-22 update: toast Q21 redesign — compact floating
+    # white card, hara check-ghera (dashboard.css "#toast — Q21"
+    # comment); preview ka poora-hara toast superseded hai.
+    assert "#toast { position: fixed" in css
+    assert "background: var(--surface); color: var(--ink)" in css
+    assert "background-color: #dcfce7" in css  # hara check ghera
     # Stat icon ghare preview rang
     assert ".stat.g .ic { background: var(--ok-bg); }" in css
     assert ".stat.y .ic { background: var(--warn-bg); }" in css
@@ -1077,7 +1113,9 @@ def test_dashboard_preview_match_visual_values():
     assert "M20 6 9 17l-5-5" in approvals  # approve check
     assert "M18 6 6 18M6 6l12 12" in approvals  # reject x
     assert "M5 12h14M13 6l6 6-6 6" in approvals  # price arrow
-    assert "expires_in" in approvals
+    # 2026-12-22 update: live countdown data-expires-epoch se
+    # chalta hai (delta-q60 spec §9 approvals countdown).
+    assert "data-expires-epoch" in approvals
 
     services = tpl("services.html")
     assert "data-price-toggle" in services and "price-form" in services
@@ -1145,8 +1183,16 @@ def test_dashboard_db_change_test_list_a_fixes():
     # value DB me bani rahe, mit na jaye)
     for key in ("voice", "photo", "reminder", "memory"):
         assert f'<input type="hidden" name="{key}"' in settings, key
-    assert settings.count("abhi bot se judi nahi hai") >= 3
-    assert "Step 6 me aayega" in settings
+    # 2026-12-22 update: sach lines i18n keys se aati hain
+    # (settings.voice_sub/photo_sub/memory_sub/reminder_sub,
+    # delta-q60 spec §7 "Jald aa raha hai" group) — template me
+    # key, Hinglish sach line i18n.py me.
+    _i18n_db = (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    for _k in ("settings.voice_sub", "settings.photo_sub",
+               "settings.memory_sub", "settings.reminder_sub"):
+        assert _k in settings, _k
+    assert _i18n_db.count("abhi bot se judi nahi hai") >= 3
+    assert "reminder Step 6 me aayega" in _i18n_db
     # P4 (21 Dec): "Jawab ki bhasha" setting gayi — bot customer ki
     # bhasha mirror karta hai; settings me sirf sach wali note hai.
     assert 'name="language"' not in settings
@@ -1205,10 +1251,16 @@ def test_dashboard_3bucket_audit_v2_text_claims():
     assert "auto-message" not in all_tpl
 
     # Sach lines maujud (saboot audit-table-v2.md me)
-    assert "Price hamesha" in templates["documents.html"]
-    # Login hint v2.8: owner ab Settings se staff password badal sakta
-    # hai (Signup Option B) — purani "reset nahi hota" line isliye hati.
-    assert "owner Settings se dashboard access ka password badal sakta hai" in templates["login.html"]
+    # 2026-12-22 update: price sach line i18n key se aati hai
+    # (documents.price_note_bold, delta-q60 spec §9 Documents) —
+    # template me key, "Price hamesha" i18n.py me.
+    assert "documents.price_note_bold" in templates["documents.html"]
+    assert "Price hamesha" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    # 2026-12-22 update: login hint i18n key se (login.hint) aur
+    # imaandaar copy delta-q60 spec §9 A-LG ke hisaab se hai —
+    # staff owner se bole, owner ke liye reset abhi nahi hai.
+    assert "login.hint" in templates["login.html"]
+    assert "abhi password reset nahi hai" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "bookings.cancel_note" in templates["bookings.html"]
     assert "customer ko WhatsApp par alag se bata dein" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     # #16: window band par template-queue ka jhootha vaada gaya —
@@ -1262,8 +1314,11 @@ def test_dashboard_login_ui_and_security_markup():
     assert "login.username_ph" in login
     assert "Username likho" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert 'placeholder="owner"' not in login
-    # Preview S-1 me plain inputs hain — field icons nahi (21 Dec loginfix)
-    assert 'class="field-icon"' not in login
+    # 2026-12-22 update: Q8 login redesign (ui-fix spec-v1.md Q8)
+    # me fields par leading user/lock SVG icons jaan-boojh kar hain
+    # — purana plain-input assert loginfix ka tha, Q8 ne supersede
+    # kiya. Dono icon maujud hon, yahi pakka karo.
+    assert login.count('class="field-icon"') == 2
     assert "data-eye-toggle" in login and 'aria-pressed="false"' in login
     assert 'name="remember"' in login and "login.remember" in login
     assert "Signed in rakho" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
@@ -1324,7 +1379,11 @@ def test_dashboard_login_ui_and_security_markup():
     assert 'role="staff"' in py
     assert "Dashboard access sirf owner sambhal sakta hai" in py
     assert "Approvals sirf owner kar sakta hai" in py
-    assert "Aakhri login" in settings and "Aakhri login" not in login
+    # 2026-12-22 update: "Aakhri login" i18n key se aata hai
+    # (settings.team_last_login) — template me key, shabd i18n me.
+    assert "settings.team_last_login" in settings
+    assert "Aakhri login" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "Aakhri login" not in login
     assert "Apna hi access delete nahi kar sakte" in py
     assert "_TeamLoginCreate" in py and "IntegrityError" in py
     assert "team_login_created" in py and "team_login_deleted" in py
@@ -1905,9 +1964,12 @@ def test_dashboard_f5_testchat_isolation_file_asserts():
 
     File asserts: testchat.py marker ek hi jagah defined hai;
     dashboard.py har business query par F-5 filter lagata hai
-    (real_customer 8, Conversation.is_test 12, notin_ 11 = 31 jagah;
+    (real_customer 9, Conversation.is_test 12, notin_ 15;
     WS-C me inbound-sach, failed-jobs aur chat-fail queries bhi F-5
-    scope me aayi);
+    scope me aayi; 2026-12-22 delta-q60 ki nayi queries — unread
+    booking dates, approvals history, Report top-services/upcoming
+    — bhi F-5 filter ke saath aayi, isliye ginati badhi, isolation
+    kamzor nahi hua);
     usage_log (kharcha) jaan-bujh kar filter nahi hota — test chat ka
     LLM kharcha asli kharcha hai.
     """
@@ -1929,10 +1991,10 @@ def test_dashboard_f5_testchat_isolation_file_asserts():
     assert "from app.services.testchat import real_customer, test_customer_ids" in py
 
     # Har group ka filter sahi ginati me
-    assert py.count("real_customer()") == 8
+    assert py.count("real_customer()") == 9
     assert py.count("Conversation.is_test.is_not(True)") == 12
-    assert py.count("notin_(test_customer_ids())") == 12
-    assert py.count("# F-5") == 32
+    assert py.count("notin_(test_customer_ids())") == 15
+    assert py.count("# F-5") == 36
 
     # Sound wale raaste bhi band hain: test booking se ding nahi,
     # test message se pop nahi, test lead se alert nahi
@@ -2167,7 +2229,10 @@ async def _make_second_business(Session) -> dict:
         "username": f"wsc-owner-{tag}",
         "password": "wsc-pass-12345",
         "name": f"WSC Test Biz {tag}",
-        "wa_phone_number_id": f"wsc_phone_{tag}",
+        # 2026-12-22: asal Number ID ank hota hai; Q63 effective-ID
+        # rule (delta-q60 spec §15) non-digit ID ko env par gira
+        # deta hai — test env par nirbhar na ho isliye digit ID.
+        "wa_phone_number_id": f"91{int(tag, 16) % 10**10:010d}",
     }
     async with Session() as s:
         biz = Business(
@@ -2301,7 +2366,12 @@ def test_dashboard_wa_connected_setup_pending_to_connected(monkeypatch):
             _login_as(client, info["username"], info["password"])
             before = client.get("/dashboard/settings")
             assert before.status_code == 200
-            assert "Setup pending — abhi tak koi customer message nahi aaya" in before.text
+            # 2026-12-22 update: teen sach states (delta-q60 spec
+            # §7 + Q63 §15) — ID hai, inbound nahi to partial:
+            # title "WhatsApp number", badge "Setup aadha hai",
+            # sub me pehla message baki hone ka sach.
+            assert "Setup aadha hai" in before.text
+            assert "pehla customer message baki hai" in before.text
             assert "Connected</b>" not in before.text
 
             asyncio.run(_add_inbound_message(Session, info["business_id"]))
@@ -2309,7 +2379,8 @@ def test_dashboard_wa_connected_setup_pending_to_connected(monkeypatch):
             assert "Connected</b>" in after.text
             assert "Live</span>" in after.text
             assert "Aakhri customer message:" in after.text
-            assert "Setup pending — abhi tak" not in after.text
+            assert "Setup aadha hai" not in after.text
+            assert "pehla customer message baki hai" not in after.text
     finally:
         asyncio.run(_delete_business(Session, info["business_id"]))
         _cleanup_client(engine)
@@ -2824,13 +2895,19 @@ def test_dashboard_enginepack_wsc_file_asserts():
     assert "message nahi gaya — customer ko WhatsApp par alag se bata dein" in py
     # #4 Connected health
     assert "wa_setup_pending" in py
-    assert "settings.wa_setup_pending" in tpl["settings.html"]
-    assert "Setup pending — abhi tak koi customer message nahi aaya" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    # 2026-12-22 update: partial state ka sach settings.wa_partial_sub
+    # se aata hai (delta-q60 spec §7 teen states + Q63 §15);
+    # purani wa_setup_pending line template se gayi.
+    assert "settings.wa_partial_sub" in tpl["settings.html"]
+    assert "pehla customer message baki hai" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "onboarding.step4_pending_badge" in tpl["onboarding.html"]
     assert 'Message.direction == "in"' in py
     # #15 failed jobs
     assert '"failed_jobs"' in py and "Job.status == \"failed\"" in py
-    assert "message fail hue hain — Settings dekhein" in tpl["home.html"]
+    # 2026-12-22 update: Home failed-note i18n key se aata hai
+    # (home.failed_note_post) — template me key, shabd i18n me.
+    assert "home.failed_note_post" in tpl["home.html"]
+    assert "message fail hue hain — Settings dekhein" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "settings.failed_msgs" in tpl["settings.html"]
     assert "Fail hue message" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "setLiveNumber('failed_jobs'" in js
@@ -2838,7 +2915,9 @@ def test_dashboard_enginepack_wsc_file_asserts():
     assert '"/chat/retry/{message_id}"' in py
     assert "chat.failed_badge" in tpl["chat.html"]
     assert "Fail — customer ko nahi gaya" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
-    assert "Fail — customer ko nahi gaya" in tpl["handoffs.html"]
+    # 2026-12-22 update: handoffs fail badge i18n key se aata hai
+    # (handoffs.fail_badge) — shabd i18n me upar pakka hai.
+    assert "handoffs.fail_badge" in tpl["handoffs.html"]
     assert "chat.retry" in tpl["chat.html"]
     # #18 Free
     assert "effective_is_free" in py and "Free service set ho gayi" in py

@@ -11,17 +11,18 @@
       <div class="who"><b>{{ h.customer_name }}</b><span>{{ h.when_rel }} · {{ h.when }}</span></div>
       <span class="badge hand"><i></i>{{ t('handoffs.open') }}</span>
     </div>
-    <p class="small">{{ h.reason }}{% if h.summary %} — {{ h.summary }}{% endif %}</p>
+    <p class="small"><span class="reason-chip">{{ h.reason }}</span>{% if h.wait_minutes >= 120 %}<span class="wait-chip wait-red">{{ h.wait_minutes // 60 }} ghante se intezaar</span>{% elif h.wait_minutes >= 30 %}<span class="wait-chip wait-amber">{{ h.wait_minutes }} minute se intezaar</span>{% endif %}{% if h.summary %} — {{ h.summary }}{% endif %}</p>
     {% if h.messages %}
-    <div class="thread">
+    <div class="thread" role="log" aria-label="{{ h.customer_name }}">
       {% for m in h.messages %}
-      <div class="tb {{ m.tone }}"><span class="tb-who">{% if m.direction == "in" %}{{ t('handoffs.who_customer') }}{% else %}{{ t('handoffs.who_bot') }}{% endif %}</span>{{ m.body }}{% if m.failed %}<span class="badge cancel"><i></i>{{ t('handoffs.fail_badge') }}</span><form method="post" action="/dashboard/chat/retry/{{ m.id }}"><input type="hidden" name="back" value="handoffs"><button type="submit" class="mini-btn ok">{{ t('handoffs.retry') }}</button></form>{% endif %}<span class="when">{{ m.when }}</span></div>
+      <div class="tb {{ m.tone }}"><span class="tb-who">{% if m.direction == "in" %}{{ t('handoffs.from_customer') }}{% else %}{{ t('handoffs.from_ai') }}{% endif %}</span><span class="sr-only">{{ m.when }}</span>{{ m.body }}{% if m.failed %}<span class="badge cancel"><i></i>{{ t('handoffs.fail_badge') }}</span><form method="post" action="/dashboard/chat/retry/{{ m.id }}"><input type="hidden" name="back" value="handoffs"><button type="submit" class="mini-btn ok">{{ t('handoffs.retry') }}</button></form>{% endif %}<span class="when">{{ m.when }}</span></div>
       {% endfor %}
     </div>
     {% endif %}
-    <form method="post" action="/dashboard/handoffs/{{ h.id }}/reply" class="reply-row">
-      <input type="text" id="reply-{{ h.id }}" name="message" placeholder="{{ t('handoffs.reply_ph') }}" maxlength="2000" required aria-label="{{ t('handoffs.reply_label') }}">
-      <button type="submit" class="btn-primary small">{{ t('handoffs.send') }}</button>
+    <form method="post" action="/dashboard/handoffs/{{ h.id }}/reply" class="reply-row" data-sending-form data-fetch-reply>
+      <label class="reply-label" for="reply-{{ h.id }}">{{ t('handoffs.reply_label') }}</label>
+      <textarea id="reply-{{ h.id }}" name="message" placeholder="{{ t('handoffs.reply_ph') }}" maxlength="2000" required rows="2"></textarea>
+      <button type="submit" class="btn-primary small" data-sending-btn>{{ t('handoffs.send') }}</button>
     </form>
     <form method="post" action="/dashboard/handoffs/{{ h.id }}/resolve" data-confirm="{{ t('handoffs.resolve_confirm') }}">
       <input type="hidden" name="resolution_note" value="Resolved from dashboard">

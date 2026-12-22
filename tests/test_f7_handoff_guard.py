@@ -127,3 +127,64 @@ def test_f7_handoff_open_blocks_writes_until_resolved(monkeypatch):
         asyncio.run(_cleanup(Session, cust_ids))
         asyncio.run(engine.dispose())
         get_settings.cache_clear()
+
+
+def test_f7_partial_unknown_price_handoff_bot_band_nahi(monkeypatch):
+    """groupC fail 6/7: unknown_price partial handoff conversation
+    pause nahi karta (conv status bot) — agla turn handoff_wait
+    par nahi girna chahiye. Pehle guard har open Handoff row par
+    bot band kar deta tha: wahi add message dobara bhejne par
+    order summary ki jagah "team tak pahunch gayi" aata tha, aur
+    price sawal bhi band ho jata tha."""
+    monkeypatch.setenv("JWT_SECRET", "test-jwt-secret-with-at-least-32-characters")
+    get_settings.cache_clear()
+    engine, Session = _engine_session()
+    cust_ids: list[int] = []
+
+    async def _case():
+        async with Session() as s:
+            await seed_demo_salon(s)
+            await s.commit()
+            biz = (await s.execute(select(Business).where(
+                Business.wa_phone_number_id == "demo_salon_phone_id"))).scalar_one()
+            cust = Customer(business_id=biz.id,
+                            wa_id=f"f7p_{uuid.uuid4().hex[:10]}", name="F7 Partial")
+            s.add(cust)
+            await s.flush()
+            cust_ids.append(cust.id)
+            conv = Conversation(customer_id=cust.id, status="bot", is_test=True)
+            s.add(conv)
+            await s.commit()
+            await s.refresh(conv)
+            await s.refresh(biz)
+
+            async def turn(msg):
+                return await run_agent_turn(
+                    s, business=biz, customer_id=cust.id,
+                    conversation_id=conv.id, user_message=msg)
+
+            r = await turn("Keratin ke saath balayage bhi add kar do")
+            assert "Total: ₹2,500" in (r.get("reply") or ""), r.get("reply")
+            open_h = (await s.execute(select(Handoff).where(
+                Handoff.conversation_id == conv.id,
+                Handoff.reason == "unknown_price",
+                Handoff.status == "open"))).scalars().all()
+            assert len(open_h) == 1, open_h
+            await s.refresh(conv)
+            assert conv.status == "bot", conv.status
+
+            # Wahi message dobara: summary dobara, handoff_wait nahi.
+            r = await turn("Keratin ke saath balayage bhi add kar do")
+            assert "Aapka order ye raha" in (r.get("reply") or ""), r.get("reply")
+            assert "team tak pahunch gayi" not in (r.get("reply") or ""), r.get("reply")
+
+            # Price sawal bhi chalta hai (vector degrade wala raasta).
+            r = await turn("Haircut ka price kya hai")
+            assert "500" in (r.get("reply") or ""), r.get("reply")
+
+    try:
+        asyncio.run(_case())
+    finally:
+        asyncio.run(_cleanup(Session, cust_ids))
+        asyncio.run(engine.dispose())
+        get_settings.cache_clear()

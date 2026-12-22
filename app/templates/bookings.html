@@ -10,10 +10,11 @@
 <div class="bk-strip-wrap">
   <div class="bk-strip" data-bk-strip>
     {% for chip in chips %}
-    <a class="bk-chip{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}"{% if chip.active %} aria-current="date" data-bk-chip-active{% endif %}>
+    <a class="bk-chip{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}" aria-label="{{ chip.label }}{% if chip.closed %}, {{ t('bookings.closed_day') }}{% endif %}{% if chip.count %}, {{ chip.count }} {{ tpl.action_plural }}{% endif %}{% if chip.has_new %}, {{ t('bookings.new_badge') }}{% endif %}"{% if chip.active %} aria-current="date" data-bk-chip-active{% endif %}>
       <span class="bk-chip-dow">{{ t('common.today') if chip.is_today else chip.dow }}</span>
       <span class="bk-chip-num">{{ chip.dnum }}</span>
       {% if chip.count %}<span class="bk-chip-count">{{ chip.count }}</span>{% endif %}
+      {% if chip.has_new %}<span class="bk-chip-newdot" aria-label="{{ t('bookings.new_badge') }}"></span>{% endif %}
       {% if chip.closed %}<span class="bk-chip-closed" aria-hidden="true"></span>{% endif %}
     </a>
     {% endfor %}
@@ -24,12 +25,23 @@
   </form>
 </div>
 
+{% if undo_id %}
+<form method="post" action="/dashboard/bookings/{{ undo_id }}/undo-complete" class="undo-banner" role="status">
+  <input type="hidden" name="date_q" value="{{ sel_date }}">
+  <span>{{ t('bookings.undo_done') }}</span>
+  <button type="submit" class="btn-ghost small">{{ t('bookings.undo') }}</button>
+</form>
+{% endif %}
+{% if upcoming_banner %}
+<a class="upcoming-banner" href="/dashboard/bookings?date_q={{ upcoming_banner.date }}"><span>{{ t('bookings.upcoming_banner', label=upcoming_banner.label, count=upcoming_banner.count) }}</span><b>{{ t('bookings.view_day') }}</b></a>
+{% endif %}
+
 {% macro bk_row(a, sec_key) %}
-<div class="bk-row{% if a.status == 'cancelled' %} is-cancelled{% endif %}{% if sec_key == 'needs_update' %} is-late{% endif %}" data-bk-row>
-  <button type="button" class="bk-main" data-open-sheet="bk-sheet-{{ a.id }}" aria-haspopup="dialog" aria-label="{{ t('bookings.open_details', singular=tpl.action_singular) }}: {{ a.customer_name }}, {{ a.time }}">
+<div class="bk-row{% if a.status == 'cancelled' %} is-cancelled{% endif %}{% if sec_key == 'needs_update' %} is-late{% endif %}{% if a.is_highlight %} is-new{% endif %}" data-bk-row data-bk-id="{{ a.id }}">
+  <button type="button" class="bk-main" data-open-sheet="bk-sheet-{{ a.id }}" aria-haspopup="dialog" aria-label="{{ a.time }}, {{ a.customer_name }}, {{ a.service_name }}, {{ a.staff_name }}, ₹{{ a.price }}, {{ a.badge_label }} — {{ t('bookings.open_details', singular=tpl.action_singular) }}">
     <span class="bk-time"><b>{{ a.time_hm }}</b><span>{{ a.ampm }}</span></span>
     <span class="ini {{ a.ini_class }}" aria-hidden="true">{{ a.ini }}</span>
-    <span class="who"><b>{{ a.customer_name }}</b><span class="bk-detail"><span class="bk-detail-txt">{{ a.service_name }} · {{ a.staff_name }} · <span class="bk-price">₹{{ a.price }}</span> · <span class="bk-price">ID {{ a.id }}</span></span><span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span></span></span>
+    <span class="who"><b>{{ a.customer_name }}</b><span class="bk-detail"><span class="bk-detail-txt"><span class="bk-line1">{{ a.service_name }} · {{ a.staff_name }}</span><span class="bk-line2"><span class="bk-price">₹{{ a.price }}</span> · <span class="bk-id">ID {{ a.id }}</span>{% if a.has_discount %} · <span class="disc-chip">{{ t('bookings.discount_chip', amt=a.discount_amount) }}</span>{% endif %}{% if a.is_highlight %} · <span class="new-chip">{{ t('bookings.new_badge') }}</span>{% endif %}</span></span><span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span></span></span>
   </button>
   {% if a.can_act %}
   <div class="bk-row-acts">
@@ -46,7 +58,7 @@
         <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
         {{ t('bookings.reschedule') }}
       </button>
-      <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_cancel_q', singular=tpl.action_singular) }}">
+      <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_cancel_q', singular=tpl.action_singular) }}" data-confirm-yes="{{ t('bookings.confirm_cancel_btn') }}" data-confirm-no="{{ t('bookings.confirm_keep_btn') }}">
         <input type="hidden" name="status" value="cancelled">
         <input type="hidden" name="date_q" value="{{ sel_date }}">
         <button type="submit" class="bk-menu-item danger" role="menuitem">{{ t('bookings.cancel') }}</button>
@@ -66,7 +78,7 @@
 {% for sec in sections %}
 {% if sec.title_key %}
 <div class="bk-sec-head{% if sec.key == 'needs_update' %} is-late{% endif %}">
-  <b>{{ t(sec.title_key) }}</b><span class="bk-sec-count">{{ sec['items']|length }}</span>
+  <b>{% if sec.key == 'all' %}{{ sel_label }}{% else %}{{ t(sec.title_key) }}{% endif %}</b><span class="bk-sec-count">{{ sec['items']|length }}</span>
   {% if sec.key == 'needs_update' %}<span class="bk-sec-sub">{{ t('bookings.needs_update_sub') }}</span>{% endif %}
 </div>
 {% endif %}
@@ -75,16 +87,16 @@
 </div>
 {% endfor %}
 {% else %}
-<div class="rows"><div class="empty-state"><div class="big">{{ t('bookings.empty_big', singular=tpl.action_singular) }}</div>{{ t('bookings.empty_sub', singular=tpl.action_singular) }}</div></div>
+<div class="rows"><div class="empty-state"><div class="big">{% set _sel_chip = chips|selectattr('active')|first %}{% if _sel_chip and _sel_chip.closed %}{{ t('bookings.empty_closed') }}{% else %}{{ t('bookings.empty_big', singular=tpl.action_singular) }}{% endif %}</div>{{ t('bookings.empty_sub', singular=tpl.action_singular) }}</div></div>
 {% endif %}
 
 {# Q1: har booking ki bottom sheet — row tap par khulti hai #}
 {% for a in appointments %}
-<div class="bk-sheet-backdrop" id="bk-sheet-{{ a.id }}" hidden>
-  <div class="bk-sheet" role="dialog" aria-modal="true" aria-label="{{ a.customer_name }} — {{ a.service_name }}">
+<div class="bk-sheet-backdrop" id="bk-sheet-{{ a.id }}"{% if rs_prefill and rs_prefill.id == a.id %} data-rs-open{% endif %} hidden>
+  <div class="bk-sheet" role="dialog" aria-modal="true" aria-labelledby="bk-sheet-title-{{ a.id }}">
     <div class="bk-sheet-handle" aria-hidden="true"></div>
     <div class="bk-sheet-head">
-      <div class="bk-sheet-when"><b>{{ a.time }}</b><span>{{ a.date_label }}</span></div>
+      <div class="bk-sheet-when"><b id="bk-sheet-title-{{ a.id }}">{{ a.time }}</b><span>{{ a.date_label }} · {{ a.customer_name }} — {{ a.service_name }}</span></div>
       <span class="badge {{ a.badge_variant }}"><i></i>{{ a.badge_label }}</span>
       <button type="button" class="bk-sheet-close" data-close-sheet aria-label="{{ t('common.close') }}">
         <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -95,8 +107,14 @@
       <div><dt>{{ t('bookings.customer') }}</dt><dd>{{ a.customer_name }}</dd></div>
       <div><dt>{{ t('bookings.service') }}</dt><dd>{{ a.service_name }}</dd></div>
       <div><dt>{{ t('bookings.staff') }}</dt><dd>{{ a.staff_name }}</dd></div>
-      <div><dt>{{ t('bookings.price') }}</dt><dd>₹{{ a.price }}</dd></div>
+      <div><dt>{{ t('bookings.price') }}</dt><dd>₹{{ a.price }}{% if a.has_discount %}<span class="price-break">{{ t('bookings.price_breakdown', list=a.list_price, final=a.price, discount=a.discount_amount) }}</span>{% endif %}</dd></div>
     </dl>
+    {% if a.customer_wa_id %}
+    <div class="bk-contact-row">
+      <a class="btn-ghost" href="https://wa.me/{{ a.customer_wa_id }}" target="_blank" rel="noopener">{{ t('bookings.whatsapp_open') }}</a>
+      <a class="btn-ghost" href="tel:+{{ a.customer_wa_id }}">{{ t('bookings.call') }}</a>
+    </div>
+    {% endif %}
     {% if a.can_act %}
     <form method="post" action="/dashboard/bookings/{{ a.id }}/status" class="bk-sheet-primary">
       <input type="hidden" name="status" value="completed">
@@ -107,11 +125,12 @@
       <h3>{{ t('bookings.reschedule') }}</h3>
       <form method="post" action="/dashboard/bookings/{{ a.id }}/reschedule" class="reschedule-form">
         <input type="hidden" name="date_q" value="{{ sel_date }}">
-        <label class="field"><span>{{ t('bookings.new_day') }}</span><input type="date" name="new_date" value="{{ a.start_date }}" required aria-label="{{ t('bookings.pick_new_day') }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
-        <label class="field"><span>{{ t('bookings.new_time') }}</span><input type="time" name="new_time" value="{{ a.start_hhmm }}" required aria-label="{{ t('bookings.pick_new_time') }}"></label>
+        <label class="field"><span>{{ t('bookings.new_day') }}</span><input type="date" name="new_date" value="{% if rs_prefill and rs_prefill.id == a.id and rs_prefill.date %}{{ rs_prefill.date }}{% else %}{{ a.start_date }}{% endif %}" required aria-label="{{ t('bookings.pick_new_day') }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+        <label class="field"><span>{{ t('bookings.new_time') }}</span><input type="time" name="new_time" value="{% if rs_prefill and rs_prefill.id == a.id and rs_prefill.time %}{{ rs_prefill.time }}{% else %}{{ a.start_hhmm }}{% endif %}" required aria-label="{{ t('bookings.pick_new_time') }}"></label>
         <button type="submit" class="btn-ghost btn-block">{{ t('bookings.reschedule') }}</button>
       </form>
     </div>
+    <div class="bk-danger-sep" aria-hidden="true"></div>
     <div class="bk-danger-row">
       <form method="post" action="/dashboard/bookings/{{ a.id }}/status" data-confirm="{{ t('bookings.confirm_cancel_q', singular=tpl.action_singular) }}">
         <input type="hidden" name="status" value="cancelled">

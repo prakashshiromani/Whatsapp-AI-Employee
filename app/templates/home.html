@@ -7,7 +7,7 @@
   <a class="stat g" href="/dashboard/bookings" aria-label="{{ t('home.stat_bookings_aria') }}">
     <div class="stat-top"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg></div><b data-count="{{ bookings_count }}" data-live="bookings_today">{{ bookings_count }}</b></div>
     <span class="lb">{{ t('home.today_action', action=tpl.action_singular) }}</span>
-    <span class="dl">{{ delta_bookings }}</span>
+    <span class="dl {{ delta_class }}">{{ delta_bookings }}{% if cancelled_today %} · <span class="dl-red">{{ t('home.cancelled_line', n=cancelled_today) }}</span>{% endif %}</span>
   </a>
   <a class="stat y" href="/dashboard/approvals" aria-label="{{ t('home.stat_approvals_aria') }}">
     <div class="stat-top"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg></div><b data-count="{{ pending_approvals }}" data-pending-count data-live="pending_approvals">{{ pending_approvals }}</b></div>
@@ -15,11 +15,20 @@
     <span class="dl">{% if pending_approvals %}{{ t('home.decision_needed') }}{% else %}{{ t('home.no_pending') }}{% endif %}</span>
   </a>
   <a class="stat r" href="/dashboard/leads" aria-label="{{ t('home.stat_leads_aria') }}">
-    <div class="stat-top"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></div><b data-count="{{ hot_leads }}">{{ hot_leads }}</b></div>
+    <div class="stat-top"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/></svg></div><b data-count="{{ hot_leads }}" data-live="hot_leads">{{ hot_leads }}</b></div>
     <span class="lb">{{ t('home.hot_lead') }}</span>
     <span class="dl">{% if hot_leads %}{{ t('home.ready_to_call') }}{% else %}{{ t('home.no_hot_yet') }}{% endif %}</span>
   </a>
 </div>
+{# Home design — user faisla 2026-12-22: briefing line, waiting-customer
+   line, setup banner aur Kal ki bookings strip Home par nahi. Nayi booking
+   ka signal bell badge + Bookings chip/banner + toast se milega (spec §13). #}
+{% if pending_approvals or failed_jobs %}
+<div class="alert-stack" role="alert">
+  {% if pending_approvals %}<a class="alert-line" href="/dashboard/approvals">{{ t('home.alert_approval', n=pending_approvals) }} ›</a>{% endif %}
+  {% if failed_jobs %}<a class="alert-line" href="/dashboard/chat">{{ t('home.alert_failed', n=failed_jobs) }} ›</a>{% endif %}
+</div>
+{% endif %}
 {% if failed_jobs %}
 <a class="note" href="/dashboard/settings"><span><b data-live="failed_jobs">{{ failed_jobs }}</b>{{ t('home.failed_note_post') }}</span></a>
 {% endif %}
@@ -40,23 +49,29 @@
 </div>
 <div class="panel">
   <div class="panel-head"><b>{{ t('home.week_collection') }}</b><span class="amt">{{ week_total }}</span></div>
-  <div class="chart">
+  {# User faisla 2026-12-22 02:05 IST: week card ki samjhane wali
+     line aur expected nishan nahi — chart pehle jaisa simple. #}
+  <div class="chart week-chart">
     {% for day in week_chart %}
-    <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
+    <div class="col{% if day.is_today %} today{% endif %}">
+      <span class="val">{% if day.amount %}₹{{ day.amount_display }}{% endif %}</span>
+      <div class="bar-wrap"><div class="bar{% if not day.amount %} zero{% endif %}" style="height: {{ day.pct }}%"></div></div>
+      <span>{{ day.label }}</span>
+    </div>
     {% endfor %}
   </div>
 </div>
-<div class="dash-sec"><b>{{ t('home.today_action_list', action=tpl.action_label) }} ({{ bookings_count }})</b><a href="/dashboard/bookings">{{ t('home.see_all') }}</a></div>
+<div class="dash-sec"><b>{{ t('home.today_action_list', action=tpl.action_label) }} ({{ today_total }})</b><a href="/dashboard/bookings">{{ t('home.see_all') }}</a></div>
 {% if today_list %}
 <div class="rows">
   {% for b in today_list %}
-  <div class="row-item bk">
+  <a class="row-item bk" href="/dashboard/bookings?hl={{ b.id }}" aria-label="{{ b.time }}, {{ b.customer_name }}, {{ b.detail }}, {{ b.badge_label }}">
     <div class="time"><b>{{ b.time_hm }}</b><span>{{ b.ampm }}</span></div>
     <div class="vline"></div>
-    <div class="ini {{ b.ini_class }}">{{ b.ini }}</div>
+    <div class="ini {{ b.ini_class }}" aria-hidden="true">{{ b.ini }}</div>
     <div class="who"><b>{{ b.customer_name }}</b><span>{{ b.detail }}</span></div>
     <span class="badge {{ b.badge_variant }}"><i></i>{{ b.badge_label }}</span>
-  </div>
+  </a>
   {% endfor %}
   {% if more_count %}
   <a class="more-row" href="/dashboard/bookings"><span>{{ t('home.more_today', n=more_count, action=tpl.action_label|lower) }}</span><span class="more-go">{{ t('home.see_all') }} <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></span></a>
@@ -66,11 +81,8 @@
 <div class="rows"><div class="empty-state"><div class="big">{{ t('home.no_action_today', action=tpl.action_singular) }}</div>{{ t('home.no_action_hint', action=tpl.action_singular) }}</div></div>
 {% endif %}
 <div class="cost-strip">
-  <div class="cost-main"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><div class="cost-lines"><div>{{ t('home.cost_today') }}: <b>₹{{ ai_cost_inr }}</b></div><div class="cost-sub">{{ t('home.cost_per', amt=per_conversation_inr) }} · {{ t('home.cost_7d') }}: <b>₹{{ cost_7d }}</b></div></div></div>
+  <div class="cost-main"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><div class="cost-lines"><div>{{ t('home.cost_today') }}: <b>₹{{ ai_cost_inr }}</b></div>{% if conv_count %}<div class="cost-sub">{{ t('home.cost_per', amt=per_conversation_inr) }} · {{ t('home.cost_7d') }}: <b>₹{{ cost_7d }}</b></div>{% else %}<div class="cost-sub">{{ t('home.no_conversations') }}</div>{% endif %}</div></div>
   <a class="cost-link" href="/dashboard/report">{{ t('home.see_report') }}</a>
 </div>
-{% if open_handoffs %}
-<a class="note" href="/dashboard/handoffs"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>{{ t('home.handoff_note', n=open_handoffs) }}</span></a>
-{% endif %}
 <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg><span><b>{{ t('home.price_note_bold') }}</b>{{ t('home.price_note_post', item=tpl.item_label) }}</span></div>
 {% endblock %}

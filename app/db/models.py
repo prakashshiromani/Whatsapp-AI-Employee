@@ -819,6 +819,16 @@ async def notify_job_failed(
     )
 
 
+def _title_case_name(name: str | None) -> str:
+    """Q68: notification text me customer naam ka wahi roop jo
+    dashboard par dikhta hai ("prakash" -> "Prakash"). Sirf display
+    text hai — customers.name nahi badalta. Number waisa hi rehta hai."""
+    text = (name or "").strip()
+    if not text or text[0].isdigit():
+        return text
+    return " ".join(w[:1].upper() + w[1:] for w in text.split())
+
+
 def _notify_insert(
     connection: Any,
     business_id: int,
@@ -878,7 +888,7 @@ def _notify_on_approval(mapper: Any, connection: Any, target: Approval) -> None:
     if row is None or row[2]:
         return
     action = target.action or {}
-    name = row[1] or "Customer"
+    name = _title_case_name(row[1]) or "Customer"
     if action.get("type") == "discount":
         title = f"{name} ke liye discount approval chahiye"
         body = str(action.get("detail") or "")
@@ -895,7 +905,7 @@ def _notify_on_handoff(mapper: Any, connection: Any, target: Handoff) -> None:
     row = _conv_customer(connection, target.conversation_id)
     if row is None or row[2]:
         return
-    name = row[1] or "Customer"
+    name = _title_case_name(row[1]) or "Customer"
     _notify_insert(
         connection,
         int(row[0]),
@@ -914,7 +924,7 @@ def _notify_on_lead(mapper: Any, connection: Any, target: Lead) -> None:
     ).first()
     if row is None or str(row[2] or "").startswith("test_admin_"):
         return
-    name = row[1] or "Customer"
+    name = _title_case_name(row[1]) or "Customer"
     _notify_insert(
         connection,
         int(row[0]),
@@ -929,26 +939,45 @@ def _notify_on_lead(mapper: Any, connection: Any, target: Lead) -> None:
 def _notify_on_booking(mapper: Any, connection: Any, target: Appointment) -> None:
     row = connection.execute(
         text(
-            "SELECT cu.wa_id, cu.name, s.name, st.name "
-            "FROM customers cu, services s, staff st "
-            "WHERE cu.id = :cid AND s.id = :sid AND st.id = :stid"
+            "SELECT cu.wa_id, cu.name, s.name, st.name, b.timezone "
+            "FROM customers cu, services s, staff st, businesses b "
+            "WHERE cu.id = :cid AND s.id = :sid AND st.id = :stid "
+            "AND b.id = :bid"
         ),
         {
             "cid": int(target.customer_id),
             "sid": int(target.service_id),
             "stid": int(target.staff_id),
+            "bid": int(target.business_id),
         },
     ).first()
     if row is None or str(row[0] or "").startswith("test_admin_"):
         return
-    body = " · ".join(str(x) for x in (row[1] or "Customer", row[2], row[3]) if x)
+    # Q60-1: body me date/time aur link seedha usi date par —
+    # bell se click karke owner kal ki booking bhi turant dekhe.
+    _when = ""
+    _date_q = ""
+    try:
+        from zoneinfo import ZoneInfo as _ZI
+
+        _local = target.starts_at.astimezone(_ZI(str(row[4] or "Asia/Kolkata")))
+        _when = _local.strftime("%d %b, %I:%M %p").replace(" 0", " ", 1)
+        _date_q = _local.date().isoformat()
+    except Exception:
+        _when = ""
+    body = " · ".join(
+        str(x) for x in (_when, _title_case_name(row[1]) or "Customer", row[2], row[3]) if x
+    )
+    _link = NOTIFICATION_LINKS["booking"]
+    if _date_q:
+        _link = f"{_link}?date_q={_date_q}&hl={int(target.id)}"
     _notify_insert(
         connection,
         int(target.business_id),
         "booking",
         "Nayi booking ho gayi",
         body,
-        NOTIFICATION_LINKS["booking"],
+        _link,
     )
 
 
@@ -969,7 +998,7 @@ def _notify_on_order(mapper: Any, connection: Any, target: Order) -> None:
         int(target.business_id),
         "booking",
         "Naya order confirm ho gaya",
-        f"{row[1] or 'Customer'} ka order",
+        f"{_title_case_name(row[1]) or 'Customer'} ka order",
         "/dashboard",
     )
 

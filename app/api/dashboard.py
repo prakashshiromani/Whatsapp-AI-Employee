@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field, ValidationError
 from fastapi import APIRouter, Cookie, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.templating import Jinja2Templates
 from pwdlib import PasswordHash
 from sqlalchemy import delete, func, or_, select, text, update
@@ -74,6 +74,23 @@ from app.db.models import (
     StaffService,
     UsageLog,
 )
+from app.api.dashboard_q60 import (
+    active_booking_count as _q60_active_count,
+    appt_price_breakdown as _q60_breakdown,
+    booking_dates_from_links as _q60_booking_dates,
+    cancelled_booking_count as _q60_cancelled_count,
+    mapping_state as _q60_mapping_state,
+    parse_hours_form as _q60_parse_hours,
+    upcoming_expected_total as _q60_upcoming_total,
+    wa_display_state as _q60_wa_state,
+)
+from app.api.dashboard_q60 import effective_wa_number_id as _q60_effective_wa_id
+from app.api.dashboard_q60 import mask_wa_number_id as _q60_mask_wa_id
+from app.api.dashboard_q60 import build_cost_chart as _q60_cost_chart
+from app.api.dashboard_q60 import build_week_chart as _q60_week_chart
+from app.api.dashboard_q60 import delta_class as _q60_delta_class
+from app.api.dashboard_q60 import group_booking_sections as _q60_group_sections
+from app.api.dashboard_q60 import approval_price_parts as _q67_price_parts
 from app.i18n import UI_LANGUAGES, make_t, normalize_lang, translate
 from app.services.testchat import real_customer, test_customer_ids
 from app.security.jwt_auth import create_token, verify_token
@@ -211,13 +228,38 @@ async def _open_handoffs_count(db: AsyncSession, business_id: int) -> int:
     ).scalar_one()
 
 
+async def _unread_booking_dates(db: AsyncSession, admin_id: int) -> set[str]:
+    """Q60-3: na-padhi booking notifications ki dates (chip dot).
+
+    Notification link ?date_q= rakhta hai; read_at null wali
+    booking notifications se dates banti hain. Item padhte hi
+    dot saaf ho jata hai.
+    """
+    links = (
+        await db.execute(
+            select(Notification.link).where(
+                Notification.admin_user_id == admin_id,
+                Notification.type == "booking",
+                Notification.read_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    return _q60_booking_dates(links)
+
+
 async def _notif_unseen_count(db: AsyncSession, admin_id: int) -> int:
-    """P10: bell badge = is admin ki na-dekhi notifications (seen_at null)."""
+    """Q65 sudhaar: bell badge = bina-padhi notifications (read_at null).
+
+    Ek hi sach har jagah: bell badge, More dot, live poll — sab
+    isi ginati se. Notification par click karte hi count ek kam;
+    ek hi unread thi to 0. List khulne se count nahi ghatega —
+    sirf click (padhna) ya Clear se.
+    """
     return (
         await db.execute(
             select(func.count(Notification.id)).where(
                 Notification.admin_user_id == admin_id,
-                Notification.seen_at.is_(None),
+                Notification.read_at.is_(None),
             )
         )
     ).scalar_one()
@@ -453,8 +495,51 @@ def _fmt_time(dt: datetime, tz: ZoneInfo) -> str:
     return dt.astimezone(tz).strftime("%I:%M %p").lstrip("0")
 
 
-def _fmt_dt(dt: datetime, tz: ZoneInfo) -> str:
-    return dt.astimezone(tz).strftime("%d %b, %I:%M %p")
+_MONTH_KEYS_I18N = [
+    "month.jan", "month.feb", "month.mar", "month.apr", "month.may", "month.jun",
+    "month.jul", "month.aug", "month.sep", "month.oct", "month.nov", "month.dec",
+]
+_MONTHSHORT_KEYS_I18N = [
+    "monthshort.jan", "monthshort.feb", "monthshort.mar", "monthshort.apr",
+    "monthshort.may", "monthshort.jun", "monthshort.jul", "monthshort.aug",
+    "monthshort.sep", "monthshort.oct", "monthshort.nov", "monthshort.dec",
+]
+_DATE_DAY_KEYS = ["day.mon", "day.tue", "day.wed", "day.thu", "day.fri", "day.sat", "day.sun"]
+_DATE_DAYFULL_KEYS = [
+    "dayfull.mon", "dayfull.tue", "dayfull.wed", "dayfull.thu",
+    "dayfull.fri", "dayfull.sat", "dayfull.sun",
+]
+
+
+def _month_name(admin: Any, month: int, *, short: bool = False) -> str:
+    keys = _MONTHSHORT_KEYS_I18N if short else _MONTH_KEYS_I18N
+    return _msg(admin, keys[max(1, min(12, int(month))) - 1])
+
+
+def _day_name(admin: Any, weekday: int, *, full: bool = False) -> str:
+    keys = _DATE_DAYFULL_KEYS if full else _DATE_DAY_KEYS
+    return _msg(admin, keys[int(weekday) % 7])
+
+
+def _date_label(admin: Any, d: date, *, style: str = "month", year: bool = False) -> str:
+    """Dashboard ki bhasha me date — strftime ke English naam nahi.
+
+    style: full (Tuesday, 22 December), weekday_short (Tue, 22 Dec),
+    month (22 December), monthshort (22 Dec).
+    """
+    suffix = f" {d.year}" if year else ""
+    if style == "full":
+        return f"{_day_name(admin, d.weekday(), full=True)}, {d.day} {_month_name(admin, d.month)}{suffix}"
+    if style == "weekday_short":
+        return f"{_day_name(admin, d.weekday())}, {d.day} {_month_name(admin, d.month, short=True)}{suffix}"
+    if style == "monthshort":
+        return f"{d.day} {_month_name(admin, d.month, short=True)}{suffix}"
+    return f"{d.day} {_month_name(admin, d.month)}{suffix}"
+
+
+def _fmt_dt(dt: datetime, tz: ZoneInfo, admin: Any = None) -> str:
+    local = dt.astimezone(tz)
+    return f"{local.day} {_month_name(admin, local.month, short=True)}, {_fmt_time(dt, tz)}"
 
 
 def _money(val: Decimal | int | float | None) -> str:
@@ -602,21 +687,21 @@ def _time_split(dt: datetime, tz: ZoneInfo) -> tuple[str, str]:
     return local.strftime("%I:%M").lstrip("0"), local.strftime("%p")
 
 
-def _rel_time(dt: datetime | None, tz: ZoneInfo) -> str:
+def _rel_time(dt: datetime | None, tz: ZoneInfo, admin: Any = None) -> str:
     if dt is None:
         return ""
     now = datetime.now(tz)
     local = dt.astimezone(tz)
     secs = int((now - local).total_seconds())
     if secs < 60:
-        return "abhi abhi"
+        return _msg(admin, "time.just_now")
     mins = secs // 60
     if mins < 60:
-        return f"{mins} minute pehle"
+        return _msg(admin, "time.minutes_ago", n=mins)
     hours = mins // 60
     if hours < 24:
-        return f"{hours} ghante pehle"
-    return f"{hours // 24} din pehle"
+        return _msg(admin, "time.hours_ago", n=hours)
+    return _msg(admin, "time.days_ago", n=hours // 24)
 
 
 def _expires_in(dt: datetime | None, tz: ZoneInfo, admin: Any = None) -> str:
@@ -718,29 +803,7 @@ def _group_bookings(
     Har item me "status" aur "is_past" (starts_at < abhi) hona chahiye.
     Khaali sections nahi bante.
     """
-    if not is_today:
-        return [{"key": "all", "title_key": None, "items": items}] if items else []
-    needs_update = [
-        a for a in items if a["status"] == "confirmed" and a["is_past"]
-    ]
-    upcoming = [
-        a for a in items if a["status"] == "confirmed" and not a["is_past"]
-    ]
-    earlier = [a for a in items if a["status"] != "confirmed"]
-    sections = []
-    if needs_update:
-        sections.append(
-            {"key": "needs_update", "title_key": "bookings.needs_update", "items": needs_update}
-        )
-    if upcoming:
-        sections.append(
-            {"key": "upcoming", "title_key": "bookings.upcoming", "items": upcoming}
-        )
-    if earlier:
-        sections.append(
-            {"key": "earlier", "title_key": "bookings.earlier", "items": earlier}
-        )
-    return sections
+    return _q60_group_sections(items, is_today)
 
 
 _WEEK_LABELS = ["Som", "Mangal", "Budh", "Guru", "Shukra", "Shani", "Ravi"]
@@ -775,22 +838,18 @@ async def _week_collection_chart(
             # Q49: snapshot pehle, warna live service price.
             _amt = snap_price if snap_price is not None else (offer if offer is not None else price or 0)
             totals[idx] += Decimal(str(_amt))
-    peak = max(totals) or Decimal("1")
     # P17: preview jaise din ke naam (Mon..Sun), aaj wale par "Aaj".
-    chart = [
-        {
-            "label": (
-                _msg(admin, "report.today_short")
-                if i == today.weekday()
-                else _msg(admin, _DAY_KEYS_I18N[i])
-            ),
-            "day_label": _msg(admin, _DAYFULL_KEYS_I18N[i]),
-            "amount": totals[i],
-            "pct": max(4, round(float(totals[i] * 100 / peak))),
-            "is_today": i == today.weekday(),
-        }
+    # Q66: bar ki unchai/rakam ka usool pure helper me hai —
+    # zero din par unchai 0 (stub nahi), rakam amount_display se
+    # bar ke upar chhapti hai.
+    labels = [
+        _msg(admin, "report.today_short")
+        if i == today.weekday()
+        else _msg(admin, _DAY_KEYS_I18N[i])
         for i in range(7)
     ]
+    day_labels = [_msg(admin, _DAYFULL_KEYS_I18N[i]) for i in range(7)]
+    chart = _q60_week_chart(totals, labels, day_labels, today.weekday(), _money)
     return chart, sum(totals, Decimal("0"))
 
 
@@ -966,9 +1025,26 @@ async def dashboard_js() -> FileResponse:
 
 
 @router.get("/manifest.webmanifest")
-async def pwa_manifest() -> FileResponse:
-    return FileResponse(
-        str(_static_dir() / "manifest.webmanifest"),
+async def pwa_manifest() -> Any:
+    manifest_file = _static_dir() / "manifest.webmanifest"
+    if manifest_file.is_file():
+        return FileResponse(str(manifest_file), media_type="application/manifest+json")
+    # C-P1: file na mile to bhi manifest 200 mile — install tootta nahi.
+    return JSONResponse(
+        {
+            "name": "WhatsApp AI Employee OS — Admin",
+            "short_name": "AI Employee",
+            "start_url": "/dashboard",
+            "scope": "/dashboard/",
+            "display": "standalone",
+            "background_color": "#F5FAFF",
+            "theme_color": "#1D7FE0",
+            "icons": [
+                {"src": "/dashboard/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+                {"src": "/dashboard/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+                {"src": "/dashboard/static/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+            ],
+        },
         media_type="application/manifest+json",
     )
 
@@ -980,6 +1056,15 @@ async def pwa_service_worker() -> FileResponse:
     if not sw_file.is_file():
         # JS wali hi file policy: asal content sw-js.txt me rehta hai.
         sw_file = static_dir / "sw-js.txt"
+    if not sw_file.is_file():
+        # C-P1: SW file na ho to minimal SW — registration toote nahi.
+        return PlainTextResponse(
+            "self.addEventListener('install',function(e){self.skipWaiting()});"
+            "self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim())});"
+            "self.addEventListener('fetch',function(e){});",
+            media_type="application/javascript",
+            headers={"Cache-Control": "no-cache"},
+        )
     return FileResponse(
         str(sw_file),
         media_type="application/javascript",
@@ -1110,6 +1195,8 @@ async def _login_error_response(
     message: str,
     status_code: int,
     next_path: str = "/dashboard",
+    username: str = "",
+    locked: bool = False,
 ) -> HTMLResponse:
     branding = await _login_branding(db)
     return _templates.TemplateResponse(
@@ -1123,6 +1210,11 @@ async def _login_error_response(
             "business_name": branding["business_name"],
             "initials": branding["initials"],
             "error": message,
+            # A-LG1: galat login par username bacha rahe (password
+            # khaali rehta hai — wo sahi hai).
+            "username": username,
+            # A-LG3: lockout par form band, owner dabata na rahe.
+            "locked": locked,
             "next_path": next_path,
             "session_expired": False,
             "lang": "hinglish",
@@ -1208,7 +1300,9 @@ async def login_submit(
             if remaining_minutes
             else _LOGIN_RATE_MESSAGE
         )
-        return await _login_error_response(request, db, message, 429, next_path)
+        return await _login_error_response(
+            request, db, message, 429, next_path, username=username_clean, locked=True
+        )
     if admin is None:
         # Timing barabar rakhne ke liye dummy verify (result fenk do).
         _password_hash.verify(password, _DUMMY_PASSWORD_HASH)
@@ -1219,8 +1313,13 @@ async def login_submit(
         await _record_login_failure(db, ip)
         db.add(_login_event("auth_failure", ip, username, business_id))
         await db.commit()
+        # A-LG3: lockout se pehle bachi koshish batao.
+        _left = LOGIN_LIMIT - (failures + 1)
+        _msg_text = "Password galat hai, dobara try karo."
+        if 0 < _left <= 2:
+            _msg_text += f" {_left} koshish aur bachi hai, phir 15 minute rukna padega."
         return await _login_error_response(
-            request, db, "Password galat hai, dobara try karo.", 401, next_path
+            request, db, _msg_text, 401, next_path, username=username_clean
         )
     await _reset_login_failures(db, ip)
     admin.last_login_at = datetime.now(timezone.utc)
@@ -1449,9 +1548,10 @@ async def home_page(
     # isliye number aur list kabhi mismatch nahi honge (ui.md S-2 niyam).
     rows = (
         await db.execute(
-            select(Appointment, Customer, Service)
+            select(Appointment, Customer, Service, Staff)
             .join(Customer, Customer.id == Appointment.customer_id)
             .join(Service, Service.id == Appointment.service_id)
+            .outerjoin(Staff, Staff.id == Appointment.staff_id)
             .where(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= day_start,
@@ -1462,7 +1562,7 @@ async def home_page(
         )
     ).all()
     today_list = []
-    for a, c, s in rows:
+    for a, c, s, st in rows:
         _letter, _icls = _ini(c.name or c.wa_id)
         _hm, _ampm = _time_split(a.starts_at, tz)
         # Q5: home par bhi wahi status rang/label jo Bookings par hai
@@ -1475,17 +1575,33 @@ async def home_page(
                 "ampm": _ampm,
                 "ini": _letter,
                 "ini_class": _icls,
-                "customer_name": c.name or c.wa_id,
+                "customer_name": _title_name(c.name or c.wa_id),
                 "service_name": s.name,
-                "detail": f"{s.name} · ₹{_money(_appt_price(a, s))}",
+                "staff_name": (st.name if st is not None else ""),
+                "is_past": a.starts_at < datetime.now(timezone.utc),
+                "starts_sort": a.starts_at.isoformat(),
+                "detail": f"{s.name}" + (f" · {st.name}" if st is not None else "") + f" · ₹{_money(_appt_price(a, s))}",
                 "price": _money(_appt_price(a, s)),
                 "status": a.status,
                 "badge_variant": _bv,
                 "badge_label": _bl,
             }
         )
+    # A-HM2: agla pehle — aane wali confirmed upar, ho chuki neeche.
+    _now_hm = datetime.now(tz)
+    def _home_order(a: dict[str, Any]) -> tuple[int, str]:
+        if a.get("status") == "confirmed" and not a.get("is_past"):
+            return (0, str(a.get("starts_sort") or ""))
+        if a.get("status") == "confirmed":
+            return (1, str(a.get("starts_sort") or ""))
+        return (2, str(a.get("starts_sort") or ""))
+    today_list = sorted(today_list, key=_home_order)
     shown = today_list[:4]
     more_count = len(today_list) - len(shown)
+    # Q60/L3: stat asal kaam gin-ta hai (confirmed+completed);
+    # cancelled alag line me dikhta hai, number me nahi chhupta.
+    _active_today = _q60_active_count(today_list)
+    _cancelled_today = _q60_cancelled_count(today_list)
 
     # Preview S-2: stat subtext lines asal data se (jhootha number nahi)
     _y_start, _y_end = _day_bounds(today - timedelta(days=1), tz)
@@ -1495,15 +1611,18 @@ async def home_page(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= _y_start,
                 Appointment.starts_at < _y_end,
+                Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),  # F-5
             )
         )
     ).scalar_one()
-    _diff = len(today_list) - int(_yesterday_count)
+    _diff = _active_today - int(_yesterday_count)
     if _diff != 0:
         delta_bookings = _msg(admin, "report.delta_yesterday", delta=f"{_diff:+d}")
+        delta_cls = _q60_delta_class(_diff)
     else:
         delta_bookings = _msg(admin, "home.delta_same")
+        delta_cls = _q60_delta_class(0)
     week_chart, week_total = await _week_collection_chart(db, biz.id, tz, admin)
     _cost_7d_start, _ = _day_bounds(today - timedelta(days=6), tz)
     _cost_7d = (
@@ -1516,6 +1635,9 @@ async def home_page(
         )
     ).scalar_one()
 
+    # Home design — user faisla 2026-12-22: kal ki bookings strip Home
+    # par nahi. Kal ki booking ka signal bell badge + Bookings chip
+    # new-dot + upcoming banner se milta hai (spec §13).
     pending_approvals = await _pending_approvals_count(db, biz.id)
     hot_leads = (
         await db.execute(
@@ -1550,6 +1672,10 @@ async def home_page(
             )
         )
     ).scalar_one()
+    # Home design — user faisla 2026-12-22: "Kal raat ke baad" briefing
+    # line aur setup banner Home par nahi. Onboarding completion ka DB
+    # write (A-OB1) waisa hi hai; setup ka raasta onboarding/Settings se
+    # hai, Home saaf rahega (spec §13).
     docs_stuck = bool(
         oldest_processing
         and datetime.now(timezone.utc) - oldest_processing > timedelta(minutes=10)
@@ -1586,13 +1712,16 @@ async def home_page(
         title=_msg(admin, "home.title"),
         nav="home",
         extra={
-            "today_label": today.strftime("%A, %d %B"),
+            "today_label": _date_label(admin, today, style="full"),
             "open_status": _open_status(biz, today, admin),
             "delta_bookings": delta_bookings,
+            "delta_class": delta_cls,
             "week_chart": week_chart,
             "week_total": f"₹{_money(week_total)}",
             "cost_7d": _money(Decimal(str(_cost_7d or 0))),
-            "bookings_count": len(today_list),
+            "bookings_count": _active_today,
+            "today_total": len(today_list),
+            "cancelled_today": _cancelled_today,
             "pending_approvals": pending_approvals,
             "hot_leads": hot_leads,
             "today_list": shown,
@@ -1602,6 +1731,7 @@ async def home_page(
             "docs_stuck": docs_stuck,
             "ai_cost_inr": _money(cost_total),
             "per_conversation_inr": _money(per_conv),
+            "conv_count": int(conv_count or 0),
             "failed_jobs": await _failed_jobs_count(db, biz.id),
             # P9b: owner-page gate staff ko yahin err ke saath bhejta hai.
             "msg": msg,
@@ -1636,7 +1766,54 @@ async def live_counts(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= day_start,
                 Appointment.starts_at < day_end,
+                # Q60/L3: Home stat wali hi ginati (active only).
+                Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),  # F-5
+            )
+        )
+    ).scalar_one()
+    # Q60-5: toast ke liye sabse nayi booking ki detail.
+    _latest_bk = (
+        await db.execute(
+            select(Appointment, Customer, Service)
+            .join(Customer, Customer.id == Appointment.customer_id)
+            .join(Service, Service.id == Appointment.service_id)
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.customer_id.notin_(test_customer_ids()),  # F-5
+            )
+            .order_by(Appointment.id.desc())
+            .limit(1)
+        )
+    ).first()
+    latest_booking = None
+    if _latest_bk is not None:
+        _la, _lc, _ls = _latest_bk
+        _lstart = _la.starts_at.astimezone(tz)
+        latest_booking = {
+            "id": int(_la.id),
+            "date_q": _lstart.date().isoformat(),
+            "date_label": _date_label(admin, _lstart.date(), style="monthshort"),
+            "time_label": _fmt_time(_la.starts_at, tz),
+            "customer": _title_name(_lc.name or _lc.wa_id),
+            "service": _ls.name,
+            "price": _money(_appt_price(_la, _ls)),
+        }
+    docs_processing_now = (
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == biz.id, Document.status == "pending_index"
+            )
+        )
+    ).scalar_one()
+    hot_leads_now = (
+        await db.execute(
+            select(func.count(Lead.id))
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(
+                Customer.business_id == biz.id,
+                Lead.score == "hot",
+                real_customer(),  # F-5
             )
         )
     ).scalar_one()
@@ -1727,11 +1904,13 @@ async def live_counts(
             "notif_unseen": await _notif_unseen_count(db, admin.id),
             "failed_jobs": await _failed_jobs_count(db, biz.id),
             "latest_booking_id": int(latest_booking_id or 0),
+            "latest_booking": latest_booking,
+            "hot_leads": int(hot_leads_now or 0),
             "latest_order_id": int(latest_order_id or 0),
             "latest_approval_id": int(latest_approval_id or 0),
             "latest_handoff_id": int(latest_handoff_id or 0),
             "latest_message_id": int(latest_message[0]) if latest_message else 0,
-            "latest_message_customer": (latest_message[1] or "") if latest_message else "",
+            "latest_message_customer": _title_name(latest_message[1] or "") if latest_message else "",
             "latest_lead_id": int(latest_lead[0]) if latest_lead else 0,
             "latest_lead_hot": bool(latest_lead and latest_lead[1] == "hot"),
             # Subah report chime ke liye: business timezone me aaj ki
@@ -1750,6 +1929,11 @@ async def live_counts(
 async def bookings_page(
     request: Request,
     date_q: str | None = None,
+    hl: int = 0,
+    undo: int = 0,
+    rs_id: int = 0,
+    rs_date: str = "",
+    rs_time: str = "",
     msg: str | None = None,
     err: str | None = None,
     access_token: str | None = Cookie(default=None),
@@ -1769,8 +1953,11 @@ async def bookings_page(
     # band din par laal nishan, P6 calendar wala hi data)
     _closed_dates = _booking_settings(biz)["closed_dates"]
     _closed_wd = _closed_weekdays(biz)
+    # Q60-3: na-padhi booking wali dates par chip new-dot.
+    _unread_dates = await _unread_booking_dates(db, admin.id)
     chips: list[dict[str, Any]] = []
-    for i in range(7):
+    # A-BK7: kal ka chip bhi — owner peeche bhi dekh sake.
+    for i in range(-1, 7):
         d = today + timedelta(days=i)
         ds, de = _day_bounds(d, tz)
         cnt = (
@@ -1786,10 +1973,11 @@ async def bookings_page(
         chips.append(
             {
                 "date": d.isoformat(),
-                "label": d.strftime("%a %d %b"),
-                "dow": d.strftime("%a"),
+                "label": f"{_day_name(admin, d.weekday())} {d.day} {_month_name(admin, d.month, short=True)}",
+                "dow": _day_name(admin, d.weekday()),
                 "dnum": d.day,
                 "count": cnt,
+                "has_new": d.isoformat() in _unread_dates and d != sel_date,
                 "active": d == sel_date,
                 "is_today": d == today,
                 # JS weekday number (0=Sunday) — _closed_weekdays jaisa.
@@ -1829,26 +2017,81 @@ async def bookings_page(
                 "ampm": _ampm,
                 "ini": _letter,
                 "ini_class": _icls,
-                "customer_name": c.name or c.wa_id,
+                "customer_name": _title_name(c.name or c.wa_id),
                 "customer_wa_id": c.wa_id,
                 "service_name": s.name,
                 "staff_name": stf.name,
                 "detail": f"{s.name} · {stf.name} · ₹{_money(_appt_price(a, s))}",
                 "price": _money(_appt_price(a, s)),
                 "discount_inr": int(getattr(a, "discount_inr", 0) or 0),
+                # Q60/L4: sheet me discount breakdown ka saboot.
+                "list_price": _money(
+                    _q60_breakdown(
+                        getattr(a, "price_inr", None),
+                        s.offer_price_inr if s.offer_price_inr is not None else s.price_inr,
+                        getattr(a, "discount_inr", None),
+                    )["list_price"]
+                ),
+                "discount_amount": _money(
+                    _q60_breakdown(
+                        getattr(a, "price_inr", None),
+                        s.offer_price_inr if s.offer_price_inr is not None else s.price_inr,
+                        getattr(a, "discount_inr", None),
+                    )["discount"]
+                ),
+                "has_discount": _q60_breakdown(
+                    getattr(a, "price_inr", None),
+                    s.offer_price_inr if s.offer_price_inr is not None else s.price_inr,
+                    getattr(a, "discount_inr", None),
+                )["has_discount"],
+                "is_highlight": int(a.id) == int(hl or 0),
                 "status": a.status,
                 "badge_variant": _bv,
                 "badge_label": _bl,
                 "can_act": a.status == "confirmed",
                 # Q4: business timezone me time beet gaya?
-                "is_past": a.starts_at.astimezone(tz) < _now,
-                "date_label": a.starts_at.astimezone(tz).strftime("%a, %d %b"),
+                # A-BK5: needs_update tabhi jab samay + duration +
+                # 15 minute grace beet jaye — chal rahi booking
+                # "update chahiye" me na ghuse.
+                "is_past": a.starts_at.astimezone(tz)
+                + timedelta(minutes=int(getattr(s, "duration_min", 30) or 30) + 15)
+                < _now,
+                "date_label": _date_label(admin, a.starts_at.astimezone(tz).date(), style="weekday_short"),
                 "start_date": a.starts_at.astimezone(tz).date().isoformat(),
                 "start_hhmm": a.starts_at.astimezone(tz).strftime("%H:%M"),
             }
         )
     _is_today = sel_date == today
     sections = _group_bookings(appointments, _is_today)
+    # Q60-4: chuni date khaali ho par aane wale 7 din me booking
+    # ho to banner raasta dikhata hai.
+    upcoming_banner = None
+    if not appointments:
+        _up_start, _ = _day_bounds(today, tz)
+        _, _up_end = _day_bounds(today + timedelta(days=6), tz)
+        _up_rows = (
+            await db.execute(
+                select(Appointment.starts_at)
+                .where(
+                    Appointment.business_id == biz.id,
+                    Appointment.starts_at >= _up_start,
+                    Appointment.starts_at < _up_end,
+                    Appointment.status.in_(["confirmed", "completed"]),
+                    Appointment.customer_id.notin_(test_customer_ids()),  # F-5
+                )
+                .order_by(Appointment.starts_at.asc())
+            )
+        ).scalars().all()
+        _up_dates = sorted(
+            {x.astimezone(tz).date() for x in _up_rows if x.astimezone(tz).date() != sel_date}
+        )
+        if _up_dates:
+            _nd = _up_dates[0]
+            upcoming_banner = {
+                "date": _nd.isoformat(),
+                "label": _date_label(admin, _nd, style="full"),
+                "count": sum(1 for x in _up_rows if x.astimezone(tz).date() == _nd),
+            }
     ctx = await _ctx(
         db,
         admin,
@@ -1858,11 +2101,15 @@ async def bookings_page(
         extra={
             "chips": chips,
             "sel_date": sel_date.isoformat(),
-            "sel_label": sel_date.strftime("%A, %d %B"),
+            "sel_label": _date_label(admin, sel_date, style="full"),
             "appointments": appointments,
             # Q1-Q4: sections (needs_update/upcoming/earlier) + aaj ka flag
             "sections": sections,
             "is_today": _is_today,
+            "upcoming_banner": upcoming_banner,
+            "undo_id": int(undo or 0),
+            "rs_prefill": {"id": int(rs_id or 0), "date": rs_date or "", "time": rs_time or ""},
+            "highlight_id": int(hl or 0),
             "total_count": len(appointments),
             # P6 calendar: band din ke nishan (khaas chhutti +
             # hafte ke band din, 0=Sunday wale number).
@@ -1904,7 +2151,10 @@ async def bookings_status(
     if status == "completed" and appt.status == "confirmed":
         appt.status = "completed"
         await db.commit()
-        return RedirectResponse(url=f"{back}&msg=Booking+complete+mark+ho+gayi", status_code=303)
+        # A-BK1: galti se Done dab jaye to Undo ka raasta (15 min).
+        return RedirectResponse(
+            url=f"{back}&msg=Booking+complete+mark+ho+gayi&undo={appt.id}", status_code=303
+        )
     if status == "no_show" and appt.status == "confirmed":
         appt.status = "no_show"
         await db.commit()
@@ -1919,6 +2169,41 @@ async def bookings_status(
             url=f"{back}&msg=Booking+pehle+se+{status}+hai", status_code=303
         )
     return RedirectResponse(url=f"{back}&msg=Booking+pehle+se+confirmed+hai", status_code=303)
+
+
+@router.post("/bookings/{appt_id}/undo-complete")
+async def bookings_undo_complete(
+    appt_id: int,
+    date_q: str = Form(default=""),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> RedirectResponse:
+    """A-BK1: Done galti se dab gaya ho to 15 minute ke andar wapas
+    confirmed. Window beet jaye to saaf mana — purani completed
+    booking chup-chaap nahi khulti."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    back = f"/dashboard/bookings?date_q={date_q}" if date_q else "/dashboard/bookings"
+    appt = (
+        await db.execute(
+            select(Appointment).where(
+                Appointment.id == appt_id, Appointment.business_id == biz.id
+            )
+        )
+    ).scalar_one_or_none()
+    if appt is None or appt.status != "completed":
+        return RedirectResponse(url=f"{back}&err=Undo+nahi+ho+saka", status_code=303)
+    _upd = appt.updated_at
+    if _upd is not None and _upd.tzinfo is None:
+        _upd = _upd.replace(tzinfo=timezone.utc)
+    if _upd is None or datetime.now(timezone.utc) - _upd > timedelta(minutes=15):
+        return RedirectResponse(
+            url=f"{back}&err=Undo+ka+samay+beet+gaya+(15+minute)", status_code=303
+        )
+    appt.status = "confirmed"
+    await db.commit()
+    return RedirectResponse(url=f"{back}&msg=Booking+wapas+confirmed+ho+gayi", status_code=303)
 
 
 @router.post("/bookings/{appt_id}/reschedule")
@@ -1970,7 +2255,7 @@ async def bookings_reschedule(
         target_time = time(int(hh), int(mm))
     except (ValueError, TypeError):
         return RedirectResponse(
-            url=f"{back}&err={quote_plus('Date aur time sahi chuno')}",
+            url=f"{back}&err={quote_plus('Date aur time sahi chuno')}&rs_id={appt.id}&rs_date={quote_plus(new_date or '')}&rs_time={quote_plus(new_time or '')}",
             status_code=303,
         )
     tz = ZoneInfo(biz.timezone)
@@ -1986,31 +2271,31 @@ async def bookings_reschedule(
         )
     except SlotTakenError:
         err_text = "Ye time pehle se bhara hai — doosra time chuno"
-        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}", status_code=303)
+        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}&rs_id={appt.id}&rs_date={quote_plus(new_date or '')}&rs_time={quote_plus(new_time or '')}", status_code=303)
     except PastDateError:
         err_text = "Ye samay beet gaya hai — aane wala time chuno"
-        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}", status_code=303)
+        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}&rs_id={appt.id}&rs_date={quote_plus(new_date or '')}&rs_time={quote_plus(new_time or '')}", status_code=303)
     except HorizonExceededError:
         err_text = "Itni door ki booking abhi nahi hoti — nazdeek ka din chuno"
-        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}", status_code=303)
+        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}&rs_id={appt.id}&rs_date={quote_plus(new_date or '')}&rs_time={quote_plus(new_time or '')}", status_code=303)
     except BookingError as exc:
         raw = str(exc).lower()
         if "only confirmed" in raw:
             err_text = "Sirf confirmed booking ka time badal sakta hai"
         elif "closed" in raw:
-            err_text = "Us din band hai — doosra din chuno"
+            err_text = _msg(admin, "bookings.rs_closed")
         elif "break" in raw:
-            err_text = "Ye samay staff ke break me hai — doosra time chuno"
+            err_text = _msg(admin, "bookings.rs_break")
         elif "outside working hours" in raw:
-            err_text = "Ye samay khulne ke samay ke bahar hai — doosra time chuno"
+            err_text = _msg(admin, "bookings.rs_outside")
         else:
-            err_text = "Time nahi badla — doosra time chuno"
-        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}", status_code=303)
-    new_label = _fmt_dt(moved.starts_at, tz)
+            err_text = _msg(admin, "bookings.rs_failed")
+        return RedirectResponse(url=f"{back}&err={quote_plus(err_text)}&rs_id={appt.id}&rs_date={quote_plus(new_date or '')}&rs_time={quote_plus(new_time or '')}", status_code=303)
+    new_label = _fmt_dt(moved.starts_at, tz, admin)
     if meta.get("noop"):
-        msg_text = f"Booking pehle se isi time par hai — {new_label}"
+        msg_text = _msg(admin, "bookings.rs_noop", when=new_label)
     else:
-        msg_text = f"Booking ka time badal gaya — naya time {new_label}"
+        msg_text = _msg(admin, "bookings.rs_changed", when=new_label)
     return RedirectResponse(
         url=f"/dashboard/bookings?date_q={target_date.isoformat()}&msg={quote_plus(msg_text)}",
         status_code=303,
@@ -2083,8 +2368,9 @@ async def approvals_page(
         # customer ke asal shabd, taaki galat parse owner turant pakde.
         _pct_off = None
         _high_discount = False
-        if _is_discount and action.get("discount_inr") is not None and action.get("price_inr"):
-            _pct_off = round(int(action["discount_inr"]) * 100 / int(action["price_inr"]))
+        _parts = _q67_price_parts(action)
+        if _parts and _parts["list_inr"]:
+            _pct_off = round(_parts["discount_inr"] * 100 / _parts["list_inr"])
             _high_discount = _pct_off > 50
         # P20: preview wala sawal-roop title.
         if _is_discount and _pct_off is not None:
@@ -2101,8 +2387,9 @@ async def approvals_page(
             _title = _msg(admin, "approvals.refund_title", name=_first_name, amt=action.get("amount_inr"))
         else:
             _title = label
-        _old_price = f"₹{action.get('price_inr')}" if _is_discount and action.get("price_inr") is not None else None
-        _new_price = f"₹{action.get('final_price_inr')}" if _is_discount and action.get("final_price_inr") is not None else None
+        # Q67: rakam approval record se (_parts upar bana hai).
+        _old_price = f"₹{_money(_parts['list_inr'])}" if _parts else None
+        _new_price = f"₹{_money(_parts['final_inr'])}" if _parts else None
         _save = _msg(admin, "approvals.save_kam", amt=action.get("discount_inr")) if _is_discount and action.get("discount_inr") is not None else None
         # G6: payload ka high_discount flag (Lane A) bhi sach hai —
         # card par confirm checkbox isi par dikhega, server rok
@@ -2110,6 +2397,33 @@ async def approvals_page(
         _high_discount = _high_discount or bool(action.get("high_discount"))
         _customer_msg = str(action.get("customer_message") or "").strip() if _is_discount else ""
         _expires_text = _expires_in(a.expires_at, tz, admin)
+        # AP-6: customer itihaas — kitni baar aaya, aakhri booking.
+        _visit_count = (
+            await db.execute(
+                select(func.count(Appointment.id)).where(
+                    Appointment.business_id == biz.id,
+                    Appointment.customer_id == c.id,
+                    Appointment.status.in_(["confirmed", "completed"]),
+                )
+            )
+        ).scalar_one()
+        _last_appt = (
+            await db.execute(
+                select(func.max(Appointment.starts_at)).where(
+                    Appointment.business_id == biz.id,
+                    Appointment.customer_id == c.id,
+                    Appointment.status.in_(["confirmed", "completed"]),
+                )
+            )
+        ).scalar_one()
+        if _visit_count:
+            _history_line = _msg(admin, "approvals.history_visits", n=int(_visit_count))
+            if _last_appt:
+                _history_line += _msg(
+                    admin, "approvals.history_last", when=_fmt_dt(_last_appt, tz, admin)
+                )
+        else:
+            _history_line = _msg(admin, "approvals.history_first")
         approvals.append(
             {
                 "id": a.id,
@@ -2122,6 +2436,19 @@ async def approvals_page(
                 "new_price": _new_price,
                 "save_label": _save,
                 "pct_off": _pct_off,
+                # AP-3/AP-4: paisa-faisla saaf — kitna milega,
+                # limit se kitna zyada.
+                "list_inr": _money(_parts["list_inr"]) if _parts else None,
+                "final_inr": _money(_parts["final_inr"]) if _parts else None,
+                "discount_inr": _money(_parts["discount_inr"]) if _parts else None,
+                "service_name": str(action.get("service_name") or ""),
+                "limit_inr": _money(int(((biz.settings or {}).get("ai") or {}).get("discount_limit_inr", 500) or 500)),
+                "limit_over": (
+                    int(action["discount_inr"]) - int(((biz.settings or {}).get("ai") or {}).get("discount_limit_inr", 500) or 500)
+                    if _is_discount and action.get("discount_inr") is not None
+                    and int(action["discount_inr"]) > int(((biz.settings or {}).get("ai") or {}).get("discount_limit_inr", 500) or 500)
+                    else None
+                ),
                 "high_discount": _high_discount,
                 "customer_message": _customer_msg,
                 # Q10: quote ke number/rakam bold; expiry ki duration bold
@@ -2129,13 +2456,15 @@ async def approvals_page(
                     _customer_msg, r"₹?\d[\d,]*(?:\.\d+)?%?"
                 ),
                 "expires_in": _expires_text,
+                "expires_epoch": int(a.expires_at.timestamp()) if a.expires_at else 0,
                 "expires_parts": _bold_parts(_expires_text, r"\d+\s*\S+"),
                 "action_label": label,
                 "detail": detail,
                 "amount": _money(Decimal(str(action["amount_inr"] if action.get("amount_inr") is not None else action["discount_inr"]))) if (action.get("amount_inr") is not None or action.get("discount_inr") is not None) else None,
-                "when": _fmt_dt(a.created_at, tz),
-                "when_rel": _rel_time(a.created_at, tz),
-                "expires": _fmt_dt(a.expires_at, tz) if a.expires_at else "",
+                "when": _fmt_dt(a.created_at, tz, admin),
+                "when_rel": _rel_time(a.created_at, tz, admin),
+                "expires": _fmt_dt(a.expires_at, tz, admin) if a.expires_at else "",
+                "history_line": _history_line,
             }
         )
     decided_rows = (
@@ -2152,30 +2481,47 @@ async def approvals_page(
             .limit(10)
         )
     ).all()
-    decided = [
-        {
-            "id": a.id,
-            "ini": _ini(c.name or c.wa_id)[0],
-            "ini_class": _ini(c.name or c.wa_id)[1],
-            "status_label": _badge("withdrawn" if (a.action or {}).get("withdrawn") else a.status)[1],
-            "when_rel": _rel_time(a.decided_at or a.created_at, tz),
-            "customer_name": _title_name(c.name or c.wa_id),
-            "action_label": (
-                (
-                    f"Discount ₹{(a.action or {}).get('discount_inr')} — {(a.action or {}).get('service_name') or 'Service'}"
-                    if (a.action or {}).get("discount_inr") is not None
-                    else f"Discount — {(a.action or {}).get('service_name') or 'Service'}"
-                )
-                if (a.action or {}).get("type") == "discount"
-                else str((a.action or {}).get("type") or (a.action or {}).get("action") or "Approval")
-            ),
-            # G7: wapas li hui request "expired" se alag dikhe —
-            # owner ko sach pata chale ki customer ne khud wapas li.
-            "status": "withdrawn" if (a.action or {}).get("withdrawn") else a.status,
-            "badge": "cancelled" if a.status in ("rejected", "expired") else "confirmed",
-        }
-        for a, c in decided_rows
-    ]
+    decided = []
+    for a, c in decided_rows:
+        _dact = a.action or {}
+        _dparts = _q67_price_parts(_dact)
+        decided.append(
+            {
+                "id": a.id,
+                "ini": _ini(c.name or c.wa_id)[0],
+                "ini_class": _ini(c.name or c.wa_id)[1],
+                "status_label": _badge("withdrawn" if _dact.get("withdrawn") else a.status)[1],
+                "when_rel": _rel_time(a.decided_at or a.created_at, tz, admin),
+                "customer_name": _title_name(c.name or c.wa_id),
+                "action_label": (
+                    (
+                        f"Discount ₹{_dact.get('discount_inr')} — {_dact.get('service_name') or 'Service'}"
+                        if _dact.get("discount_inr") is not None
+                        else f"Discount — {_dact.get('service_name') or 'Service'}"
+                    )
+                    if _dact.get("type") == "discount"
+                    else str(_dact.get("type") or _dact.get("action") or "Approval")
+                ),
+                # Q67: faisla ho chuki entry par bhi poori rakam —
+                # record wali list → final (kam sahit), taaki owner
+                # rakam mila sake. Record adhoora ho to line nahi.
+                "price_line": (
+                    _msg(
+                        admin, "approvals.decided_price_line",
+                        service=_dact.get("service_name") or "Service",
+                        list=_money(_dparts["list_inr"]),
+                        amt=_money(_dparts["final_inr"]),
+                        less=_money(_dparts["discount_inr"]),
+                    )
+                    if _dparts
+                    else None
+                ),
+                # G7: wapas li hui request "expired" se alag dikhe —
+                # owner ko sach pata chale ki customer ne khud wapas li.
+                "status": "withdrawn" if _dact.get("withdrawn") else a.status,
+                "badge": "cancelled" if a.status in ("rejected", "expired") else "confirmed",
+            }
+        )
     ctx = await _ctx(
         db,
         admin,
@@ -2312,7 +2658,7 @@ async def leads_page(
             "id": lead.id,
             "ini": _ini(cust.name or cust.wa_id)[0],
             "ini_class": _ini(cust.name or cust.wa_id)[1],
-            "customer_name": cust.name or cust.wa_id,
+            "customer_name": _title_name(cust.name or cust.wa_id),
             "customer_wa_id": cust.wa_id,
             "interest": lead.interest or "—",
             "score": score_num.get(lead.score or "warm", 50),
@@ -2320,9 +2666,13 @@ async def leads_page(
             "badge_variant": _badge(lead.score or "warm")[0],
             "badge_label": _badge(lead.score or "warm")[1],
             "stage": lead.stage,
-            "stage_label": str(lead.stage or "Naya").replace("_", " ").title(),
-            "when": _fmt_dt(lead.created_at, tz),
-            "when_rel": _rel_time(lead.created_at, tz),
+            # A-LD2: stage label i18n se (keys pehle se hain).
+            "stage_label": translate(
+                _admin_lang(admin), f"leads.stage_{lead.stage or 'new'}"
+            ) if (lead.stage or "new") in ("new", "contacted", "converted", "lost")
+            else str(lead.stage or "Naya").replace("_", " ").title(),
+            "when": _fmt_dt(lead.created_at, tz, admin),
+            "when_rel": _rel_time(lead.created_at, tz, admin),
         }
         for lead, cust in rows
     ]
@@ -2353,12 +2703,12 @@ async def leads_page(
                 "ini_class": _ini(cust.name or cust.wa_id)[1],
                 "badge_variant": _badge(order.status)[0],
                 "badge_label": _badge(order.status)[1],
-                "when_rel": _rel_time(order.created_at, tz),
-                "customer_name": cust.name or cust.wa_id,
+                "when_rel": _rel_time(order.created_at, tz, admin),
+                "customer_name": _title_name(cust.name or cust.wa_id),
                 "items_text": ", ".join(f"{s.name} ×{it.qty}" for it, s in item_rows) or "—",
                 "total": _money(order.total_inr),
                 "status": order.status,
-                "when": _fmt_dt(order.created_at, tz),
+                "when": _fmt_dt(order.created_at, tz, admin),
             }
         )
     ctx = await _ctx(
@@ -2416,7 +2766,7 @@ async def handoffs_page(
                 "direction": m.direction,
                 "tone": "in" if m.direction == "in" else "out",
                 "body": (m.body or f"[{m.type}]")[:300],
-                "when": _fmt_dt(m.created_at, tz),
+                "when": _fmt_dt(m.created_at, tz, admin),
                 "status": m.status,
                 "failed": m.direction == "out" and m.status == "failed",
             }
@@ -2427,12 +2777,23 @@ async def handoffs_page(
                 "id": h.id,
                 "ini": _ini(c.name or c.wa_id)[0],
                 "ini_class": _ini(c.name or c.wa_id)[1],
-                "when_rel": _rel_time(h.created_at, tz),
-                "customer_name": c.name or c.wa_id,
+                "when_rel": _rel_time(h.created_at, tz, admin),
+                "customer_name": _title_name(c.name or c.wa_id),
                 "customer_wa_id": c.wa_id,
                 "reason": h.reason,
+                # HF-4: intezaar ka samay rang se bole.
+                "wait_minutes": max(
+                    0,
+                    int(
+                        (
+                            datetime.now(timezone.utc)
+                            - (h.created_at if h.created_at.tzinfo else h.created_at.replace(tzinfo=timezone.utc))
+                        ).total_seconds()
+                        // 60
+                    ),
+                ),
                 "summary": h.summary or "",
-                "when": _fmt_dt(h.created_at, tz),
+                "when": _fmt_dt(h.created_at, tz, admin),
                 "messages": messages,
             }
         )
@@ -2450,10 +2811,11 @@ async def handoffs_page(
 @router.post("/handoffs/{handoff_id}/reply")
 async def handoffs_reply_ui(
     handoff_id: int,
+    request: Request,
     message: str = Form(...),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
-) -> RedirectResponse:
+) -> Any:
     """Reply asal me jata hai — maujood POST /admin/handoffs/{id}/reply wala
     hi code chalta hai (24h window check + WhatsApp send + Message save)."""
     admin, biz = await _get_dashboard_admin(db, access_token)
@@ -2471,11 +2833,18 @@ async def handoffs_reply_ui(
     except HTTPException as exc:
         detail = exc.detail
         if isinstance(detail, dict):
-            detail = detail.get("error", {}).get("message", "Reply nahi gaya")
+            detail = detail.get("error", {}).get("message", _msg(admin, "handoffs.reply_fail"))
+        if request.headers.get("x-requested-with") == "fetch":
+            return JSONResponse({"ok": False, "message": str(detail)}, status_code=400)
         return RedirectResponse(
             url=f"/dashboard/handoffs?err={str(detail).replace(' ', '+')}", status_code=303
         )
-    return RedirectResponse(url="/dashboard/handoffs?msg=Reply+bhej+diya", status_code=303)
+    if request.headers.get("x-requested-with") == "fetch":
+        # HF-7: jawab wahi thread me jud jaye, page na hile.
+        return JSONResponse(
+            {"ok": True, "body": message.strip(), "when": _fmt_dt(datetime.now(timezone.utc), ZoneInfo(biz.timezone), admin)}
+        )
+    return RedirectResponse(url=f"/dashboard/handoffs?msg={quote_plus(_msg(admin, 'handoffs.reply_sent'))}", status_code=303)
 
 
 @router.post("/handoffs/{handoff_id}/resolve")
@@ -2570,7 +2939,10 @@ async def report_page(
     total_confirmed = _by_status.get("confirmed", 0)
     total_cancelled = _by_status.get("cancelled", 0) + _by_status.get("no_show", 0)
     total_bookings = total_completed + total_confirmed + total_cancelled
-    # P17: pichhle utne hi dinon se tulna (preview ka "+2 kal se").
+    # Report v3 (user sudhaar 2026-12-22 02:03 IST, spec §14):
+    # Report bilkul pehle wala design — cards ki context lines
+    # wapas. P17: pichhle utne hi dinon se tulna (preview ka
+    # "+2 kal se"); rang disha se (badha hara, ghata laal).
     _span_days = (d_to - d_from).days + 1
     _prev_end_d = d_from - timedelta(days=1)
     _prev_start_d = _prev_end_d - timedelta(days=_span_days - 1)
@@ -2596,6 +2968,7 @@ async def report_page(
             "month": "report.delta_prev_month",
         }.get(period, "report.delta_prev_range")
         delta_label = _msg(admin, _delta_key, delta=f"{_delta_n:+d}")
+    delta_class = _q60_delta_class(_delta_n)
     total_revenue = (
         await db.execute(
             select(
@@ -2664,9 +3037,9 @@ async def report_page(
     while d <= d_to and (d - d_from).days < 62:
         daily.append(
             {
-                "date": d.strftime("%d %b"),
+                "date": _date_label(admin, d, style="monthshort"),
                 "day_num": d.strftime("%d"),
-                "mon": d.strftime("%b"),
+                "mon": _month_name(admin, d.month, short=True),
                 "count": _per_day.get(d, 0),
                 "is_today": d == today,
             }
@@ -2699,6 +3072,9 @@ async def report_page(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= range_start,
                 Appointment.starts_at < range_end,
+                # Q62-1: Top services Collection wale basis par —
+                # cancelled ka paisa kabhi nahi judta.
+                Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),  # F-5
             )
             .group_by(Service.name)
@@ -2717,8 +3093,24 @@ async def report_page(
         for name, cnt, rev in top_rows
     ]
     week_chart, week_total = await _week_collection_chart(db, biz.id, tz, admin)
+    # Q62-2: range ke bahar ki future confirmed bookings alag
+    # "Upcoming expected" line me — Collection me kabhi nahi.
+    _up_rows = (
+        await db.execute(
+            select(Appointment.price_inr, Service.offer_price_inr, Service.price_inr)
+            .join(Service, Service.id == Appointment.service_id)
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= range_end,
+                Appointment.status == "confirmed",
+                Appointment.customer_id.notin_(test_customer_ids()),  # F-5
+            )
+        )
+    ).all()
+    _up_count, _up_amount = _q60_upcoming_total(_up_rows)
     # P17: collection card ki dusri line — sach me best din ho tabhi
-    # "Hafte ka best din", warna sabse bade din ka naam.
+    # "Hafte ka best din", warna sabse bade din ka naam (purana
+    # format, v3 sudhaar 2026-12-22 02:03 IST).
     _best = max(week_chart, key=lambda c: c["amount"], default=None)
     _today_amt = next((c["amount"] for c in week_chart if c["is_today"]), Decimal("0"))
     if _best is not None and _today_amt > 0 and _today_amt >= _best["amount"]:
@@ -2743,19 +3135,13 @@ async def report_page(
         _idx = (_created.astimezone(tz).date() - (today - timedelta(days=6))).days
         if 0 <= _idx < 7:
             _cost_by_day[_idx] += Decimal(str(_cost or 0))
-    _cost_peak = max(_cost_by_day) or Decimal("1")
-    cost_chart = [
-        {
-            "label": (
-                _msg(admin, "report.today_short")
-                if i == 6
-                else _msg(admin, _DAY_KEYS_I18N[(today - timedelta(days=6 - i)).weekday()])
-            ),
-            "pct": max(4, round(float(_cost_by_day[i] * 100 / _cost_peak))),
-            "is_today": i == 6,
-        }
+    _cost_labels = [
+        _msg(admin, "report.today_short")
+        if i == 6
+        else _msg(admin, _DAY_KEYS_I18N[(today - timedelta(days=6 - i)).weekday()])
         for i in range(7)
     ]
+    cost_chart = _q60_cost_chart(_cost_by_day, _cost_labels)
     cost_week = sum(_cost_by_day, Decimal("0"))
 
     # AI Cost card — aaj ka, usage_log se
@@ -2776,15 +3162,6 @@ async def report_page(
     if latencies:
         idx = max(0, math.ceil(0.95 * len(latencies)) - 1)
         p95_ms = latencies[idx]
-    hourly = [0] * 24
-    for u in usage_rows:
-        hourly[u.created_at.astimezone(tz).hour] += 1
-    max_hourly = max(hourly) if hourly else 0
-    hourly_bars = [
-        {"hour": h, "count": c, "pct": round((c / max_hourly) * 100) if max_hourly else 0}
-        for h, c in enumerate(hourly)
-        if c > 0
-    ]
     max_daily = max((x["count"] for x in daily), default=0)
     for x in daily:
         x["pct"] = round((x["count"] / max_daily) * 100) if max_daily else 0
@@ -2817,25 +3194,27 @@ async def report_page(
             "stats": {
                 "total": total_bookings,
                 "completed": total_completed,
-                "remaining": total_confirmed,
                 "collection": f"₹{_money(total_revenue)}",
                 "leads": total_leads,
-                "hot": total_hot,
-                "cancelled": total_cancelled,
                 "delta_label": delta_label,
+                "delta_class": delta_class,
+                "remaining": total_confirmed,
+                "cancelled": total_cancelled,
+                "hot": total_hot,
                 "best_day_label": best_day_label,
             },
+            # Q62-2: ekmatra nayi line (v3) — range ke bahar ki
+            # future confirmed bookings; na hon to line gayab.
+            "upcoming_expected_count": _up_count,
+            "upcoming_expected_amount": f"₹{_money(_up_amount)}",
             "week_chart": week_chart,
             "week_total": f"₹{_money(week_total)}",
             "cost_chart": cost_chart,
             "cost_week": _money(cost_week),
-            "range_label": f"{d_from.strftime('%d %B')} – {d_to.strftime('%d %B')}",
+            "range_label": f"{_date_label(admin, d_from)} – {_date_label(admin, d_to)}",
             "total_bookings": total_bookings,
-            "total_confirmed": total_confirmed,
-            "total_cancelled": total_cancelled,
             "total_revenue": _money(total_revenue),
             "total_leads": total_leads,
-            "total_hot": total_hot,
             "daily": daily,
             "daily_grid": daily_grid,
             "top_services": top_services,
@@ -2847,7 +3226,6 @@ async def report_page(
             # P17: preview jaise seconds (2.1s · p95 4.8s).
             "avg_s": (f"{avg_ms / 1000:.1f}s" if avg_ms is not None and avg_ms >= 1000 else (f"{avg_ms} ms" if avg_ms is not None else "—")),
             "p95_s": (f"{p95_ms / 1000:.1f}s" if p95_ms is not None and p95_ms >= 1000 else (f"{p95_ms} ms" if p95_ms is not None else "—")),
-            "hourly_bars": hourly_bars,
         },
     )
     return _templates.TemplateResponse(request, "report.html", ctx)
@@ -2910,7 +3288,7 @@ async def documents_page(
             "status_label": DOC_STATUS_LABELS.get(d.status, d.status),
             "status_line": _doc_status_line(d),
             "show_draft": d.kind == "price_list" and d.status == "indexed",
-            "when": _fmt_dt(d.created_at, tz),
+            "when": _fmt_dt(d.created_at, tz, admin),
         }
         for d in docs
     ]
@@ -3322,6 +3700,14 @@ async def services_page(
         _svc["staff_chips"] = sorted(
             _chips_by_service.get(_svc["id"], []), key=lambda c: c["id"]
         )
+        # Q60/L12: mapping na ho to engine me sab staff eligible
+        # hain — chips ki jagah wahi sach dikhega.
+        _svc["staff_all"] = _q60_mapping_state(
+            [c["id"] for c in _svc["staff_chips"]]
+        ) == "all"
+        _lst = Decimal(str(_svc["price_inr"]))
+        _eff = Decimal(str(_svc["offer_price_inr"])) if _svc["offer_price_inr"] else _lst
+        _svc["offer_savings"] = _money(_lst - _eff) if _lst > _eff else None
     ctx = await _ctx(
         db,
         admin,
@@ -3565,9 +3951,9 @@ async def settings_page(
             "id": a.id,
             "username": a.username,
             "role": a.role or "owner",
-            "role_label": "Owner" if (a.role or "owner") == "owner" else "Staff",
-            "created_label": _fmt_dt(a.created_at, _tz_accounts) if a.created_at else "—",
-            "last_login_label": _fmt_dt(a.last_login_at, _tz_accounts) if a.last_login_at else "Abhi login nahi hua",
+            "role_label": _msg(admin, "settings.role_admin") if (a.role or "owner") == "owner" else _msg(admin, "settings.role_dashboard_access"),
+            "created_label": _fmt_dt(a.created_at, _tz_accounts, admin) if a.created_at else "—",
+            "last_login_label": _fmt_dt(a.last_login_at, _tz_accounts, admin) if a.last_login_at else _msg(admin, "settings.never_logged_in"),
             "is_self": a.id == admin.id,
         }
         for a in account_rows
@@ -3575,9 +3961,18 @@ async def settings_page(
     # Connected badge sach: number ID set hona hi kaafi nahi — asal
     # customer ka kam se kam ek inbound message aaya ho tabhi
     # Connected. ID hai par inbound nahi to Setup pending.
+    # Q63: ID ka ek hi sach effective ID hai (business ki saved ID,
+    # warna server env wali) — status, masked ID aur form teeno
+    # isi se chalte hain. Pehle status inbound se aur form biz ID
+    # se chalta tha, isliye Connected/Live ke saath "Number ID —"
+    # aur khula connect form dikhta tha.
     last_inbound_msg_at = await _last_inbound_message_at(db, biz.id)
-    wa_connected = bool(biz.wa_phone_number_id) and last_inbound_msg_at is not None
-    wa_setup_pending = bool(biz.wa_phone_number_id) and last_inbound_msg_at is None
+    wa_effective_id = _q60_effective_wa_id(
+        biz.wa_phone_number_id, get_settings().wa_phone_number_id
+    )
+    wa_masked = _q60_mask_wa_id(wa_effective_id)
+    wa_connected = bool(wa_effective_id) and last_inbound_msg_at is not None
+    wa_setup_pending = bool(wa_effective_id) and last_inbound_msg_at is None
     # M6 Step 3 (S-11): 24h window ki asal haalat — sabse taaza customer
     # message (last_inbound_at) se. Token kabhi nahi dikhta.
     from app.channels.window import is_window_open as _wa_window_open
@@ -3600,17 +3995,17 @@ async def settings_page(
     _now_utc = datetime.now(timezone.utc)
     wa_window_open = _wa_window_open(last_inbound, _now_utc)
     _tz = ZoneInfo(biz.timezone)
-    wa_last_msg = _fmt_dt(last_inbound, _tz) if last_inbound else "Abhi koi customer message nahi aaya"
+    wa_last_msg = _fmt_dt(last_inbound, _tz, admin) if last_inbound else _msg(admin, "settings.wa_no_message")
     booking_cfg = _booking_settings(biz)
     closed_dates_rows = [
         {
             "date": d_iso,
-            "label": date.fromisoformat(d_iso).strftime("%d %B %Y"),
+            "label": _date_label(admin, date.fromisoformat(d_iso), year=True),
         }
         for d_iso in booking_cfg["closed_dates"]
     ]
     wa_window_closes = (
-        _fmt_dt(last_inbound + timedelta(hours=24), _tz) if last_inbound and wa_window_open else ""
+        _fmt_dt(last_inbound + timedelta(hours=24), _tz, admin) if last_inbound and wa_window_open else ""
     )
     ctx = await _ctx(
         db,
@@ -3633,13 +4028,26 @@ async def settings_page(
             "team_logins": staff_accounts,
             "is_owner": (admin.role or "owner") == "owner",
             "wa_connected": wa_connected,
+            "wa_state": _q60_wa_state(
+                bool(wa_effective_id),
+                last_inbound_msg_at is not None,
+                wa_masked,
+            ),
+            "unmapped_services": [
+                s["name"]
+                for s in services_all
+                if _q60_mapping_state(
+                    [sid for sid, ids in _services_by_staff.items() if s["id"] in ids]
+                )
+                == "all"
+            ],
             "wa_setup_pending": wa_setup_pending,
-            "wa_has_number_id": bool(biz.wa_phone_number_id),
+            "wa_has_number_id": bool(wa_effective_id),
             "failed_jobs": await _failed_jobs_count(db, biz.id),
             "booking_min_lead_minutes": booking_cfg["min_lead_minutes"],
             "booking_buffer_min": booking_cfg["buffer_min"],
             "closed_dates_rows": closed_dates_rows,
-            "wa_number_masked": ("••••" + str(biz.wa_phone_number_id)[-4:]) if str(biz.wa_phone_number_id or "").isdigit() and len(str(biz.wa_phone_number_id)) >= 4 else "—",
+            "wa_number_masked": wa_masked,
             "wa_window_open": wa_window_open,
             "wa_last_msg": wa_last_msg,
             "wa_window_closes": wa_window_closes,
@@ -3694,14 +4102,9 @@ async def settings_save(
     if forbidden is not None:
         return forbidden
     form = await request.form()
-    hours: dict[str, Any] = {}
-    for key in DAY_KEYS:
-        if form.get(f"closed_{key}"):
-            hours[key] = None
-        else:
-            open_t = str(form.get(f"open_{key}") or "10:00")
-            close_t = str(form.get(f"close_{key}") or "19:00")
-            hours[key] = [open_t, close_t]
+    # Q60/L10: naya form open_day_<key> (checked = khula) bhejta
+    # hai; purana closed_<key> bhi chalta hai (cached page suraksha).
+    hours = _q60_parse_hours(form, DAY_KEYS)
     try:
         limit_val = int(Decimal(discount_limit_inr.strip()))
         if limit_val < 0:
@@ -3772,7 +4175,11 @@ async def settings_save(
     # aur baaki keys barkarar rehti hain.
     if _booking_updates:
         await _save_booking_settings(db, biz, **_booking_updates)
-    return RedirectResponse(url="/dashboard/settings?msg=Settings+save+ho+gayi", status_code=303)
+    _saved_at = datetime.now(ZoneInfo(biz.timezone)).strftime("%I:%M %p").lstrip("0")
+    return RedirectResponse(
+        url=f"/dashboard/settings?msg={quote_plus(_msg(admin, 'msg.settings_saved_at', time=_saved_at))}",
+        status_code=303,
+    )
 
 
 @router.post("/settings/whatsapp-connect")
@@ -4503,39 +4910,49 @@ async def onboarding_page(
     # hota wo note hai, jhootha tick kabhi nahi.
     _first_inbound_at = await _last_inbound_message_at(db, biz.id)
     _wa_connected = bool(biz.wa_phone_number_id) and _first_inbound_at is not None
+    # A-OB1 (P0): WhatsApp asal me jud gaya to wizard completed —
+    # warna har login owner ko wapas wizard par phenkta tha.
+    if _wa_connected and _status != "completed":
+        biz.onboarding_status = "completed"
+        await db.commit()
+        _status = "completed"
     go_live_checklist = [
         {
-            "label": "WhatsApp number ID set hai",
+            "label": _msg(admin, "onboarding.check_wa_label"),
+            "link": "/dashboard/settings#wa-connect",
+            "link_label": _msg(admin, "onboarding.check_wa_link"),
             "done": bool(biz.wa_phone_number_id),
-            "note": "Number ID set hai" if biz.wa_phone_number_id else "Abhi number ID set nahi hai",
+            "note": _msg(admin, "onboarding.check_wa_done") if biz.wa_phone_number_id else _msg(admin, "onboarding.check_wa_pending"),
         },
         {
-            "label": "Pehla customer message aaya",
+            "label": _msg(admin, "onboarding.check_first_label"),
             "done": _first_inbound_at is not None,
             "note": (
-                f"Pehla message {_fmt_dt(_first_inbound_at, ZoneInfo(biz.timezone))} ko aaya"
+                _msg(admin, "onboarding.check_first_done", when=_fmt_dt(_first_inbound_at, ZoneInfo(biz.timezone), admin))
                 if _first_inbound_at
-                else "Abhi tak koi customer message nahi aaya"
+                else _msg(admin, "onboarding.check_first_pending")
             ),
         },
         {
-            "label": "Price list upload hui",
+            "label": _msg(admin, "onboarding.check_price_label"),
+            "link": "/dashboard/documents",
+            "link_label": _msg(admin, "onboarding.check_price_link"),
             "done": _status in ("price_list_uploaded", "draft_confirmed", "completed"),
             "note": (
-                "Price list upload ho chuki hai"
+                _msg(admin, "onboarding.check_price_done")
                 if _status in ("price_list_uploaded", "draft_confirmed", "completed")
-                else "Abhi price list upload nahi hui"
+                else _msg(admin, "onboarding.check_price_pending")
             ),
         },
         {
-            "label": "Template approval",
+            "label": _msg(admin, "onboarding.check_template_label"),
             "done": None,
-            "note": "24h window ke bahar message ke liye Meta template approval chahiye, 1–2 din lagte hain — Step 6 me aayega",
+            "note": _msg(admin, "onboarding.check_template_note"),
         },
         {
-            "label": "Production number",
+            "label": _msg(admin, "onboarding.check_prod_label"),
             "done": None,
-            "note": "Abhi test number par hai; asal number ke liye Meta business verification chahiye",
+            "note": _msg(admin, "onboarding.check_prod_note"),
         },
     ]
     ctx = await _ctx(
@@ -4567,6 +4984,26 @@ async def onboarding_page(
     return _templates.TemplateResponse(request, "onboarding.html", ctx)
 
 
+@router.post("/onboarding/finish")
+async def onboarding_finish(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """A-OB1: owner ka asal exit — "Dashboard kholo" dabane par
+    onboarding completed likho. Setup aadha ho to bhi owner Home
+    par jayega; baki kaam Home banner dikhayega (A-HM7)."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/onboarding/finish")
+    if forbidden is not None:
+        return forbidden
+    biz.onboarding_status = "completed"
+    await db.commit()
+    return RedirectResponse(url="/dashboard", status_code=303)
+
+
 @router.post("/onboarding/type")
 async def onboarding_type(
     request: Request,
@@ -4589,7 +5026,9 @@ async def onboarding_type(
 
 
 # ------------------------------------------------- Notifications (P10)
-# Bell yahin khulta hai. List khulte hi seen_at lag jata hai (badge
+# Bell yahin khulta hai. Q65 sudhaar: badge unread ginati hai —
+# notification par click se ek kam, Clear se 0. List khulna
+# padhna nahi hai.
 # saaf), read_at sirf item padhne par — dono alag sach hain.
 
 
@@ -4620,31 +5059,42 @@ async def notifications_page(
             "title": n.title,
             "body": n.body or "",
             "link": n.link or "/dashboard",
-            "created_label": _rel_time(n.created_at, tz),
+            "created_label": _rel_time(n.created_at, tz, admin),
             "unread": n.read_at is None,
         }
         for n in rows
     ]
-    # List khul gayi = dekha gaya. Badge isi liye yahin saaf hota
-    # hai; read_at nahi badalta (item padhna alag baat hai). 50 se
-    # purani unseen bhi saaf hon, isliye poora UPDATE.
-    now = datetime.now(timezone.utc)
-    await db.execute(
-        update(Notification)
-        .where(
-            Notification.admin_user_id == admin.id,
-            Notification.seen_at.is_(None),
+    # Q65 sudhaar: list khulne se badge saaf nahi hoga. Count
+    # sirf notification par click (padhna) ya Clear se ghatega —
+    # badge unread ginati hai, list dekhna padhna nahi hai.
+    notifications_total = (
+        await db.execute(
+            select(func.count(Notification.id)).where(
+                Notification.admin_user_id == admin.id,
+                Notification.business_id == biz.id,
+            )
         )
-        .values(seen_at=now)
-    )
-    await db.commit()
+    ).scalar_one()
     ctx = await _ctx(
         db,
         admin,
         biz,
         title=_msg(admin, "notifications.title"),
         nav="notifications",
-        extra={"notifications": notifications, "msg": msg, "err": err},
+        extra={
+            "notifications": notifications,
+            "notifications_total": notifications_total,
+            # C-N3: kaam chahiye wale pehle — approval/handoff unread.
+            "notifications_action": [
+                n for n in notifications if n["unread"] and n.get("type") in ("approval", "handoff")
+            ],
+            "notifications_new": [
+                n for n in notifications if n["unread"] and n.get("type") not in ("approval", "handoff")
+            ],
+            "notifications_old": [n for n in notifications if not n["unread"]],
+            "msg": msg,
+            "err": err,
+        },
     )
     return _templates.TemplateResponse(request, "notifications.html", ctx)
 
@@ -4670,6 +5120,7 @@ async def notification_read(
             select(Notification).where(
                 Notification.id == notification_id,
                 Notification.admin_user_id == admin.id,
+                Notification.business_id == biz.id,
             )
         )
     ).scalar_one_or_none()
@@ -4701,12 +5152,19 @@ async def notification_read(
     return RedirectResponse(url=target, status_code=303)
 
 
-@router.post("/notifications/read-all")
-async def notifications_read_all(
+@router.post("/notifications/clear-all")
+async def notifications_clear_all(
     request: Request,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
+    """Q65: notifications asal me saaf karo (DB delete).
+
+    Scope: is admin ki, is business ki rows (session se). Doosre
+    business ya doosre admin ki rows kabhi nahi udti. Clear ke
+    baad nayi notification aam taur par aati hai —
+    ye sirf purani list saaf karta hai.
+    """
     admin, biz = await _get_dashboard_admin(db, access_token)
     if admin is None or biz is None:
         if _wants_json(request):
@@ -4714,24 +5172,19 @@ async def notifications_read_all(
                 {"ok": False, "message": "Login karo, phir try karo."}, status_code=401
             )
         return _login_redirect()
-    now = datetime.now(timezone.utc)
-    rows = (
-        await db.execute(
-            select(Notification).where(
-                Notification.admin_user_id == admin.id,
-                Notification.read_at.is_(None),
-            )
+    result = await db.execute(
+        delete(Notification).where(
+            Notification.admin_user_id == admin.id,
+            Notification.business_id == biz.id,
         )
-    ).scalars().all()
-    for n in rows:
-        n.read_at = now
-        if n.seen_at is None:
-            n.seen_at = now
+    )
     await db.commit()
     if _wants_json(request):
-        return JSONResponse({"ok": True, "notif_unseen": 0})
+        return JSONResponse(
+            {"ok": True, "notif_unseen": 0, "cleared": result.rowcount or 0}
+        )
     return RedirectResponse(
-        url=f"/dashboard/notifications?msg={quote_plus(_msg(admin, 'msg.all_read'))}",
+        url=f"/dashboard/notifications?msg={quote_plus(_msg(admin, 'msg.notifications_cleared'))}",
         status_code=303,
     )
 
@@ -4787,7 +5240,7 @@ async def chat_page(
     failed_messages = [
         {
             "id": m.id,
-            "customer_name": c.name or c.wa_id,
+            "customer_name": _title_name(c.name or c.wa_id),
             "body": (m.body or f"[{m.type}]")[:300],
             "when": _fmt_dt(m.created_at, tz),
         }

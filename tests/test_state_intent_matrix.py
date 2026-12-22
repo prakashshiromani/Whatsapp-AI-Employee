@@ -239,9 +239,9 @@ INTENTS = [
     Intent("fragment", "noise", ("Hmm", "Achha")),
     Intent("gibberish", "noise", ("asdf qwer zxc",)),
     Intent("offtopic", "noise", ("IPL match kab hai",)),
-    Intent("haan", "confirm", ("Haan", "haan confirm")),
-    Intent("nahi", "reject", ("Nahi", "nahi chahiye")),
-    Intent("bare_cancel", "cancel", ("cancel kar do", "cancel karo")),
+    Intent("haan", "confirm", ("Haan", "haan confirm", "haan kar do", "ha kar do")),
+    Intent("nahi", "reject", ("Nahi", "nahi chahiye", "nahi rehne do")),
+    Intent("bare_cancel", "cancel", ("cancel kar do", "cancel karo", "cancel krdo", "cancel kardo")),
     Intent("explicit_id_cancel", "cancel",
            ("Meri Appointment ID {id} cancel kar do",),
            note="Q47 signal; {id} builder ki asal booking"),
@@ -249,24 +249,24 @@ INTENTS = [
     Intent("order_cancel_words", "cancel", ("order cancel kar do",)),
     Intent("resched_time", "temporal",
            ("appointment reschedule kar do {resched_msg}",)),
-    Intent("resched_notime", "temporal", ("appointment reschedule kar do",)),
-    Intent("discount_noamt", "money", ("{svc} par discount do",)),
+    Intent("resched_notime", "temporal", ("appointment reschedule kar do", "time badal do")),
+    Intent("discount_noamt", "money", ("{svc} par discount do", "{svc} me kuch kam karo")),
     Intent("discount_within", "money", ("{svc} par {within} discount do",)),
     Intent("discount_over", "money", ("{svc} par {over} discount do",)),
     Intent("ambiguous_number", "money", ("{final_over}", "{final_over} chalega"),
            note="g43: fresh discount maang me akela number ambiguous"),
-    Intent("explicit_final", "money", ("{final_over} final price me kar do",)),
-    Intent("counter_within", "money", ("{counter_within} me ho jayega",)),
+    Intent("explicit_final", "money", ("{final_over} final price me kar do", "{final_over} me kar do")),
+    Intent("counter_within", "money", ("{counter_within} me ho jayega", "{counter_within} me kar do")),
     Intent("counter_over", "money", ("{counter_over} me ho jayega",)),
     Intent("time_reply", "temporal", ("{time_msg}",)),
     Intent("date_reply", "temporal", ("{date_msg}",)),
     Intent("datetime_reply", "temporal", ("{slot_msg}",)),
     Intent("past_time", "temporal", ("{past_msg}",),
            note="beeta samay; past booking kabhi nahi (g22)"),
-    Intent("service_switch", "service", ("{svc2} kar do",)),
+    Intent("service_switch", "service", ("{svc2} kar do", "{svc2} karwana hai")),
     Intent("service_info", "service", ("{svc} kya hota hai",)),
     Intent("price_q", "service", ("{svc2} ka price kya hai",)),
-    Intent("booking_req", "service", ("{svc} book kar do",)),
+    Intent("booking_req", "service", ("{svc} book kar do", "{svc} karwana hai", "{svc} chahiye")),
     Intent("order_add", "order", ("{order_add_msg}",)),
     Intent("order_confirm_typed", "order", ("Order confirm",)),
     Intent("order_later", "order", ("Baad me bataunga",)),
@@ -1107,6 +1107,19 @@ TRACEABILITY = {
     "1900 chalega fresh maang me discount ban gaya": [
         ("discount_clarify", "ambiguous_number"),
         ("discount_clarify", "explicit_final")],
+    # groupC (22 Dec full suite): service-info tap ke baad Haan
+    # addon loop me atka (g32) aur unknown_price partial
+    # handoff par bot band hua (F7 over-block). Pehla golden
+    # g32 band karta hai, dusra test_f7 partial case; matrix
+    # cells dono ke ulta raasta (multi addon Haan = list
+    # dobara, human handoff = koi write nahi) band rakhte hain.
+    "service-info tap Haan addon loop me atka (g32)": [
+        ("addon_choice", "haan"), ("addon_choice", "service_tap")],
+    "partial handoff par bot band / human par write (F7)": [
+        ("handoff_open", "haan"), ("handoff_open", "booking_req"),
+        ("handoff_open", "stop")],
+    "STOP addon loop me session poison (PendingRollback)": [
+        ("addon_choice", "stop")],
 }
 
 for _pairs in TRACEABILITY.values():
@@ -1324,7 +1337,20 @@ except Exception:  # VM audit: registry pure hai, harness PC par chalega
     _APP_OK = False
 
 IST = ZoneInfo("Asia/Kolkata")
-NOW = datetime.now(IST)
+def _matrix_now():
+    """Asal ghadi, ya MATRIX_NOW=2026-12-21T11:00 se fixed (failure repro).
+
+    Matrix wall-clock par chalta hai (slot "agle hafte" se bante hain), isliye
+    fail hone par pehle MATRIX_NOW se wahi din/ghanta dobara chalao.
+    """
+    import os
+    raw = os.environ.get("MATRIX_NOW")
+    if raw:
+        return datetime.fromisoformat(raw).replace(tzinfo=IST)
+    return datetime.now(IST)
+
+
+NOW = _matrix_now()
 _WEEKDAY_NAMES = {0: "somwar", 1: "mangalwar", 2: "budhwar", 3: "guruwar",
                   4: "shukrawar", 5: "shaniwar"}
 _CATEGORY_HOURS = {d: ["10:00", "19:00"] for d in
@@ -2133,8 +2159,24 @@ async def _run_turn_checked(h: H, msg: str, exp: Expect, cell_id: str,
 _ENV_CACHE: dict = {}
 
 
+def _assert_safe_db(url: str) -> None:
+    """Matrix DB me rows banata/hataata hai: sirf local DB par chalne do.
+
+    Remote (Neon/prod) par jaan-boojhkar chalana ho to MATRIX_ALLOW_REMOTE_DB=1.
+    """
+    import os
+    from urllib.parse import urlparse
+    host = (urlparse(url.replace("+asyncpg", "")).hostname or "").lower()
+    local = host in ("localhost", "127.0.0.1", "::1", "postgres", "db")
+    if not local and os.environ.get("MATRIX_ALLOW_REMOTE_DB") != "1":
+        raise RuntimeError(
+            f"Matrix remote DB ({host}) par nahi chalega. Local DATABASE_URL "
+            "lagao, ya MATRIX_ALLOW_REMOTE_DB=1 (sirf test DB ke liye).")
+
+
 async def _get_env(cat: str):
     if cat not in _ENV_CACHE:
+        _assert_safe_db(get_settings().database_url)
         engine = create_async_engine(get_settings().database_url, poolclass=NullPool)
         Session = async_sessionmaker(bind=engine, class_=AsyncSession,
                                      expire_on_commit=False)
@@ -2231,7 +2273,7 @@ if _APP_OK:
     atexit.register(_atexit_cleanup)
 
 
-async def _run_cell(cell: Cell):
+async def _run_cell(cell: Cell, msg_override: str | None = None):
     engine, Session, biz, admin, own_biz = await _get_env(cell.cat)
     cust_ids: list[int] = []
     try:
@@ -2260,7 +2302,8 @@ async def _run_cell(cell: Cell):
             before_snap = await _snapshot(s, cust, conv)
             # State-after 'same' builder ke aakhri turn result se milta hai.
             before_result = h.last_result or {}
-            turns = intent.turns or (intent.templates[0],)
+            turns = ((msg_override,) if msg_override
+                     else (intent.turns or (intent.templates[0],)))
             r = None
             for t_idx, tmsg in enumerate(turns):
                 slot_tap_id = service_tap_id = None
@@ -2351,7 +2394,7 @@ async def _run_random_sequence(seed: int):
                 if intent.tap == "slot" and h.ctx.get("slot_ist"):
                     slot_tap_id = build_slot_row_id(h.ctx["slot_ist"],
                                                     int(h.ctx["staff_id"]))
-                elif intent.tap == "service":
+                elif intent.tap == "service" and h.ctx.get("service_id"):
                     service_tap_id = build_service_row_id(int(h.ctx["service_id"]))
                 msg = _resolve(rng.choice(intent.templates), h) if intent.templates else "Haan"
                 r = await h.turn(msg, slot_tap_id=slot_tap_id,
@@ -2372,6 +2415,172 @@ async def _run_random_sequence(seed: int):
                 before_snap = after_snap
     finally:
         await _cleanup_customers(Session, cust_ids)
+
+
+# ------------------------------------------------------------------
+# v6: Hinglish spelling variants + lambi conversations (22 Dec)
+# Asal customer jaisi likhawat: vowel-gire roop ("krtn"), beech-space
+# ("hair cut"), Roman Hindi shabd ("bal katne hai"), "krdo" jaisi
+# chipki likhawat. Har case matrix cell ki tarah band hai — builder
+# state + variant turn + invariants, taaki dobara na toote.
+# ------------------------------------------------------------------
+_VARIANT_CASES = [
+    # (case_id, builder_state, msg, contains, db, follow_msg, follow_db)
+    ("krtn_fresh", "fresh", "krtn chahiye", ("Keratin",), "none", None, None),
+    ("hercut_fresh", "fresh", "hercut kar do", ("Haircut",), "none", None, None),
+    ("hair_cut_space_fresh", "fresh", "hair cut kar do", ("Haircut",), "none", None, None),
+    ("bal_kat_fresh", "fresh", "bal katne hai", ("Haircut",), "none", None, None),
+    ("dadhi_fresh", "fresh", "dadhi banani hai", ("Beard",), "none", None, None),
+    ("kal_3baje_fresh", "fresh", "kal 3 baje keratin", ("Keratin",), "none", None, None),
+    ("me_kar_do_discount_ask", "discount_ask", "{final_over} me kar do",
+     ("{final_over}",), "approval_new", None, None),
+    ("haan_kar_do_confirm", "booking_confirm", "haan kar do",
+     (), "appt_new", None, None),
+    ("cancel_krdo_booking", "fresh", "cancel krdo",
+     (), "none", "Haan", "appt_cancelled"),
+]
+
+
+async def _run_variant_case(case):
+    case_id, state_id, msg, contains, db, follow_msg, follow_db = case
+    engine, Session, biz, admin, own_biz = await _get_env("salon")
+    cust_ids: list[int] = []
+    try:
+        async with Session() as s:
+            cust, conv = await _new_customer(s, biz, f"var_{case_id}")
+            cust_ids.append(cust.id)
+            h = H(s, biz, admin, cust, conv, "salon", cust_ids)
+            await BUILDERS[state_id](h)
+            if follow_db == "appt_cancelled":
+                await _ensure_booking_for_cancel_cells(h, "booking_cancel")
+            before_snap = await _snapshot(s, cust, conv)
+            exp = Expect(kinds=("<any>",), contains=contains, db=db)
+            _r, after_snap = await _run_turn_checked(
+                h, _resolve(msg, h), exp, f"variant_{case_id}",
+                before_snap, h.last_result)
+            if follow_msg:
+                fexp = Expect(kinds=("<any>",), db=follow_db)
+                await _run_turn_checked(
+                    h, follow_msg, fexp, f"variant_{case_id}_follow",
+                    after_snap, h.last_result)
+    finally:
+        await _cleanup_customers(Session, cust_ids)
+
+
+if _APP_OK:
+    @pytest.mark.parametrize("case", _VARIANT_CASES, ids=[c[0] for c in _VARIANT_CASES])
+    def test_hinglish_variant_turns(case):
+        """Variant likhawat par engine wahi kare jo sahi likhawat par."""
+        asyncio.run(_run_variant_case(case))
+
+    @pytest.mark.parametrize("seed", [7, 19, 29, 43, 59, 73, 89, 101])
+    def test_matrix_long_sequences(seed):
+        """14-turn conversation: beech me iraada badle, invariants har turn."""
+        asyncio.run(_run_long_sequence(seed))
+
+
+async def _run_long_sequence(seed: int):
+    """Lambi baat-cheet (v6): booking -> paisa -> cancel/badlav ->
+    dobara booking. Har phase ka intent pool alag hai taaki iraada
+    asal me badle; har turn par wahi 6 invariants + payload check."""
+    rng = random.Random(seed * 1000 + 17)
+    cat = ("salon", "clinic", "coaching", "kirana")[seed % 4]
+    engine, Session, biz, admin, own_biz = await _get_env(cat)
+    cust_ids: list[int] = []
+    try:
+        async with Session() as s:
+            cust, conv = await _new_customer(s, biz, f"long{seed}")
+            cust_ids.append(cust.id)
+            h = H(s, biz, admin, cust, conv, cat, cust_ids)
+            if CATS[cat]["booking_type"]:
+                await h.slot_ctx()
+                _slot, aid = await _book_via_turns(s, biz, cust, conv,
+                                                   h.cfg["slot_service"])
+                h.ctx["id"] = aid
+            excluded = ("stop", "emergency", "burst", "address_reply")
+            if not CATS[cat]["booking_type"]:
+                # Kirana: slot_ctx chalta hi nahi, ctx me
+                # service_id/staff_id nahi hota — tap iraade
+                # harness KeyError dete the (seeds 19/43/59).
+                # Tap coverage booking categories me hai;
+                # kirana me jhootha tap nahi bhejenge.
+                excluded = excluded + ("slot_tap", "service_tap", "stale_tap")
+            by_cls: dict[str, list] = {}
+            for i in INTENTS:
+                if i.id in excluded:
+                    continue
+                by_cls.setdefault(i.cls, []).append(i)
+
+            def pool(*classes):
+                out = []
+                for c in classes:
+                    out.extend(by_cls.get(c, []))
+                return out or [i for i in INTENTS if i.id not in excluded]
+
+            phases = [
+                pool("service", "temporal", "tap", "confirm"),   # booking bane
+                pool("money", "confirm", "reject"),              # paisa/discount
+                pool("cancel", "temporal", "money"),             # cancel/badlav
+                pool("service", "temporal", "confirm", "tap", "money"),  # dobara
+            ]
+            before_snap = await _snapshot(s, cust, conv)
+            for step in range(14):
+                intent = rng.choice(phases[min(step // 4, 3)] if step < 12 else phases[3])
+                slot_tap_id = service_tap_id = None
+                if intent.tap == "slot" and h.ctx.get("slot_ist"):
+                    slot_tap_id = build_slot_row_id(h.ctx["slot_ist"],
+                                                    int(h.ctx["staff_id"]))
+                elif intent.tap == "service" and h.ctx.get("service_id"):
+                    service_tap_id = build_service_row_id(int(h.ctx["service_id"]))
+                msg = _resolve(rng.choice(intent.templates), h) if intent.templates else "Haan"
+                r = await h.turn(msg, slot_tap_id=slot_tap_id,
+                                 service_tap_id=service_tap_id)
+                after_snap = await _snapshot(s, cust, conv)
+                reply = r.get("reply") or ""
+                assert reply.strip(), f"long seed {seed} step {step}: khaali reply"
+                inv_ctx = {"result": r, "expect_no_write": False,
+                           "expected_final_price": None, "expected_discount": None}
+                fails = check_invariants(reply, before_snap, after_snap,
+                                         _allowed_money(h), inv_ctx)
+                assert not fails, \
+                    f"long seed {seed} step {step} intent {intent.id}: {fails}; reply={reply}"
+                sender = await _send_capture(s, biz, cust, conv, r)
+                pfails = payload_failures(r.get("reply_kind"),
+                                          sender.button_ids(), len(sender.lists))
+                assert not pfails, f"long seed {seed} step {step}: {pfails}"
+                before_snap = after_snap
+    finally:
+        await _cleanup_customers(Session, cust_ids)
+
+
+def test_match_services_hinglish_variants():
+    """Pure: service-match variants (VM par bhi chal sakta hai jahan
+    supervisor import ho jaye; warna PC par chalega)."""
+    try:
+        from app.agents.supervisor import match_services
+    except Exception:
+        pytest.skip("supervisor import VM par nahi hua — PC par chalega")
+    svcs = [(1, "Haircut"), (2, "Beard"), (3, "Facial"),
+            (4, "Keratin"), (5, "Hair Spa")]
+    cases = {
+        "krtn chahiye": "Keratin",
+        "hercut kar do": "Haircut",
+        "hair cut kar do": "Haircut",
+        "bal katne hai": "Haircut",
+        "dadhi banani hai": "Beard",
+        "kratin karwana hai": "Keratin",
+        "hairspa kar do": "Hair Spa",
+        "keratin1900 me": "Keratin",
+    }
+    for msg, want in cases.items():
+        got = [name for _id, name in match_services(msg, svcs)]
+        assert want in got, f"{msg!r} par {want} nahi mila: {got}"
+    # Invent kabhi nahi: rakam/cancel wale message par service nahi.
+    assert match_services("1900 me kar do", svcs) == []
+    assert match_services("cancel krdo", svcs) == []
+    # "spa" akela Hair Spa nahi hai (do token chahiye) — engine
+    # service list dikhayega, galat booking nahi karega.
+    assert match_services("spa kar do", svcs) == []
 
 
 # ------------------------------------------------------------------

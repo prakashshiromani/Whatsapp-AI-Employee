@@ -14,12 +14,12 @@
 </div>
 
 <section class="wizard-step" data-step="1"{% if wizard_step|default(1) != 1 %} hidden{% endif %}>
-  <h2 class="ob-step-title">{{ t('onboarding.step1_title') }}</h2>
+  <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step1_title') }}</h2>
   <form method="post" action="/dashboard/onboarding/type">
     <div class="type-grid">
       {% for t_ in types %}
       <label class="type-card">
-        <input type="radio" name="biz_type" value="{{ t_.key }}" {% if biz_type == t_.key %}checked{% endif %}>
+        <input type="radio" name="biz_type" value="{{ t_.key }}" required data-type-radio {% if biz_type == t_.key %}checked{% endif %}>
         <span class="type-check"><svg viewBox="0 0 24 24" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>
         <span class="type-ic">{{ t_.icon | safe }}</span>
         <span class="t-name">{{ t_.label }}</span>
@@ -28,12 +28,13 @@
       {% endfor %}
     </div>
     <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('onboarding.step1_note') }}</span></div>
-    <button class="btn-primary btn-block ob-next" type="submit">{{ t('onboarding.next') }}</button>
+    <p class="field-hint" data-type-hint>{{ t('onboarding.pick_type_hint') }}</p>
+    <button class="btn-primary btn-block ob-next" type="submit" data-type-next>{{ t('onboarding.next') }}</button>
   </form>
 </section>
 
 <section class="wizard-step" data-step="2"{% if wizard_step|default(1) != 2 %} hidden{% endif %}>
-  <h2 class="ob-step-title">{{ t('onboarding.step2_title') }}</h2>
+  <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step2_title') }}</h2>
   <div class="ob-file-card">
     <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
     <span class="set-main"><b>{{ t('onboarding.step2_card_title') }}</b><span>{{ t('onboarding.step2_card_sub') }}</span></span>
@@ -48,9 +49,10 @@
 </section>
 
 <section class="wizard-step" data-step="3"{% if wizard_step|default(1) != 3 %} hidden{% endif %}>
-  <h2 class="ob-step-title">{{ t('onboarding.step3_title') }}</h2>
+  <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step3_title') }}</h2>
   <p class="small muted">{{ t('onboarding.step3_text') }}</p>
   <a class="btn-primary btn-block" href="/dashboard/services">{{ t('onboarding.step3_confirm') }}</a>
+  <div class="ob-note"><span>{{ t('onboarding.step3_note') }}</span></div>
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="2">← {{ t('onboarding.back') }}</button>
     <button type="button" class="btn-primary wizard-next" data-next="4">{{ t('onboarding.next') }}</button>
@@ -58,7 +60,7 @@
 </section>
 
 <section class="wizard-step" data-step="4"{% if wizard_step|default(1) != 4 %} hidden{% endif %}>
-  <h2 class="ob-step-title">{{ t('onboarding.step4_title') }}</h2>
+  <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step4_title') }}</h2>
   {% if wa_connected %}
   <div class="ob-success"><span>{{ t('onboarding.step4_done') }}</span></div>
   {% else %}
@@ -70,14 +72,16 @@
   {% endif %}
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="3">← {{ t('onboarding.back') }}</button>
-    <a class="btn-primary" href="/dashboard">{{ t('onboarding.step4_open_dashboard') }}</a>
+    <form method="post" action="/dashboard/onboarding/finish" style="display:contents">
+      <button type="submit" class="btn-primary">{{ t('onboarding.step4_open_dashboard') }}</button>
+    </form>
   </div>
   <section class="panel ob-checklist">
     <div class="panel-head"><b>{{ t('onboarding.checklist_title') }}</b><span>{{ t('onboarding.checklist_sub') }}</span></div>
     <div class="rows" style="border:0; box-shadow:none;">
       {% for item in go_live_checklist %}
       <div class="row-item">
-        <div class="who"><b>{{ item.label }}</b><span>{{ item.note }}</span></div>
+        <div class="who"><b>{{ item.label }}</b><span>{{ item.note }}</span>{% if item.link and not item.done %}<a class="ob-check-link" href="{{ item.link }}">{{ item.link_label }} ›</a>{% endif %}</div>
         {% if item.done %}<span class="badge ok"><i></i>{{ t('onboarding.checklist_done') }}</span>{% elif item.done is none %}<span class="badge cold"><i></i>{{ t('onboarding.checklist_note') }}</span>{% else %}<span class="badge pend"><i></i>{{ t('onboarding.checklist_pending') }}</span>{% endif %}
       </div>
       {% endfor %}

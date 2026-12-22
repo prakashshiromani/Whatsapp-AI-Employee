@@ -18,7 +18,7 @@ import re
 from sqlalchemy import select
 
 from app.agents.state import AgentState
-from app.db.models import Handoff, Service
+from app.db.models import Conversation, Handoff, Service
 
 _CONFIRM_WORDS = frozenset(
     {
@@ -203,6 +203,17 @@ _BOOKING_WORDS = (
     "kardo",
     "karna hai",
     "karwana",
+    # Variant fix (22 Dec): aam shabd wali maang — "bal katne
+    # hai", "dadhi banani hai" booking iraada hai, support/LLM
+    # par jaakar handoff nahi hona chahiye.
+    "katne",
+    "katna",
+    "katwana",
+    "banani",
+    "banwana",
+    "karani",
+    "karana",
+    "lagwani",
     "chahiye",
     "baje",
     "kal",
@@ -546,6 +557,45 @@ def match_services(
     if found:
         found.sort(key=lambda x: x[0])
         return [(svc_id, name) for _, svc_id, name in found]
+    # Vowel-drop pass (v6 Hinglish variants): log vowel gira kar
+    # likhte hain ("krtn chahiye", "hercut kar do") — ratio 0.78 se
+    # neeche reh jata hai. Token ke vowels hata kar BARABAR ho to
+    # match; ratio nahi chalega (galat match ka khatra). Stripped
+    # token 3 akshar se chhota ho to ye raasta band hai ("spa" ->
+    # "sp" kisi se nahi milega). Naam sirf table se — invent nahi.
+    def _strip_vowels(tok: str) -> str:
+        return re.sub(r"[aeiou]", "", tok)
+
+    for svc_id, name in services:
+        if not name:
+            continue
+        name_tokens = re.findall(r"[a-z]+", name.lower())
+        if not name_tokens or any(len(t) < 4 for t in name_tokens):
+            continue
+        ok = True
+        pos = 0
+        for nt in name_tokens:
+            snt = _strip_vowels(nt)
+            hit = None
+            for i, mt in enumerate(msg_tokens):
+                # "hair cut" jaisi beech-space wali likhawat: do
+                # paas-paas ke token jod kar naam-token ke barabar
+                # hon to wahi service hai.
+                joined = mt + msg_tokens[i + 1] if i + 1 < len(msg_tokens) else ""
+                if mt == nt or joined == nt or (
+                    len(snt) >= 3 and _strip_vowels(mt) == snt
+                ):
+                    hit = mt
+                    break
+            if hit is None:
+                ok = False
+                break
+            pos = low.find(hit)
+        if ok:
+            found.append((pos, int(svc_id), name))
+    if found:
+        found.sort(key=lambda x: x[0])
+        return [(svc_id, name) for _, svc_id, name in found]
     # P4: Devanagari me likha service naam ("हेयरकट की कीमत") bhi
     # pakdo — alias sirf aam salon shabdon ke hain, jawab hamesha
     # services table ke naam se hi banta hai (invent kabhi nahi).
@@ -565,6 +615,16 @@ def match_services(
         "shave": ("शेव",),
         "trim": ("ट्रिम",),
     }
+    # Roman Hinglish aam shabd (v6 variants): "bal katne hai" jaisi
+    # likhawat bhi wahi service hai. Sirf pakke shabd — "kat do"
+    # jaisa aam tukda nahi (galat match hoga).
+    _ROMAN_ALIASES = {
+        "haircut": ("bal kat", "baal kat", "bal katna", "baal katna", "bal katne", "baal katne"),
+        "beard": ("dadhi",),
+        "facial": ("face facial",),
+        "massage": ("malish", "maalish"),
+        "shave": ("shave kar",),
+    }
     raw = text or ""
     for svc_id, name in services:
         if not name:
@@ -583,6 +643,12 @@ def match_services(
                 if pos >= 0:
                     token_hit = pos
                     break
+            if token_hit is None:
+                for alias in _ROMAN_ALIASES.get(nt, ()):
+                    pos = low.find(alias)
+                    if pos >= 0:
+                        token_hit = pos
+                        break
             if token_hit is None and nt in low:
                 token_hit = low.find(nt)
             if token_hit is None:
@@ -725,9 +791,16 @@ def _resolve_discount_ask_reply(
         # jawab hai; imperative wali maang ("Keratin par
         # discount do") purane number ko discount amount
         # kabhi nahi banayegi.
+        # 22 Dec matrix: "kuch kam karo" / "thoda sasta kardo" bhi generic
+        # maang hai (isme "kam" aata hai) — purana ambiguous number
+        # discount amount nahi banega, clarify dobara hoga.
         if bare is None and any(
             w in low
-            for w in ("chahiye", " do", "de do", "dedo", "kar do", "please")
+            for w in (
+                "chahiye", " do", "de do", "dedo", "kar do", "please",
+                "karo", "kardo", "krdo", "kr do", "kuch", "thoda",
+                "dijiye", "kijiye",
+            )
         ):
             return None, prev_amb
         if any(w in low for w in ("discount", "off", "chhoot", "chhut", "kam")):
@@ -1094,9 +1167,59 @@ def classify_intent(
     return "unclear"
 
 
+async def _handoff_paused(ctx) -> bool:
+    """Conversation asal me human ke paas hai kya (F7 guard).
+
+    Sirf open Handoff row kaafi nahi hai: unknown_price partial
+    handoff jaan-boojh kar conversation pause NAHI karta
+    (nodes._create_unknown_price_handoff — known service ki
+    booking aage badhti hai, conv status bot rehta hai). Pehle
+    guard har open row par bot band kar deta tha, isliye partial
+    handoff ke baad wala turn (order summary dobara / price
+    jawab) handoff_wait par gir jata tha (groupC fail 6/7).
+    Pause ka sach conv.status == "human" hai — request_handoff
+    wahi set karta hai, Resolve bot par wapas laata hai. Open
+    row + human dono chahiye, taaki status akela stale ho to
+    bot hamesha ke liye band na rahe.
+    """
+    conv = await ctx.db.get(Conversation, ctx.conversation_id)
+    if conv is None or str(conv.status or "") != "human":
+        return False
+    _open_handoff = (
+        await ctx.db.execute(
+            select(Handoff.id)
+            .where(
+                Handoff.conversation_id == ctx.conversation_id,
+                Handoff.status == "open",
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    return _open_handoff is not None
+
+
 async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # M6 Step 1: a slot-list tap is always a booking turn — the tap is
     # re-validated server-side in the booking node, never trusted as-is.
+    # F7 (groupC): tap turn bhi handoff guard se bahar nahi hai —
+    # pehle tap early-return guard ko bypass kar deta tha, human ke
+    # paas gayi conversation me tap se booking ban sakti thi.
+    # Partial handoff (unknown_price, conv status bot) par tap
+    # aam raaste par chalega (neeche wala hi niyam).
+    if (
+        (state.get("slot_tap_id") or state.get("service_tap_id") or state.get("booking_tap_id"))
+        and ctx is not None
+        and await _handoff_paused(ctx)
+    ):
+        return {
+            "intent": "handoff_wait",
+            "clarification_count": 0,
+            "detected_service_ids": [],
+            "unknown_addon": None,
+            "approval_request": None,
+            "approval_switch_service": None,
+            "out_of_stock_names": [],
+        }
     if state.get("slot_tap_id") or state.get("service_tap_id") or state.get("booking_tap_id"):
         # Matrixfix: ask_service context me service tap = chuni gayi
         # service par yaad ki hui final-price/discount maang abhi
@@ -2191,17 +2314,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # path worker ko bypass karta hai). Emergency aur STOP/opt-out
     # isse upar hain (opt_out pehle hi return ho chuka hai).
     if intent != "emergency" and ctx is not None:
-        _open_handoff = (
-            await ctx.db.execute(
-                select(Handoff.id)
-                .where(
-                    Handoff.conversation_id == ctx.conversation_id,
-                    Handoff.status == "open",
-                )
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if _open_handoff is not None:
+        if await _handoff_paused(ctx):
             return {"intent": "handoff_wait", "clarification_count": 0, **detection}
     if intent in ("emergency", "approval_wait"):
         return {"intent": intent, "clarification_count": 0, **detection}

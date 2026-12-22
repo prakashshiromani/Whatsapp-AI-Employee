@@ -113,17 +113,78 @@
   /* showToast default me 'message' (toast) sound bajata hai; jis jagah
      khaas sound pehle hi baja ho wahan silent=true bhejo taaki do sound
      ek saath na bajein. */
-  function showToast(text, silent) {
+  function showToast(text, silent, action) {
     if (!toastEl) {
       toastEl = document.createElement('div');
       toastEl.id = 'toast';
       document.body.appendChild(toastEl);
+      /* Q60-5: action wala toast hover/touch par rukta hai. */
+      toastEl.addEventListener('mouseenter', function () { clearTimeout(toastTimer); });
+      toastEl.addEventListener('touchstart', function () { clearTimeout(toastTimer); }, { passive: true });
+      toastEl.addEventListener('mouseleave', function () {
+        toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 2500);
+      });
     }
-    toastEl.textContent = text;
+    toastEl.textContent = '';
+    var span = document.createElement('span');
+    span.textContent = text;
+    toastEl.appendChild(span);
+    if (action && (action.href || action.onClick)) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-action';
+      btn.textContent = action.label || txt('view-booking', 'Booking dekho');
+      btn.addEventListener('click', function () {
+        if (action.onClick) { toastEl.classList.remove('show'); action.onClick(); }
+        else window.location.href = action.href;
+      });
+      toastEl.appendChild(btn);
+    }
     toastEl.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, 3200);
+    toastTimer = setTimeout(function () { toastEl.classList.remove('show'); }, action ? 8000 : 3200);
     if (!silent) playSound('message');
+    announce(text);
+  }
+
+  /* Q60: screen-reader announcement (toast ka text hi bole). */
+  function announce(text) {
+    var region = document.querySelector('[data-live-announce]');
+    if (!region) return;
+    region.textContent = '';
+    setTimeout(function () { region.textContent = text; }, 30);
+  }
+
+  /* Q60: freshness chip — last successful poll ka time; 2 fail
+     par amber stale; 401 par login wala sach. */
+  var freshFails = 0;
+  var freshLastOk = null;
+  function freshTime(d) {
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  function freshOk() {
+    freshFails = 0;
+    freshLastOk = new Date();
+    var chip = document.querySelector('[data-freshness]');
+    if (!chip) return;
+    chip.classList.remove('is-stale');
+    var t = chip.querySelector('[data-freshness-text]');
+    if (t) t.textContent = txt('live-updated', 'Live · {time} updated').replace('{time}', freshTime(freshLastOk));
+  }
+  function freshFail(status) {
+    freshFails += 1;
+    var chip = document.querySelector('[data-freshness]');
+    if (!chip) return;
+    var t = chip.querySelector('[data-freshness-text]');
+    if (status === 401) {
+      chip.classList.add('is-stale');
+      if (t) t.textContent = txt('login-again', 'Login dobara karo');
+      return;
+    }
+    if (freshFails >= 2) {
+      chip.classList.add('is-stale');
+      if (t) t.textContent = txt('conn-stale', 'Connection ruka hai — last update {time}').replace('{time}', freshLastOk ? freshTime(freshLastOk) : '—');
+    }
   }
 
   function notify(name, text) {
@@ -158,6 +219,10 @@
     if (!backdrop) return;
     var text = document.getElementById('confirm-text');
     if (text) text.textContent = message;
+    var yes = document.getElementById('confirm-yes');
+    var no = document.getElementById('confirm-no');
+    if (yes) yes.textContent = (form && form.getAttribute('data-confirm-yes')) || txt('confirm-yes', 'Haan, pakka');
+    if (no) no.textContent = (form && form.getAttribute('data-confirm-no')) || txt('confirm-no', 'Nahi');
     backdrop.classList.add('show');
   }
   function closeConfirm() {
@@ -182,7 +247,7 @@
     if (pc) pc.textContent = String(n);
   }
 
-  /* P19: bell badge = na-dekhi notifications (live poll ka notif_unseen) */
+  /* Q65: bell badge = bina-padhi notifications (live poll ka notif_unseen) */
   function updateNotifBadge(count) {
     var n = parseInt(count, 10);
     if (isNaN(n)) return;
@@ -247,7 +312,7 @@
                 var empty = document.createElement('div');
                 empty.className = 'card';
                 empty.id = 'approvals-empty';
-                empty.innerHTML = '<div class="empty-state"><div class="big">Koi pending approval nahi hai</div><div>Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.</div></div>';
+                empty.innerHTML = '<div class="empty-state"><div class="big">' + txt('appr-empty', 'Koi pending approval nahi hai') + '</div><div>' + txt('appr-empty-sub', 'Jab AI ko bada discount ya risky kaam milega, wo yahan tumhari haan maangega.') + '</div></div>';
                 holder.appendChild(empty);
               }
             }
@@ -267,7 +332,7 @@
             if (card) {
               var chk = document.createElement('div');
               chk.className = 'checkwrap pop-in';
-              chk.innerHTML = '<svg class="checksvg" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11"/><path d="M8 13.5 L11.5 17 L18 9.5"/></svg>Approve ho gaya';
+              chk.innerHTML = '<svg class="checksvg" viewBox="0 0 26 26" aria-hidden="true"><circle cx="13" cy="13" r="11"/><path d="M8 13.5 L11.5 17 L18 9.5"/></svg>' + txt('appr-done', 'Approve ho gaya');
               card.appendChild(chk);
             }
             setTimeout(finishDecide, settings.motion === 'kam' ? 60 : 900);
@@ -339,10 +404,11 @@
       credentials: 'same-origin',
       headers: { 'Accept': 'application/json' }
     }).then(function (resp) {
-      if (!resp.ok) throw new Error('live-counts ' + resp.status);
+      if (!resp.ok) { freshFail(resp.status); throw new Error('live-counts ' + resp.status); }
       return resp.json();
     }).then(function (d) {
       if (!d || d.ok !== true) return;
+      freshOk();
       updatePendingBadges(d.pending_approvals);
       if (typeof d.notif_unseen !== 'undefined') updateNotifBadge(d.notif_unseen);
       setLiveNumber('bookings_today', d.bookings_today);
@@ -350,12 +416,25 @@
       setLiveNumber('open_handoffs', d.open_handoffs);
       setLiveNumber('orders_today', d.orders_today);
       setLiveNumber('failed_jobs', d.failed_jobs);
+      if (typeof d.hot_leads !== 'undefined') setLiveNumber('hot_leads', d.hot_leads);
       if (!liveBaseline) { liveBaseline = d; maybeReportChime(d.report_date); return; }
       var prev = liveBaseline;
       liveBaseline = d;
       var events = [];
       if ((d.latest_booking_id || 0) > (prev.latest_booking_id || 0)) {
-        events.push({ sound: 'booking', text: 'Nayi ' + (d.action_singular || 'booking') + ' aayi' });
+        var lb = d.latest_booking || {};
+        var bkText = lb.date_q
+          ? txt('new-booking', 'Nayi booking — {date}, {time} · {service} · {customer} · ₹{price}')
+              .replace('{date}', lb.date_label || lb.date_q).replace('{time}', lb.time_label || '')
+              .replace('{service}', lb.service || '').replace('{customer}', lb.customer || '')
+              .replace('{price}', lb.price || '')
+          : 'Nayi ' + (d.action_singular || 'booking') + ' aayi';
+        events.push({
+          sound: 'booking',
+          text: bkText,
+          action: lb.date_q ? { label: txt('view-booking', 'Booking dekho'), href: '/dashboard/bookings?date_q=' + lb.date_q + '&hl=' + lb.id } : null
+        });
+        showListRefresh();
       }
       if ((d.latest_order_id || 0) > (prev.latest_order_id || 0)) {
         events.push({ sound: 'order', text: 'Naya order aaya' });
@@ -386,16 +465,37 @@
       var order = { handoff: 0, approval: 1, booking: 2, order: 3, pop: 4 };
       events.sort(function (a, b) { return order[a.sound] - order[b.sound]; });
       playSound(events[0].sound);
-      showToast(events.map(function (e) { return e.text; }).join(' · '), true);
+      var withAction = events.filter(function (e) { return e.action; })[0];
+      showToast(events.map(function (e) { return e.text; }).join(' · '), true, withAction ? withAction.action : null);
       bounceBadges();
-    }).catch(function () { /* poll fail: chup raho, agla poll try karega */ });
+    }).catch(function () { freshFail(0); });
+  }
+  /* Q60: list wale page par nayi booking aaye to refresh banner
+     (number badle, list purani — ye haal kabhi chup na rahe). */
+  function showListRefresh() {
+    var banner = document.querySelector('[data-list-refresh]');
+    if (!banner) return;
+    if (!document.querySelector('.bk-rows, .rows, .chart')) return;
+    banner.hidden = false;
+  }
+  function initListRefresh() {
+    var btn = document.querySelector('[data-list-refresh-btn]');
+    if (btn) btn.addEventListener('click', function () { window.location.reload(); });
+    /* Toast View booking se aaye to nayi row tak scroll. */
+    var hl = document.querySelector('.bk-row.is-new');
+    if (hl) hl.scrollIntoView({ block: 'center' });
   }
   function initLivePoll() {
     if (!document.body.classList.contains('has-sidebar')) return; /* sirf login ke baad */
+    initListRefresh();
     livePoll();
     liveTimer = setInterval(livePoll, 15000);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden) livePoll();
+      if (document.hidden) return;
+      /* Tab wapas aane par turant poll — nayi booking ka toast/banner
+         livePoll khud deta hai. Catch-up summary line user faisla
+         2026-12-22 se nahi hai (spec §13). */
+      livePoll();
     });
   }
 
@@ -478,6 +578,8 @@
       render();
       var top = steps[current];
       if (top && top.scrollIntoView) top.scrollIntoView({ behavior: settings.motion === 'kam' ? 'auto' : 'smooth', block: 'start' });
+      var heading = top ? top.querySelector('.ob-step-title') : null;
+      if (heading) heading.focus({ preventScroll: true });
     }
     document.addEventListener('click', function (ev) {
       if (!ev.target.closest) return;
@@ -487,6 +589,318 @@
       else if (ev.target.closest('.wizard-back')) { ev.preventDefault(); go(current - 1); }
     });
     render();
+  }
+
+  /* Q60/F6: approvals expiry live countdown. */
+  function initApprovalCountdown() {
+    var els = document.querySelectorAll('[data-expires-epoch]');
+    if (!els.length) return;
+    function tick() {
+      var now = Math.floor(Date.now() / 1000);
+      els.forEach(function (el) {
+        var exp = parseInt(el.getAttribute('data-expires-epoch'), 10) || 0;
+        if (!exp) return;
+        var left = exp - now;
+        var span = el.querySelector('span');
+        if (!span) return;
+        if (left <= 0) {
+          span.textContent = txt('expired', 'Expire ho gaya — page refresh karo');
+          var card = el.closest('[data-approval-card]');
+          if (card) card.classList.add('is-expired');
+          showListRefresh();
+          return;
+        }
+        var mins = Math.ceil(left / 60);
+        span.textContent = mins >= 60
+          ? Math.ceil(mins / 60) + ' ghante me expire hogi'
+          : mins + ' minute me expire hogi';
+      });
+    }
+    tick();
+    setInterval(tick, 30000);
+  }
+
+  /* Q60/F7: handoff reply bhejte samay button band + text. */
+  function initSendingForms() {
+    document.querySelectorAll('[data-sending-form]').forEach(function (form) {
+      form.addEventListener('submit', function () {
+        var btn = form.querySelector('[data-sending-btn]');
+        if (btn) { btn.disabled = true; btn.textContent = txt('sending', 'Bhej raha hai…'); }
+      });
+    });
+  }
+
+  /* Q60/F8: language chip badalte hi save (Save button no-JS fallback). */
+  function initAutosave() {
+    document.querySelectorAll('form[data-autosave]').forEach(function (form) {
+      var btn = form.querySelector('button[type="submit"]');
+      if (btn) btn.hidden = true;
+      form.querySelectorAll('input[type="radio"]').forEach(function (r) {
+        r.addEventListener('change', function () { form.submit(); });
+      });
+    });
+  }
+
+  /* Q60: settings section dirty dots + save-bar note. */
+  function initDirtyDots() {
+    var form = document.getElementById('settings-form');
+    if (!form) return;
+    var note = document.querySelector('[data-save-note]');
+    var noteDefault = note ? note.textContent : '';
+    function markDirty(target) {
+      var sec = target.closest('[id^="sec-"], #wa-connect, #staff');
+      if (sec && sec.id) {
+        var dot = document.querySelector('[data-dirty-for="' + sec.id + '"]');
+        if (dot) dot.hidden = false;
+      }
+      if (note) note.textContent = txt('unsaved', 'Badlav save nahi hue');
+    }
+    form.addEventListener('input', function (ev) { markDirty(ev.target); });
+    form.addEventListener('change', function (ev) { markDirty(ev.target); });
+    form.addEventListener('submit', function () { if (note) note.textContent = noteDefault; });
+  }
+
+  /* Q60/F1: form error pattern — summary + inline error + input
+     bacha rahe (submit roko, galti wahi dikhao). */
+  function initValidate() {
+    document.querySelectorAll('form[data-validate]').forEach(function (form) {
+      form.setAttribute('novalidate', '');
+      form.addEventListener('submit', function (ev) {
+        var bad = [];
+        form.querySelectorAll('input[required], textarea[required]').forEach(function (inp) {
+          var err = inp.parentNode.querySelector('.field-error');
+          var msg = '';
+          if (!inp.value.trim()) msg = txt('required', 'Ye bharna zaroori hai');
+          else if (inp.type === 'number') {
+            var v = parseFloat(inp.value);
+            if (isNaN(v) || (inp.min !== '' && v < parseFloat(inp.min)) || (inp.max !== '' && v > parseFloat(inp.max))) msg = txt('number-range', 'Sahi number likho');
+          }
+          if (msg) {
+            bad.push(inp);
+            inp.setAttribute('aria-invalid', 'true');
+            if (!err) { err = document.createElement('span'); err.className = 'field-error'; err.setAttribute('role', 'alert'); inp.parentNode.appendChild(err); }
+            err.textContent = msg;
+          } else {
+            inp.removeAttribute('aria-invalid');
+            if (err) err.remove();
+          }
+        });
+        if (bad.length) {
+          ev.preventDefault();
+          var summary = form.querySelector('.form-error-summary');
+          if (!summary) { summary = document.createElement('div'); summary.className = 'form-error-summary'; summary.setAttribute('role', 'alert'); summary.setAttribute('tabindex', '-1'); form.insertBefore(summary, form.firstChild); }
+          summary.textContent = txt('form-fix', 'Neeche wale hisse theek karo');
+          bad.forEach(function (inp) {
+            var link = document.createElement('a');
+            link.href = '#';
+            link.style.cssText = 'display:block;color:inherit;text-decoration:underline;margin-top:4px';
+            var lab = form.querySelector('label[for="' + inp.id + '"]');
+            link.textContent = (lab ? lab.textContent.trim() : (inp.getAttribute('aria-label') || inp.name || 'field'));
+            link.addEventListener('click', function (e) { e.preventDefault(); inp.focus(); inp.scrollIntoView({ block: 'center' }); });
+            summary.appendChild(link);
+          });
+          summary.focus();
+        }
+      });
+    });
+    /* Server error aaya ho to focus wahi jaye (login wala pattern). */
+    var alert = document.querySelector('[data-page-alert]');
+    if (alert) alert.focus();
+  }
+
+  /* Audit q60 merges (22 Dec): chhote guard ek saath. */
+  function initAuditGuards() {
+    /* RP-11: report range from<=to + max aaj */
+    var rangeForm = document.querySelector('[data-range-form]');
+    if (rangeForm) {
+      var fromInp = rangeForm.querySelector('#date_from');
+      var toInp = rangeForm.querySelector('#date_to');
+      var todayIso = new Date().toISOString().slice(0, 10);
+      [fromInp, toInp].forEach(function (i) { if (i) i.max = todayIso; });
+      rangeForm.addEventListener('submit', function (ev) {
+        var err = rangeForm.querySelector('[data-range-error]');
+        if (fromInp && toInp && fromInp.value && toInp.value && fromInp.value > toInp.value) {
+          ev.preventDefault();
+          if (err) { err.hidden = false; err.focus && err.focus(); }
+          fromInp.focus();
+        }
+      });
+    }
+    /* A-SU3: signup password match */
+    var pw2 = document.querySelector('[data-match]');
+    if (pw2) {
+      var pw1 = document.getElementById(pw2.getAttribute('data-match'));
+      var matchErr = document.querySelector('[data-match-error]');
+      var checkMatch = function () {
+        var bad = pw1 && pw2.value && pw1.value !== pw2.value;
+        if (matchErr) matchErr.hidden = !bad;
+        pw2.setAttribute('aria-invalid', bad ? 'true' : 'false');
+        return !bad;
+      };
+      pw2.addEventListener('input', checkMatch);
+      if (pw1) pw1.addEventListener('input', checkMatch);
+      var sForm = pw2.closest('form');
+      if (sForm) sForm.addEventListener('submit', function (ev) { if (!checkMatch()) { ev.preventDefault(); pw2.focus(); } });
+    }
+    /* OB-5: type na chuna ho to Aage band */
+    var typeNext = document.querySelector('[data-type-next]');
+    if (typeNext) {
+      var radios = document.querySelectorAll('[data-type-radio]');
+      var hint = document.querySelector('[data-type-hint]');
+      var syncType = function () {
+        var any = false;
+        radios.forEach(function (r) { if (r.checked) any = true; });
+        typeNext.disabled = !any;
+        if (hint) hint.hidden = any;
+      };
+      radios.forEach(function (r) { r.addEventListener('change', syncType); });
+      syncType();
+    }
+    /* A-BK4: reschedule fail ke baad wahi sheet khuli mile */
+    var rsSheet = document.querySelector('[data-rs-open]');
+    if (rsSheet) {
+      var opener = document.querySelector('[data-open-sheet="' + rsSheet.id + '"]');
+      if (opener) opener.click();
+    }
+    /* HF-7: handoff reply fetch se — thread wahi badhe */
+    document.querySelectorAll('form[data-fetch-reply]').forEach(function (form) {
+      form.addEventListener('submit', function (ev) {
+        ev.preventDefault();
+        var ta = form.querySelector('textarea[name="message"]');
+        var btn = form.querySelector('[data-sending-btn]');
+        if (!ta || !ta.value.trim()) return;
+        if (btn) { btn.disabled = true; btn.textContent = txt('sending', 'Bhej raha hai…'); }
+        var fd = new FormData(form);
+        fetch(form.action, { method: 'POST', body: fd, credentials: 'same-origin', headers: { 'X-Requested-With': 'fetch' } })
+          .then(function (resp) { return resp.json().then(function (d) { return { ok: resp.ok, d: d }; }); })
+          .then(function (r) {
+            if (!r.ok || !r.d.ok) throw new Error((r.d && r.d.message) || 'fail');
+            var card = form.closest('[data-handoff-card]');
+            var thread = card ? card.querySelector('.thread') : null;
+            if (thread) {
+              var bubble = document.createElement('div');
+              bubble.className = 'tb out';
+              var who = document.createElement('span');
+              who.className = 'tb-who';
+              who.textContent = txt('from-you', 'Aap');
+              bubble.appendChild(who);
+              bubble.appendChild(document.createTextNode(r.d.body || ta.value.trim()));
+              var when = document.createElement('span');
+              when.className = 'when';
+              when.textContent = r.d.when || '';
+              bubble.appendChild(when);
+              thread.appendChild(bubble);
+              bubble.scrollIntoView({ block: 'nearest' });
+            }
+            ta.value = '';
+            showToast(txt('reply-sent', 'Jawab chala gaya'), true);
+          })
+          .catch(function (err) {
+            showToast(err.message && err.message !== 'fail' ? err.message : txt('reply-fail', 'Jawab nahi gaya — dobara try karo'), true);
+          })
+          .finally(function () {
+            if (btn) { btn.disabled = false; btn.textContent = txt('send', 'Bhejo'); }
+          });
+      });
+    });
+    /* SV-2/SV-3: price confirm + AI-bolega preview */
+    document.querySelectorAll('form[data-validate]').forEach(function (form) {
+      var priceInp = form.querySelector('input[name="price_inr"]');
+      if (!priceInp) return;
+      var oldVal = parseFloat(priceInp.value || '0');
+      var sayEl = form.querySelector('[data-ai-say]');
+      var syncSay = function () {
+        if (!sayEl) return;
+        var v = priceInp.value.trim();
+        sayEl.textContent = v ? txt('ai-will-say', 'AI ab bolega: {name} ₹{price}').replace('{name}', sayEl.getAttribute('data-name') || '').replace('{price}', v) : '';
+      };
+      priceInp.addEventListener('input', syncSay);
+      syncSay();
+      form.addEventListener('submit', function (ev) {
+        if (form.dataset.priceConfirmed === '1') return;
+        var v = parseFloat(priceInp.value || 'NaN');
+        if (isNaN(v)) return;
+        var question = null;
+        if (v === 0) question = txt('free-confirm', 'Free kar dein? AI customer ko "Free" bolega.');
+        else if (oldVal > 0 && Math.abs(v - oldVal) / oldVal >= 0.5) question = txt('big-change', 'Price ₹{old} → ₹{new} — pakka?').replace('{old}', oldVal).replace('{new}', v);
+        if (question) {
+          ev.preventDefault();
+          if (window.confirm(question)) { form.dataset.priceConfirmed = '1'; form.requestSubmit(); }
+          else priceInp.focus();
+        }
+      });
+    });
+    /* C-S0-2: save-bar sirf dirty par dikhe */
+    var saveBar = document.querySelector('[data-save-bar]');
+    var settingsForm = document.getElementById('settings-form');
+    if (saveBar && settingsForm) {
+      saveBar.hidden = true;
+      var showBar = function () { saveBar.hidden = false; };
+      settingsForm.addEventListener('input', showBar);
+      settingsForm.addEventListener('change', showBar);
+    }
+    /* C-S4-1: AI band karne par confirm + asar */
+    var aiToggle = document.querySelector('input[name="ai_enabled"]');
+    if (aiToggle) {
+      aiToggle.addEventListener('change', function () {
+        if (!aiToggle.checked && !window.confirm(txt('ai-off-confirm', 'AI band kar dein? Customer ke message Handoff queue me aayenge, AI jawab nahi dega.'))) {
+          aiToggle.checked = true;
+        }
+      });
+    }
+    /* C-O5: offline banner + submit roko */
+    var offlineBar = document.querySelector('[data-offline-bar]');
+    var syncOnline = function () {
+      var online = navigator.onLine !== false;
+      if (offlineBar) offlineBar.hidden = online;
+      document.querySelectorAll('button[type="submit"]').forEach(function (b) {
+        if (!online) {
+          if (!b.disabled) { b.dataset.offlineDisabled = '1'; b.disabled = true; }
+        } else if (b.dataset.offlineDisabled === '1') {
+          b.disabled = false;
+          delete b.dataset.offlineDisabled;
+        }
+      });
+      if (online && syncOnline.wasOffline) showToast(txt('online', 'Internet wapas aa gaya'), true);
+      syncOnline.wasOffline = !online;
+    };
+    window.addEventListener('offline', syncOnline);
+    window.addEventListener('online', syncOnline);
+    syncOnline();
+    /* C-P13: SW update toast */
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.getRegistration('/dashboard/').then(function (reg) {
+        if (!reg) return;
+        reg.addEventListener('updatefound', function () {
+          var nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', function () {
+            if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+              showToast(txt('update-ready', 'Naya version aa gaya hai'), true, {
+                label: txt('refresh', 'Refresh karo'),
+                onClick: function () { window.location.reload(); }
+              });
+            }
+          });
+        });
+      }).catch(function () {});
+    }
+    /* DC-4: document processing khatm ho to refresh banner */
+    var hadProcessing = !!document.querySelector('.progress.indet');
+    if (hadProcessing) {
+      var docPoll = setInterval(function () {
+        fetch('/dashboard/api/live-counts', { credentials: 'same-origin' })
+          .then(function (r) { return r.json(); })
+          .then(function (d) {
+            if (d && d.ok && (d.docs_processing || 0) === 0) {
+              clearInterval(docPoll);
+              showListRefresh();
+              showToast(txt('doc-ready', 'Document taiyaar hai — list refresh karo'), false);
+            }
+          })
+          .catch(function () {});
+      }, 10000);
+    }
   }
 
   /* ---------------- Settings unsaved warning ---------------- */
@@ -668,6 +1082,12 @@
 
     initDecideForms();
     initLivePoll();
+    initApprovalCountdown();
+    initSendingForms();
+    initAutosave();
+    initDirtyDots();
+    initValidate();
+    initAuditGuards();
     initPriceToggle();
     initWizard();
     initUnsavedWarn();
@@ -692,7 +1112,7 @@
         var show = passInput.type === 'password';
         passInput.type = show ? 'text' : 'password';
         eyeBtn.setAttribute('aria-pressed', show ? 'true' : 'false');
-        eyeBtn.setAttribute('aria-label', show ? 'Password chhupao' : 'Password dikhao');
+        eyeBtn.setAttribute('aria-label', show ? (eyeBtn.getAttribute('data-hide-label') || 'Password chhupao') : (eyeBtn.getAttribute('data-show-label') || 'Password dikhao'));
         var openIcon = eyeBtn.querySelector('.eye-open');
         var closedIcon = eyeBtn.querySelector('.eye-closed');
         if (openIcon) openIcon.hidden = show;
@@ -763,11 +1183,26 @@
       }
     }, true);
 
-    /* Service/staff switch: badalte hi form submit */
+    /* Service/staff switch: badalte hi save + Undo toast (SV-1).
+       Fetch fail ho to purana form submit fallback. */
     document.querySelectorAll('[data-svc-toggle]').forEach(function (box) {
       box.addEventListener('change', function () {
         var f = box.closest('form');
-        if (f) f.submit();
+        if (!f) return;
+        var row = box.closest('.svc');
+        var nameEl = row ? row.querySelector('.who b') : null;
+        var name = nameEl ? nameEl.textContent.trim() : '';
+        var fd = new FormData(f);
+        fetch(f.action, { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (resp) {
+          if (!resp.ok) throw new Error('toggle failed');
+          var on = box.checked;
+          showToast(name + (on ? ' chalu ho gayi' : ' band ho gayi'), true, {
+            label: txt('undo', 'Undo'),
+            href: null,
+            onClick: function () { box.checked = !on; box.dispatchEvent(new Event('change')); }
+          });
+          if (row) row.classList.toggle('off', !on);
+        }).catch(function () { f.submit(); });
       });
     });
 
@@ -801,6 +1236,23 @@
       });
     }
 
+    /* Settings: WhatsApp "Number badlo" — connected haal me form
+       band rehta hai, ye button use kholta hai (pure UI). Connect
+       error ke saath wapas aaye to form khula mile. */
+    var waChangeBtn = document.querySelector('[data-wa-change]');
+    if (waChangeBtn) {
+      var waChangePanel = document.querySelector('[data-wa-change-form]');
+      var waSetOpen = function (open) {
+        if (!waChangePanel) return;
+        if (open) { waChangePanel.removeAttribute('hidden'); waChangeBtn.setAttribute('aria-expanded', 'true'); }
+        else { waChangePanel.setAttribute('hidden', ''); waChangeBtn.setAttribute('aria-expanded', 'false'); }
+      };
+      waChangeBtn.addEventListener('click', function () {
+        waSetOpen(waChangePanel && waChangePanel.hasAttribute('hidden'));
+      });
+      if (window.location.hash === '#wa-connect' && /[?&]err=/.test(window.location.search)) waSetOpen(true);
+    }
+
     /* Settings: type badla to note dikhao */
     var typeNote = document.querySelector('[data-type-note]');
     if (typeNote) {
@@ -814,13 +1266,16 @@
       });
     }
 
-    /* Settings: hours switch (closed_ checkbox) — time inputs band/chalu */
+    /* Settings: hours switch (open_day_ checkbox, checked = khula) */
     document.querySelectorAll('[data-hours-toggle]').forEach(function (box) {
       box.addEventListener('change', function () {
         var row = box.closest('.hours-row');
         if (!row) return;
-        row.classList.toggle('is-off', box.checked);
-        row.querySelectorAll('input[type="time"], [data-dt-raw], [data-dt-display], .dt-btn').forEach(function (inp) { inp.disabled = box.checked; });
+        var isOpen = box.checked;
+        row.classList.toggle('is-off', !isOpen);
+        row.querySelectorAll('input[type="time"], [data-dt-raw], [data-dt-display], .dt-btn').forEach(function (inp) { inp.disabled = !isOpen; });
+        var state = row.querySelector('[data-hours-state]');
+        if (state) state.textContent = isOpen ? state.getAttribute('data-open-text') || 'Khula' : state.getAttribute('data-closed-text') || 'Band';
       });
     });
 
@@ -909,15 +1364,61 @@
           fileName.setAttribute('hidden', '');
         }
       };
-      /* P21: preview flow — file chunte hi upload (alag button nahi) */
-      var submitUpload = function () {
-        showFileName();
-        if (!fileInput.files || !fileInput.files.length) return;
-        var form = document.querySelector('[data-upload-form]');
-        if (!form) return;
-        if (form.requestSubmit) form.requestSubmit(); else form.submit();
+      /* DC-2: ek hi raasta — file chuno, naam/size dekho, phir
+         Upload dabao (kind badalne ka mauka mile). DC-8: galat
+         file wahi ruk jaye. */
+      var fileError = document.querySelector('[data-file-error]');
+      var validateFile = function () {
+        if (!fileInput.files || !fileInput.files.length) return false;
+        var f = fileInput.files[0];
+        var isPdf = f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+        if (!isPdf) {
+          if (fileError) { fileError.textContent = txt('not-pdf', 'Ye PDF nahi hai — PDF file chuno'); fileError.hidden = false; }
+          fileInput.value = '';
+          return false;
+        }
+        if (f.size > 10 * 1024 * 1024) {
+          if (fileError) { fileError.textContent = txt('too-big', 'File {mb} MB hai — 10 MB tak chalega').replace('{mb}', (f.size / 1048576).toFixed(1)); fileError.hidden = false; }
+          fileInput.value = '';
+          return false;
+        }
+        if (fileError) fileError.hidden = true;
+        return true;
       };
-      fileInput.addEventListener('change', submitUpload);
+      /* Upload button tabhi chale jab sahi PDF chuna ho — khaali
+         submit se owner bhatakta tha. No-JS me button chalta rahega
+         (disabled yahan JS lagata hai, HTML me nahi). */
+      var uploadBtn = document.querySelector('[data-upload-btn]');
+      var uploadForm = document.querySelector('[data-upload-form]');
+      var syncUploadState = function () {
+        var ok = validateFile();
+        if (uploadBtn) uploadBtn.disabled = !ok;
+        if (ok) {
+          var f = fileInput.files[0];
+          var sizeTxt = f.size > 1048576 ? (f.size / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(f.size / 1024)) + ' KB';
+          fileName.textContent = txt('file-chosen', 'Chuna gaya: {name} ({size})').replace('{name}', f.name).replace('{size}', sizeTxt);
+          fileName.removeAttribute('hidden');
+        } else if (!fileInput.files || !fileInput.files.length) {
+          fileName.setAttribute('hidden', '');
+        }
+        return ok;
+      };
+      fileInput.addEventListener('change', syncUploadState);
+      if (uploadForm) uploadForm.addEventListener('submit', function (ev) {
+        if (!syncUploadState()) {
+          ev.preventDefault();
+          var pick = document.querySelector('.doc-pick-btn');
+          if (pick) { pick.setAttribute('tabindex', '-1'); pick.focus(); }
+        }
+      });
+      syncUploadState();
+      var kindSelect = document.querySelector('[data-kind-select]');
+      var priceNote = document.querySelector('[data-price-list-note]');
+      if (kindSelect && priceNote) {
+        var syncKindNote = function () { priceNote.hidden = kindSelect.value !== 'price_list'; };
+        kindSelect.addEventListener('change', syncKindNote);
+        syncKindNote();
+      }
       var chooseBtn = document.querySelector('[data-choose-file]');
       if (chooseBtn) chooseBtn.addEventListener('click', function () { fileInput.click(); });
       var dropzone = document.querySelector('[data-dropzone]');
@@ -939,7 +1440,7 @@
           var files = ev.dataTransfer && ev.dataTransfer.files;
           if (files && files.length) {
             try { fileInput.files = files; } catch (e) { /* purane browser */ }
-            submitUpload();
+            syncUploadState();
           }
         });
       }
@@ -1007,23 +1508,30 @@
     });
   }
 
-  /* ---------------- Problems pack 21 Dec: notification read (P10) ----------------
-     Item tap par asal page khulta hai; saath me read POST bhi jata hai
-     (keepalive — page badalne par bhi request poori ho). */
+  /* ---------------- Q65 sudhaar: notification click = padha ----------------
+     Click par pehle read POST jata hai (badge turant ek kam), phir
+     asal page khulta hai — khule hue page par badge naya count
+     dikhata hai. POST fail ho to bhi page khulta hai. */
   function initNotifRead() {
     document.querySelectorAll('[data-notif-read]').forEach(function (el) {
-      el.addEventListener('click', function () {
+      el.addEventListener('click', function (ev) {
         var id = el.getAttribute('data-notif-read');
+        var href = el.getAttribute('href') || '/dashboard/notifications';
         if (!id || !window.fetch) return;
-        try {
-          fetch('/dashboard/notifications/' + encodeURIComponent(id) + '/read', {
-            method: 'POST', credentials: 'same-origin', keepalive: true,
-            headers: { 'X-Requested-With': 'fetch' }
-          }).catch(function () {});
-        } catch (e) { /* link phir bhi khulega */ }
+        ev.preventDefault();
         el.classList.remove('is-unread');
         var dot = el.querySelector('.notif-dot');
         if (dot) dot.remove();
+        var go = function () { window.location.href = href; };
+        try {
+          fetch('/dashboard/notifications/' + encodeURIComponent(id) + '/read', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'fetch' }
+          }).then(function (r) { return r.json().catch(function () { return null; }); })
+            .then(function (d) { if (d && typeof d.notif_unseen !== 'undefined') updateNotifBadge(d.notif_unseen); })
+            .catch(function () {})
+            .then(go);
+        } catch (e) { go(); }
       });
     });
   }
@@ -1380,7 +1888,8 @@
       lastOpener = opener || null;
       bd.hidden = false;
       document.body.style.overflow = 'hidden';
-      playSound('pop');
+      /* A-BK10/CC6: sheet khulne par sound nahi — sound sirf asal
+         events (booking/approval/handoff/message) ke liye hai. */
       var sheet = bd.querySelector('.bk-sheet');
       if (focusReschedule) {
         var disp = bd.querySelector('.bk-resched [data-dt-display]');
@@ -1390,6 +1899,19 @@
       if (closeBtn) closeBtn.focus();
       else if (sheet) { sheet.setAttribute('tabindex', '-1'); sheet.focus(); }
     }
+
+    /* Q60/F3: sheet ke andar Tab ghume, bahar na jaye. */
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Tab' || !openBackdrop || openBackdrop.hidden) return;
+      var focusables = openBackdrop.querySelectorAll('button, a[href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+      var list = [];
+      focusables.forEach(function (el) { if (!el.disabled && el.offsetParent !== null) list.push(el); });
+      if (!list.length) return;
+      var first = list[0];
+      var last = list[list.length - 1];
+      if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+      else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+    });
 
     document.querySelectorAll('[data-open-sheet]').forEach(function (btn) {
       btn.addEventListener('click', function () {

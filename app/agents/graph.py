@@ -27,7 +27,11 @@ from app.config import get_settings
 from app.db.models import Approval, Business, Customer, SecurityEvent, UsageLog
 from app.providers.llm import LLMProvider, get_llm_client
 from app.security.grounding import extract_numbers, grounding_check, price_guard_check
-from app.services.handoff import request_handoff
+from app.services.handoff import (
+    refresh_identity_map,
+    request_handoff,
+    rollback_and_refresh,
+)
 from app.services.lang import detect_language, t as _lt
 from app.services.run_summary import RunSummary, build_run_summary
 from app.services.slots import parse_hinglish_datetime
@@ -51,6 +55,43 @@ def _get_fallback_memory_saver() -> MemorySaver:
     if _fallback_memory_saver is None:
         _fallback_memory_saver = MemorySaver()
     return _fallback_memory_saver
+
+
+# groupC (22 Dec full suite): PG checkpointer kabhi-kabhi turn ke
+# beech fail hota hai (Windows ProactorEventLoop/psycopg) aur
+# purana code poora turn MemorySaver par dobara chala deta tha.
+# Memory state PG state se alag tha, isliye pending_action /
+# discount_context / pending_order gayab dikhta tha — Haan/Hmm
+# par greeting sawal, discount maang ask_service par (matrix
+# booking_confirm__haan__coaching, negotiating__time_reply__clinic,
+# negotiating_order__discount_noamt__coaching). Aur session
+# poison ho to fallback invoke PendingRollbackError deta tha
+# (addon_choice__stop__salon).
+# Niyam ab: (1) har safal PG turn ke baad pending state
+# MemorySaver me mirror — fallback turn ko wahi state milega.
+# (2) PG fail turn SHURU hone se pehle (setup/load) ho tabhi
+# Memory fallback; turn beech me fail ho to rollback + raise —
+# aadha chala turn dobara chalana duplicate write/state-loss
+# dono ka raasta hai, chup-chaap galat jawab se behtar hai
+# worker retry / saaf error.
+_MIRROR_KEYS = (
+    "pending_offer", "pending_action", "pending_order",
+    "pending_booking_context", "pending_booking_service",
+    "discount_context", "pending_approval",
+    "approval_switch_service", "clarification_count",
+    "opt_out_cleared_at", "messages",
+)
+
+
+async def _mirror_state(checkpointer: Any, config: dict, state: dict, *, ctx: Any, llm: Any) -> None:
+    """Pending state dusre checkpointer me likho (best-effort)."""
+    try:
+        graph = build_agent_graph(llm=llm, ctx=ctx, checkpointer=checkpointer)
+        await graph.aupdate_state(
+            config, {k: state.get(k) for k in _MIRROR_KEYS if k in state}
+        )
+    except Exception as exc:
+        print(f"state mirror fail ({type(exc).__name__})", flush=True)
 
 
 def _pg_conn_string() -> str:
@@ -299,11 +340,25 @@ async def _opt_out_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
     cancelled = await cancel_pending_approval(
         ctx.db, conversation_id=ctx.conversation_id, reason="opt_out", now=ctx.now
     )
+    # Plain id pehle — savepoint rollback cancelled ko expire kar
+    # dega aur neeche wala cancelled.id sync read MissingGreenlet
+    # dega (addon_choice STOP fail).
+    cancelled_id = int(cancelled.id) if cancelled is not None else None
     biz = await ctx.db.get(Business, ctx.business_id)
     if biz is not None:
-        await record_owner_alert(
-            ctx.db, business=biz, kind="handoff", details={"opt_out": True}, customer_id=ctx.customer_id
-        )
+        # Alert fail session poison na kare (agle turn par
+        # PendingRollbackError) — savepoint me chalao. Biz taaza
+        # karo: record_owner_alert settings/id sync padhta hai.
+        await ctx.db.refresh(biz)
+        try:
+            async with ctx.db.begin_nested():
+                await record_owner_alert(
+                    ctx.db, business=biz, kind="handoff", details={"opt_out": True}, customer_id=ctx.customer_id
+                )
+        except Exception:
+            # Savepoint rollback = saare object expired; caller ke
+            # object taaza karo warna agla turn girega.
+            await refresh_identity_map(ctx.db)
         await ctx.db.commit()
     reply = (
         "Theek hai, aapko marketing messages nahi bheje jayenge. "
@@ -322,7 +377,7 @@ async def _opt_out_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
         "approval_request": None,
         "approval_switch_service": None,
         "opt_out_cleared_at": opted_at,
-        "approval_resume_clear_id": int(cancelled.id) if cancelled is not None else None,
+        "approval_resume_clear_id": cancelled_id,
         "writes_attempted": int(state.get("writes_attempted", 0)) + 1,
         "changes_made": int(state.get("changes_made", 0)) + 1,
         "tools_ran": list(state.get("tools_ran", [])) + ["opt_out"],
@@ -502,6 +557,8 @@ async def run_agent_turn(
 
     config = {"configurable": {"thread_id": f"conv:{conversation_id}"}}
 
+    _phase = {"started": False}
+
     async def _invoke(checkpointer: Any) -> AgentState:
         graph = build_agent_graph(llm=llm_client, ctx=ctx, checkpointer=checkpointer)
         prev = await graph.aget_state(config)
@@ -606,6 +663,7 @@ async def run_agent_turn(
         }
         if _refresh:
             initial_input.update(_refresh)  # type: ignore[typeddict-item]
+        _phase["started"] = True
         result = await graph.ainvoke(initial_input, config=config)
         # M6 Step 3: approval interrupt par turn ruka hai — customer ko
         # pending wala sach jawab jayega, asal kaam resume par hoga.
@@ -707,9 +765,42 @@ async def run_agent_turn(
                     return await asyncio.wait_for(_invoke(saver), timeout=45.0)
 
             final_state = await _run_with_pg()
+            # Safal PG state Memory me mirror — agla turn PG
+            # load par fail ho to fallback ko wahi pending
+            # state milega, khaali thread nahi.
+            await _mirror_state(
+                _get_fallback_memory_saver(), config, dict(final_state),
+                ctx=ctx, llm=llm_client,
+            )
         except Exception as exc:
+            # Session poison ho tabhi rollback — healthy session
+            # par rollback caller ke saare object expire kar deta
+            # hai aur agla turn MissingGreenlet par girta hai
+            # (fix61 Batch 1: g32, addon STOP, f7). Aadha chala
+            # turn ho to uncommitted writes phenkne ke liye force
+            # rollback, par refresh ke saath.
+            try:
+                await rollback_and_refresh(db, force=_phase["started"])
+            except Exception:
+                pass
+            if _phase["started"]:
+                # Turn aadha chal chuka hai (writes commit ho
+                # sakte hain) — dobara chalana duplicate write
+                # karega. Saaf error worker retry ko jayega.
+                print(f"{jtag}checkpointer PG fail turn ke beech ({type(exc).__name__}: {str(exc)[:200]}) — fallback nahi, raise", flush=True)
+                raise
             print(f"{jtag}state load checkpointer=MemorySaver fallback ({type(exc).__name__}: {str(exc)[:200]})", flush=True)
             final_state = await _invoke(_get_fallback_memory_saver())
+            # Fallback state PG me wapas likhne ki koshish —
+            # agla PG turn purane state par na laute.
+            try:
+                async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as _saver_m:
+                    await asyncio.wait_for(
+                        _mirror_state(_saver_m, config, dict(final_state), ctx=ctx, llm=llm_client),
+                        timeout=5.0,
+                    )
+            except Exception:
+                pass
     else:
         print(f"{jtag}state load checkpointer=MemorySaver", flush=True)
         final_state = await _invoke(_get_fallback_memory_saver())
@@ -1211,12 +1302,14 @@ async def resume_approval_turn(
                     flush=True,
                 )
         except Exception as exc:
-            await db.rollback()
+            await rollback_and_refresh(db, force=True)
             print(
                 f"approval_resume phantom_cleanup fail approval_id={phantom_id} "
                 f"error_class={type(exc).__name__}",
                 flush=True,
             )
+
+    _resume_phase = {"started": False}
 
     async def _invoke_resume(cp: Any) -> dict[str, Any] | None:
         graph = build_agent_graph(llm=llm_client, ctx=ctx, checkpointer=cp)
@@ -1380,6 +1473,7 @@ async def resume_approval_turn(
                 f"status={appr_row.status}",
                 flush=True,
             )
+            _resume_phase["started"] = True
             result = await graph.ainvoke(_rebuild_input, config=config)
             interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
             if interrupts:
@@ -1410,6 +1504,7 @@ async def resume_approval_turn(
                 if _prev2.get("pending_order"):
                     _retry_input["pending_order"] = _prev2.get("pending_order")
                 _retry_input["run_id"] = f"run_{uuid.uuid4().hex[:12]}"
+                _resume_phase["started"] = True
                 result = await graph.ainvoke(_retry_input, config=config)
                 interrupts = result.get("__interrupt__") if isinstance(result, dict) else None
                 if interrupts:
@@ -1478,6 +1573,7 @@ async def resume_approval_turn(
         if not _parked:
             return await _rebuild_from_db(snap)
         try:
+            _resume_phase["started"] = True
             result = await graph.ainvoke(
                 Command(resume={"decision": decision, "approval_id": approval_id}),
                 config=config,
@@ -1537,7 +1633,24 @@ async def resume_approval_turn(
                     return await asyncio.wait_for(_invoke_resume(saver), timeout=45.0)
 
             final_state = await _run_with_pg()
+            if final_state is not None:
+                await _mirror_state(
+                    _get_fallback_memory_saver(), config, dict(final_state),
+                    ctx=ctx, llm=llm_client,
+                )
         except Exception as exc:
+            # Upar run_agent_turn wala hi niyam: poison par hi
+            # rollback, aadha resume ho to force + refresh.
+            try:
+                await rollback_and_refresh(db, force=_resume_phase["started"])
+            except Exception:
+                pass
+            if _resume_phase["started"]:
+                print(
+                    f"approval_resume PG fail resume ke beech ({type(exc).__name__}) — fallback nahi, raise",
+                    flush=True,
+                )
+                raise
             print(
                 f"approval_resume checkpointer=MemorySaver fallback ({type(exc).__name__}: {str(exc)[:200]})",
                 flush=True,

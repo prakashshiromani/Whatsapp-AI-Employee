@@ -6,6 +6,12 @@
   <span class="bdots"><i></i><i></i><i></i></span>
   <span class="burl mono">/dashboard/chat</span>
 </div>
+<div class="tc-chips" role="group" aria-label="{{ t('chat.title') }}">
+  <button type="button" class="chip-btn" data-test-chip="Keratin ka price kya hai?">{{ t('chat.test_chip_price') }}</button>
+  <button type="button" class="chip-btn" data-test-chip="Kal 1:30 baje Keratin booking kar do">{{ t('chat.test_chip_book') }}</button>
+  <button type="button" class="chip-btn" data-test-chip="Keratin 1900 me kar do, discount chahiye">{{ t('chat.test_chip_discount') }}</button>
+  <button type="button" class="chip-btn" data-test-chip="Sunday ko booking ho sakti hai?">{{ t('chat.test_chip_closed') }}</button>
+</div>
 <div id="chat-box" class="tc-msgs" aria-live="polite">
   <div class="tc-msg bot">{{ t('chat.welcome') }}</div>
 </div>
@@ -18,6 +24,7 @@
   <a class="btn-ghost small" href="/dashboard">{{ t('chat.go_home') }}</a>
 </div>
 <div class="dash-sec"><b>{{ t('chat.failed_title') }}</b><span>{{ t('chat.failed_count', n=failed_messages|length if failed_messages else 0) }}</span></div>
+{% if failed_messages %}<div class="note warn-note-box"><span>{{ t('chat.failed_banner') }}</span></div>{% endif %}
 {% if failed_messages %}
 <div class="rows">
   {% for fm in failed_messages %}
@@ -40,15 +47,51 @@
 <script>
   let convId = null;
   const box = document.getElementById('chat-box');
+  const STORE_KEY = 'q60-test-chat';
+  function saveChat() {
+    try {
+      const msgs = [];
+      box.querySelectorAll('.tc-msg').forEach(m => msgs.push({ c: m.className, t: m.textContent }));
+      sessionStorage.setItem(STORE_KEY, JSON.stringify({ convId, msgs }));
+    } catch {}
+  }
   function addMsg(cls, text) {
     const p = document.createElement('p');
     p.className = 'tc-msg ' + cls;
-    p.textContent = text;
+    if (cls === 'bot') {
+      // TC-8: *shabd* -> bold, innerHTML bina (text nodes se).
+      String(text).split(/\*(.+?)\*/g).forEach((part, i) => {
+        if (i % 2 === 1) { const b = document.createElement('b'); b.textContent = part; p.appendChild(b); }
+        else p.appendChild(document.createTextNode(part));
+      });
+    } else {
+      p.textContent = text;
+    }
     box.appendChild(p);
     box.scrollTop = box.scrollHeight;
+    saveChat();
   }
+  // TC-7: page dobara khule to test chat wahi se chale.
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(STORE_KEY) || 'null');
+    if (saved && saved.msgs && saved.msgs.length > 1) {
+      convId = saved.convId || null;
+      box.innerHTML = '';
+      saved.msgs.forEach(m => { const p = document.createElement('p'); p.className = m.c; p.textContent = m.t; box.appendChild(p); });
+      box.scrollTop = box.scrollHeight;
+    }
+  } catch {}
+  document.querySelectorAll('[data-test-chip]').forEach(chip => {
+    chip.addEventListener('click', () => {
+      const input = document.getElementById('chat-input');
+      input.value = chip.getAttribute('data-test-chip');
+      input.focus();
+    });
+  });
   document.getElementById('chat-reset').addEventListener('click', () => {
+    if (!window.confirm({{ t('chat.clear_confirm')|tojson }})) return;
     convId = null;
+    try { sessionStorage.removeItem(STORE_KEY); } catch {}
     box.innerHTML = '';
     addMsg('bot', {{ t('chat.welcome')|tojson }});
   });
@@ -61,6 +104,12 @@
     const msg = input.value.trim();
     if (!msg) return;
     sending = true;
+    const typing = document.createElement('p');
+    typing.className = 'tc-msg bot tc-typing';
+    typing.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span> ' + {{ t('js.typing')|tojson }};
+    typing.setAttribute('role', 'status');
+    box.appendChild(typing);
+    box.scrollTop = box.scrollHeight;
     const origText = btn ? btn.textContent : '';
     if (btn) { btn.disabled = true; btn.textContent = {{ t('js.sending')|tojson }}; }
     addMsg('user', msg);
@@ -71,6 +120,7 @@
         headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer {{ token }}'},
         body: JSON.stringify({message: msg, conversation_id: convId})
       });
+      typing.remove();
       if (!res.ok) throw new Error('send failed');
       const text = await res.text();
       const lines = text.split('\n');
@@ -84,7 +134,18 @@
         }
       }
     } catch {
-      addMsg('bot', {{ t('chat.send_failed')|tojson }});
+      typing.remove();
+      const fail = document.createElement('p');
+      fail.className = 'tc-msg bot tc-fail';
+      fail.textContent = {{ t('chat.send_failed')|tojson }} + ' ';
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'btn-ghost small';
+      retry.textContent = {{ t('js.retry')|tojson }};
+      retry.addEventListener('click', () => { input.value = msg; document.getElementById('chat-form').requestSubmit(); });
+      fail.appendChild(retry);
+      box.appendChild(fail);
+      box.scrollTop = box.scrollHeight;
       input.value = msg;
     } finally {
       sending = false;

@@ -13,18 +13,22 @@
   <span class="range-label">{{ range_label }}</span>
   <button type="button" class="range-toggle" data-range-toggle aria-expanded="{{ 'true' if period == 'custom' else 'false' }}" aria-controls="range-form"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>{{ t('report.custom') }}</button>
 </div>
-<form method="get" action="/dashboard/report" class="range-form" id="range-form"{% if period != 'custom' %} hidden{% endif %}>
+<form method="get" action="/dashboard/report" class="range-form" id="range-form" data-range-form{% if period != 'custom' %} hidden{% endif %}>
   <label class="field"><span>{{ t('report.from') }}</span><input type="date" id="date_from" name="date_from" value="{{ date_from }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
   <label class="field"><span>{{ t('report.to') }}</span><input type="date" id="date_to" name="date_to" value="{{ date_to }}"{% if closed_dates is defined and closed_dates %} data-closed-dates="{{ closed_dates|join(',') }}"{% endif %}{% if closed_weekdays is defined and closed_weekdays %} data-closed-weekdays="{{ closed_weekdays|join(',') }}"{% endif %}></label>
+  <p class="field-error" data-range-error role="alert" hidden>{{ t('report.range_bad') }}</p>
   <button type="submit" class="btn-primary range-submit">{{ t('report.view') }}</button>
 </form>
 {% if report_range_note %}<div class="note" role="status"><span>{{ report_range_note }}</span></div>{% endif %}
-{# P17: preview ke 4 card, 2x2 #}
+{# P17: preview ke 4 card, 2x2 — Report v3 (user sudhaar
+   2026-12-22 02:03 IST): bilkul pehle wala design, cards ki
+   context lines ke saath. Sirf ek nayi cheez: cards ke baad
+   "Aane wali bookings" wali line (spec §14). #}
 <div class="stats stats-2">
   <a class="stat g" href="/dashboard/bookings">
     <b data-count="{{ stats.total }}">{{ stats.total }}</b>
     <span class="lb">{{ tpl.action_label }}</span>
-    <span class="dl">{{ stats.delta_label }}</span>
+    <span class="dl {{ stats.delta_class }}">{{ stats.delta_label }}</span>
   </a>
   <a class="stat g" href="/dashboard/bookings">
     <b data-count="{{ stats.completed }}">{{ stats.completed }}</b>
@@ -42,11 +46,18 @@
     <span class="dl">{{ t('report.hot_line', n=stats.hot) }}</span>
   </a>
 </div>
+{% if upcoming_expected_count %}
+<div class="note upcoming-note" role="status"><span><b>{{ t('report.upcoming_expected', count=upcoming_expected_count, amt=upcoming_expected_amount|replace('₹','')) }}</b> {{ t('report.upcoming_note') }}</span></div>
+{% endif %}
 <div class="panel">
   <div class="panel-head"><b>{{ t('home.week_collection') }}</b><span class="amt">{{ week_total }}</span></div>
-  <div class="chart">
+  <div class="chart week-chart">
     {% for day in week_chart %}
-    <div class="col{% if day.is_today %} today{% endif %}"><div class="bar" style="height: {{ day.pct }}%"></div><span>{{ day.label }}</span></div>
+    <div class="col{% if day.is_today %} today{% endif %}">
+      <span class="val">{% if day.amount %}₹{{ day.amount_display }}{% endif %}</span>
+      <div class="bar-wrap"><div class="bar{% if not day.amount %} zero{% endif %}" style="height: {{ day.pct }}%"></div></div>
+      <span>{{ day.label }}</span>
+    </div>
     {% endfor %}
   </div>
 </div>
@@ -60,14 +71,6 @@
     {% endfor %}
   </div>
   <p class="cost-note">{{ t('report.cost_measured', week=cost_week) }}</p>
-  {% if hourly_bars %}
-  <div class="dash-sec"><b>{{ t('report.hourly') }}</b></div>
-  <div class="chart cost-chart">
-    {% for hb in hourly_bars %}
-    <div class="col"><div class="bar" style="height: {{ hb.pct }}%"></div><span>{{ hb.hour }}</span></div>
-    {% endfor %}
-  </div>
-  {% endif %}
 </div>
 <div class="panel">
   <div class="panel-head"><b>{{ t('report.top_services') }}</b><span>{% if period == 'week' %}{{ t('report.this_week') }}{% else %}{{ range_label }}{% endif %}</span></div>
@@ -93,11 +96,12 @@
     {% for day in daily %}
     <div class="col{% if day.is_today %} today{% endif %}">
       <span class="val">{% if day.count %}{{ day.count }}{% endif %}</span>
-      <div class="bar-wrap"><div class="bar" style="height: {{ day.pct }}%"></div></div>
+      <div class="bar-wrap"><div class="bar{% if not day.count %} zero{% endif %}" style="height: {{ day.pct if day.count else 0 }}%"></div></div>
       <span class="xlab">{% if day.show_label %}{{ day.day_num }}<br>{{ day.mon }}{% endif %}</span>
     </div>
     {% endfor %}
   </div>
+  <p class="sr-only">{{ t('report.daily_sr', total=stats.total, peak=daily_grid[0]) }}</p>
 </div>
 <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M8 17V9M13 17V5M18 17v-7"/></svg><span>{{ t('report.live_note', action=tpl.action_singular) }}</span></div>
 {% endblock %}

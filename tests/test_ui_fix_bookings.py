@@ -26,10 +26,17 @@ def test_group_today_needs_update_first():
         _item("no_show", True, 6),
     ]
     sections = _group_bookings(items, is_today=True)
-    assert [s["key"] for s in sections] == ["needs_update", "upcoming", "earlier"]
+    # 2026-12-22 update: cancelled/no-show apne "Cancel hui" section
+    # me sabse neeche (delta-q60 spec-q60.md §5 — ID 8 cancelled
+    # "Earlier" me galat baitha tha); earlier sirf completed.
+    assert [s["key"] for s in sections] == [
+        "needs_update", "upcoming", "earlier", "cancelled",
+    ]
     assert [a["id"] for a in sections[0]["items"]] == [2, 5]
     assert [a["id"] for a in sections[1]["items"]] == [3]
-    assert [a["id"] for a in sections[2]["items"]] == [1, 4, 6]
+    assert [a["id"] for a in sections[2]["items"]] == [1]
+    assert [a["id"] for a in sections[3]["items"]] == [4, 6]
+    assert sections[3]["title_key"] == "bookings.cancelled_group"
 
 
 def test_group_today_no_needs_update_hides_section():
@@ -41,7 +48,10 @@ def test_group_other_day_single_list():
     items = [_item("confirmed", True, 1), _item("completed", True, 2)]
     sections = _group_bookings(items, is_today=False)
     assert len(sections) == 1 and sections[0]["key"] == "all"
-    assert sections[0]["title_key"] is None
+    # 2026-12-22 update: section heading hamesha dikhta hai, ek
+    # section ho tab bhi (delta-q60 spec-q60.md §5) — isliye
+    # title_key None nahi, "bookings.day_list" hai.
+    assert sections[0]["title_key"] == "bookings.day_list"
     assert [a["id"] for a in sections[0]["items"]] == [1, 2]
 
 

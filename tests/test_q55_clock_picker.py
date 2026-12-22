@@ -6,6 +6,7 @@ minute ghadi par, AM/PM saath. Value wahi HH:MM rehti hai — form ke
 field naam aur save route nahi badle.
 """
 import asyncio
+import re
 
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
@@ -88,8 +89,16 @@ def test_q55_clock_picker_replaces_grid(monkeypatch):
             assert 'name="open_mon"' in page.text
             assert 'name="close_mon"' in page.text
 
-            js = client.get("/static/dashboard.js")
-            assert js.status_code == 200, js.status_code
+            # JS wahi URL se maango jo page asal me use karta hai
+            # (base.html: /dashboard/static/dashboard.js?v=...). Pehle
+            # test /static/dashboard.js maangta tha — wo purani static
+            # file thi; ab JS dashboard-js.txt se route par serve hota
+            # hai (PC .js write rokta hai). Page wala URL 200 hai to
+            # asal browser me JS load hoga.
+            m = re.search(r'<script src="([^"]*dashboard\.js[^"]*)"', page.text)
+            assert m, "page me dashboard.js script tag nahi mila"
+            js = client.get(m.group(1))
+            assert js.status_code == 200, (m.group(1), js.status_code)
             body = js.text
             # Ghadi wala picker maujood
             assert "dt-clock" in body

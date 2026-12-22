@@ -7,6 +7,7 @@ bar ke upar count, sparse x-labels, aaj ka bar gehra, zero din khaali.
 Style test_problems_pack_dashboard.py jaisa hai.
 """
 import asyncio
+import re
 from datetime import datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,7 @@ from app.db.connection import get_db
 from app.db.models import Appointment, Business, Customer, RateLimitCounter, Service, Staff
 from app.db.seed import seed_demo_salon
 from app.main import app
+from app.services.testchat import test_customer_ids
 
 IST = ZoneInfo("Asia/Kolkata")
 OWNER_PASSWORD = "demo-admin-pass-change-me"
@@ -118,6 +120,41 @@ def test_q53_daily_chart_scale_labels_today(monkeypatch):
                 return int(cust.id), ids
 
         cust_id, created_ids = asyncio.run(_seed_bookings())
+
+        # Daily chart poore business ki bookings ginata hai (test
+        # customer chhod kar, saare status) — local DB me purani
+        # bookings hon to exact 3/1 ka andaza galat padta hai. Isliye
+        # DB se asal per-day count nikalo (route wali hi query) aur
+        # page ko usi se exact milao — test kamzor nahi, pakka hai.
+        async def _db_daily_counts():
+            async with Session() as s:
+                biz = (
+                    await s.execute(select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id"))
+                ).scalar_one()
+                d_from = today - timedelta(days=29)
+                range_start = datetime.combine(d_from, time.min, tzinfo=IST)
+                range_end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=IST)
+                starts = (
+                    await s.execute(
+                        select(Appointment.starts_at).where(
+                            Appointment.business_id == biz.id,
+                            Appointment.starts_at >= range_start,
+                            Appointment.starts_at < range_end,
+                            Appointment.customer_id.notin_(test_customer_ids()),
+                        )
+                    )
+                ).scalars().all()
+                per_day: dict = {}
+                for st in starts:
+                    k = st.astimezone(IST).date()
+                    per_day[k] = per_day.get(k, 0) + 1
+                return per_day
+
+        per_day = asyncio.run(_db_daily_counts())
+        today_count = per_day.get(today, 0)
+        assert today_count >= 3, per_day  # seeded 3 aaj ki hain
+        max_daily = max(per_day.values(), default=0)
+
         with TestClient(app) as client:
             _login(client)
             page = client.get("/dashboard/report?period=month")
@@ -126,13 +163,12 @@ def test_q53_daily_chart_scale_labels_today(monkeypatch):
             # Naya chart structure
             assert "daily-chart" in html
             assert "gridlines" in html
-            # Aaj ka column today class ke saath, count 3 upar
-            assert "col today" in html
-            assert '<span class="val">3</span>' in html
-            # 6 din pehle wala count 1 bhi dikhe
-            assert '<span class="val">1</span>' in html
-            # Y-gridline max = 3
-            assert '<div class="gridline"><span>3</span></div>' in html
+            # Aaj ka column today class ke saath, upar DB wala exact count
+            m = re.search(r'class="col today">\s*<span class="val">(\d*)</span>', html)
+            assert m, "today column nahi mila"
+            assert int(m.group(1) or 0) == today_count, (m.group(1), today_count)
+            # Y-gridline max = range ka asal max
+            assert f'<div class="gridline"><span>{max_daily}</span></div>' in html
             # Sparse labels: 30 din ke range me har din ka label nahi —
             # xlab text wale columns dinon se kam hon.
             labelled = html.count('class="xlab">') - html.count('class="xlab"></span>')

@@ -1,0 +1,108 @@
+# CI — pure/registry/audit pehle (fast fail), phir matrix_core.
+#
+# Design niyam (spec-matrix2.md):
+# - DB sirf CI ke andar ka Postgres service container hai. DATABASE_URL ka
+#   host localhost hai, isliye matrix ka _assert_safe_db pass hota hai.
+#   MATRIX_ALLOW_REMOTE_DB yahan kabhi nahi lagega — CI kabhi Neon/prod
+#   DB ko nahi chhuega.
+# - Koi secret nahi hai. Neeche wala password sirf is throwaway container
+#   ka hai, kisi asal DB ka nahi.
+# - LLM band rehta hai: matrix _FailingProvider use karta hai, isliye koi
+#   LLM API key CI me chahiye hi nahi aur di bhi nahi gayi hai.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    # matrix_core 1586 cells hai; base full run PC par ~12 min ka tha.
+    timeout-minutes: 30
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: wa_user
+          POSTGRES_PASSWORD: ci_local_only
+          POSTGRES_DB: whatsapp_ai
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U wa_user -d whatsapp_ai"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      # Format assumption (spec-matrix2.md): repo ke .env jaisa
+      # postgresql+asyncpg://... — agar settings doosra format maangta
+      # hai to sirf yahi line badalni hai. Host localhost hi rahega.
+      DATABASE_URL: postgresql+asyncpg://wa_user:ci_local_only@localhost:5432/whatsapp_ai
+      APP_ENV: test
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          # pyproject: requires-python = ">=3.11" — floor par chalao
+          # taaki naye syntax ki galti yahin pakdi jaye.
+          python-version: "3.11"
+
+      - name: Dependencies
+        # Assumption (spec-matrix2.md): deps requirements.txt me hain.
+        # Upload me requirements/pyproject ki deps nahi thi, isliye
+        # dono raaste rakhe hain — jo file mile wahi chalegi.
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          elif grep -q '^dependencies' pyproject.toml; then
+            pip install -e .
+          fi
+          if [ -f requirements-dev.txt ]; then
+            pip install -r requirements-dev.txt
+          fi
+          pip install pytest
+
+      - name: Pure tests (DB nahi chahiye)
+        run: >-
+          python -m pytest
+          tests/test_choice_from_text.py
+          tests/test_discount_clarify_reply.py
+          -q -p no:cacheprovider
+
+      - name: Registry + audit (pure)
+        # test_registry_integrity app import ke bina bhi chalta hai.
+        # audit tests app import maangte hain; import fail ho to wo
+        # skip hote hain — -rs isliye hai taaki skip dikhe, chhupe nahi.
+        run: |
+          python -m pytest tests/test_state_intent_matrix.py::test_registry_integrity -q -p no:cacheprovider
+          python -m pytest tests/test_matrix_extended.py -q -k audit -rs -p no:cacheprovider
+
+      - name: DB schema (migrations)
+        # Assumption: schema alembic se banta hai (repo me migrations
+        # hain). Matrix apna business/seed khud banata hai, alag seed
+        # step nahi chahiye.
+        run: |
+          if [ -f alembic.ini ]; then
+            alembic upgrade head
+          else
+            echo "alembic.ini nahi mila — schema ka raasta spec-matrix2.md me verify karo"
+          fi
+
+      - name: Matrix core (1586 cells, LLM band)
+        run: >-
+          python -m pytest tests/test_state_intent_matrix.py
+          -q -m matrix_core -p no:cacheprovider

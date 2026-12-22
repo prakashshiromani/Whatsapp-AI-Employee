@@ -11,7 +11,7 @@
       <div class="who"><b>{{ s.name }}</b><span>{{ s.duration_label }}</span></div>
       {% if is_owner %}
       <button type="button" class="price-display" data-price-toggle aria-expanded="false" aria-controls="price-form-{{ s.id }}" aria-label="{{ t('services.aria_price', name=s.name) }}">
-        {% if s.offer_display %}<span class="pr"><s>{% if s.price_is_free %}Free{% else %}₹{{ s.price_display }}{% endif %}</s><b>{% if s.offer_is_free %}Free{% else %}₹{{ s.offer_display }}{% endif %}</b><span class="offer-chip">{{ t('services.offer') }}</span></span>{% else %}<span class="pr"><b>{% if s.effective_is_free %}Free{% else %}₹{{ s.effective_display }}{% endif %}</b></span>{% endif %}
+        {% if s.offer_display %}<span class="pr"><s>{% if s.price_is_free %}Free{% else %}₹{{ s.price_display }}{% endif %}</s><b>{% if s.offer_is_free %}Free{% else %}₹{{ s.offer_display }}{% endif %}</b><span class="offer-chip">{{ t('services.offer') }}{% if s.offer_savings %} · {{ t('services.offer_save', amt=s.offer_savings) }}{% endif %}</span></span>{% else %}<span class="pr"><b>{% if s.effective_is_free %}Free{% else %}₹{{ s.effective_display }}{% endif %}</b></span>{% endif %}
         <svg class="pr-edit" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
       </button>
       <form method="post" action="/dashboard/services/{{ s.id }}/toggle">
@@ -22,12 +22,13 @@
       </form>
       {% else %}
       <span class="price-display">
-        {% if s.offer_display %}<span class="pr"><s>{% if s.price_is_free %}Free{% else %}₹{{ s.price_display }}{% endif %}</s><b>{% if s.offer_is_free %}Free{% else %}₹{{ s.offer_display }}{% endif %}</b><span class="offer-chip">{{ t('services.offer') }}</span></span>{% else %}<span class="pr"><b>{% if s.effective_is_free %}Free{% else %}₹{{ s.effective_display }}{% endif %}</b></span>{% endif %}
+        {% if s.offer_display %}<span class="pr"><s>{% if s.price_is_free %}Free{% else %}₹{{ s.price_display }}{% endif %}</s><b>{% if s.offer_is_free %}Free{% else %}₹{{ s.offer_display }}{% endif %}</b><span class="offer-chip">{{ t('services.offer') }}{% if s.offer_savings %} · {{ t('services.offer_save', amt=s.offer_savings) }}{% endif %}</span></span>{% else %}<span class="pr"><b>{% if s.effective_is_free %}Free{% else %}₹{{ s.effective_display }}{% endif %}</b></span>{% endif %}
         <span class="badge {% if s.active %}ok{% else %}cold{% endif %}" style="margin-top:2px;"><i></i>{% if s.active %}{{ t('common.on') }}{% else %}{{ t('common.off') }}{% endif %}</span>
       </span>
       {% endif %}
     </div>
-    {% if is_owner %}<form method="post" action="/dashboard/services/{{ s.id }}/price" class="price-form svc-editor" id="price-form-{{ s.id }}" hidden>
+    <div class="svc-staff"><span class="svc-staff-label">{{ t('services.staff_label') }}:</span>{% if s.staff_all %}<span class="staff-chip">{{ t('services.all_staff') }}</span>{% else %}{% for c in s.staff_chips %}<span class="staff-chip">{{ c.name }}</span>{% endfor %}{% endif %}</div>
+    {% if is_owner %}<form method="post" action="/dashboard/services/{{ s.id }}/price" class="price-form svc-editor" id="price-form-{{ s.id }}" data-validate hidden>
       <label class="field"><span>{{ t('services.item_name', item=tpl.item_singular) }}</span><input type="text" id="name-{{ s.id }}" name="name" value="{{ s.name }}" required maxlength="80"></label>
       <div class="ed-row">
         <label>{{ t('services.price_label') }}<input type="number" id="price-{{ s.id }}" name="price_inr" value="{{ s.price_value }}" min="0" step="1" required></label>
@@ -42,6 +43,8 @@
         <button type="button" class="btn-ghost small price-cancel" data-price-cancel>{{ t('common.close') }}</button>
       </div>
       <p class="small muted" style="margin:8px 0 0;">{{ t('services.price_note', dur=s.duration_label) }}</p>
+      <p class="small muted" style="margin:4px 0 0;">{{ t('services.old_bookings_note') }}</p>
+      <p class="small" style="margin:4px 0 0;" data-ai-say data-name="{{ s.name }}"></p>
     </form>{% endif %}
   </div>
   {% endfor %}

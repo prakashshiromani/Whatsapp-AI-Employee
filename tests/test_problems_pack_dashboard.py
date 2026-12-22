@@ -787,15 +787,34 @@ def test_p10_notifications_badge_seen_read(monkeypatch):
             assert page.status_code == 200, page.status_code
             assert rows[-1]["title"] in page.text, "notification title page par nahi dikha"
 
-            # Page khulte hi seen: unseen (badge) 0.
+            # Q65 (22 Dec, spec-q60 §17): page khulne se seen/read NAHI
+            # hota — bell badge read_at ginati se hai, count sirf click
+            # (padhna) ya Clear se ghatega. Purana "page khula = seen"
+            # aur "Sab padha" (read-all) jaan-boojh kar gaya.
+            unread = [r for r in rows if r["read_at"] is None]
+            assert unread, rows
+            target = unread[-1]
             after = asyncio.run(_notif_rows())
-            assert all(r["seen_at"] is not None for r in after if int(r["id"]) in notif_ids), after
+            t_after = next(r for r in after if int(r["id"]) == int(target["id"]))
+            assert t_after["read_at"] is None, after
+            unseen_before = sum(1 for r in after if r["read_at"] is None)
 
-            # Read-all: read_at set.
-            resp = client.post("/dashboard/notifications/read-all", follow_redirects=False)
-            assert resp.status_code in (200, 303), resp.status_code
+            # Click = wahi ek padhi: read_at+seen_at set, count ek kam.
+            resp = client.post(
+                f"/dashboard/notifications/{int(target['id'])}/read",
+                headers={"x-requested-with": "fetch"},
+                follow_redirects=False,
+            )
+            assert resp.status_code == 200, resp.text[:300]
+            assert resp.json()["notif_unseen"] == unseen_before - 1, resp.text[:300]
             after = asyncio.run(_notif_rows())
-            assert all(r["read_at"] is not None for r in after if int(r["id"]) in notif_ids), after
+            t_after = next(r for r in after if int(r["id"]) == int(target["id"]))
+            assert t_after["read_at"] is not None, after
+            assert t_after["seen_at"] is not None, after
+
+            # Sab padha route Q65 me gaya — ab 404/405 hi aana chahiye.
+            resp = client.post("/dashboard/notifications/read-all", follow_redirects=False)
+            assert resp.status_code in (404, 405), resp.status_code
     finally:
         if notif_ids:
             async def _cleanup_notifs():
