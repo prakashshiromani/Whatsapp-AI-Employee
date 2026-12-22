@@ -1,88 +1,181 @@
 # WhatsApp AI Employee OS
 
-An AI "employee" for small businesses that answers customers on WhatsApp — booking appointments, quoting live prices, and handing over to a human whenever it is unsure. The demo business is **Glow Studio Salon**.
+An AI "employee" for small businesses that answers customers on WhatsApp — booking appointments, quoting live prices, taking voice notes, and handing over to a human whenever it is unsure. The demo business is **Glow Studio Salon**, and the bot speaks the way its customers do: Hinglish ("Kal 4 baje haircut book kar do").
 
 > **Honest framing:** this is a **free-tier demo with a production-ready design**. It runs on Meta's free WhatsApp test number and free/local infrastructure. It has no live paying customers yet, and this README does not claim otherwise.
+>
+> **Live demo:** https://whatsapp-ai-employee-os.onrender.com (Render Free — the instance sleeps after ~15 minutes idle, so the first request can take about a minute to wake).
+
+## What it does
+
+**For customers (on WhatsApp)**
+
+- Books, reschedules and cancels appointments with a confirm-before-write step — nothing is saved until the customer taps **Confirm**.
+- Quotes prices only from the live `services` table in Postgres. If a price is not in the database, the bot hands over to a human instead of inventing a number.
+- Understands Hinglish dates and times ("kal 4 baje", "parso 10 baje", weekday names) in the Asia/Kolkata timezone, and offers the next open day's real slots when the requested day is closed.
+- Shows tappable slot lists and confirm buttons instead of long text blocks.
+- Accepts voice notes (Sarvam Saaras STT, Roman/Hinglish output) and replies with a voice note (Sarvam Bulbul TTS) plus text.
+- Negotiates within limits: a discount request beyond the owner's limit pauses the chat and asks the owner for approval (see below).
+
+**For the business owner (Admin Dashboard)**
+
+- A server-rendered dashboard (FastAPI + Jinja2 templates + HTML/CSS + vanilla JavaScript, installable as a PWA) with login, today's bookings, bookings calendar, approvals, leads, handoffs, reports, services & prices, documents, test chat and settings.
+- **Approval flow:** when a customer asks for a discount beyond the limit (₹500), the agent pauses with a LangGraph interrupt; the owner approves, rejects or counter-offers from the dashboard, and the conversation resumes from exactly where it stopped.
+- **Handoff queue:** grounding failures, provider failures or repeated confusion pause the bot and create a handoff record the owner can view, reply to and resolve.
+- Reports with bookings, collection and top services; price snapshots on each booking, so a later price change never rewrites what a customer was charged.
+- Notification centre (bell) for new bookings, approvals and handoffs.
 
 ## Architecture
 
 ```mermaid
 flowchart TD
-    C[Customer on WhatsApp] -->|message / voice note| META[Meta WhatsApp Cloud API]
-    META -->|POST /webhook| WH[app/api/webhook.py<br/>HMAC verify: app/security/hmac_verify.py]
-    WH -->|fast ACK + durable insert| INBOX[(Postgres: messages + jobs<br/>wa_message_id UNIQUE = idempotency)]
-    INBOX --> WORKER[app/worker/jobs.py<br/>per-customer advisory lock = ordering]
-    WORKER -->|audio message| MEDIA[app/channels/whatsapp.py<br/>media download]
-    MEDIA --> STT[app/providers/voice.py<br/>Sarvam Saaras STT, translit mode]
-    STT -->|transcript| AGENT
-    WORKER -->|text message| AGENT[LangGraph agent<br/>app/agents/graph.py + supervisor.py + nodes.py]
-    AGENT --> TOOLS[app/tools/registry.py<br/>check_slots / book / prices / handoff]
-    TOOLS --> SVC[app/services/slots.py + booking.py<br/>Hinglish date parsing, slot logic]
-    SVC --> DB[(Postgres 16<br/>services table = price truth)]
-    AGENT --> LLM[app/providers/llm.py<br/>Gemini primary, Groq fallback]
-    AGENT --> RAG[app/rag/retrieve.py] --> QD[(Qdrant<br/>business knowledge)]
-    AGENT --> GROUND[app/security/grounding.py<br/>unverified number = block]
-    GROUND -->|fail| HANDOFF[app/services/handoff.py<br/>human handoff, chat pauses]
-    GROUND -->|pass| REPLY[Reply send<br/>app/channels/whatsapp.py]
-    REPLY -->|voice input only| TTS[app/providers/voice.py<br/>Sarvam Bulbul TTS, female voice<br/>cache + edge-tts fallback]
-    TTS -->|media upload + voice note| META
-    REPLY -->|text / buttons| META
+    C[Customer on WhatsApp<br/>text / voice note / button tap]
+    OWNER[Business owner<br/>Admin Dashboard, PWA]
+
+    subgraph META_BOX[Meta]
+        META[WhatsApp Cloud API<br/>test number]
+    end
+
+    subgraph APP[FastAPI app - modular monolith]
+        WH[app/api/webhook.py<br/>HMAC verify: app/security/hmac_verify.py]
+        INBOX[(Durable inbox<br/>messages + jobs tables<br/>wa_message_id UNIQUE = idempotency)]
+        WORKER[app/worker/jobs.py<br/>per-customer advisory lock = ordering]
+        AGENT[LangGraph agent<br/>app/agents/graph.py + supervisor.py + nodes.py<br/>interrupt = owner approval pause]
+        TOOLS[app/tools/registry.py<br/>check_slots / book / prices / handoff]
+        SVC[app/services/<br/>slots.py - booking.py - approval.py - handoff.py<br/>Hinglish date parsing, slot + discount logic]
+        GROUND[app/security/grounding.py<br/>unverified number in reply = block]
+        DASH[app/api/dashboard.py + auth.py + admin.py<br/>Jinja2 templates + app/static<br/>login, bookings, approvals, reports]
+        CHAN[app/channels/whatsapp.py<br/>send text / buttons / slot lists<br/>24h window guard, media up/download]
+    end
+
+    subgraph DATA[Data - Postgres is the source of truth]
+        DB[(PostgreSQL 16<br/>services table = price truth<br/>bookings, customers, handoffs, jobs)]
+        VEC[(Vector store<br/>Qdrant local / Pinecone cloud<br/>business knowledge for RAG)]
+    end
+
+    subgraph PROVIDERS[Providers]
+        LLM[app/providers/llm.py<br/>Gemini primary, Groq fallback]
+        VOICE[app/providers/voice.py<br/>Sarvam Saaras STT + Bulbul TTS<br/>cache + edge-tts fallback]
+        TRACE[app/providers/tracing.py<br/>Langfuse spans, optional]
+    end
+
+    C -->|message| META
+    META -->|POST /webhook| WH
+    WH -->|verify, store, fast 200 ACK| INBOX
+    INBOX --> WORKER
+    WORKER -->|voice note| VOICE
+    VOICE -->|transcript| AGENT
+    WORKER -->|text / tap| AGENT
+    AGENT <--> LLM
+    AGENT -->|knowledge questions| VEC
+    AGENT --> TOOLS
+    TOOLS --> SVC
+    SVC <--> DB
+    AGENT --> GROUND
+    GROUND -->|pass| CHAN
+    GROUND -->|fail: pause + handoff record| DB
+    SVC -->|discount beyond limit:<br/>interrupt, wait for owner| DB
+    CHAN -->|text / buttons / slot list / voice note| META
     META --> C
-    WORKER -.-> TRACE[app/providers/tracing.py<br/>Langfuse spans, optional]
+
+    OWNER <-->|HTTPS, session login| DASH
+    DASH <--> DB
+    DASH -->|approve / reject / counter-offer<br/>resumes the paused agent| AGENT
+    WORKER -.-> TRACE
 ```
 
-Design rules that hold the system together:
+**One customer turn, end to end**
 
-- **Postgres is the source of truth.** Prices come only from the `services` table (`status='live'`) — never from a PDF or the LLM's memory.
-- **Webhook = fast ACK, real work in background.** The webhook verifies the HMAC signature, stores the message durably, returns 200, and a jobs worker processes it. Meta retries are safe: `wa_message_id` is unique, so a replayed webhook creates exactly one message and one job.
-- **Grounding check before every reply.** If the reply contains a number (price, date, slot) that no tool returned, the reply is blocked and the conversation is handed to a human instead of guessing.
-- **Confirm before write.** Bookings, reschedules and cancels always ask the customer to confirm first.
-- **`/health` never touches the DB**, so liveness checks stay honest during database trouble.
+1. Meta delivers the message to `POST /webhook`. The app verifies the HMAC signature on the raw body, stores the message and a job durably, and returns `200` immediately — the LLM never runs inside the webhook request.
+2. The jobs worker picks the job up under a per-customer advisory lock, so two fast messages from the same customer can never corrupt each other's state. A replayed webhook is harmless: `wa_message_id` is unique, so it creates exactly one message and one job.
+3. Voice notes are transcribed first (Sarvam Saaras); text and button taps go straight to the LangGraph agent.
+4. The agent answers from tools, not from memory: slots and prices come from Postgres (`services` with `status='live'`), business knowledge comes from RAG over the vector store.
+5. Before anything is sent, the grounding check scans the reply: any price, date or slot number that no tool returned blocks the reply and creates a human handoff instead.
+6. Writes are confirm-first. A booking, reschedule or cancel is only saved after the customer confirms; a discount beyond the owner's limit pauses the graph (LangGraph interrupt) until the owner decides in the dashboard.
 
-## Features (built and tested)
+### Design rules that hold the system together
 
-- Appointment booking on real WhatsApp: price → slot offer → confirm → booking saved in Postgres (verified end-to-end on a real phone, 19 Dec 2026).
-- Hinglish date/time parsing ("kal 4 baje", "parso 10 baje", weekday names) with Asia/Kolkata timezone handling.
-- Closed-day handling: if the requested day is closed (e.g. Sunday), the bot offers the next open day's real slots instead of failing.
-- Slot prefetch: the server checks slots before the LLM replies, so the bot can never invent a date from conversation history.
-- Live price answers grounded in the `services` table; unknown price → human handoff, never an invented number.
-- Voice notes: Sarvam Saaras STT (Roman/Hinglish output) + Bulbul TTS female voice reply (≤300 chars, cached, edge-tts fallback, text always sent alongside).
-- Unsupported message types (sticker/video/location) get a polite "please send text or a voice note" reply.
-- Human handoff: on grounding failure, provider failure or repeated confusion, the bot pauses and a handoff record is created for the owner.
-- 24-hour WhatsApp window guard on outbound sends.
-- Per-customer message ordering via Postgres advisory locks; double-booking prevented at the database level.
-- Test chat endpoint (`/chat/stream`) and a basic server-rendered dashboard page (login + test chat) for local demos.
-- Optional Langfuse tracing for voice turns (log-only when keys are absent; tracing can never break a reply).
+- **Postgres is the source of truth.** Prices come only from the `services` table — never from a PDF, a document upload, or the LLM's memory. Each booking stores a price snapshot.
+- **Webhook = fast ACK, real work in background.** Durable inbox + jobs worker; Meta retries and duplicate deliveries are safe by construction (idempotency key = `wa_message_id`).
+- **Grounding check before every reply.** An unverified number means handoff, not a guess.
+- **Confirm before write.** Bookings, reschedules, cancels and approved discounts all need an explicit customer "Haan / Confirm".
+- **Server-injected identity.** `business_id` and customer identity come from the session/webhook, never from anything the LLM or the customer claims in text.
+- **`/health` never touches the DB**, so liveness checks stay honest during database trouble. In production, `/docs` and `/openapi.json` are disabled and `/` goes to the login page.
+- **Every dashboard control is real.** Each button/line is a DB write, a DB read, or pure UI — the UI never promises something the backend does not do.
+
+## Tech stack
+
+| Layer | Choice |
+|---|---|
+| Backend | Python, FastAPI (modular monolith), Uvicorn |
+| Agent | LangGraph (supervisor + nodes, interrupt for owner approval) |
+| LLM | Gemini (primary), Groq (fallback) — free tiers |
+| Database | PostgreSQL 16 (local Docker / Neon in cloud), Alembic migrations |
+| Vector store | Qdrant (local) / Pinecone (cloud) |
+| Voice | Sarvam Saaras STT + Bulbul TTS, edge-tts fallback |
+| Dashboard | Jinja2 templates + HTML/CSS + vanilla JavaScript, PWA (no React — deliberate, see `docs/prd.md`) |
+| WhatsApp | Meta WhatsApp Cloud API (free test number) |
+| Hosting (demo) | Render Free + Neon + Pinecone |
+| Observability | Langfuse tracing (optional), step-level worker logs |
+| Tests | pytest + answer-level evals + state×intent matrix |
+
+## Project structure
+
+```
+app/
+  main.py            FastAPI app + /health (DB-free)
+  config.py          Settings from .env (pydantic-settings)
+  i18n.py            Dashboard/customer language strings
+  api/               webhook, chat, admin, auth, dashboard routers
+  agents/            LangGraph graph, supervisor, nodes, state
+  channels/          WhatsApp send/receive, media, 24h window guard
+  providers/         LLM (Gemini/Groq), voice (Sarvam), embeddings, tracing
+  services/          slots, booking, approval, handoff, reports, language
+  tools/             agent tools (check_slots, book, prices, handoff)
+  rag/               document ingest + retrieval (Qdrant/Pinecone)
+  security/          HMAC verify, grounding check, JWT/session, rate limit, PII
+  db/                models, migrations (Alembic), seed
+  templates/         Jinja2 dashboard pages
+  static/            dashboard CSS/JS, PWA assets, sounds
+  worker/            durable jobs worker
+docs/                PRD, TRD, API, database, UI specs (start: docs/INDEX.md)
+evals/               answer-level eval cases + runners
+prompts/             agent prompt assets
+scripts/             voice_proof.py, real_e2e.py, cloud-migrate.ps1, ...
+tests/               pytest suite (booking, agent, webhook, dashboard, matrix, ...)
+phase-checklist.md   milestone checklist with proof for every tick
+```
 
 ## Setup (local, Windows)
 
-Prerequisites: Python 3.11+, Docker Desktop, ffmpeg (for voice conversion fallback), a Meta developer app with WhatsApp test number, and free API keys for Gemini and Sarvam.
+Prerequisites: Python 3.11+, Docker Desktop, ffmpeg (voice conversion fallback), a Meta developer app with a WhatsApp test number, and free API keys for Gemini and Sarvam.
 
 ```powershell
-# 1. Start Postgres + Qdrant (project root se chalao)
+# 1. Start Postgres + Qdrant (run from the project root)
 docker-compose up -d
 
 # 2. Create venv and install dependencies
 python -m venv .venv
-..\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 
 # 3. Configure environment
 copy .env.example .env
-# .env me apni values bharo: DATABASE_URL, WA_* (Meta), GEMINI_API_KEY,
-# SARVAM_API_KEY, JWT_SECRET. .env kabhi commit mat karo.
+# Fill in your own values: DATABASE_URL, WA_* (Meta), GEMINI_API_KEY,
+# SARVAM_API_KEY, JWT_SECRET. Never commit .env.
 
 # 4. Run migrations and seed the demo salon
-..\.venv\Scripts\python.exe -m alembic upgrade head
-..\.venv\Scripts\python.exe -m app.db.seed
+.\.venv\Scripts\python.exe -m alembic upgrade head
+.\.venv\Scripts\python.exe -m app.db.seed
 
 # 5. Start the server
-..\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --port 8000
 ```
 
 Health check: `http://127.0.0.1:8000/health` → `{"status":"ok", ...}`
-API docs: `http://127.0.0.1:8000/docs`
+API docs (local only): `http://127.0.0.1:8000/docs`
+Dashboard: `http://127.0.0.1:8000/` → login page.
 
-**Database password note:** `docker-compose.yml` ships with a local-only Postgres password. Change it to your own value and use the same password in `DATABASE_URL` inside `.env`. Never push a real password to a public repo.
+**Database password note:** `docker-compose.yml` ships with a local-only Postgres password. Change it to your own value and use the same password in `DATABASE_URL` inside `.env`. Never push a real password to a public repo. Tests run against the **local** database only — if `DATABASE_URL` points at Neon/cloud, stop and fix `.env` first.
 
 ### Connect WhatsApp (Meta test number)
 
@@ -92,20 +185,27 @@ API docs: `http://127.0.0.1:8000/docs`
 4. Subscribe the `messages` field, and make sure the WhatsApp Business Account (WABA) is subscribed to the app (`subscribed_apps`) — without this second layer Meta delivers nothing.
 5. Add your own phone number as a verified recipient on the test number, message the test number once from your phone, then try: `Kal 4 baje haircut book kar do`.
 
-## Tests
+## Tests and evals
 
 ```powershell
-..\.venv\Scripts\python.exe -m pytest tests/test_voice.py tests/test_m5_voice_dashboard.py tests/test_booking.py tests/test_agent_m2.py tests/test_webhook.py -v
+.\.venv\Scripts\python.exe -m pytest tests/ -v
 ```
 
-64 tests passed on 20 Dec 2026 (full suite: voice, booking, agent, webhook, dashboard, Pinecone store, vector degrade). Test files also cover security core, RAG, admin API and zero-work guards (`tests/test_security_core.py`, `tests/test_rag.py`, `tests/test_admin_api.py`, `tests/test_zero_work.py`).
+The suite covers booking/slot logic, the agent, webhook idempotency, voice, dashboard screens, the approval flow, security core (HMAC, grounding, rate limit, PII), RAG, and regression guards:
 
-Answer-level eval (20 Dec 2026): 50/50 cases passed (100%), holdout 10/10, every category 100% — price, FAQ/RAG, unknown-price handoff, booking/reschedule/cancel, ambiguous, voice Hinglish, adversarial. The runner (`evals/run_answer.py`) drives the real agent and verifies database state (booking rows, handoff rows, live prices), not just reply text. Turn latency p95: 4.88s over 57 turns; average 556 input + 18 output tokens per conversation; actual LLM cost ₹0 (Gemini/Groq free tiers).
+- **State×intent matrix** (`tests/test_state_intent_matrix.py`, `tests/test_matrix_extended.py`) — every conversation state crossed with every customer intent, with invariants checked on each turn (e.g. a "cancelled" claim implies the DB row is actually cancelled; a quoted price implies it matches the `services` table; no stale buttons). This exists because fixing one reported case at a time kept breaking another.
+- **Golden conversations** (`tests/test_golden_conversations.py`) — long, dirty-state flows end to end (book → "baad me bataunga" → "Hi" → confirm; discount approve and reject branches), always on the same conversation, never only fresh-customer tests.
+
+Measured results (dated, not evergreen claims):
+
+- Answer-level eval, 20 Dec 2026: **50/50 cases passed**, holdout 10/10, every category 100% — price, FAQ/RAG, unknown-price handoff, booking/reschedule/cancel, ambiguous, voice Hinglish, adversarial. The runner (`evals/run_answer.py`) drives the real agent and verifies database state (booking rows, handoff rows, live prices), not just reply text.
+- Turn latency p95 **4.88s** over 57 turns; average 556 input + 18 output tokens per conversation; actual LLM cost **₹0** (Gemini/Groq free tiers).
+- Real-phone proof: end-to-end booking on a real WhatsApp number (19 Dec 2026), and cloud booking on the deployed service (20 Dec 2026).
 
 Voice proof script (real Sarvam keys):
 
 ```powershell
-..\.venv\Scripts\python.exe scripts\voice_proof.py
+.\.venv\Scripts\python.exe scripts\voice_proof.py
 ```
 
 ## Cost (measured, not invented)
@@ -115,47 +215,35 @@ Voice proof script (real Sarvam keys):
 | Sarvam Saaras STT | ₹0.49 / minute | 751 ms for a short voice note |
 | Sarvam Bulbul TTS | ₹2.00 / 1,000 chars | 1,027 ms for a short reply |
 | One full voice turn (STT + TTS) | ≈ ₹0.85 | — |
-| LLM (Gemini / Groq) | free tiers | — |
+| LLM (Gemini / Groq) | free tiers | ₹0 per conversation in the eval run |
 | Postgres + Qdrant | local Docker (₹0) | — |
 | WhatsApp | Meta test number (₹0) | — |
+| Hosting | Render Free + Neon + Pinecone free tiers | sleeps when idle |
 
-End-to-end numbers measured in the 20 Dec 2026 eval run: turn latency p95 4.88s (57 turns), average 556 input + 18 output tokens per conversation, actual cost ₹0 per conversation on free tiers.
+## Status and roadmap
+
+Milestones M0–M5 are done with proof (see `phase-checklist.md` — a tick needs a screenshot or test output, not just code). **M6 is in progress:**
+
+- ✅ Customer WhatsApp experience: tappable slot lists, confirm cards, language mirroring
+- ✅ Admin Dashboard (S-1…S-11) on real data, PWA, notifications, reports
+- 🔄 Owner approval flow (discount limit, approve/reject/counter-offer) — built, final phone proof in progress
+- ⏳ Documents upload + onboarding for new businesses
+- ⏳ Own MCP server (`check_slots`, `book_appointment`, `get_customer`, `daily_report`) with token auth
+- ⏳ n8n automations (reminders, morning owner report, Sheets/Calendar sync)
+- ⏳ Hardening: guardrails, search quality, rate limits
+
+M7 (optional, later): HubSpot MCP, web research, invoice-photo GST extraction, Redis scale-up. The 2-minute demo video is planned after M6 polish.
+
+Full specs: [`docs/prd.md`](docs/prd.md) · [`docs/trd.md`](docs/trd.md) · [`docs/api.md`](docs/api.md) · [`docs/database.md`](docs/database.md) · [`docs/ui.md`](docs/ui.md) · [`phase-checklist.md`](phase-checklist.md)
 
 ## Known limitations
 
 - **Free-tier demo.** Meta test number only (up to 5 verified recipients); no production number, payment method, or business verification yet.
-- **Slot offers are text + confirm buttons.** Tappable slot lists matching the UI preview are planned for M6.
-- **Eval is local-DB only.** The 50-case eval runs against the local database with a real LLM; cloud behavior is verified separately by WhatsApp phone tests on the deployed service.
+- **Free-tier hosting sleeps.** Render Free instance sleeps after ~15 minutes idle and takes about a minute to wake, so the first reply after idle time is slow.
+- **Eval is local-DB only.** The 50-case eval runs against the local database with a real LLM; cloud behaviour is verified separately by WhatsApp phone tests on the deployed service.
 - **Checkpointer fallback.** If the Postgres LangGraph checkpointer fails to set up, the agent falls back to an in-process memory saver — fine for a demo, not acceptable for production.
 - **STT confidence threshold (0.5) is provisional** and will be tuned from real transcripts.
-- **Free-tier hosting sleeps.** Deployed on Render Free (Neon Postgres + Pinecone vectors): https://whatsapp-ai-employee-os.onrender.com — the instance sleeps after 15 minutes idle and takes about a minute to wake, so the first reply after idle time is slow.
-- The basic dashboard page is for local testing; the full Admin Dashboard UI is M6 work.
-
-## Roadmap
-
-- **M5:** done except the 2-minute demo video, planned after M6 polish.
-- **M6:** Admin Dashboard UI (S-1…S-11) with animation/sound, owner approval flow, tappable slot-list UX matching the UI preview, own MCP server, n8n automations.
-
-## Project structure
-
-```
-app/
-  main.py            FastAPI app + /health (DB-free)
-  config.py          Settings from .env (pydantic-settings)
-  api/               webhook, chat, admin, auth, dashboard routers
-  agents/            LangGraph graph, supervisor, nodes, state
-  channels/          WhatsApp send/receive + 24h window guard
-  providers/         LLM (Gemini/Groq), voice (Sarvam), embeddings, tracing
-  services/          slots, booking, handoff, reports
-  tools/             agent tools (check_slots, book, prices, handoff)
-  rag/               document ingest + retrieval (Qdrant)
-  security/          HMAC verify, grounding check, JWT, rate limit, PII
-  db/                models, migrations (Alembic), seed
-  worker/            durable jobs worker
-tests/               pytest suite
-proof/               milestone proof files (block-a, block-c, m5)
-scripts/             voice_proof.py, reset_conversation.py, real_e2e.py
-```
+- **M6 is not finished.** Documents/onboarding, the MCP server and n8n automations are still pending (see roadmap); the dashboard is a web PWA, not a native app.
 
 ## License
 
