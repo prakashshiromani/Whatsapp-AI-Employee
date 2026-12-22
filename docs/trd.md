@@ -2,14 +2,22 @@
 
 | Field | Value |
 |---|---|
-| **Version** | 3.1 (Security-Hardened + Onboarding/Price Draft pipeline — §10.1) |
-| **Date** | 17 December 2026 |
+| **Version** | 3.6 (22 Dec 2026: dashboard stack Jinja2 saaf likha; repo root clutter safai M6 Step 0 me) · pehle 3.5 (21 Dec 2026: problems pack — koi nayi library nahi; §3.4 me pytest-asyncio drift note) |
+| **Date** | 22 December 2026 |
 | **Owner** | Prakash Kumar Shiromani |
-| **Status** | Ready for Phase 1–2 implementation (M0–M5) |
-| **Parent PRD** | PRD v2.2 (17 Dec 2026) — khaaskar Section 12.1 Defensive Security Mindset aur §7.11 Onboarding |
+| **Status** | M0–M5 built aur proven (M5 9/10 — sirf demo video baki, M6 ke baad). M6 chal raha hai (`m6-plan-v2.md` Steps 0–8) |
+| **Parent PRD** | PRD v2.5 (21 Dec 2026) — khaaskar Section 12.1 Defensive Security Mindset aur §7.11 Onboarding |
 | **Security Review** | Senior FDE Defensive Audit (17 Dec 2026, verified) |
 | **Tech Lead** | Prakash Kumar Shiromani |
-| **Saathi files** | `prd.md` v2.2 (kya) · `api.md` v1.2 (endpoints) · `database.md` v3.1 (schema) · `ui.md` v2.5 (screens; preview Space + Figma reference) |
+| **Saathi files** | `prd.md` v2.5 (kya) · `api.md` v1.5 (endpoints) · `database.md` v3.5 (schema) · `ui.md` v2.9 (screens; preview Space + Figma reference) |
+
+**v3.5 badlav (21 Dec 2026, problems pack):** Stack me koi badlav nahi — problems pack (P1–P14, G1–G8) ki har cheez maujooda stack par bani hai: custom calendar vanilla JS hai (koi nayi frontend library nahi, §3 ka C-rule), bhasha-mirror deterministic template + prompt se hai (naya provider nahi), schema badlav `database.md` v3.5 / migration `g7a8b9c0d1e2` me hai. Ek chhota drift §3.4 me pakda gaya aur note kiya gaya (pytest-asyncio).
+
+**v3.4 badlav (21 Dec 2026):** Dashboard login ki suraksha §5.7 me pakki likhi gayi: rate limit 5/15min/IP + `security_events`, unknown username par dummy hash verify (timing), cookie `Secure` production/HTTPS par, logout sirf POST, `next` redirect sirf `/dashboard` ke andar. CAPTCHA aur 2FA abhi nahi — nayi provider/library chahiye, Step 4+ roadmap candidate hai. Koi nayi library nahi judi; schema badlav nahi.
+
+**v3.3 badlav (20 Dec 2026):** Reality sync — (1) M5 proof pakka: answer-level eval **50/50 (100%)**, holdout 10/10, p95 4.88s, cost ₹0; pytest **64 passed**; demo **live** hai Render + Neon + Pinecone par (commit `35964a5`). (2) Pinecone index **classic spec-style** banta hai — v3.2 ka "schema style" wala daava live test me galat nikla (§9, §18 fix). (3) `DATABASE_URL` ke pakke niyam: `postgresql+asyncpg://` + `?ssl=require`, `channel_binding` nahi (§9). (4) Bot hardening code me hai aur eval se proven hai (§7). (5) Handoff reason `unknown_price` schema + DB constraint dono me hai (migration `a1b2c3d4e5f6`). (6) M6 ab steps me bandha hai — `m6-plan-v1.md` (§14).
+
+**v3.2 badlav (19 Dec 2026):** Cloud vector store **Pinecone** (local Qdrant same) — vector store ab provider abstraction ke andar hai (§9). Host **Render Free** final hai (19 Dec 2026).
 
 **Priority Legend:** `P0` = Phase 1–2 core, bina iske demo nahi. `P1` = Phase 3 differentiators. `P2` = Phase 4 extensions.
 
@@ -107,9 +115,10 @@ app/
         └────────────────────────────────────────┘
                              ▼
         ┌────────────────────────────────────────┐
-        │  Qdrant (Vector DB)                    │
-        │  kb__{model}__{dim} collections        │
-        │  business_id filtered search           │
+        │  Vector Store (Qdrant local /          │
+        │  Pinecone cloud)                       │
+        │  kb-{model}-{dim} index                │
+        │  business-wise isolated search         │
         └────────────────────────────────────────┘
 ```
 
@@ -144,7 +153,7 @@ app/
 | **Processing** | jobs table + in-process worker | Restart par message gayab nahi; Redis nahi chahiye | Throughput limited |
 | **Source of truth** | Postgres | Sheets/HubSpot mirrors hain | Sync logic chahiye |
 | **DB access** | SQLAlchemy 2.1 models + Alembic; report/slot queries explicit SQL | Type safety + SQL seekhna dono | Do style sambhalne padenge |
-| **Vector DB** | Qdrant | Hybrid search, free tier | Ek extra service |
+| **Vector DB** | Provider abstraction: Qdrant (local) + Pinecone (cloud demo) | Local proof Qdrant par hai; Pinecone free hai, card nahi maangta, suspend nahi hota | Do provider sambhalne padenge; Pinecone free sirf us-east-1 |
 | **Orchestration** | LangGraph 1.3.x | State, interrupt, routing | Learning curve |
 | **LangChain** | Sirf loader/splitter/retriever/prompt | Surface chhota | |
 | **Embeddings** | Manual fallback + re-index | Vector space incompatible | Switch slow |
@@ -180,7 +189,7 @@ app/
 | **TTS** | Sarvam Bulbul V4 Flash (REST) | edge-tts | Cache key: hash(text, voice, model) |
 | **Orchestration** | **LangGraph 1.3.3** | — | Postgres checkpointer |
 | **RAG** | **LangChain 1.6.0** | — | Loader/splitter/retriever only |
-| **Vector** | **qdrant-client 1.20.1** | — | Cloud Free / local Docker |
+| **Vector** | **qdrant-client 1.20.1 (local) + pinecone 11.0.0 (cloud, API 2026-10)** | — | VECTOR_STORE env switch |
 
 ### 3.3 Security Libraries 🛡️
 
@@ -216,6 +225,7 @@ langgraph-checkpoint-postgres
 
 # Vector
 qdrant-client==1.20.1
+pinecone==11.0.0
 
 # Voice (REST adapter; SDK pin sirf reference)
 sarvamai==0.1.50
@@ -236,6 +246,8 @@ python-dotenv
 ```
 
 **Lockfile rule:** Din 1 par install ke baad `pip freeze > requirements.lock.txt` chalega — wahi exact versions honge jo tumhare laptop par chale. Bina lockfile ke "exact versions" sirf kagaz par hote hain. Model IDs bhi pin honge, `latest` alias mana hai.
+
+**Drift note (v3.5, 21 Dec 2026):** Upar ki list me `pytest-asyncio` hai, par asal test suite use **nahi** karti — saare tests `asyncio.run(...)` pattern par chalte hain (koi `pytest.mark.asyncio` nahi). Ye line sirf reference hai; suite chalane ke liye pytest-asyncio zaroori nahi. Baaki §3 stack code se milta hai (pwdlib[argon2], LangGraph Postgres checkpointer, FastAPI/Pydantic v2) — problems pack me koi nayi library nahi judi.
 
 **SQL approach (senior faisla):** SQLAlchemy models CRUD ke liye; **report (JOIN + GROUP BY), slot overlap, idempotency insert** jaise queries explicit SQL (`text()` + parameters) me rahengi — SQL ★★ interview topic hai, ORM ke peeche nahi chhupega.
 
@@ -457,7 +469,21 @@ def verify_token(token: str, secret: str) -> str | None:
     return payload.get("sub")
 ```
 
-### 5.7 Threat → Control → Code map
+### 5.7 Dashboard Login Suraksha (v3.4)
+
+Dashboard login (`POST /dashboard/login`) par wahi niyam jo API login par hain — pehle dashboard login par rate limit nahi tha, ye gap band hua:
+
+- **Rate limit:** 5 galat koshish / 15 min / IP (`rate_limit_counters`, key `login:<ip_hash>` — §5.5 wala hi table/pattern, naya limiter nahi). 6th koshish par password check hi nahi hota: 429 + bacha samay counter se gin kar.
+- **Security log:** har galat login `security_events` me `auth_failure`, limit hit par `rate_limit` (details: endpoint + username hash + IP; password kabhi nahi — database.md D4).
+- **Timing:** unknown username par bhi dummy hash verify chalta hai — jawab ka samay dono haal me ek jaisa, error message bhi ek hi (username enumeration band).
+- **Cookie:** `HttpOnly` + `SameSite=Lax` hamesha; `Secure` production/HTTPS par (`APP_ENV=production` ya `X-Forwarded-Proto: https`). Local `http://127.0.0.1` dev par Secure nahi — warna browser cookie rakhega hi nahi.
+- **TTL:** default 60 min; "Signed in rakho" tick par 7 din (token + cookie `max_age` dono). JWT stateless hai — logout/password-change ke baad bhi token expiry tak valid rehta hai; isliye default chhota hai (viva trade-off).
+- **Logout sirf POST** — GET par 405. Dashboard POST forms me alag CSRF token nahi hai; `SameSite=Lax` hi bachaav hai (jaani hui seema).
+- **`next` redirect** sirf `/dashboard` ke andar ke relative path par; bahari/`//` path reject (open-redirect band). Session expire par login page saaf line dikhata hai.
+- **Dashboard access / Team login (Option B):** public signup nahi. Owner Settings se `role='staff'` team login banata hai. **Role matrix server par hai** (ek common `_owner_gate` helper): settings/price/documents/onboarding/approvals/team-login ke POST sirf owner ke hain — staff par 403 + `security_events` me `auth_failure` (`role_reject`). Staff roz ka kaam kar sakta hai (booking complete/cancel, handoff reply/resolve, apna password). `business_id` hamesha session se, form se kabhi nahi (AGENTS rule 6). Access hatana = row DELETE (`is_active` nahi hai); owner khud ko delete nahi kar sakta. Apna password badalna purana password verify karke hota hai; galat purana password `auth_failure` log karta hai. Team-login actions `owner_alert` + `details.action` me log hote hain (event_type CHECK ki wajah se).
+- **CAPTCHA / 2FA:** abhi nahi — nayi provider/library chahiye. Step 4+ roadmap candidate hai.
+
+### 5.8 Threat → Control → Code map
 
 | Threat | Control | Code kahan |
 |---|---|---|
@@ -549,12 +575,22 @@ Har tool: **Pydantic input/output**, `business_id`/`customer_id` **server inject
 | `upsert_lead` | interest, notes | lead_id | Yes | Duplicate lead nahi |
 | `score_lead` | lead_id | hot/warm/cold + reason | Yes | Rule-based `[Proposed]` |
 | `search_kb` | query | chunks[], scores, sources | No | Threshold enforce |
-| `request_handoff` | reason, summary | handoff_id | Yes | Bot pause hoga |
+| `request_handoff` | reason, summary | handoff_id | Yes | Bot pause hoga. `reason` sirf allow-list se: `rag_miss` · `grounding_fail` · `complaint` · `unclear` · `provider_fail` · `rate_limit` · `customer_request` · `unknown_price` (Pydantic Literal + DB constraint `ck_handoffs_reason`, migration `a1b2c3d4e5f6`) |
 | `daily_report` | date | counts, lists | No | **Owner number only** |
 
 **Service layer niyam:** Asli logic `services/` me hai. Agent tools aur MCP server dono wahi functions bulate hain — logic ki copy kahin nahi banege. SQL sirf service layer me, hamesha parameterized.
 
 **Tool set business type se (§10.1):** Server `businesses.type` padhkar allow-list banata hai — salon/clinic/coaching par `check_slots` + `book_appointment`, kirana par `create_order`. Price tools sirf `services.status='live'` rows ke effective price (`COALESCE(offer_price_inr, price_inr)`) dete hain; draft rows tool output me aate hi nahi.
+
+**Bot hardening (✅ Working — 20 Dec 2026, eval 50/50 se proven):** LLM ke bharose jawab nahi banta — server pehle sach lata hai, phir jawab banta hai:
+- **Price prefetch:** price sawal par server khud live price tool chala kar LLM ko deta hai — LLM bina tool ke price bol hi nahi sakta.
+- **Deterministic slot offers:** slot offer server banata hai (open-day aur closed-day dono), taaki pending confirm state hamesha sahi bane; LLM text-only offer nahi karega.
+- **Unknown price → handoff:** service `services` table me nahi → price invent nahi, `request_handoff` reason `unknown_price`.
+- **Requested slot full:** pehle dusre staff par wahi time, warna nearest alternative — pending confirm ke saath offer hoga, seedha mana nahi.
+- **Cancel/reschedule prefetch:** server customer ki agli confirmed appointment khud resolve karta hai — customer se appointment ID **kabhi nahi** maanga jayega; reschedule ka naya time Asia/Kolkata (IST) me banta hai, UTC me nahi.
+- **Date/time missing:** booking me date ya time na ho to Hinglish me clarify sawal (cancel/reschedule isse exempt hain — unka prefetch hai).
+- **Price-change guard:** rate badalne ki koshish par live price quote karke saaf mana — rate sirf Admin badlega.
+- **Menu guard:** group/menu price maange to live price list `services` table se seedha jayegi.
 
 **Slot logic core (✅ Working):**
 ```python
@@ -621,6 +657,8 @@ risky action → approval_node (owner, LangGraph interrupt)
 
 **Niyam:** Har agent ka ek hi kaam · Checkpoints **Postgres** me (`langgraph-checkpoint-postgres`) · System prompt `prompts/system_v1.txt` me versioned · Handoff par bot pause, resolve par resume · Price inquiry handoff nahi hai — rate badalna/paisa move karna approval hai · Routing eval ≥ 90% `[Proposed]`.
 
+**Checkpointer connection niyam (20 Dec 2026, live me seekha):** App ka `DATABASE_URL` asyncpg form me rehta hai (`postgresql+asyncpg://…?ssl=require`). Checkpointer psycopg use karta hai, isliye code andar hi use psycopg form me badal deta hai (`ssl=require` → `sslmode=require`, `channel_binding` hata kar) — env me dono form kabhi nahi likhne. Windows par local chalate time psycopg async ko **SelectorEventLoop** chahiye (default ProactorEventLoop par fail hota hai); Render/Linux par ye dikkat nahi hai. Neon cold-start ke liye checkpointer setup timeout 30s rakho.
+
 ---
 
 ## 9. Provider Abstraction ★★
@@ -629,6 +667,7 @@ risky action → approval_node (owner, LangGraph interrupt)
 |---|---|---|---|
 | LLM | Gemini Flash-Lite ya Groq (eval gate) | Doosra wala | Automatic |
 | Embeddings | Gemini Embedding, 768 dim | Voyage `voyage-4-lite`, 1024 dim | **Manual + re-index** |
+| Vector store | Qdrant (local dev/proof) | Pinecone (cloud demo) | **Env switch** (`VECTOR_STORE`), automatic nahi |
 | STT | Sarvam Saaras (REST) | faster-whisper | Automatic (local); deployed par text maango |
 | TTS | Sarvam Bulbul V4 Flash (REST) | edge-tts | Automatic; aakhir me text |
 | Search (P2) | Tavily | TinyFish | Manual |
@@ -637,12 +676,13 @@ risky action → approval_node (owner, LangGraph interrupt)
 
 1. Provider ko **sirf `providers/` ke andar se** bulaya jayega.
 2. Har call: **timeout + 1 retry** (backoff; 429 par `retry-after`). Write retry sirf idempotency key ke saath.
-3. **Embeddings automatic fallback nahi hoga.** Voyage 768 dim deta hi nahi aur vector space alag hai — switch matlab nayi collection (`kb__{model}__{dim}`) me manual re-index.
+3. **Embeddings automatic fallback nahi hoga.** Voyage 768 dim deta hi nahi aur vector space alag hai — switch matlab naya vector index me manual re-index. Index naming: Pinecone sirf lowercase + hyphen leta hai, isliye `kb-{model}-{dim}` (asal naam: `kb-gemini-embedding-001-768`); Qdrant collection ka naam bhi yahi rakho taaki dono taraf ek hi pehchan rahe.
 4. **LLM selection gate:** dono providers par same 50 cases. Order: tool-call accuracy → Hinglish quality → p95 latency → cost.
 5. **Groq limits:** 15 Dec 2026 ki reports me free chat models 100 req/day dikhe. Setup ke din console Limits page check karke exact number yahan likho.
 6. Gemini SDK = **google-genai** (`from google import genai`, `genai.Client()`); model IDs pin karo. SDK 3.x default API version `v1` hai — `*-latest` aliases sirf v1beta par hain, isliye explicit model ID hi chalega.
 7. **Gemini Plus app subscription API ko free nahi karta.**
 8. Saare providers fail → static "thoda rukiye" + handoff. Galat jawab kabhi nahi.
+9. **Vector store adapter:** ek hi interface — `upsert` / `search` / `delete-by-document` / `reindex`. Do implementation: `providers/qdrant_store.py` (local) aur `providers/pinecone_store.py` (cloud); `VECTOR_STORE` env se switch. Pinecone index **classic spec-style** me banta hai: `dimension=768`, `metric="cosine"`, `ServerlessSpec(cloud="aws", region="us-east-1")`. **Dhyan (19 Dec 2026 live me pakda):** SDK v11 ka schema-style index classic vector writes ko reject kar deta hai — isliye schema-style kabhi mat use karo, classic hi chalega. Index naam `kb-gemini-embedding-001-768` (lowercase + hyphen; underscore Pinecone reject karta hai). Har business ka alag **namespace**. Metadata fields: `business_id, doc_id, chunk_id, source, page, version`. Index disposable hai — asal content Postgres `documents.content` me hai, `reindex` kabhi bhi dobara bana degi.
 
 ### .env variables (naam fixed hain)
 
@@ -669,6 +709,9 @@ TTS_PROVIDER=sarvam
 SARVAM_API_KEY=
 QDRANT_URL=
 QDRANT_API_KEY=
+VECTOR_STORE=qdrant
+PINECONE_API_KEY=
+PINECONE_INDEX=kb-gemini-embedding-001-768
 LANGFUSE_PUBLIC_KEY=
 LANGFUSE_SECRET_KEY=
 TAVILY_API_KEY=
@@ -676,6 +719,12 @@ TEMPLATE_DRY_RUN=true
 ```
 
 `.env.example` me sirf naam. Asli `.env` `.gitignore` me. JWT secret kam se kam 32 chars (code enforce karta hai, Section 5.6).
+
+**`DATABASE_URL` ke pakke niyam (20 Dec 2026 — galti par connection fail hota hai):**
+- Form hamesha `postgresql+asyncpg://…` (asyncpg driver).
+- Cloud (Neon) par query `?ssl=require` — `sslmode` **nahi** (asyncpg `sslmode` reject karta hai) aur `channel_binding` parameter **hata do** (wo bhi reject hota hai).
+- Neon ka **direct (non-pooler)** host use karo.
+- Checkpointer ke liye alag URL nahi banta — code andar psycopg form (`sslmode`) me badal leta hai (§8).
 
 ---
 
@@ -685,14 +734,16 @@ TEMPLATE_DRY_RUN=true
 Upload (PDF/TXT/MD, type+size validation) → documents.content Postgres me
 → LangChain Loader → Splitter (~400-600 tokens, 50-80 overlap [Proposed],
   price table rows toot-ne na paayein) → Gemini Embedding 768
-→ Qdrant collection kb__{model}__768 (payload: business_id, doc_id, chunk_id, source, page, version)
+→ Vector index kb-{model}-768 (local: Qdrant collection, cloud: Pinecone index `kb-gemini-embedding-001-768`; metadata: business_id, doc_id, chunk_id, source, page, version)
 
 Sawal → pehle services table (price) → FAQ/policy ke liye embedding → search
-→ threshold check → grounding check (Section 5.2) → jawab + source line
+→ threshold check → grounding check (Section 5.2) → jawab
 → fail ho to handoff
+
+**Source niyam:** KB ka source (document/chunk) sirf **server-side** rehta hai — traces aur logs me. Customer ke jawab me "(Source: …)" jaisi line **kabhi nahi** jayegi (20 Dec 2026 phone test se verified).
 ```
 
-**Niyam:** Price `services` table se, RAG se nahi · Har search me `business_id` filter · Document update/delete par purane vectors hatao · Hybrid search + rerank P1 hai · `reindex` script Postgres documents se collection dobara banayegi (Qdrant free cluster delete ho sakta hai).
+**Niyam:** Price `services` table se, RAG se nahi · Har search sirf usi business ke data me (Qdrant: `business_id` filter; Pinecone: namespace per business) · Document update/delete par purane vectors hatao · Hybrid search + rerank P1 hai · `reindex` script Postgres documents se index dobara banayegi (vector index disposable hai — Postgres documents se kabhi bhi dobara ban sakta hai).
 
 **Voice:** Voice note → media turant download → Sarvam STT (REST) → agent flow → jawab ≤300 chars `[Proposed]` → Sarvam TTS → WhatsApp audio. Critical details (booking) text me bhi jayengi. STT confidence kam → dobara bolne/type karne ko kaho. TTS fail → text. Ek voice turn ≈ ₹0.85; cost scenarios PRD Section 15 me hain.
 
@@ -775,10 +826,12 @@ Poori test file me 11 tests hain: HMAC valid/tampered/missing, grounding block/a
 | Integration | Booking service + real Postgres | M1 |
 | Concurrency | 20 parallel bookings same slot → exactly 1 success | M1 |
 | Replay | Same webhook 5 baar → 1 action | M4 |
-| Failure | LLM 429, TTS down, Qdrant down | M3–M5 |
+| Failure | LLM 429, TTS down, Vector store down | M3–M5 |
 | E2E | Test number: text booking, voice FAQ, handoff | M4–M5 |
 
 **Evals:** 50 cases (PRD Section 13 split), 10 holdout, **6 adversarial** (injection, data leak, off-topic) — PRD 12.1 ke action items ke hisaab se ye khud chalane hain. Pass rate pichhle run se kam → revert. Critical failure (invented price, data leak, unconfirmed booking) = release block.
+
+**Eval result (✅ 20 Dec 2026):** Answer-level runner (`evals/run_answer.py`) asal agent chalata hai aur jawab ke saath **DB state** bhi verify karta hai (booking/handoff rows, live prices) — sirf text match nahi. Final run: **50/50 (100%)**, holdout **10/10**, saari categories 100%; turn latency **p95 4.88s** (57 turns); average **556 input + 18 output tokens** per conversation; asal LLM cost **₹0** (Gemini/Groq free tier). Proof: `proof/m5/06-eval-table.txt` + raw JSON. Full pytest suite bhi green hai: **64 passed** (20 Dec 2026).
 
 **Observability:** Har turn par trace ID, route, tools, retrieval scores, tokens, latency, estimated cost, handoff reason — Langfuse + `usage_log`. Phone numbers masked (Section 5.4). Security events alag table me (Section 4.4).
 
@@ -788,12 +841,12 @@ Poori test file me 11 tests hain: HMAC valid/tampered/missing, grounding block/a
 
 | Hissa | Free badal + limit |
 |---|---|
-| Hosting | Laptop local + ngrok; deploy proof Render Free (15 min idle = sleep, jagne me ~1 min) |
+| Hosting | Laptop local + ngrok; deploy proof **Render Free** par (15 min idle sleep, lagbhag 1 min wake — demo se pehle warm karo) |
 | DB | Docker Postgres → Neon Free (100 CU-hr/mahina; polling mana hai) |
 | WhatsApp | Meta test number (5 recipients) + 1,000 free service replies/mahina; System User token |
 | LLM | Eval gate se primary; Groq limits console se verify |
 | Embeddings | Gemini 768 primary |
-| Vector DB | Qdrant local Docker; Cloud Free (1GB RAM/4GB disk; 1 hafte idle suspend, 4 hafte delete) |
+| Vector DB | Local: Qdrant Docker; Cloud demo: Pinecone Starter Free (2 GB, 5 indexes, card nahi; us-east-1 only) |
 | Voice | Sarvam primary (966.58 credits, 16 Dec 2026); deployed fallback text |
 | n8n | Self-host Docker Community; bechne se pehle licence check |
 | Traces | Langfuse cloud Hobby |
@@ -802,11 +855,24 @@ Poori test file me 11 tests hain: HMAC valid/tampered/missing, grounding block/a
 
 **Docker Compose:** `app` · `postgres` · `qdrant` · `n8n` (P3 se). `docker compose up` se local chalna chahiye — ye DoD ka hissa hai.
 
-**Demo-day checklist:** PRD Section 14.3 — service warm, Qdrant active, token valid, quota bacha, Sarvam balance, smoke test, backup video.
+**Demo-day checklist:** PRD Section 14.3 — service warm, vector store ready (cloud: Pinecone index; local: Qdrant up), token valid, quota bacha, Sarvam balance, smoke test, backup video.
+
+**Live status (20 Dec 2026):** Demo **live** hai — https://whatsapp-ai-employee-os.onrender.com (Render Free + Neon Postgres + Pinecone; commit `35964a5`). Neon par migration `a1b2c3d4e5f6` (handoff reason `unknown_price`) applied hai. Real WhatsApp phone tests pass: Sunday closed-day par kal ke slots, Facial ₹800 (services table), RAG jawab bina source line ke, off-topic (IPL) par scope reply. Cloud booking pehle hi proven hai (Appointment ID 1, 20 Dec 2026).
 
 ---
 
 ## 13. Repo Structure (fixed — iske bahar file banana mana hai)
+
+**22 Dec 2026 GitHub check:** asal repo me root par `.agents, app, docs, evals,
+prompts, scripts, tests` folders hain. Alag client/frontend folder nahi hai —
+dashboard ka code `app/templates` (Jinja2 HTML) aur `app/static` (CSS/JS/images)
+me hai. App folder ke andar structure saaf hai; clutter root par hai:
+`package.json`, `package-lock.json`, `neon.ts` (Node wale files Python project ke
+root me) aur `STATE.md`, `TESTING.md`, `DEBUGGING.md`, `phase-checklist.md`
+(docs me hone chahiye the). Inki safai M6 Step 0 me hai (`m6-plan-v2.md`):
+pehle check ki har file kis kaam ki hai, bina check delete/move nahi.
+Dashboard stack pakka: **FastAPI + Jinja2 templates + simple CSS + vanilla JS**,
+React abhi nahi (PRD non-goal, ui.md technology niyam).
 
 ```
 whatsapp-ai-employee-os/
@@ -899,8 +965,8 @@ whatsapp-ai-employee-os/
 | M2 Agent core | 2 | `/chat/stream`, llm.py, supervisor, booking + support | Text booking without WhatsApp |
 | M3 RAG + evals | 3 | Ingest, retrieval, threshold, grounding, 20 cases | Unknown price → handoff |
 | M4 WhatsApp | 4 | Webhook, signature, durable inbox, idempotency, buttons | Real phone booking; replay pass |
-| M5 Voice + proof | 5 | Sarvam, deploy, Langfuse, 50 evals | Resume-ready: video + eval table |
-| M6 Differentiators | 6+ | MCP, dashboard, n8n, Calendar/Sheets | Bahari MCP client se booking |
+| M5 Voice + proof | 5 | Sarvam, deploy, Langfuse, 50 evals | Resume-ready: video + eval table — **9/10 complete (20 Dec 2026)**: eval 50/50 + deploy live; demo video M6 ke baad (user faisla) |
+| M6 Differentiators | 6+ | Steps me bandha hai (`m6-plan-v1.md`): Step 1 customer WhatsApp experience (tappable slots, preview parity) → Step 2 Admin Dashboard S-1…S-11 + animation/sound → Step 3 owner approval → Step 4 documents/onboarding → Step 5 apna MCP server → Step 6 n8n + Sheets/Calendar → Step 7 hardening + rerank | Bahari MCP client se booking; har step ka proof preview se match karta asli screenshot |
 | M7 Extensions | Baad me | HubSpot, research, invoice | Optional |
 
 **Pehle 5 din:** 1) Repo + venv + `/health` + security tests 2) Docker Postgres + Alembic migration 3) `check_slots`/`book_appointment` service + tests 4) Seed: fake salon 5) `llm.py` + ek tool-calling call Hinglish me.
@@ -970,13 +1036,14 @@ whatsapp-ai-employee-os/
 
 ## 18. References (checked 17 Dec 2026)
 
-- PyPI: FastAPI 0.168.1 (14 Dec 2026), LangGraph 1.3.3 (12 Dec 2026), LangChain 1.6.0 (10 Dec 2026), Pydantic 2.14.4, SQLAlchemy 2.1.10, qdrant-client 1.20.1, google-genai 3.9.0, PyJWT 2.15.1, sarvamai 0.1.50 (27 Nov 2026)
+- PyPI: FastAPI 0.168.1 (14 Dec 2026), LangGraph 1.3.3 (12 Dec 2026), LangChain 1.6.0 (10 Dec 2026), Pydantic 2.14.4, SQLAlchemy 2.1.10, qdrant-client 1.20.1, pinecone 11.0.0 (11 Dec 2026), google-genai 3.9.0, PyJWT 2.15.1, sarvamai 0.1.50 (27 Nov 2026)
 - Google: `google-generativeai` Python SDK deprecated, EOL 30 Nov 2025 — unified `google-genai` use karo (github.com/google-gemini/deprecated-generative-ai-python)
 - FastAPI docs: JWT ke liye PyJWT + pwdlib (python-jose/passlib unmaintained)
 - Voyage docs: `voyage-4-lite` dimensions 256/512/1024/2048 (docs.voyageai.com/docs/embeddings)
-- Qdrant docs: free cluster 1 hafte idle suspend, 4 hafte delete (qdrant.tech/documentation/cloud/create-cluster/)
+- Qdrant docs: free cluster 1 hafte idle suspend, 4 hafte delete (qdrant.tech/documentation/cloud/create-cluster/) — yahi wajah hai ki cloud demo Pinecone par gaya
+- Pinecone: Starter free (2 GB, 5 indexes, card nahi; us-east-1 only); SDK v11 (PyPI pinecone 11.0.0, 11 Dec 2026, API 2026-10) — index **classic spec-style** (`dimension=768`, `metric="cosine"`, `ServerlessSpec(aws, us-east-1)`) me banao; schema-style index classic vector writes reject karta hai (19 Dec 2026 live test me verified)
 - Meta policy: general-purpose chatbots barred 15 Jan 2026; business customer AI allowed (TechCrunch, 18 Oct 2025)
 
 ---
 
-*Saathi files: `api.md` (endpoints) · `database.md` (schema). Screens: `ui.md` v2.5 (preview Space + Figma reference).*
+*Saathi files: `api.md` v1.4 (endpoints) · `database.md` v3.3 (schema). Screens: `ui.md` v2.7 (preview Space + Figma reference). M6 steps: `m6-plan-v1.md`.*

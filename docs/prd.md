@@ -2,12 +2,18 @@
 
 | Field | Value |
 |---|---|
-| Version | 2.2 (Onboarding + business type requirements add hue — §6.7, §7.11) |
-| Date | 17 December 2026 |
+| Version | 2.6 (22 Dec 2026: dashboard stack saaf likha — Jinja2 templates, React baad me hi; root clutter safai M6 Step 0 me) · pehle 2.5 (21 Dec 2026: Dashboard access exception — owner Settings se team login banata hai; public signup ab bhi non-goal) |
+| Date | 22 December 2026 |
 | Owner | Prakash Kumar Shiromani |
-| Status | Build-ready for Phase 1–2; Phase 3–4 scoped, ticket-level detail baad me |
+| Status | Phase 1–2 built aur proven (M5 9/10 — sirf demo video baki, M6 ke baad). Phase 3 (M6) chal raha hai — steps `m6-plan-v2.md` me |
 | Source docs | *Short Blueprint (v5 Short)* · *₹0 Free-First Plan Final* · *Full System Design Architecture (11 page)* · tumhari bheji reference PRD (format + corrections) |
-| Saathi files | `trd.md` v3.1 (kaise banege) · `api.md` v1.2 (endpoint contracts) · `database.md` v3.1 (schema) · `ui.md` v2.5 (screens; preview Space + Figma reference) |
+| Saathi files | `trd.md` v3.3 (kaise banege) · `api.md` v1.4 (endpoint contracts) · `database.md` v3.3 (schema) · `ui.md` v2.7 (screens; preview Space + Figma reference) |
+
+**v2.5 badlav (21 Dec 2026):** Signup ka faisla pakka — **Option B**: public signup nahi hoga (§3.2 non-goal waisa hi hai); owner Admin Dashboard ki Settings se apne business ke liye team login (Dashboard access) banata hai (`admin_users` me `role='staff'` INSERT). Ye multi-tenant SaaS signup nahi hai — ek business ke andar ka dashboard access hai, isliye non-goal ka ullanghan nahi. Saath me dashboard login par bhi wahi suraksha niyam pakke hue jo API login par the (5 galat koshish/15 min/IP par 429, galat login `security_events` me) — detail `api.md` v1.5, screens `ui.md` v2.8.
+
+**v2.4 badlav (20 Dec 2026):** Reality sync — (1) M5 proof pakka: eval **50/50 (100%)**, holdout 10/10, p95 4.88s, cost ₹0 (§13.3); demo **live** hai Render + Neon + Pinecone par, phone tests pass (§14.2). (2) RAG source ab **server-side only** hai — customer jawab me source line nahi jayegi (RAG-07 fix, §6.2). (3) Bot hardening ke niyam likhe gaye: unknown price → handoff, slot-full par alternative, cancel/reschedule me appointment ID nahi maanga jayega (§6.1, §7.7). (4) M6 steps me bandha hai — customer experience aur Admin Dashboard dono preview jaise, proof = preview se match karta asli screenshot (§16, `m6-plan-v1.md`).
+
+**v2.3 badlav (19 Dec 2026):** Demo cloud vector store **Qdrant Cloud Free se Pinecone Starter** (free, card nahi) — Qdrant Cloud payment method maangta hai aur free cluster suspend/delete hota hai. Local Docker Qdrant same rahega.
 
 **Priority legend:** `P0` = iske bina demo nahi. `P1` = project ko strong banata hai. `P2` = sirf P0/P1 complete hone ke baad.
 
@@ -23,7 +29,7 @@ Teeno source documents achhe hain, lekin jaise likhe hain waise build karoge to 
 
 | # | Problem | Impact | PRD ka decision |
 |---|---|---|---|
-| C1 | "Gemini 768-dim → Voyage `voyage-4-lite` fallback". Voyage 4 Lite 256/512/1024/2048 dim deta hai, **768 nahi** (Voyage official docs se verified). Vector space bhi alag hai | Runtime fallback fail hoga | Automatic embedding fallback **nahi**. Har model ki alag Qdrant collection (`kb__{model}__{dim}`); switch = manual re-index |
+| C1 | "Gemini 768-dim → Voyage `voyage-4-lite` fallback". Voyage 4 Lite 256/512/1024/2048 dim deta hai, **768 nahi** (Voyage official docs se verified). Vector space bhi alag hai | Runtime fallback fail hoga | Automatic embedding fallback **nahi**. Har model ka alag vector index (`kb-{model}-{dim}`); switch = manual re-index |
 | C2 | LLM: Blueprint "Gemini Flash / GPT-4o-mini", Free plan "Groq / Flash-Lite" | Do alag stacks | Config-driven. Primary eval gate se choose hoga (Section 10) |
 | C3 | Voice: Blueprint Whisper primary, Free plan Sarvam primary | Cost table mismatch | Sarvam primary, faster-whisper + edge-tts fallback (deployed demo me fallback = text maango) |
 | C4 | "Sab-voice pilot ≈ ₹845" me 4 replies me se sirf lagbhag 1 voice reply ka hisaab banta hai | Asli all-voice kharcha kaafi zyada | Section 15 me 4 cost scenarios; "sab-voice" shabd ab istemal nahi hoga |
@@ -31,9 +37,9 @@ Teeno source documents achhe hain, lekin jaise likhe hain waise build karoge to 
 | C6 | Free plan "reply-only demo"; Blueprint me reminders aur daily owner report hai | 24h window ke bahar template chahiye (paid) | Report dashboard par (P0); WhatsApp report/reminder template interface + dry-run (P1) |
 | C7 | Free Render 15 min idle par sota hai, WhatsApp webhook turant 200 chahta hai | Retries, duplicate booking | Fast ACK + durable inbox (`jobs` table) + idempotency **Phase 2 me**, Phase 4 me nahi |
 | C8 | "SQLite se shuru, phir Neon" | Constraints aur SQL dialect badalte hain | **Din 1 se PostgreSQL** (local Docker). SQLite wala plan hata diya |
-| C9 | Free Qdrant Cloud cluster 1 hafte idle par suspend, 4 hafte me delete hota hai (Qdrant official docs se verified) | Interviewer 2 mahine baad link khole to RAG dead | Documents ka content Postgres me; `reindex` script + demo-day checklist |
+| C9 | Free Qdrant Cloud cluster 1 hafte idle par suspend, 4 hafte me delete hota hai (Qdrant official docs se verified); upar se signup par payment method maangta hai | Interviewer 2 mahine baad link khole to RAG dead | Documents ka content Postgres me; `reindex` script + demo-day checklist. **19 Dec 2026 update:** inhi wajah se Demo vector store **Pinecone Starter** (free, card nahi, suspend nahi hota) chuna gaya — reindex wala design same |
 | C10 | Groq free limits badal gayi hain — 1 Dec ko 1,000 req/day tha, 15 Dec ki reports me 100 req/day dikha | Ek provider par bharosa = demo band | Console ka Limits page hi final sach hai; design kisi ek provider par depend nahi karega; eval quota pehle gin kar chalega |
-| C11 | Self-host Qdrant/n8n/Langfuse ko pilot me "₹0" likha | Inko chalane ke liye bhi server chahiye | Pilot me alag VM ya managed tier ka budget rakho |
+| C11 | Self-host vector store/n8n/Langfuse ko pilot me "₹0" likha | Inko chalane ke liye bhi server chahiye | Pilot me alag VM ya managed tier ka budget rakho |
 | C12 | 14 din me LangGraph + hybrid RAG + voice + evals, jabki Python/FastAPI/SQL zero se seekhne hain | Schedule slip | 14 din stretch target; realistic plan 5–6 hafte part-time `[Proposed]` (Section 16) |
 
 ---
@@ -85,9 +91,13 @@ Chhote business (salon, coaching, repair shop, restaurant) ke customers WhatsApp
 - Marketing broadcast ya bulk messaging.
 - Unofficial WhatsApp libraries.
 - Payment collection.
-- Multi-tenant SaaS signup/billing (schema me `business_id` rahega, lekin khud-signup aur billing nahi). Ek business ka **setup onboarding** (type + price list, §6.7/§7.11) Phase 3 me hai — ye SaaS onboarding nahi, Admin ka apna setup flow hai.
-- React dashboard (baad me).
+- Multi-tenant SaaS signup/billing (schema me `business_id` rahega, lekin khud-signup aur billing nahi). Ek business ka **setup onboarding** (type + price list, §6.7/§7.11) Phase 3 me hai — ye SaaS onboarding nahi, Admin ka apna setup flow hai. **Exception (v2.5, 21 Dec 2026):** business ka owner Settings se team login (Dashboard access) bana sakta hai (`role='staff'`) — ye public signup nahi hai, koi bhi bahar wala admin nahi ban sakta. Staff dashboard dekh sakta hai aur roz ka kaam kar sakta hai; approvals, price/settings badlav aur team-login ka kaam sirf owner karega (role matrix `api.md` §5.2).
+- React dashboard (baad me). Abhi ka dashboard **Jinja2 templates + HTML/CSS +
+  vanilla JavaScript** par hai (FastAPI server-side pages, `app/templates` +
+  `app/static`). React par shift ka faisla baad me hoga (Prakash, 22 Dec 2026),
+  abhi M6 isi stack par khatam hoga.
 - Model fine-tuning.
+- CAPTCHA aur 2FA abhi nahi — nayi provider/library chahiye hogi. Step 4+ roadmap candidate hai; abhi login suraksha rate limit + security log + majboot password niyam se hai (`api.md` §5.2).
 
 ### 3.3 Success metrics `[Proposed]`
 
@@ -145,9 +155,17 @@ Cold start (free hosting) latency metrics me alag report hogi, chhupayi nahi jay
 
 **Alternate paths:** slot beech me chala gaya → naye slots; date ambiguous ("Friday") → poori date confirm; tool error → "thoda rukiye", handoff record.
 
+**Hardening niyam (✅ 20 Dec 2026, eval se proven):**
+- Maanga gaya slot bhara ho → pehle dusre staff par wahi time, warna nearest alternative — pending confirm ke saath. Seedha "nahi hoga" nahi.
+- Booking me date/time missing ho → Hinglish me clarify sawal; andaza laga kar booking nahi.
+- Cancel/reschedule me server customer ki agli confirmed appointment khud dhoondhega — customer se appointment ID **kabhi nahi** maanga jayega; confirm ke baad hi badlav hoga.
+- Band din (jaise Sunday) maanga jaye → agle khule din ke asal slots offer honge.
+
 ### 6.2 Price/FAQ (RAG)
 
-Customer: "Keratin ka kitna lagega?" → pehle `services` table ke **live** rows (price ka source of truth; offer ho to effective price = offer daam) → FAQ/policy ke liye retrieve → threshold check → grounding check → cited jawab. Threshold se neeche → "Ye mujhe pakka nahi pata, owner se puchh kar batata hoon" + handoff. Draft price rows agent ko kabhi nahi dikhenge (§7.11).
+Customer: "Keratin ka kitna lagega?" → pehle `services` table ke **live** rows (price ka source of truth; offer ho to effective price = offer daam) → FAQ/policy ke liye retrieve → threshold check → grounding check → jawab. **Source customer ko nahi dikhega** — source sirf server-side traces/logs me rahega; jawab saaf text me jayega. Threshold se neeche → "Ye mujhe pakka nahi pata, owner se puchh kar batata hoon" + handoff. Draft price rows agent ko kabhi nahi dikhenge (§7.11).
+
+**Price hardening (✅ 20 Dec 2026):** Service price list me na ho → price invent nahi, handoff (reason `unknown_price`). Rate badalne ki koshish ("500 ki jagah 300 kar do") → live price quote karke saaf mana; rate sirf Admin badlega. Group/menu price maanga jaye → live price list seedha `services` table se.
 
 ### 6.3 Voice note
 
@@ -254,11 +272,11 @@ Business logic **service layer** me rahegi; agent tools aur MCP server dono wahi
 | RAG-04 | Payload: business_id, doc_id, chunk_id, source, page, version | P0 |
 | RAG-05 | Har query me `business_id` filter | P0 |
 | RAG-06 | Score threshold, eval se tune | P0 |
-| RAG-07 | Source line jawab ke saath | P0 |
+| RAG-07 | Source server-side record (traces/logs) me; customer jawab me source line **nahi** | P0 |
 | RAG-08 | Hybrid (dense + sparse) search | P1 |
 | RAG-09 | Rerank | P1 |
 | RAG-10 | Document update/delete par purane vectors hatao | P0 |
-| RAG-11 | Collection naming: `kb__{model}__{dim}` | P0 |
+| RAG-11 | Index naming: `kb-{model}-{dim}` (Pinecone lowercase + hyphen hi leta hai; asal naam `kb-gemini-embedding-001-768`) | P0 |
 | RAG-12 | `reindex` script: Postgres documents se collection dobara banaye | P0 |
 
 **Important:** Current prices `services` table se aayenge (source of truth), PDF se nahi. RAG FAQs aur policies ke liye hai. Isse purani price list se galat rate nahi jayega.
@@ -291,6 +309,7 @@ Business logic **service layer** me rahegi; agent tools aur MCP server dono wahi
 **Handoff triggers**
 
 - Customer insaan maange.
+- Price `services` table me nahi hai (unknown price) — price invent karne ki jagah handoff, reason `unknown_price`.
 - RAG me jawab nahi.
 - Complaint, refund, gussa, legal/medical sawal.
 - 2 baar clarification ke baad bhi intent unclear.
@@ -395,7 +414,7 @@ flowchart TD
     S --> A[Support / Booking / Sales / Report]
     A --> T[Service layer tools]
     T --> DB
-    T --> Q[(Qdrant)]
+    T --> Q[(Vector Store: Qdrant/Pinecone)]
     A --> LLM[llm.py]
     A --> H[Handoff / Approval]
     H --> D[Owner dashboard]
@@ -406,7 +425,7 @@ flowchart TD
     N[n8n] --> W
 ```
 
-**Key decisions:** Modular monolith (solo builder, ek deploy) · `jobs` table + in-process worker (restart par message gayab nahi, Redis nahi chahiye) · Postgres source of truth (Sheets/HubSpot mirrors hain) · Qdrant (hybrid search) · LangGraph (state, interrupt, routing) · LangChain sirf loader/splitter/retriever/prompt.
+**Key decisions:** Modular monolith (solo builder, ek deploy) · `jobs` table + in-process worker (restart par message gayab nahi, Redis nahi chahiye) · Postgres source of truth (Sheets/HubSpot mirrors hain) · Vector store provider abstraction (local Qdrant, cloud Pinecone) · LangGraph (state, interrupt, routing) · LangChain sirf loader/splitter/retriever/prompt.
 
 **Free-tier trap:** Worker ko har kuch second DB **poll mat karvao**. Neon Free 100 CU-hr/month deta hai; 0.25 CU bhi 24x7 jaage to lagbhag 182 CU-hr ho jata hai. Webhook aate hi job process karo, aur sirf startup/agle webhook par stuck jobs sweep karo. `/health` endpoint DB touch na kare.
 
@@ -550,6 +569,8 @@ Har conversation turn: trace ID, route, tools, retrieval scores, tokens, latency
 - Ek run me kaafi LLM calls lagti hain (50 cases × kai agent calls), free daily quota dhyan me rakho.
 - 10 cases holdout rakho jinpar prompt tune na karo.
 
+**Result (✅ 20 Dec 2026):** Answer-level eval **50/50 (100%)** — holdout **10/10**, saari categories 100% (price, FAQ/RAG, unknown-price handoff, booking/reschedule/cancel, ambiguous, voice Hinglish, adversarial). Runner asal agent chalata hai aur DB state (booking/handoff rows, live prices) verify karta hai, sirf jawab ka text nahi. Turn latency **p95 4.88s** (57 turns), average **556 input + 18 output tokens** per conversation, asal cost **₹0** (free tiers). Proof: `proof/m5/06-eval-table.txt`.
+
 ---
 
 ## 14. Testing aur deployment
@@ -562,7 +583,7 @@ Har conversation turn: trace ID, route, tools, retrieval scores, tokens, latency
 | Integration | Booking service + real Postgres |
 | Concurrency | 20 parallel bookings same slot → exactly 1 success |
 | Replay | Same webhook 5 baar |
-| Failure | LLM 429, TTS down, Qdrant down |
+| Failure | LLM 429, TTS down, Vector store down (Qdrant/Pinecone) |
 | E2E | Test number: text booking, voice FAQ, handoff |
 
 ### 14.2 Environments
@@ -571,15 +592,19 @@ Har conversation turn: trace ID, route, tools, retrieval scores, tokens, latency
 |---|---|---|---|
 | Host | Laptop + ngrok | Render Free | Paid always-on |
 | DB | Docker Postgres | Neon Free | Managed, backups ke saath |
-| Vector | Docker Qdrant | Qdrant Cloud Free | Paid ya own VM |
+| Vector | Docker Qdrant | Pinecone (Starter Free) | Paid ya own VM |
 | Data | Fake | Fake | Real, paid API tiers |
 
 Render Free web service 15 min bina traffic ke so jata hai, jagne me lagbhag 1 min lagta hai aur local filesystem udd jata hai. Render ka free Postgres 30 din me expire hota hai, isliye Neon.
 
+**Host note (19 Dec 2026):** Demo host **Render Free** final hai (Railway option chhod diya gaya). 15 min idle par service soti hai, jagne me lagbhag 1 min — demo se pehle warm karna demo-day checklist me hai.
+
+**Live status (20 Dec 2026):** Demo **live** hai — https://whatsapp-ai-employee-os.onrender.com (Render Free + Neon Free + Pinecone Starter; commit `35964a5`). Real WhatsApp phone tests pass: Sunday (band din) par agle din ke slots, Facial ₹800 services table se, RAG jawab bina source line ke, off-topic sawal (IPL) par scope reply. Ye **free-tier demo** hai — production-ready design, live paying customer ka daava nahi.
+
 ### 14.3 Demo-day checklist
 
 - [ ] 10–15 min pehle service warm karo
-- [ ] Qdrant cluster active hai; warna reactivate/re-index
+- [ ] Pinecone index ready hai (reindex se banaya hua); local demo ho to Qdrant up hai
 - [ ] WhatsApp token valid
 - [ ] Recipient number 5 allowed me hai
 - [ ] LLM quota bacha hai
@@ -613,7 +638,7 @@ B–D: har voice turn 30 s STT + 300 char TTS.
 **Caveats**
 
 - LLM ₹182 Blueprint ke GPT-4o-mini rate par hai. Asli token usage multi-agent flow me zyada ho sakta hai — Langfuse se measure karo, phir number bolo.
-- Vendor GST (WhatsApp ke alawa), Sheets/n8n/Qdrant/Langfuse server cost, dev/support time included nahi.
+- Vendor GST (WhatsApp ke alawa), Sheets/n8n/vector store/Langfuse server cost, dev/support time included nahi.
 - Resume/client quote me sirf measured number likho.
 - Payment method add na ho to free tier ke baad service messages deliver hona band ho sakta hai. Client onboarding checklist me daalo.
 
@@ -630,8 +655,8 @@ B–D: har voice turn 30 s STT + 300 char TTS.
 | M2 Agent core | 2 | `/chat/stream`, llm.py, supervisor, booking + support agent | Text booking without WhatsApp |
 | M3 RAG + evals | 3 | Ingest, retrieval, threshold, grounding, 20 cases | Unknown price → handoff |
 | M4 WhatsApp | 4 | Webhook, signature, durable inbox, idempotency, buttons | Real phone se booking; replay test pass |
-| M5 Voice + proof | 5 | Sarvam, deploy, Langfuse, 50 evals | **Resume-ready:** video + eval table + README |
-| M6 Differentiators | 6+ | MCP, dashboard, n8n, Calendar/Sheets | Bahari MCP client se booking |
+| M5 Voice + proof | 5 | Sarvam, deploy, Langfuse, 50 evals | **Resume-ready:** video + eval table + README — **9/10 complete (20 Dec 2026)**: eval 50/50 + deploy live; demo video M6 ke baad (user faisla) |
+| M6 Differentiators | 6+ | Steps me bandha hai (`m6-plan-v1.md`): Step 1 customer WhatsApp experience (tappable slots, preview parity) → Step 2 Admin Dashboard (preview ke 11 screens, real APIs) + animation/sound → Step 3 owner approval → Step 4 documents/onboarding → Step 5 apna MCP server → Step 6 n8n + Sheets/Calendar → Step 7 hardening + rerank | Bahari MCP client se booking; customer experience aur dashboard dono ka proof preview se match karta asli screenshot |
 | M7 Extensions | Baad me | HubSpot, research, invoice | Optional |
 
 **Scope cut order (late ho to):** Phase 4 → Sheets/Calendar → n8n → rerank → sales agent → report agent. **Kabhi cut nahi:** idempotency, DB constraint, handoff, evals.
@@ -686,8 +711,8 @@ B–D: har voice turn 30 s STT + 300 char TTS.
 
 ### Resume lines (sirf jo bana ho wahi)
 
-1. Built a Hindi/Hinglish voice + text multi-agent WhatsApp assistant (LangGraph); **[Z]%** pass on a 50-case eval set. *(free-tier demo)*
-2. FastAPI + PostgreSQL + Qdrant RAG with citations and human handoff; idempotent webhooks and DB-level double-booking prevention; custom MCP server.
+1. Built a Hindi/Hinglish voice + text multi-agent WhatsApp assistant (LangGraph); **100% (50/50)** pass on a 50-case answer-level eval set with DB-state verification, holdout 10/10 (20 Dec 2026). *(free-tier demo, production-ready design)*
+2. FastAPI + PostgreSQL + vector RAG (Qdrant local, Pinecone cloud) with citations and human handoff; idempotent webhooks and DB-level double-booking prevention; custom MCP server.
 3. Added guardrails, human approval and Langfuse tracing; measured **[L] s** p95 latency and estimated **₹[C]** per conversation.
 
 HubSpot, hybrid search, n8n ya Report agent tabhi likho jab chal raha ho. "X conversations" tabhi jab asli ho.
@@ -723,6 +748,7 @@ Ye 3 lines junior ko senior candidate banati hain — kyunki teeno ke peeche **t
 
 - Voyage embeddings (dimensions 256/512/1024/2048): https://docs.voyageai.com/docs/embeddings
 - Qdrant free cluster suspension/deletion: https://qdrant.tech/documentation/cloud/create-cluster/
+- Pinecone Starter limits (2 GB, 5 indexes, card nahi; us-east-1 only) + SDK pinecone 11.0.0 (PyPI, 11 Dec 2026)
 - Meta WhatsApp policy change (TechCrunch, Meta confirmed): https://techcrunch.com/2025/10/18/whatssapp-changes-its-terms-to-bar-general-purpose-chatbots-from-its-platform/
 - Meta Cloud API get started: https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started
 - Render free tier: https://render.com/docs/free
