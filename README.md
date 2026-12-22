@@ -29,59 +29,168 @@ An AI "employee" for small businesses that answers customers on WhatsApp — boo
 
 ```mermaid
 flowchart TD
-    C[Customer on WhatsApp<br/>text / voice note / button tap]
-    OWNER[Business owner<br/>Admin Dashboard, PWA]
-
-    subgraph META_BOX[Meta]
-        META[WhatsApp Cloud API<br/>test number]
+    subgraph CLIENTS[Clients]
+        C[Customer on WhatsApp<br/>text / voice note / button + slot-list tap]
+        OWNER[Business owner / staff<br/>phone or desktop browser]
     end
 
-    subgraph APP[FastAPI app - modular monolith]
-        WH[app/api/webhook.py<br/>HMAC verify: app/security/hmac_verify.py]
-        INBOX[(Durable inbox<br/>messages + jobs tables<br/>wa_message_id UNIQUE = idempotency)]
-        WORKER[app/worker/jobs.py<br/>per-customer advisory lock = ordering]
-        AGENT[LangGraph agent<br/>app/agents/graph.py + supervisor.py + nodes.py<br/>interrupt = owner approval pause]
-        TOOLS[app/tools/registry.py<br/>check_slots / book / prices / handoff]
-        SVC[app/services/<br/>slots.py - booking.py - approval.py - handoff.py<br/>Hinglish date parsing, slot + discount logic]
-        GROUND[app/security/grounding.py<br/>unverified number in reply = block]
-        DASH[app/api/dashboard.py + auth.py + admin.py<br/>Jinja2 templates + app/static<br/>login, bookings, approvals, reports]
-        CHAN[app/channels/whatsapp.py<br/>send text / buttons / slot lists<br/>24h window guard, media up/download]
+    subgraph META_BOX[Meta platform]
+        META[WhatsApp Cloud API<br/>free test number, WABA subscribed_apps]
+    end
+
+    subgraph EDGE[Edge - FastAPI routers, app/api/]
+        WH[webhook.py<br/>GET verify + POST messages]
+        CHATAPI[chat.py<br/>test-chat stream for demos]
+        AUTH[auth.py<br/>login, session cookie, rate limit]
+        ADMIN[admin.py<br/>handoff queue + admin APIs]
+        DASH[dashboard.py + dashboard_q60.py<br/>bookings, approvals, leads, report,<br/>services, documents, notifications, settings]
+    end
+
+    subgraph SECURITY[Security - app/security/]
+        HMAC[hmac_verify.py<br/>signature check on raw body]
+        GROUND[grounding.py<br/>unverified number in reply = block]
+        JWT[jwt_auth.py - rate_limit.py - pii.py<br/>auth, abuse limits, PII masking]
+    end
+
+    subgraph ASYNC[Async processing]
+        INBOX[(Durable inbox in Postgres<br/>messages + jobs<br/>wa_message_id UNIQUE = idempotency)]
+        WORKER[app/worker/jobs.py<br/>job claim + stuck-job sweep<br/>per-customer advisory lock = ordering]
+    end
+
+    subgraph AGENT_BOX[Agent core - app/agents/]
+        GRAPH[graph.py<br/>LangGraph state machine<br/>Postgres checkpointer, memory fallback]
+        SUP[supervisor.py<br/>intent routing: booking / price / FAQ /<br/>discount / handoff / small talk]
+        NODES[nodes.py + state.py<br/>pending action, slot prefetch,<br/>confirm card, language mirror]
+        INTERRUPT{{interrupt<br/>discount beyond owner limit:<br/>graph pauses, state saved}}
+    end
+
+    subgraph DOMAIN[Domain services - app/services/ + app/tools/]
+        TOOLS[tools/registry.py + schemas.py<br/>check_slots / book / prices / handoff]
+        SLOTS[slots.py<br/>Hinglish date-time parsing, Asia/Kolkata<br/>open days, staff mapping, slot maths]
+        BOOK[booking.py<br/>confirm-first write, price snapshot<br/>double-booking blocked in DB]
+        APPR[approval.py<br/>owner limit 500 rupees<br/>approve / reject / counter-offer]
+        HAND[handoff.py<br/>pause bot, owner queue, resolve]
+        REP[reports.py + run_summary.py<br/>bookings, collection, top services]
+    end
+
+    subgraph CHANNEL[Channel - app/channels/]
+        CHAN[whatsapp.py<br/>send text / buttons / slot lists<br/>media upload + download]
+        WIN[window.py<br/>24h WhatsApp window guard]
+    end
+
+    subgraph UI[Dashboard UI - server rendered]
+        TPL[app/templates/*.html<br/>Jinja2: home, bookings, approvals,<br/>leads, handoffs, report, services,<br/>documents, notifications, settings]
+        STATIC[app/static/<br/>CSS + vanilla JS, PWA manifest,<br/>service worker, sounds]
     end
 
     subgraph DATA[Data - Postgres is the source of truth]
-        DB[(PostgreSQL 16<br/>services table = price truth<br/>bookings, customers, handoffs, jobs)]
-        VEC[(Vector store<br/>Qdrant local / Pinecone cloud<br/>business knowledge for RAG)]
+        DB[(PostgreSQL 16<br/>local Docker / Neon cloud<br/>services status=live = price truth<br/>bookings, customers, messages, jobs,<br/>handoffs, approvals, notifications)]
+        MIG[app/db/models.py + migrations + seed.py<br/>Alembic schema, demo salon seed]
+        VEC[(Vector store<br/>Qdrant local / Pinecone cloud)]
+        RAG[app/rag/ingest.py + retrieve.py + reindex.py<br/>business documents to chunks to search]
     end
 
-    subgraph PROVIDERS[Providers]
-        LLM[app/providers/llm.py<br/>Gemini primary, Groq fallback]
-        VOICE[app/providers/voice.py<br/>Sarvam Saaras STT + Bulbul TTS<br/>cache + edge-tts fallback]
-        TRACE[app/providers/tracing.py<br/>Langfuse spans, optional]
+    subgraph PROVIDERS[External providers - app/providers/]
+        LLM[llm.py<br/>Gemini primary, Groq fallback]
+        VOICE[voice.py<br/>Sarvam Saaras STT + Bulbul TTS<br/>TTS cache + edge-tts fallback]
+        EMB[embeddings.py + vector_store.py<br/>qdrant_store.py / pinecone_store.py]
+        TRACE[tracing.py<br/>Langfuse spans, optional, log-only]
+    end
+
+    subgraph HOSTING[Demo hosting - free tier]
+        RENDER[Render Free<br/>FastAPI service, sleeps when idle<br/>/health is DB-free, /docs off in prod]
     end
 
     C -->|message| META
     META -->|POST /webhook| WH
-    WH -->|verify, store, fast 200 ACK| INBOX
+    WH --> HMAC
+    HMAC -->|valid: store + fast 200 ACK| INBOX
+    HMAC -->|invalid signature: 401, nothing stored| META
     INBOX --> WORKER
-    WORKER -->|voice note| VOICE
-    VOICE -->|transcript| AGENT
-    WORKER -->|text / tap| AGENT
-    AGENT <--> LLM
-    AGENT -->|knowledge questions| VEC
-    AGENT --> TOOLS
-    TOOLS --> SVC
-    SVC <--> DB
-    AGENT --> GROUND
+    WORKER -->|voice note: download media| CHAN
+    CHAN --> VOICE
+    VOICE -->|Hinglish transcript| GRAPH
+    WORKER -->|text / button / slot tap| GRAPH
+    GRAPH --> SUP
+    SUP --> NODES
+    NODES <-->|reasoning| LLM
+    NODES -->|knowledge question| RAG
+    RAG --> EMB
+    EMB <--> VEC
+    NODES --> TOOLS
+    TOOLS --> SLOTS
+    TOOLS --> BOOK
+    TOOLS --> HAND
+    SLOTS <--> DB
+    BOOK <--> DB
+    NODES -->|discount ask| APPR
+    APPR --> INTERRUPT
+    INTERRUPT -->|approval record + notification| DB
+    NODES --> GROUND
     GROUND -->|pass| CHAN
-    GROUND -->|fail: pause + handoff record| DB
-    SVC -->|discount beyond limit:<br/>interrupt, wait for owner| DB
-    CHAN -->|text / buttons / slot list / voice note| META
+    GROUND -->|fail: no guess, human handoff| HAND
+    HAND --> DB
+    CHAN --> WIN
+    WIN -->|inside 24h window| META
     META --> C
+    NODES -.->|voice reply when input was voice| VOICE
+    VOICE -.-> CHAN
 
-    OWNER <-->|HTTPS, session login| DASH
+    OWNER <-->|HTTPS| AUTH
+    AUTH --> JWT
+    OWNER <--> DASH
+    OWNER <--> ADMIN
+    DASH --> TPL
+    TPL --> STATIC
     DASH <--> DB
-    DASH -->|approve / reject / counter-offer<br/>resumes the paused agent| AGENT
+    DASH --> REP
+    REP --> DB
+    DASH -->|approve / reject / counter-offer| APPR
+    APPR -->|resume paused graph| GRAPH
+    ADMIN --> HAND
+    CHATAPI --> GRAPH
+    MIG --> DB
     WORKER -.-> TRACE
+    GRAPH -.-> TRACE
+    RENDER -.->|runs| WH
+```
+
+**Booking + discount-approval flow (sequence)**
+
+```mermaid
+sequenceDiagram
+    actor Customer
+    participant Meta as WhatsApp Cloud API
+    participant WH as Webhook (FastAPI)
+    participant DB as Postgres
+    participant Worker as Jobs worker
+    participant Agent as LangGraph agent
+    participant Owner as Owner dashboard
+
+    Customer->>Meta: "Kal 4 baje keratin, 1900 me kar do"
+    Meta->>WH: POST /webhook (signed)
+    WH->>WH: HMAC verify on raw body
+    WH->>DB: store message + job (wa_message_id unique)
+    WH-->>Meta: 200 ACK immediately
+    Worker->>DB: claim job (per-customer advisory lock)
+    Worker->>Agent: run turn with saved state
+    Agent->>DB: check_slots + live price from services table
+    Agent->>Agent: discount 600 beyond owner limit 500
+    Agent->>DB: interrupt - save state + approval record
+    Agent->>Meta: "Owner se poochh kar batata hoon"
+    Meta->>Customer: please wait message
+    Owner->>DB: open Approvals, see request with context
+    Owner->>Agent: approve 1900 (resume interrupt)
+    Agent->>Meta: confirm card - Keratin, kal 4 baje, 1900
+    Meta->>Customer: tap Confirm
+    Customer->>Meta: Confirm
+    Meta->>WH: POST /webhook (button tap)
+    WH->>DB: store message + job
+    Worker->>Agent: resume same conversation
+    Agent->>DB: save booking with price snapshot 1900
+    Agent->>Meta: "Booking confirm ho gayi - Appointment ID ..."
+    Meta->>Customer: confirmation with ID
+    Note over DB,Owner: Booking + notification visible in dashboard
 ```
 
 **One customer turn, end to end**
