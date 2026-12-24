@@ -1,10 +1,17 @@
-{# Step 4 price draft panel — ek hi component, Documents aur
+{# Step 4 price draft panel v2 (24 Dec, Prakash: "or improve karo
+   like a senior ui ux designer") — ek hi component, Documents aur
    Onboarding Step 3 dono jagah. Variables: draft (dict), next_url.
-   draft = {doc_id, rows:[{id,name,price,live_price,diff_label,
-   duration_min}], issues:[{level,code,message}], can_confirm,
-   confirmed, can_rollback}
-   Bucket: rows/issues DB read; row edit/hatao, Confirm, Discard,
-   Rollback sab DB write (backend routes). #}
+   draft = {doc_id, rows:[{id,name,price,price_raw,live_price,
+   live_name,diff_label,diff_kind,duration_min}],
+   summary:{total,changed,new,same,net_label,net_kind},
+   issues:[{level,code,message}], can_confirm, confirmed,
+   can_rollback}
+   Bucket: rows/issues/summary DB read se hisaab; row edit/hatao,
+   Confirm, Discard, Rollback sab DB write (backend routes).
+   Design v2: review-screen pattern (Stripe/Shopify admin jaisa) —
+   upar summary stats ek nazar me, rows read-only saaf lines
+   (naam + samay, price right tabular, farak chip), edit tap par
+   khulta hai (details, bina JS), Confirm sticky bottom bar. #}
 {% if draft %}
 <section class="draft-panel" aria-label="{{ t('documents.draft_title') }}">
   <div class="draft-head">
@@ -16,64 +23,102 @@
     {% endif %}
   </div>
 
+  {% if draft.summary and not draft.confirmed %}
+  <div class="draft-stats" role="group" aria-label="{{ t('documents.draft_summary', total=draft.summary.total, changed=draft.summary.changed, new=draft.summary.new) }}">
+    <div class="draft-stat"><b>{{ draft.summary.total }}</b><span>{{ t('documents.draft_stat_services') }}</span></div>
+    <div class="draft-stat{% if draft.summary.changed %} is-changed{% endif %}"><b>{{ draft.summary.changed }}</b><span>{{ t('documents.draft_stat_changed') }}</span></div>
+    <div class="draft-stat{% if draft.summary.new %} is-new{% endif %}"><b>{{ draft.summary.new }}</b><span>{{ t('documents.draft_stat_new') }}</span></div>
+    <div class="draft-stat is-net diff-{{ draft.summary.net_kind or 'same' }}"><b>{{ draft.summary.net_label or '₹0' }}</b><span>{{ t('documents.draft_stat_net') }}</span></div>
+  </div>
+  {% endif %}
+
   {% if not draft.confirmed %}
-  <p class="draft-old-price">{{ t('documents.draft_bot_old_price') }}</p>
+  <p class="draft-old-price">
+    <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+    <span>{{ t('documents.draft_bot_old_price') }}</span>
+  </p>
   {% endif %}
 
   {% if draft.issues %}
-  <ul class="draft-issues">
-    {% for issue in draft.issues %}
-    <li class="draft-issue {{ 'block' if issue.level == 'block' else 'warn' }}" data-issue-code="{{ issue.code }}">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
-      <span>{{ issue.message }}</span>
-    </li>
-    {% endfor %}
-  </ul>
+  <div class="draft-issues-box">
+    <p class="draft-issues-title">{{ t('documents.draft_issues_title') }}</p>
+    <ul class="draft-issues">
+      {% for issue in draft.issues %}
+      <li class="draft-issue {{ 'block' if issue.level == 'block' else 'warn' }}" data-issue-code="{{ issue.code }}">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+        <span>{{ issue.message }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+  </div>
   {% endif %}
 
   {% if draft.rows %}
-  <div class="draft-table" role="table" aria-label="{{ t('documents.draft_title') }}">
-    <div class="draft-row draft-row-head" role="row">
-      <span role="columnheader">{{ t('services.name') }}</span>
-      <span role="columnheader">{{ t('documents.draft_new_price') }}</span>
-      <span role="columnheader">{{ t('documents.draft_live_price') }}</span>
-      <span role="columnheader">{{ t('documents.draft_diff') }}</span>
-    </div>
+  <div class="draft-list">
     {% for row in draft.rows %}
-    <div class="draft-row" role="row">
-      {% if draft.confirmed %}
-      <span class="draft-name" role="cell">{{ row.name }}</span>
-      <span class="draft-price" role="cell">{{ row.price }}</span>
-      <span class="draft-live" role="cell"><span class="draft-cell-label">{{ t('documents.draft_live_price') }}</span>{% if row.live_price is not none %}{{ row.live_price }}{% else %}—{% endif %}</span>
-      <span class="draft-diff" role="cell"><span class="draft-cell-label">{{ t('documents.draft_diff') }}</span>{{ row.diff_label or '—' }}</span>
-      {% else %}
-      <form class="draft-edit" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/row/{{ row.id }}/edit">
-        <input type="hidden" name="next" value="{{ next_url }}">
-        <label class="draft-field draft-field-name">
-          <span class="sr-only">{{ t('services.name') }}</span>
-          <input name="name" type="text" required value="{{ row.name }}" autocomplete="off" autocorrect="off" spellcheck="false">
-        </label>
-        <label class="draft-field draft-field-price">
-          <span class="sr-only">{{ t('documents.draft_new_price') }}</span>
-          <span class="draft-rs" aria-hidden="true">₹</span>
-          <input name="price_inr" type="number" required min="0" step="1" inputmode="numeric" value="{{ row.price_raw }}">
-        </label>
-        <span class="draft-live" role="cell"><span class="draft-cell-label">{{ t('documents.draft_live_price') }}</span>{% if row.live_price is not none %}{{ row.live_price }}{% else %}—{% endif %}</span>
-        <span class="draft-diff" role="cell"><span class="draft-cell-label">{{ t('documents.draft_diff') }}</span>{{ row.diff_label or '—' }}</span>
-        <label class="draft-field draft-field-dur">
-          <span>{{ t('services.duration_label') }}</span>
-          <input name="duration_min" type="number" min="1" step="1" inputmode="numeric" value="{{ row.duration_min if row.duration_min is not none else '' }}">
-        </label>
-        <button type="submit" class="btn-ghost small draft-save">{{ t('documents.draft_row_save') }}</button>
-      </form>
-      <form class="draft-delete" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/row/{{ row.id }}/delete" data-confirm="{{ t('documents.draft_row_delete_confirm', name=row.name) }}">
-        <input type="hidden" name="next" value="{{ next_url }}">
-        <button type="submit" class="btn-text btn-text-danger draft-row-delete">{{ t('documents.draft_row_delete') }}</button>
-      </form>
-      {% endif %}
+    {% if draft.confirmed %}
+    <div class="draft-item draft-item-done">
+      <span class="draft-item-main">
+        <span class="draft-name">{{ row.name }}</span>
+        {% if row.duration_min %}<span class="draft-sub">{{ row.duration_min }} {{ t('documents.draft_minute') }}</span>{% endif %}
+      </span>
+      <span class="draft-item-price"><b>{{ row.price }}</b></span>
+      <span class="draft-chip diff-{{ row.diff_kind or 'live' }}">{{ row.diff_label or '—' }}</span>
     </div>
+    {% else %}
+    <details class="draft-item diff-{{ row.diff_kind or 'same' }}">
+      <summary class="draft-item-summary" aria-label="{{ row.name }} — {{ t('documents.draft_edit_row') }}">
+        <span class="draft-item-main">
+          <span class="draft-name">{{ row.name }}</span>
+          <span class="draft-sub">
+            {%- if row.duration_min %}{{ row.duration_min }} {{ t('documents.draft_minute') }}{% endif %}
+            {%- if row.live_name and row.live_name != row.name %} · {{ t('documents.draft_matched_live', name=row.live_name) }}{% endif %}
+          </span>
+        </span>
+        <span class="draft-item-price">
+          {% if row.diff_kind in ('down', 'up') and row.live_price %}
+          <s>{{ row.live_price }}</s>
+          {% endif %}
+          <b>{{ row.price }}</b>
+        </span>
+        <span class="draft-chip diff-{{ row.diff_kind or 'same' }}">{{ row.diff_label or '—' }}</span>
+        <span class="draft-edit-btn" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
+          <span>{{ t('documents.draft_edit_row') }}</span>
+        </span>
+      </summary>
+      <div class="draft-item-body">
+        <form class="draft-edit" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/row/{{ row.id }}/edit">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <label class="draft-field draft-field-name">
+            <span>{{ t('services.name') }}</span>
+            <input name="name" type="text" required value="{{ row.name }}" autocomplete="off" autocorrect="off" spellcheck="false">
+          </label>
+          <label class="draft-field draft-field-price">
+            <span>{{ t('documents.draft_new_price') }}</span>
+            <span class="draft-price-wrap"><span class="draft-rs" aria-hidden="true">₹</span>
+            <input name="price_inr" type="number" required min="0" step="1" inputmode="numeric" value="{{ row.price_raw }}"></span>
+          </label>
+          <label class="draft-field draft-field-dur">
+            <span>{{ t('documents.draft_duration') }} ({{ t('documents.draft_minute') }})</span>
+            <input name="duration_min" type="number" min="1" step="1" inputmode="numeric" value="{{ row.duration_min if row.duration_min is not none else '' }}">
+          </label>
+          <div class="draft-item-actions">
+            <button type="submit" class="btn-ghost small draft-save">{{ t('documents.draft_row_save') }}</button>
+          </div>
+        </form>
+        <form class="draft-delete" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/row/{{ row.id }}/delete" data-confirm="{{ t('documents.draft_row_delete_confirm', name=row.name) }}">
+          <input type="hidden" name="next" value="{{ next_url }}">
+          <button type="submit" class="btn-text btn-text-danger draft-row-delete">{{ t('documents.draft_row_delete') }}</button>
+        </form>
+      </div>
+    </details>
+    {% endif %}
     {% endfor %}
   </div>
+  {% if not draft.confirmed %}
+  <p class="draft-edit-hint">{{ t('documents.draft_edit_hint') }}</p>
+  {% endif %}
   {% endif %}
 
   {% if draft.confirmed %}
@@ -85,17 +130,17 @@
     {% endif %}
   {% else %}
   <div class="draft-actions">
-    <form method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/confirm">
+    <form class="draft-confirm-form" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/confirm">
       <input type="hidden" name="next" value="{{ next_url }}">
-      <button type="submit" class="btn-primary btn-block" {% if not draft.can_confirm %}disabled aria-describedby="draft-blocked-{{ draft.doc_id }}"{% endif %}>{{ t('documents.draft_confirm') }}</button>
+      <button type="submit" class="btn-primary btn-block draft-confirm" {% if not draft.can_confirm %}disabled aria-describedby="draft-blocked-{{ draft.doc_id }}"{% endif %}>{{ t('documents.draft_confirm') }}</button>
     </form>
-    {% if not draft.can_confirm %}
-    <p class="draft-blocked" id="draft-blocked-{{ draft.doc_id }}" role="alert">{{ t('documents.draft_blocked') }}</p>
-    {% endif %}
     <form class="draft-discard-form" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/discard" data-confirm="{{ t('documents.draft_discard_confirm') }}">
       <input type="hidden" name="next" value="{{ next_url }}">
       <button type="submit" class="btn-text btn-text-danger draft-discard">{{ t('documents.draft_discard') }}</button>
     </form>
+    {% if not draft.can_confirm %}
+    <p class="draft-blocked" id="draft-blocked-{{ draft.doc_id }}" role="alert">{{ t('documents.draft_blocked') }}</p>
+    {% endif %}
   </div>
   {% endif %}
 </section>

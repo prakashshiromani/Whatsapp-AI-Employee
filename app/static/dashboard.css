@@ -1752,52 +1752,139 @@ button[disabled] { opacity: .55; cursor: not-allowed; }
 .doc-delete-btn:hover { background: var(--bad-bg); }
 .doc-delete-btn svg { width: 19px; height: 19px; }
 
-.draft-panel { margin: 0 12px 12px; padding: 13px 13px 14px; background: var(--brand-soft);
-  border: 1px solid var(--line-strong); border-radius: var(--r-card); }
-.draft-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
-.draft-head b { font-size: 14.5px; font-weight: 800; color: var(--ink); letter-spacing: -.01em; }
-.draft-old-price { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: var(--warn);
-  background: var(--warn-bg); border-radius: var(--r-ctrl); padding: 9px 11px; }
-.draft-issues { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 7px; }
-.draft-issue { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; font-weight: 600;
-  border-radius: var(--r-ctrl); padding: 9px 11px; }
-.draft-issue svg { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 1px; }
-.draft-issue.block { background: var(--bad-bg); color: var(--bad); }
+/* Draft panel v2 (24 Dec, Prakash: "or improve karo like a senior
+   ui ux designer") — review-screen pattern: summary stats ek nazar
+   me, rows read-only saaf lines, edit tap par khulta hai, Confirm
+   sticky bottom bar. 4/8px rhythm, 44px touch, tokens wahi :root. */
+.draft-panel { margin: 0 12px 12px; padding: 16px; background: var(--surface);
+  border: 1px solid var(--line); border-radius: var(--r-card);
+  box-shadow: var(--shadow-card); }
+.draft-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.draft-head .badge { flex: 0 0 auto; white-space: nowrap; }
+.draft-head b { font-size: 15.5px; white-space: nowrap; font-weight: 800; color: var(--ink); letter-spacing: -.01em; }
+
+/* Summary stats — ek nazar me poora asar */
+.draft-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+.draft-stat { padding: 8px 4px; text-align: center; background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: var(--r-ctrl); min-width: 0; }
+.draft-stat b { display: block; font-size: 17px; font-weight: 800; line-height: 1.2;
+  color: var(--ink-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.draft-stat span { display: block; margin-top: 2px; font-size: 10.5px; font-weight: 700;
+  letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+.draft-stat.is-changed b { color: var(--brand-deep); }
+.draft-stat.is-new b { color: var(--accent-deep); }
+.draft-stat.is-net.diff-down { background: var(--ok-bg); border-color: transparent; }
+.draft-stat.is-net.diff-down b { color: var(--ok); }
+.draft-stat.is-net.diff-up { background: var(--warn-bg); border-color: transparent; }
+.draft-stat.is-net.diff-up b { color: var(--warn); }
+
+.draft-old-price { display: flex; gap: 8px; align-items: center; margin: 12px 0 0;
+  font-size: 12.5px; font-weight: 600; line-height: 1.45; color: var(--brand-ink); }
+.draft-old-price svg { width: 16px; height: 16px; flex: 0 0 auto; stroke: var(--brand-deep); }
+
+/* Warnings — halki hierarchy, left accent, bhari peela fill nahi */
+.draft-issues-box { margin-top: 12px; }
+.draft-issues-title { margin: 0 0 6px; font-size: 11px; font-weight: 800;
+  letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+.draft-issues { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.draft-issue { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px;
+  font-weight: 600; line-height: 1.45; padding: 8px 10px;
+  border-radius: 0 var(--r-ctrl) var(--r-ctrl) 0; border-left: 3px solid; }
+.draft-issue svg { width: 15px; height: 15px; flex: 0 0 auto; margin-top: 2px; }
+.draft-issue.block { background: var(--bad-bg); color: var(--bad); border-left-color: var(--bad); }
 .draft-issue.block svg { stroke: var(--bad); }
-.draft-issue.warn { background: var(--warn-bg); color: var(--warn); }
+.draft-issue.warn { background: var(--warn-bg); color: var(--warn); border-left-color: var(--warn); }
 .draft-issue.warn svg { stroke: var(--warn); }
 
-.draft-table { margin-top: 11px; background: var(--surface); border: 1px solid var(--line);
+/* Rows — read-only saaf lines, badli row par halka tint */
+.draft-list { margin-top: 12px; border: 1px solid var(--line);
   border-radius: var(--r-ctrl); overflow: hidden; }
-.draft-row { padding: 10px 11px; border-bottom: 1px solid var(--line); }
-.draft-row:last-child { border-bottom: 0; }
-.draft-row-head { display: grid; grid-template-columns: 1.4fr .9fr .9fr .8fr; gap: 8px;
-  background: var(--surface-2); font-size: 11.5px; font-weight: 700; color: var(--muted);
-  text-transform: uppercase; letter-spacing: .02em; }
-.draft-edit { display: grid; grid-template-columns: 1.4fr .9fr .9fr .8fr; gap: 8px; align-items: center; }
-.draft-field { display: block; min-width: 0; }
-.draft-field input { width: 100%; min-height: 44px; box-sizing: border-box; margin: 0; }
-.draft-field-price { position: relative; }
-.draft-field-price input { padding-left: 24px; font-variant-numeric: tabular-nums; }
-.draft-rs { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--muted); font-weight: 700; pointer-events: none; }
-.draft-live, .draft-diff { font-size: 13.5px; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.draft-diff { color: var(--brand-deep); }
-.draft-cell-label { display: none; }
-.draft-field-dur { grid-column: 1 / 3; display: flex; align-items: center; gap: 8px; }
-.draft-field-dur span { font-size: 12.5px; font-weight: 600; color: var(--muted); white-space: nowrap; }
-.draft-field-dur input { max-width: 92px; }
-.draft-save { grid-column: 3 / 5; justify-self: end; }
-.draft-delete { display: flex; justify-content: flex-end; margin-top: 2px; }
-.draft-row-delete { min-height: 44px; padding: 8px 6px; font-weight: 700; font-size: 13px; }
-.draft-name { font-weight: 700; color: var(--ink-2); }
-.draft-price { font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
-.draft-row:has(> .draft-name) { display: grid; grid-template-columns: 1.4fr .9fr .9fr .8fr; gap: 8px; align-items: center; }
+.draft-item { border-bottom: 1px solid var(--line); background: var(--surface); }
+.draft-item:last-child { border-bottom: 0; }
+.draft-item.diff-down, .draft-item.diff-up { background: var(--brand-soft); }
+.draft-item-summary, .draft-item-done { display: grid; align-items: center;
+  grid-template-columns: minmax(0,1fr) auto auto auto; gap: 8px;
+  min-height: 56px; padding: 8px 12px; }
+.draft-item-done { grid-template-columns: minmax(0,1fr) auto auto; }
+.draft-item-summary { cursor: pointer; list-style: none; -webkit-tap-highlight-color: transparent; }
+.draft-item-summary::-webkit-details-marker { display: none; }
+.draft-item-summary:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.draft-item[open] .draft-item-summary { border-bottom: 1px dashed var(--line-strong); }
+.draft-item-main { min-width: 0; }
+.draft-name { display: block; font-size: 14.5px; font-weight: 700; color: var(--ink-2);
+  letter-spacing: -.01em; overflow-wrap: anywhere; }
+.draft-sub { display: block; margin-top: 1px; font-size: 12px; font-weight: 500;
+  color: var(--muted); font-variant-numeric: tabular-nums; }
+.draft-item-price { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.draft-item-price b { display: block; font-size: 15px; font-weight: 800; color: var(--ink); line-height: 1.25; }
+.draft-item-price s { display: block; font-size: 12px; font-weight: 600; color: var(--faint);
+  text-decoration-thickness: 1px; line-height: 1.25; }
+.draft-chip { display: inline-block; padding: 3px 8px; border-radius: var(--r-pill);
+  font-size: 11.5px; font-weight: 800; line-height: 1.35; white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+.draft-chip.diff-down { background: var(--ok-bg); color: var(--ok); }
+.draft-chip.diff-up { background: var(--warn-bg); color: var(--warn); }
+.draft-chip.diff-new { background: var(--info-bg); color: var(--brand-deep); }
+.draft-chip.diff-same, .draft-chip.diff-live { background: var(--surface-2); color: var(--muted); }
+.draft-edit-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 44px;
+  padding: 0 4px 0 8px; font-size: 12.5px; font-weight: 700; color: var(--brand-deep); }
+.draft-edit-btn svg { width: 15px; height: 15px; stroke: currentColor; }
+.draft-item[open] .draft-edit-btn { color: var(--muted); }
 
-.draft-actions { margin-top: 12px; display: grid; gap: 4px; }
+/* Edit body — sirf khuli row me, labeled fields */
+.draft-item-body { padding: 12px; background: var(--surface-2); }
+.draft-edit { display: grid; grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) 84px;
+  gap: 8px; align-items: end; }
+.draft-field { display: block; min-width: 0; }
+.draft-field > span { display: block; margin-bottom: 4px; font-size: 11px; font-weight: 800;
+  letter-spacing: .03em; text-transform: uppercase; color: var(--muted); }
+.draft-field input { width: 100%; min-height: 44px; box-sizing: border-box; margin: 0;
+  padding: 8px 10px; font-size: 14.5px; font-weight: 600; color: var(--ink-2);
+  border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.draft-field input:focus { border-color: var(--brand); }
+.draft-price-wrap { position: relative; display: block; margin: 0; }
+.draft-price-wrap input { padding-left: 24px; text-align: right; font-weight: 800;
+  color: var(--ink); font-variant-numeric: tabular-nums; }
+.draft-rs { position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
+  color: var(--muted); font-weight: 700; font-size: 13px; pointer-events: none; }
+.draft-field-dur input { text-align: center; font-variant-numeric: tabular-nums; }
+.draft-item-actions { grid-column: 1 / -1; display: flex; justify-content: flex-end; }
+.draft-save { min-height: 44px; padding: 8px 20px; font-size: 13.5px; border-radius: 10px; }
+.draft-delete { display: flex; justify-content: flex-end; margin-top: 2px; }
+.draft-row-delete { min-height: 44px; padding: 8px 4px; font-weight: 700; font-size: 13px; }
+
+.draft-edit-hint { margin: 8px 2px 0; font-size: 12px; font-weight: 500; color: var(--muted); }
+
+/* Confirm sticky bottom bar — scroll me bhi haath ke paas */
+.draft-actions { position: sticky; bottom: calc(var(--nav-h) + 8px); z-index: 5;
+  margin-top: 16px; padding: 10px; display: flex; align-items: center; gap: 8px;
+  background: rgba(255,255,255,.94); backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px); border: 1px solid var(--line);
+  border-radius: var(--r-card); box-shadow: var(--shadow-lift); }
+.draft-confirm-form { flex: 1 1 auto; min-width: 0; }
+.draft-confirm { min-height: 52px; font-size: 14px; line-height: 1.3; padding: 8px 10px; }
+/* Edit khula ho to sticky bar Save ko na dhake */
+.draft-panel:has(.draft-item[open]) .draft-actions { position: static; }
 .draft-actions .btn-primary[disabled] { opacity: .55; cursor: not-allowed; }
-.draft-blocked { margin: 6px 2px 0; font-size: 13px; font-weight: 700; color: var(--bad); }
-.draft-discard { justify-self: center; min-height: 44px; padding: 8px 12px; font-weight: 700; font-size: 13.5px; }
-.draft-rollback { margin-top: 12px; min-height: 48px; }
+.draft-discard { min-height: 52px; padding: 8px 10px; font-weight: 700;
+  font-size: 13.5px; white-space: nowrap; }
+.draft-blocked { flex-basis: 100%; margin: 2px 2px 0; font-size: 13px;
+  font-weight: 700; color: var(--bad); }
+.draft-actions:has(.draft-blocked) { flex-wrap: wrap; }
+.draft-rollback { margin-top: 16px; min-height: 52px; }
+.wizard-step .draft-panel { margin: 0 0 12px; }
+.wizard-step .draft-actions { bottom: 12px; }
+
+@media (max-width: 480px) {
+  .draft-panel { margin: 0 8px 10px; padding: 14px 12px; }
+  .draft-head b { font-size: 15px; }
+  .draft-stat b { font-size: 15.5px; }
+  .draft-item-summary, .draft-item-done { gap: 6px; padding: 8px 10px; }
+  .draft-edit-btn span { display: none; }
+  .draft-edit { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .draft-field-name { grid-column: 1 / -1; }
+  .draft-chip { font-size: 11px; padding: 3px 7px; }
+}
 
 .ob-return-line { margin: 10px 2px 0; font-size: 13px; font-weight: 500; color: var(--muted); text-align: center; }
 .ob-return-line a { color: var(--brand-deep); font-weight: 700; text-decoration: none; }
@@ -1809,25 +1896,10 @@ button[disabled] { opacity: .55; cursor: not-allowed; }
 .username-suggest[hidden] { display: none; }
 .username-suggest b { font-weight: 800; color: var(--ink); }
 
-@media (max-width: 480px) {
-  .draft-panel { margin: 0 8px 10px; padding: 12px 10px; }
-  .draft-row-head { display: none; }
-  .draft-edit { grid-template-columns: 1fr 1fr; }
-  .draft-field-name { grid-column: 1 / 3; }
-  .draft-cell-label { display: block; font-size: 11px; font-weight: 700; color: var(--muted);
-    text-transform: uppercase; letter-spacing: .02em; }
-  .draft-field-dur { grid-column: 1 / 2; }
-  .draft-save { grid-column: 2 / 3; }
-  .draft-row:has(> .draft-name) { grid-template-columns: 1fr 1fr; }
-}
-
 /* Step 4 render-check fixes (390px) */
 .doc .who { flex: 1 1 auto; min-width: 0; }
 .doc .who b { overflow-wrap: anywhere; }
 .doc-badge { flex: 0 0 auto; }
-.draft-field-dur input { width: 78px; flex: 0 0 78px; }
-.wizard-step .draft-panel { margin: 0 0 12px; }
-.draft-discard-form { text-align: center; }
 .doc-delete-btn svg { stroke: currentColor; }
 .username-suggest { width: 100%; justify-content: space-between; text-align: left; border-radius: var(--r-ctrl); }
 .doc { align-items: flex-start; }

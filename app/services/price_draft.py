@@ -35,6 +35,7 @@ from app.db.models import Business, Document, SecurityEvent, Service, StaffServi
 from app.services.price_draft_checks import (
     DraftRow,
     check_price_draft,
+    find_live_match,
     draft_can_confirm,
 )
 
@@ -287,8 +288,7 @@ async def create_draft_from_document(db: AsyncSession, biz: Business,
             "Price list me negative price hai: " + ", ".join(negative[:3])
         )
 
-    live_by_name = {_norm(s.name): s
-                    for s in await _services(db, biz.id, "live")}
+    live_rows_all = await _services(db, biz.id, "live")
 
     await db.execute(
         delete(Service).where(
@@ -311,7 +311,7 @@ async def create_draft_from_document(db: AsyncSession, biz: Business,
 
     rows: list[Service] = []
     for parsed_row in parsed:
-        old = live_by_name.get(_norm(parsed_row.name))
+        old = find_live_match(parsed_row.name, live_rows_all)
         row = Service(
             business_id=biz.id,
             name=parsed_row.name,
@@ -360,7 +360,6 @@ async def draft_panel_data(db: AsyncSession, biz: Business,
         # Pending doc par draft rows na hon (khali PDF) to bhi panel
         # dikhao — empty_draft block wajah ke saath.
         live = await _services(db, biz.id, "live")
-        live_by_name = {_norm(s.name): s for s in live}
         issues = check_price_draft(
             [DraftRow(r.name, Decimal(r.price_inr), r.duration_min)
              for r in draft_rows],
@@ -368,20 +367,31 @@ async def draft_panel_data(db: AsyncSession, biz: Business,
              for s in live],
         )
         rows = []
+        summary = {"total": len(draft_rows), "changed": 0,
+                   "new": 0, "same": 0, "net_label": "₹0"}
+        net = Decimal(0)  # sirf matched rows ka kul farak (nayi alag)
         for r in draft_rows:
-            old = live_by_name.get(_norm(r.name))
+            old = find_live_match(r.name, live)
             if old is None:
-                diff_label = "Nayi service"
-            elif Decimal(r.price_inr) == Decimal(old.price_inr):
-                diff_label = "Koi farak nahi"
-            elif Decimal(r.price_inr) < Decimal(old.price_inr):
-                diff_label = (
-                    f"{format_price(Decimal(old.price_inr) - Decimal(r.price_inr))} kam"
-                )
+                diff_label, diff_kind = "Nayi service", "new"
+                summary["new"] += 1
             else:
-                diff_label = (
-                    f"{format_price(Decimal(r.price_inr) - Decimal(old.price_inr))} zyada"
-                )
+                net += Decimal(r.price_inr) - Decimal(old.price_inr)
+                if Decimal(r.price_inr) == Decimal(old.price_inr):
+                    diff_label, diff_kind = "Wahi price", "same"
+                    summary["same"] += 1
+                elif Decimal(r.price_inr) < Decimal(old.price_inr):
+                    diff_label = (
+                        f"{format_price(Decimal(old.price_inr) - Decimal(r.price_inr))} kam"
+                    )
+                    diff_kind = "down"
+                    summary["changed"] += 1
+                else:
+                    diff_label = (
+                        f"{format_price(Decimal(r.price_inr) - Decimal(old.price_inr))} zyada"
+                    )
+                    diff_kind = "up"
+                    summary["changed"] += 1
             rows.append({
                 "id": r.id,
                 "name": r.name,
@@ -391,11 +401,19 @@ async def draft_panel_data(db: AsyncSession, biz: Business,
                     format_price(Decimal(old.price_inr)) if old else None
                 ),
                 "diff_label": diff_label,
+                "diff_kind": diff_kind,
+                "live_name": old.name if old else None,
                 "duration_min": r.duration_min,
             })
+        summary["net_label"] = (
+            f"−{format_price(-net)}" if net < 0
+            else f"+{format_price(net)}" if net > 0 else "₹0"
+        )
+        summary["net_kind"] = "down" if net < 0 else "up" if net > 0 else "same"
         return {
             "doc_id": doc.id,
             "rows": rows,
+            "summary": summary,
             "issues": [
                 {"level": i.level, "code": i.code, "message": i.message}
                 for i in issues
@@ -417,6 +435,8 @@ async def draft_panel_data(db: AsyncSession, biz: Business,
                 "price_raw": format(Decimal(r.price_inr).normalize(), "f"),
                     "live_price": format_price(Decimal(r.price_inr)),
                     "diff_label": "Live hai",
+                    "diff_kind": "live",
+                    "live_name": r.name,
                     "duration_min": r.duration_min,
                 }
                 for r in live_rows
@@ -463,10 +483,8 @@ async def confirm_draft(db: AsyncSession, biz: Business, doc: Document,
     prev_ids = [s.id for s in live_rows]
     new_ids = [r.id for r in draft_rows]
 
-    # Staff mapping copy: purani live (naam match) -> nayi live.
-    new_by_name: dict[str, Service] = {}
-    for r in draft_rows:
-        new_by_name.setdefault(_norm(r.name), r)
+    # Staff mapping copy: purani live (naam match, Beard Trim=Beard
+    # jaisa milta-julta bhi) -> nayi live.
     if prev_ids:
         mappings = (
             await db.execute(
@@ -488,7 +506,7 @@ async def confirm_draft(db: AsyncSession, biz: Business, doc: Document,
         old_by_id = {s.id: s for s in live_rows}
         for m in mappings:
             old = old_by_id.get(m.service_id)
-            target = new_by_name.get(_norm(old.name)) if old else None
+            target = find_live_match(old.name, draft_rows) if old else None
             if target is None or (m.staff_id, target.id) in existing:
                 continue
             db.add(StaffService(staff_id=m.staff_id, service_id=target.id))

@@ -261,8 +261,13 @@ def test_draft_banta_hai_live_nahi_badalt(monkeypatch):
             biz = await s.get(Business, ids["business_id"])
             doc = await s.get(Document, result["id"])
             panel = await draft_panel_data(s, biz, doc)
-        assert set(panel) == {"doc_id", "rows", "issues", "can_confirm",
-                              "confirmed", "can_rollback"}
+        assert set(panel) == {"doc_id", "rows", "summary", "issues",
+                              "can_confirm", "confirmed", "can_rollback"}
+        # Keratin 2500→2000 (matched net −500), Hair Spa wahi price.
+        assert panel["summary"] == {"total": 2, "changed": 1,
+                                     "new": 0, "same": 1,
+                                     "net_label": "−₹500",
+                                     "net_kind": "down"}
         keratin_row = next(r for r in panel["rows"] if r["name"] == "Keratin")
         assert keratin_row["price"] == "₹2,000"
         assert keratin_row["live_price"] == "₹2,500"
@@ -519,3 +524,52 @@ def test_confirm_completed_onboarding_nahi_chhuta(monkeypatch):
         assert biz.onboarding_status == "completed"
 
     _run_db_test(monkeypatch, scenario, onboarding_status="completed")
+
+
+def test_milta_julta_naam_panel_aur_staff_mapping(monkeypatch):
+    """24 Dec phone proof: PDF 'Keratin Treatment', live 'Keratin' —
+    nayi service nahi, live price mile, Confirm par staff mapping copy."""
+    async def scenario(session, ids):
+        from sqlalchemy import select
+
+        from app.db.models import Business, Document, StaffService
+        from app.services.price_draft import confirm_draft, draft_panel_data
+
+        result = await _upload(
+            session, ids, monkeypatch, filename="price3.txt",
+            kind="price_list",
+            text="Keratin Treatment ₹2,000\nHair Spa ₹899\n",
+        )
+        async with session() as s:
+            biz = await s.get(Business, ids["business_id"])
+            doc = await s.get(Document, result["id"])
+            panel = await draft_panel_data(s, biz, doc)
+        codes = {i["code"] for i in panel["issues"]}
+        assert "new_service" not in codes
+        assert "missing_service" not in codes
+        assert codes == {"name_matched"}
+        row = next(r for r in panel["rows"]
+                   if r["name"] == "Keratin Treatment")
+        assert row["live_price"] == "₹2,500"
+        assert row["live_name"] == "Keratin"
+        assert row["diff_kind"] == "down"
+        assert row["duration_min"] == 120  # live se inherit
+
+        async with session() as s:
+            biz = await s.get(Business, ids["business_id"])
+            doc = await s.get(Document, result["id"])
+            await confirm_draft(s, biz, doc, ids["admin_id"])
+            await s.commit()
+        live_id, live_price = await _live_price(
+            session, ids["business_id"], "Keratin Treatment")
+        assert live_price == Decimal("2000")
+        async with session() as s:
+            mapping = (
+                await s.execute(select(StaffService).where(
+                    StaffService.staff_id == ids["staff_id"],
+                    StaffService.service_id == live_id,
+                ))
+            ).scalar_one_or_none()
+            assert mapping is not None  # Ravi nayi row par copy hua
+
+    _run_db_test(monkeypatch, scenario)
