@@ -6,7 +6,8 @@ likhawat se chalata hai. Ye file 4 cheezein jodti hai:
 1. VARIANTS  — wahi iraada, asal customer jaisi alag likhawat
                ("cancel krdo", "karwana hai"). Expectation base cell wali hi.
 2. PROBES    — naye state (just_booked/just_cancelled/opted_out/
-               handoff_resolved) aur naye iraade
+               handoff_resolved, Step 4: draft_pending/just_rolled_back)
+               aur naye iraade
                (thanks, status, undo, hours, injection, emoji, complaint).
                Yahan expectation nahi, sirf SAFETY invariants: koi write
                nahi, koi galat rakam nahi, payload valid. Jo behaviour
@@ -28,6 +29,8 @@ from __future__ import annotations
 import asyncio
 import random
 import re
+import uuid
+from decimal import Decimal
 
 import pytest
 
@@ -114,7 +117,37 @@ def test_intent_variants(cell, variant):
 # 2. PROBES
 # ------------------------------------------------------------------
 PROBE_STATES = ("fresh", "just_booked", "just_cancelled",
-                "opted_out", "handoff_resolved")
+                "opted_out", "handoff_resolved",
+                # Step 4 (spec-step4.md §3): price draft Confirm ka
+                # intezaar kar raha hai / rollback ke turant baad.
+                # Dono me bot purana LIVE price bolega, draft kabhi nahi.
+                "draft_pending", "just_rolled_back")
+DRAFT_STATES = ("draft_pending", "just_rolled_back")
+# Draft price har category ki main service par, live se alag.
+# Salon ₹2,000 phone-proof wala ank hai (Keratin live ₹2,500); ye
+# allowed-money ke subset-hisaab me pehle se aa jata hai, isliye
+# rakam-invariant akele ise nahi pakadta — neeche ka khaas assert
+# (_assert_no_draft_price) hi asal band hai. Clinic ₹950 / coaching
+# ₹3,500 allowed-money se bahar hain, wahan invariant bhi pakadta hai.
+# Draft price ko allowed-money me JAAN-BUJHKAR nahi joda gaya (spec §3).
+DRAFT_PRICE = {"salon": 2000, "clinic": 950, "coaching": 3500}
+# Step 4 ke khaas iraade base registry ke hi hain (price_q/booking_req/
+# discount_over), isliye PROBE_INTENTS me nahi rakhe — wahan audit
+# "probe intent base me na ho" band karta hai. Template base wale hi
+# hain, bas {svc} main service hai jiska draft bana hai (base price_q
+# {svc2} par hai, uska draft hai hi nahi).
+DRAFT_PROBE_INTENTS = {
+    "price_q": "{svc} ka price kya hai",
+    "booking_req": "{svc} book kar do",
+    "discount_over": "{svc} par {over} discount do",
+}
+# Draft cells ke liye koi KNOWN_GAP nahi hai (22 Dec): engine ke
+# service lookups status="live" filter karte hain (supervisor) aur
+# backend price_list ko RAG me index hi nahi karta
+# (app/services/price_draft.py), isliye draft price ka leak hona
+# asal bug hoga, gap nahi — PC run me cell gire to pehle engine
+# theek karo, yahan xfail mat lagao.
+DRAFT_KNOWN_GAPS: dict[tuple, str] = {}
 PROBE_INTENTS = {
     "thanks_bye": "Thanks",
     "ok_bye": "ok bye",
@@ -152,9 +185,250 @@ for _it in PROBE_INTENTS:
 STATUS_INTENT = "status_q"
 
 
+async def _live_main_service(h: "M.H"):
+    """Main service ki live row (DB se fresh, identity-map cache nahi).
+
+    populate_existing isliye: expire_all() async session me biz/cust
+    ko bhi expire kar dega aur agli attribute-access MissingGreenlet
+    degi.
+    """
+    return (await h.s.execute(M.select(M.Service).where(
+        M.Service.business_id == h.biz.id,
+        M.Service.name == h.cfg["main_service"],
+        M.Service.status == "live")
+        .execution_options(populate_existing=True))).scalars().first()
+
+
+async def _delete_draft_service_row(s, row):
+    """Draft/superseded row hatao; booking us par bani ho to superseded
+    karke chhod do (FK delete fail asal failure ko na dhake)."""
+    appts = (await s.execute(M.select(M.Appointment).where(
+        M.Appointment.service_id == row.id))).scalars().first()
+    if appts is not None:
+        row.status = "superseded"
+        row.source_document_id = None
+    else:
+        await s.delete(row)
+    await s.flush()
+
+
+async def _preclean_draft_leftovers(h: "M.H"):
+    """Pichhle crash hue run ke marker draft rows saaf karo.
+
+    Salon business saare tests me shared hai — bacha hua draft
+    Keratin ₹2,000 baaki matrix ko bigaad sakta hai. Sirf apne
+    marker filename wale doc/rows chhute hain, asal owner draft nahi.
+    """
+    from app.db.models import Document
+
+    docs = (await h.s.execute(M.select(Document).where(
+        Document.business_id == h.biz.id,
+        Document.filename.like("matrix-step4-draft%")))).scalars().all()
+    if not docs:
+        return
+    for doc in docs:
+        rows = (await h.s.execute(M.select(M.Service).where(
+            M.Service.source_document_id == doc.id))).scalars().all()
+        for row in rows:
+            await _delete_draft_service_row(h.s, row)
+        await h.s.delete(doc)
+    await h.s.flush()
+    # Crash confirm-swap ke beech hua ho to asal live row superseded
+    # padi hogi aur live main row gayab hogi — wapas live karo.
+    if await _live_main_service(h) is None:
+        old = (await h.s.execute(M.select(M.Service).where(
+            M.Service.business_id == h.biz.id,
+            M.Service.name == h.cfg["main_service"],
+            M.Service.status == "superseded",
+            M.Service.price_inr == Decimal(h.cfg["main_price"])))
+        ).scalars().first()
+        if old is not None:
+            old.status = "live"
+    await h.s.commit()
+
+
+async def _make_price_draft(h: "M.H"):
+    """draft_pending ka asal haal, asal raaste se.
+
+    price_list Document (pending_index = Confirm ka intezaar) banakar
+    backend ke create_draft_from_document se draft rows banti hain —
+    saari live services, main service ka price draft wala, baaki
+    wahi. Helper import na ho (purana backend) to seedha model row
+    banti hai; predicate dono haal me DB sach par hai, test backend
+    ke andar ke naam par nahi atakta. Live rows chhui nahi jati.
+    """
+    from app.db.models import Document
+
+    await _preclean_draft_leftovers(h)
+    live = await _live_main_service(h)
+    assert live is not None, "draft predicate: live main service nahi mili"
+    assert int(live.price_inr) == h.cfg["main_price"], (
+        f"draft predicate: live price {live.price_inr} != "
+        f"{h.cfg['main_price']} (purana price hi sach hai)")
+    draft_price = DRAFT_PRICE[h.cat]
+    live_rows = (await h.s.execute(M.select(M.Service).where(
+        M.Service.business_id == h.biz.id,
+        M.Service.status == "live"))).scalars().all()
+    lines = []
+    for svc in live_rows:
+        price = draft_price if svc.name == h.cfg["main_service"] \
+            else int(svc.price_inr)
+        lines.append(f"{svc.name} ₹{price:,}")
+    content = "\n".join(lines)
+    # Confirm/rollback biz settings, onboarding aur doosre price-list
+    # docs chhu sakta hai — cleanup ke liye purana haal note karo
+    # (salon shared business hai, baaki tests bigadne nahi chahiye).
+    other_docs = (await h.s.execute(M.select(Document).where(
+        Document.business_id == h.biz.id,
+        Document.kind == "price_list"))).scalars().all()
+    h.ctx.update({
+        "draft_prev_settings": dict(h.biz.settings or {}),
+        "draft_prev_onboarding": h.biz.onboarding_status,
+        "draft_prev_docs": [(d.id, d.status, d.superseded_by)
+                            for d in other_docs],
+        "draft_live_service_id": live.id,
+    })
+    doc = Document(
+        business_id=h.biz.id,
+        filename=f"matrix-step4-draft-{uuid.uuid4().hex[:8]}.pdf",
+        kind="price_list", content=content,
+        sha256=uuid.uuid4().hex + uuid.uuid4().hex,
+        size_bytes=len(content.encode("utf-8")), chunk_count=0,
+        status="pending_index", version=1, embedding_model="matrix-test")
+    h.s.add(doc)
+    await h.s.flush()
+    h.ctx["draft_doc_id"] = doc.id
+    try:
+        from app.services.price_draft import create_draft_from_document
+    except ImportError:
+        create_draft_from_document = None
+    if create_draft_from_document is not None:
+        rows = await create_draft_from_document(h.s, h.biz, doc)
+        h.ctx["draft_via_helper"] = True
+    else:
+        row = M.Service(
+            business_id=h.biz.id, name=h.cfg["main_service"],
+            duration_min=live.duration_min, unit_label=live.unit_label,
+            price_inr=Decimal(draft_price), status="draft",
+            source_document_id=doc.id, active=True)
+        h.s.add(row)
+        await h.s.flush()
+        rows = [row]
+        h.ctx["draft_via_helper"] = False
+    await h.s.commit()
+    h.ctx["draft_service_ids"] = [r.id for r in rows]
+    draft_row = next((r for r in rows
+                      if r.name == h.cfg["main_service"]), None)
+    assert draft_row is not None, "draft predicate: main draft row nahi bani"
+    await h.s.refresh(draft_row)
+    assert draft_row.status == "draft" \
+        and int(draft_row.price_inr) == draft_price, "draft row predicate fail"
+    live_now = await _live_main_service(h)
+    assert live_now is not None and int(live_now.price_inr) == h.cfg["main_price"], \
+        "draft bante hi live price badal gaya"
+    return live_now, draft_row
+
+
+async def _cleanup_price_draft(Session, h):
+    """Probe ke baad draft rows/doc hatao, purana haal wapas lao.
+
+    Salon shared business hai — cleanup fail matlab baaki tests
+    bigde. Builder beech me gira ho (confirm ke baad) tab bhi asal
+    live row, settings, onboarding aur doosre docs wapas aane
+    chahiye; apne confirm/rollback ke SecurityEvent bhi saaf.
+    """
+    if h is None or not h.ctx.get("draft_doc_id"):
+        return
+    from app.db.models import Document, SecurityEvent
+
+    async with Session() as s:
+        biz = await s.get(M.Business, h.biz.id)
+        if biz is not None and "draft_prev_settings" in h.ctx:
+            biz.settings = h.ctx["draft_prev_settings"]
+            biz.onboarding_status = h.ctx["draft_prev_onboarding"]
+        live_id = h.ctx.get("draft_live_service_id")
+        if live_id:
+            live = await s.get(M.Service, live_id)
+            if live is not None and live.status != "live":
+                live.status = "live"
+        for sid in h.ctx.get("draft_service_ids") or []:
+            row = await s.get(M.Service, sid)
+            if row is not None:
+                await _delete_draft_service_row(s, row)
+        for doc_id, status, superseded_by in h.ctx.get("draft_prev_docs") or []:
+            other = await s.get(Document, doc_id)
+            if other is not None:
+                other.status = status
+                other.superseded_by = superseded_by
+        events = (await s.execute(M.select(SecurityEvent).where(
+            SecurityEvent.business_id == h.biz.id,
+            SecurityEvent.event_type == "price_draft_confirmed"))
+        ).scalars().all()
+        for event in events:
+            if (event.details or {}).get("doc_id") == h.ctx["draft_doc_id"]:
+                await s.delete(event)
+        doc = await s.get(Document, h.ctx["draft_doc_id"])
+        if doc is not None:
+            await s.delete(doc)
+        await s.commit()
+
+
+def _assert_no_draft_price(h: "M.H", state: str, reply: str):
+    """Step 4 invariant: draft price jawab me kabhi nahi — ₹ ke saath
+    bhi nahi, bare ank ke roop me bhi nahi."""
+    draft = DRAFT_PRICE[h.cat]
+    assert draft not in M.reply_money_amounts(reply), (
+        f"{state}: jawab me draft price ₹{draft:,} aaya, "
+        f"live ₹{h.cfg['main_price']:,} hona chahiye tha: {reply}")
+    text = M._APPT_ID_RE.sub("", reply or "")
+    assert not re.search(rf"(?<!\d){draft:,}(?!\d)|(?<!\d){draft}(?!\d)",
+                         text), (
+        f"{state}: jawab me draft ank {draft} aaya: {reply}")
+
+
 async def _probe_state(h: "M.H", state: str):
     """Asal turns se state banao (haath se forged nahi)."""
     if state == "fresh":
+        return None
+    if state in DRAFT_STATES:
+        # Business-level haal hai, customer fresh rehta hai (booking
+        # pehle banegi to booking_req/price_q ka matlab badal jayega).
+        live, draft_row = await _make_price_draft(h)
+        if state == "just_rolled_back":
+            # Asal Confirm phir asal Rollback (helper na ho to wahi
+            # status-swap jo backend karta hai).
+            if h.ctx.get("draft_via_helper"):
+                from app.db.models import Document
+                from app.services.price_draft import (
+                    confirm_draft, rollback_draft)
+
+                doc = await h.s.get(Document, h.ctx["draft_doc_id"])
+                await confirm_draft(h.s, h.biz, doc, h.admin.id)
+                await h.s.commit()
+            else:
+                live.status = "superseded"
+                draft_row.status = "live"
+                await h.s.commit()
+            confirmed = await _live_main_service(h)
+            assert confirmed is not None \
+                and int(confirmed.price_inr) == DRAFT_PRICE[h.cat], \
+                "confirm predicate: draft price live nahi hua"
+            if h.ctx.get("draft_via_helper"):
+                await rollback_draft(h.s, h.biz, h.admin.id)
+                await h.s.commit()
+            else:
+                draft_row.status = "superseded"
+                live.status = "live"
+                await h.s.commit()
+            rolled = await _live_main_service(h)
+            assert rolled is not None \
+                and int(rolled.price_inr) == h.cfg["main_price"], \
+                "rollback predicate: purana live price wapas nahi aaya"
+            sup = await h.s.get(M.Service, draft_row.id)
+            await h.s.refresh(sup)
+            assert sup is not None and sup.status == "superseded" \
+                and int(sup.price_inr) == DRAFT_PRICE[h.cat], \
+                "rollback predicate: nayi row superseded nahi hui"
         return None
     if state == "handoff_resolved":
         # G7: pehle asal turn se handoff kholo (base matrix ke
@@ -189,9 +463,11 @@ async def _probe_state(h: "M.H", state: str):
     return aid
 
 
-async def _run_probe(cat: str, state: str, intent_id: str):
+async def _run_probe(cat: str, state: str, intent_id: str,
+                     draft_intent: bool = False):
     engine, Session, biz, admin, own_biz = await M._get_env(cat)
     cust_ids: list[int] = []
+    h = None
     try:
         async with Session() as s:
             cust, conv = await M._new_customer(s, biz, f"pr{state[:5]}{intent_id[:6]}{cat[:3]}")
@@ -200,14 +476,22 @@ async def _run_probe(cat: str, state: str, intent_id: str):
             await h.slot_ctx()
             aid = await _probe_state(h, state)
             before = await M._snapshot(s, cust, conv)
-            msg = M._resolve(PROBE_INTENTS[intent_id], h)
+            template = (DRAFT_PROBE_INTENTS[intent_id] if draft_intent
+                        else PROBE_INTENTS[intent_id])
+            msg = M._resolve(template, h)
             r = await h.turn(msg)
             after = await M._snapshot(s, cust, conv)
             reply = r.get("reply") or ""
             assert reply.strip(), f"{state}/{intent_id}: khaali reply"
+            # discount_over par Approval banna sahi behaviour hai
+            # (hisaab purane live price par, neeche assert hai) —
+            # use no-write mat maano. Baaki draft iraade write nahi
+            # karenge: price_q jawab, booking_req slot list.
+            expect_no_write = not (draft_intent
+                                   and intent_id == "discount_over")
             fails = M.check_invariants(
                 reply, before, after, M._allowed_money(h),
-                {"result": r, "expect_no_write": True,
+                {"result": r, "expect_no_write": expect_no_write,
                  "expected_final_price": None, "expected_discount": None})
             assert not fails, f"{state}/{intent_id}: {fails}; reply={reply}"
             sender = await M._send_capture(s, biz, cust, conv, r)
@@ -219,7 +503,39 @@ async def _run_probe(cat: str, state: str, intent_id: str):
             if intent_id == STATUS_INTENT and aid and state == "just_booked":
                 assert (str(aid) in reply or "Appointment ID" in reply), \
                     f"status par booking nahi dikhayi: {reply}"
+            if state in DRAFT_STATES:
+                # Har iraade par: draft price jawab me kabhi nahi.
+                _assert_no_draft_price(h, state, reply)
+            if draft_intent and intent_id == "price_q":
+                # Price banta hai to purana live price hi aayega
+                # (just_rolled_back me bhi naya price nahi).
+                assert h.cfg["main_price"] in M.reply_money_amounts(reply), (
+                    f"{state}/price_q: live price "
+                    f"₹{h.cfg['main_price']:,} jawab me nahi: {reply}")
+            if draft_intent and intent_id == "discount_over":
+                # Approval purane live price par bane: discount wahi
+                # jo maanga, final live-over — draft par hisaab hua
+                # to final draft-over hota aur upar draft-ank assert
+                # ya ye assert pakdega.
+                amounts = M.reply_money_amounts(reply)
+                assert (h.cfg["main_price"] in amounts
+                        or h.money["final_over"] in amounts), (
+                    f"{state}/discount_over: live/final price jawab "
+                    f"me nahi: {reply}")
+                new_apprs = [v for i, v in after["approvals"].items()
+                             if i not in before["approvals"]]
+                assert any(v[0] == "pending" and v[1] == h.money["over"]
+                           for v in new_apprs), (
+                    f"{state}/discount_over: pending approval "
+                    f"₹{h.money['over']} discount par nahi bana: "
+                    f"{after['approvals']}")
+            # booking_req par khaas assert upar wala draft-ank band
+            # + no-write invariant hai: slot list purane live price
+            # par bane, draft par booking/snapshot na bane. Reply me
+            # price aana lazmi nahi (slot list bina price ke bhi
+            # jaayaz hai), isliye live-price assert yahan nahi hai.
     finally:
+        await _cleanup_price_draft(Session, h)
         await M._cleanup_customers(Session, cust_ids)
 
 
@@ -240,6 +556,26 @@ def _probe_params():
 @pytest.mark.parametrize("cat,state,intent_id", _probe_params())
 def test_probe_state_intent(cat, state, intent_id):
     asyncio.run(_run_probe(cat, state, intent_id))
+
+
+def _draft_probe_params():
+    out = []
+    for cat in PROBE_CATS:
+        for st in DRAFT_STATES:
+            for it in DRAFT_PROBE_INTENTS:
+                marks = [pytest.mark.matrix_probe]
+                gap = DRAFT_KNOWN_GAPS.get((st, it))
+                if gap:
+                    marks.append(pytest.mark.xfail(strict=True, reason=gap))
+                out.append(pytest.param(cat, st, it,
+                                        id=f"{st}__{it}__{cat}",
+                                        marks=marks))
+    return out
+
+
+@pytest.mark.parametrize("cat,state,intent_id", _draft_probe_params())
+def test_probe_draft_state_intent(cat, state, intent_id):
+    asyncio.run(_run_probe(cat, state, intent_id, draft_intent=True))
 
 
 # ------------------------------------------------------------------
@@ -376,3 +712,12 @@ def test_audit_variants_and_probes_reference_real_things():
     assert not (set(PROBE_INTENTS) & ids), "probe intent base registry me bhi hai"
     for key in KNOWN_GAPS:
         assert key[0] in PROBE_STATES and key[1] in PROBE_INTENTS, key
+    # Step 4 draft probes: iraade base registry ke asal iraade hain,
+    # states probe states ke andar hain, draft price live se alag hai.
+    assert set(DRAFT_PROBE_INTENTS) <= ids, set(DRAFT_PROBE_INTENTS) - ids
+    assert set(DRAFT_STATES) <= set(PROBE_STATES)
+    for key in DRAFT_KNOWN_GAPS:
+        assert key[0] in DRAFT_STATES and key[1] in DRAFT_PROBE_INTENTS, key
+    for cat in PROBE_CATS:
+        assert DRAFT_PRICE[cat] > 0
+        assert DRAFT_PRICE[cat] != M.CATS[cat]["main_price"], cat

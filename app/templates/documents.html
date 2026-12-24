@@ -27,16 +27,41 @@
 <div class="note"><span>{{ t('documents.owner_only') }}</span></div>
 {% endif %}
 {% if documents %}
-<div class="dash-sec"><b>{{ t('documents.uploaded_title', n=documents|length) }}</b></div>
+{% set live_docs = documents|rejectattr('status', 'equalto', 'superseded')|list %}
+{% set old_docs = documents|selectattr('status', 'equalto', 'superseded')|list %}
+{% for group_title, group_docs in [(t('documents.uploaded_title', n=live_docs|length), live_docs), (t('documents.old_versions'), old_docs)] %}
+{% if group_docs %}
+<div class="dash-sec"><b>{{ group_title }}</b></div>
 <div class="rows">
-  {% for doc in documents %}
-  <div class="row-item doc{% if doc.status == 'superseded' %} doc-off{% endif %}">
-    <span class="sic {{ doc.sic_class }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
-    <div class="who"><b>{{ doc.filename }}</b><span>{{ doc.kind_label }} · {{ doc.when }}</span>{% if doc.processing %}<span class="progress indet" role="progressbar" aria-label="{{ doc.status_label }}"><i></i></span>{% endif %}</div>
-    <span class="badge {{ doc.badge_variant }} doc-badge"><i></i>{{ doc.status_label }}</span>
+  {% for doc in group_docs %}
+  <div class="doc-wrap">
+    <div class="row-item doc{% if doc.status == 'superseded' %} doc-off{% endif %}">
+      <span class="sic {{ doc.sic_class }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
+      <div class="who"><b>{{ doc.filename }}</b><span>{{ doc.kind_label }} · {{ doc.when }}</span>
+        {% if doc.chunk_count %}<span class="doc-chunks">{{ t('documents.chunks_line', n=doc.chunk_count) }}</span>{% endif %}
+        {% if doc.processing %}<span class="progress indet" role="progressbar" aria-label="{{ doc.status_label }}"><i></i></span>{% endif %}
+        {% if doc.status == 'indexed' %}<a class="doc-test-link" href="/dashboard/chat">{{ t('documents.test_chat_link') }} ›</a>{% endif %}
+      </div>
+      <span class="badge {{ doc.badge_variant }} doc-badge"><i></i>{{ doc.status_label }}</span>
+      {% if is_owner %}
+      <form class="doc-delete" method="post" action="/dashboard/documents/{{ doc.id }}/delete" data-confirm="{{ t('documents.delete_confirm') }}">
+        <input type="hidden" name="next" value="/dashboard/documents">
+        <button type="submit" class="doc-delete-btn" aria-label="{{ t('documents.delete_label', name=doc.filename) }}">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2m3 0v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/></svg>
+        </button>
+      </form>
+      {% endif %}
+    </div>
+    {% if doc.draft %}
+    {% with draft=doc.draft, next_url='/dashboard/documents' %}
+    {% include "_draft_panel.html" %}
+    {% endwith %}
+    {% endif %}
   </div>
   {% endfor %}
 </div>
+{% endif %}
+{% endfor %}
 {% else %}
 <div class="rows"><div class="empty-state"><div class="big">{{ t('documents.empty') }}</div>{{ t('documents.empty_sub') }}</div></div>
 {% endif %}

@@ -24,11 +24,17 @@ from app.rag.ingest import (
     collection_name,
     delete_document_vectors,
     get_qdrant_client,
+    has_prompt_injection,
     index_document_text,
     sha256_hex,
     validate_and_extract_text,
 )
 from app.security.jwt_auth import verify_token
+from app.services.price_draft import (
+    clear_rollback_if_doc,
+    create_draft_from_document,
+    delete_draft_rows_for_document,
+)
 from app.services.reports import get_daily_report
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -399,7 +405,10 @@ async def upload_document(
             )
         )
     ).scalar_one_or_none()
-    if existing is not None and existing.status != "deleted":
+    if existing is not None and existing.status not in ("deleted", "superseded"):
+        # Wahi file dobara: maujooda doc hi jawab hai. Price-list ka
+        # draft phir se NAHI banta — owner ki row edits reset nahi
+        # hongi, duplicate draft rows bhi nahi.
         return {
             "id": existing.id,
             "filename": existing.filename,
@@ -411,48 +420,124 @@ async def upload_document(
             "created_at": existing.created_at.isoformat(),
         }
 
-    doc = Document(
-        business_id=admin.business_id,
-        filename=safe_name,
-        kind=kind,
-        content=extracted_text,
-        sha256=digest,
-        size_bytes=len(raw),
-        chunk_count=0,
-        status="pending_index",
-        embedding_model=embedder.model_name,
-    )
-    db.add(doc)
+    if existing is not None:
+        # Deleted/superseded doc wahi sha ke saath phir dala gaya:
+        # unique (business_id, sha256) ki wajah se nayi row ban hi
+        # nahi sakti, isliye purani row revive karo (discard ke baad
+        # wahi PDF dobara dalna band gali na bane).
+        doc = existing
+        doc.filename = safe_name
+        doc.kind = kind
+        doc.content = extracted_text
+        doc.size_bytes = len(raw)
+        doc.chunk_count = 0
+        doc.status = "pending_index"
+        doc.superseded_by = None
+        doc.version = (doc.version or 1) + 1
+        doc.embedding_model = embedder.model_name
+    else:
+        doc = Document(
+            business_id=admin.business_id,
+            filename=safe_name,
+            kind=kind,
+            content=extracted_text,
+            sha256=digest,
+            size_bytes=len(raw),
+            chunk_count=0,
+            status="pending_index",
+            embedding_model=embedder.model_name,
+        )
+        db.add(doc)
     await db.commit()
     await db.refresh(doc)
+    doc_id = doc.id
 
-    try:
-        ingest_res = await index_document_text(
-            qdrant=qdrant,
-            embedder=embedder,
-            business_id=admin.business_id,
-            doc_id=doc.id,
-            source=doc.filename,
-            version=doc.version,
-            text=doc.content,
-        )
-        doc.chunk_count = ingest_res.chunk_count
-        doc.status = "indexed"
-        if ingest_res.flagged_injection:
-            db.add(
-                SecurityEvent(
-                    business_id=admin.business_id,
-                    event_type="injection_attempt",
-                    severity="medium",
-                    payload_hash=hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()[:16],
-                    details={"doc_id": doc.id, "filename": doc.filename},
+    draft_rows = 0
+    if kind == "price_list":
+        # Step 4 faisla: price-list RAG me index NAHI hota. Price
+        # truth services table hai; draft price vectors me gaya to
+        # bot Confirm se pehle naya price bol sakta hai. Doc
+        # pending_index rehta hai jab tak owner Confirm na kare
+        # (dashboard label draft_pending_line); Confirm par status
+        # indexed hota hai jiska matlab hai "draft confirm ho gaya"
+        # — vectors tab bhi nahi bante, chunk_count=0 hi sach hai.
+        # embedding_model column not-null hai isliye embedder ka naam
+        # rehta hai, par koi vector bana nahi.
+        try:
+            biz = await db.get(Business, admin.business_id)
+            rows = await create_draft_from_document(db, biz, doc)
+            draft_rows = len(rows)
+            if has_prompt_injection(extracted_text):
+                db.add(
+                    SecurityEvent(
+                        business_id=admin.business_id,
+                        event_type="injection_attempt",
+                        severity="medium",
+                        payload_hash=hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()[:16],
+                        details={"doc_id": doc.id, "filename": doc.filename},
+                    )
                 )
+            await db.commit()
+            await db.refresh(doc)
+        except ValueError:
+            # Negative price jaisi store-na-ho-sakne wali list: doc
+            # failed badge, purana live aur purana draft dono safe.
+            await db.rollback()
+            doc = await db.get(Document, doc_id)
+            doc.status = "failed"
+            doc.chunk_count = 0
+            await db.commit()
+            await db.refresh(doc)
+    else:
+        try:
+            ingest_res = await index_document_text(
+                qdrant=qdrant,
+                embedder=embedder,
+                business_id=admin.business_id,
+                doc_id=doc.id,
+                source=doc.filename,
+                version=doc.version,
+                text=doc.content,
             )
-        await db.commit()
-        await db.refresh(doc)
-    except Exception:
-        # Keep doc in Postgres as pending_index so reindex can retry later
-        pass
+            doc.chunk_count = ingest_res.chunk_count
+            doc.status = "indexed"
+            # Naya version safal index ho tabhi purana same-kind doc
+            # band hota hai — usse pehle bot purane se jawab deta hai.
+            old_docs = (
+                await db.execute(
+                    select(Document).where(
+                        Document.business_id == admin.business_id,
+                        Document.kind == kind,
+                        Document.status == "indexed",
+                        Document.id != doc.id,
+                    )
+                )
+            ).scalars().all()
+            for old_doc in old_docs:
+                old_doc.status = "superseded"
+                old_doc.superseded_by = doc.id
+            if ingest_res.flagged_injection:
+                db.add(
+                    SecurityEvent(
+                        business_id=admin.business_id,
+                        event_type="injection_attempt",
+                        severity="medium",
+                        payload_hash=hashlib.sha256(extracted_text.encode("utf-8")).hexdigest()[:16],
+                        details={"doc_id": doc.id, "filename": doc.filename},
+                    )
+                )
+            await db.commit()
+            await db.refresh(doc)
+        except Exception:
+            # Index fail: naya doc failed badge ke saath, purana
+            # indexed doc live rehta hai (bot ka jawab band nahi).
+            await db.rollback()
+            doc = await db.get(Document, doc_id)
+            if doc is not None:
+                doc.status = "failed"
+                doc.chunk_count = 0
+                await db.commit()
+                await db.refresh(doc)
 
     return {
         "id": doc.id,
@@ -460,6 +545,7 @@ async def upload_document(
         "kind": doc.kind,
         "size_bytes": doc.size_bytes,
         "chunks": doc.chunk_count,
+        "draft_rows": draft_rows,
         "embedding_model": doc.embedding_model,
         "status": doc.status,
         "created_at": doc.created_at.isoformat(),
@@ -515,6 +601,14 @@ async def delete_document(
     if doc is None:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    # Step 4: is doc ki draft rows bhi band — live rows par asar
+    # nahi (confirmed price-list delete ho to bhi prices chalte hain).
+    # Rollback isi doc ka tha to settings bhi saaf, warna button
+    # gayab par vaada settings me pada rahega.
+    await delete_draft_rows_for_document(db, doc)
+    biz = await db.get(Business, admin.business_id)
+    if biz is not None:
+        clear_rollback_if_doc(biz, doc.id)
     doc.status = "deleted"
     await db.commit()
     col = collection_name(doc.embedding_model, get_settings().embed_dim)

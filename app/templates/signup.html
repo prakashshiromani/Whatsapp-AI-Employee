@@ -15,6 +15,7 @@
     <label class="field"><span>{{ t('login.username') }}</span>
       <input id="username" name="username" type="text" required autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="next" value="{{ form_username|default('', true) }}" aria-describedby="username-hint" placeholder="{{ t('login.username_ph') }}">
       <span class="field-hint" id="username-hint">{{ t('signup.username_hint') }}</span>
+      <button type="button" class="username-suggest" data-username-suggest hidden>{{ t('signup.username_suggest') }} <b data-username-suggest-value></b></button>
     </label>
     <label class="field"><span>{{ t('login.password') }}</span>
       <span class="field-icon-wrap">
@@ -24,7 +25,6 @@
           <svg class="eye-closed" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden><path d="M9.9 4.24A9.5 9.5 0 0 1 12 4c6.5 0 10 8 10 8a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3.5 8 10 8a9.74 9.74 0 0 0 5.39-1.61"/><path d="M2 2l20 20"/><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/></svg>
         </button>
       </span>
-    </label>
       <span class="field-hint" id="password-hint">{{ t('signup.password_hint') }}</span>
     </label>
     <label class="field"><span>{{ t('signup.password2') }}</span>
@@ -42,4 +42,40 @@
   <p class="login-alt">{{ t('signup.have_account') }} <a href="/dashboard/login">{{ t('signup.login_link') }}</a></p>
   </div>
 </div>
+<script>
+(function () {
+  var biz = document.getElementById('business_name');
+  var user = document.getElementById('username');
+  var chip = document.querySelector('[data-username-suggest]');
+  if (!biz || !user || !chip) return;
+  var val = chip.querySelector('[data-username-suggest-value]');
+  var lastSuggestion = '';
+  function slug(name) {
+    return (name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .toLowerCase().replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_+|_+$/g, '').slice(0, 32).replace(/_+$/g, '');
+  }
+  function refresh() {
+    var s = slug(biz.value);
+    // Sirf tab dikhao jab username khali ho ya pichhla sujhav hi pada ho —
+    // owner ka khud likha username kabhi mat badlo. Ye pure UI hai,
+    // username khali hai ya nahi, ye server signup par batayega.
+    if (s.length >= 3 && (user.value === '' || user.value === lastSuggestion)) {
+      lastSuggestion = s;
+      val.textContent = s;
+      chip.hidden = false;
+    } else {
+      chip.hidden = true;
+    }
+  }
+  biz.addEventListener('input', refresh);
+  user.addEventListener('input', refresh);
+  chip.addEventListener('click', function () {
+    user.value = lastSuggestion;
+    chip.hidden = true;
+    user.focus();
+  });
+  refresh();
+})();
+</script>
 {% endblock %}

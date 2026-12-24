@@ -1,0 +1,102 @@
+{# Step 4 price draft panel — ek hi component, Documents aur
+   Onboarding Step 3 dono jagah. Variables: draft (dict), next_url.
+   draft = {doc_id, rows:[{id,name,price,live_price,diff_label,
+   duration_min}], issues:[{level,code,message}], can_confirm,
+   confirmed, can_rollback}
+   Bucket: rows/issues DB read; row edit/hatao, Confirm, Discard,
+   Rollback sab DB write (backend routes). #}
+{% if draft %}
+<section class="draft-panel" aria-label="{{ t('documents.draft_title') }}">
+  <div class="draft-head">
+    <b>{{ t('documents.draft_title') }}</b>
+    {% if draft.confirmed %}
+    <span class="badge ok"><i></i>{{ t('documents.draft_confirmed_msg') }}</span>
+    {% else %}
+    <span class="badge pend"><i></i>{{ t('documents.draft_pending_line') }}</span>
+    {% endif %}
+  </div>
+
+  {% if not draft.confirmed %}
+  <p class="draft-old-price">{{ t('documents.draft_bot_old_price') }}</p>
+  {% endif %}
+
+  {% if draft.issues %}
+  <ul class="draft-issues">
+    {% for issue in draft.issues %}
+    <li class="draft-issue {{ 'block' if issue.level == 'block' else 'warn' }}" data-issue-code="{{ issue.code }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>
+      <span>{{ issue.message }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if draft.rows %}
+  <div class="draft-table" role="table" aria-label="{{ t('documents.draft_title') }}">
+    <div class="draft-row draft-row-head" role="row">
+      <span role="columnheader">{{ t('services.name') }}</span>
+      <span role="columnheader">{{ t('documents.draft_new_price') }}</span>
+      <span role="columnheader">{{ t('documents.draft_live_price') }}</span>
+      <span role="columnheader">{{ t('documents.draft_diff') }}</span>
+    </div>
+    {% for row in draft.rows %}
+    <div class="draft-row" role="row">
+      {% if draft.confirmed %}
+      <span class="draft-name" role="cell">{{ row.name }}</span>
+      <span class="draft-price" role="cell">{{ row.price }}</span>
+      <span class="draft-live" role="cell"><span class="draft-cell-label">{{ t('documents.draft_live_price') }}</span>{% if row.live_price is not none %}{{ row.live_price }}{% else %}—{% endif %}</span>
+      <span class="draft-diff" role="cell"><span class="draft-cell-label">{{ t('documents.draft_diff') }}</span>{{ row.diff_label or '—' }}</span>
+      {% else %}
+      <form class="draft-edit" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/row/{{ row.id }}/edit">
+        <input type="hidden" name="next" value="{{ next_url }}">
+        <label class="draft-field draft-field-name">
+          <span class="sr-only">{{ t('services.name') }}</span>
+          <input name="name" type="text" required value="{{ row.name }}" autocomplete="off" autocorrect="off" spellcheck="false">
+        </label>
+        <label class="draft-field draft-field-price">
+          <span class="sr-only">{{ t('documents.draft_new_price') }}</span>
+          <span class="draft-rs" aria-hidden="true">₹</span>
+          <input name="price_inr" type="number" required min="0" step="1" inputmode="numeric" value="{{ row.price_raw }}">
+        </label>
+        <span class="draft-live" role="cell"><span class="draft-cell-label">{{ t('documents.draft_live_price') }}</span>{% if row.live_price is not none %}{{ row.live_price }}{% else %}—{% endif %}</span>
+        <span class="draft-diff" role="cell"><span class="draft-cell-label">{{ t('documents.draft_diff') }}</span>{{ row.diff_label or '—' }}</span>
+        <label class="draft-field draft-field-dur">
+          <span>{{ t('services.duration_label') }}</span>
+          <input name="duration_min" type="number" min="1" step="1" inputmode="numeric" value="{{ row.duration_min if row.duration_min is not none else '' }}">
+        </label>
+        <button type="submit" class="btn-ghost small draft-save">{{ t('documents.draft_row_save') }}</button>
+      </form>
+      <form class="draft-delete" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/row/{{ row.id }}/delete" data-confirm="{{ t('documents.draft_row_delete_confirm', name=row.name) }}">
+        <input type="hidden" name="next" value="{{ next_url }}">
+        <button type="submit" class="btn-text btn-text-danger draft-row-delete">{{ t('documents.draft_row_delete') }}</button>
+      </form>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if draft.confirmed %}
+    {% if draft.can_rollback %}
+    <form method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/rollback" data-confirm="{{ t('documents.draft_rollback') }}?">
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <button type="submit" class="btn-ghost btn-block draft-rollback">{{ t('documents.draft_rollback') }}</button>
+    </form>
+    {% endif %}
+  {% else %}
+  <div class="draft-actions">
+    <form method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/confirm">
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <button type="submit" class="btn-primary btn-block" {% if not draft.can_confirm %}disabled aria-describedby="draft-blocked-{{ draft.doc_id }}"{% endif %}>{{ t('documents.draft_confirm') }}</button>
+    </form>
+    {% if not draft.can_confirm %}
+    <p class="draft-blocked" id="draft-blocked-{{ draft.doc_id }}" role="alert">{{ t('documents.draft_blocked') }}</p>
+    {% endif %}
+    <form class="draft-discard-form" method="post" action="/dashboard/documents/{{ draft.doc_id }}/draft/discard" data-confirm="{{ t('documents.draft_discard_confirm') }}">
+      <input type="hidden" name="next" value="{{ next_url }}">
+      <button type="submit" class="btn-text btn-text-danger draft-discard">{{ t('documents.draft_discard') }}</button>
+    </form>
+  </div>
+  {% endif %}
+</section>
+{% endif %}

@@ -40,23 +40,35 @@
     <span class="set-main"><b>{{ t('onboarding.step2_card_title') }}</b><span>{{ t('onboarding.step2_card_sub') }}</span></span>
   </div>
   <a class="btn-primary btn-block" href="/dashboard/documents">{{ t('onboarding.step2_choose_file') }}</a>
+  <p class="ob-return-line">{{ t('onboarding.step2_return_line') }} <a href="/dashboard/onboarding">{{ t('onboarding.step2_return_link') }}</a></p>
   <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('onboarding.step2_note') }}</span></div>
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="1">← {{ t('onboarding.back') }}</button>
-    <button type="button" class="btn-text" data-goto="4">{{ t('onboarding.step2_later') }}</button>
     <button type="button" class="btn-primary wizard-next" data-next="3">{{ t('onboarding.next') }}</button>
   </div>
 </section>
 
 <section class="wizard-step" data-step="3"{% if wizard_step|default(1) != 3 %} hidden{% endif %}>
   <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step3_title') }}</h2>
+  {% if draft_panel %}
   <p class="small muted">{{ t('onboarding.step3_text') }}</p>
-  <a class="btn-primary btn-block" href="/dashboard/services">{{ t('onboarding.step3_confirm') }}</a>
+  {% with draft=draft_panel, next_url='/dashboard/onboarding' %}
+  {% include "_draft_panel.html" %}
+  {% endwith %}
   <div class="ob-note"><span>{{ t('onboarding.step3_note') }}</span></div>
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="2">← {{ t('onboarding.back') }}</button>
     <button type="button" class="btn-primary wizard-next" data-next="4">{{ t('onboarding.next') }}</button>
   </div>
+  {% else %}
+  <p class="small muted">{{ t('onboarding.step3_no_price_line') }}</p>
+  <a class="btn-ghost btn-block" href="/dashboard/documents">{{ t('onboarding.step3_upload_link') }}</a>
+  <p class="ob-return-line">{{ t('onboarding.step2_return_line') }} <a href="/dashboard/onboarding">{{ t('onboarding.step2_return_link') }}</a></p>
+  <div class="ob-foot">
+    <button type="button" class="ob-back wizard-back" data-back="2">← {{ t('onboarding.back') }}</button>
+    <button type="button" class="btn-primary" data-goto="4">{{ t('onboarding.step3_skip') }}</button>
+  </div>
+  {% endif %}
 </section>
 
 <section class="wizard-step" data-step="4"{% if wizard_step|default(1) != 4 %} hidden{% endif %}>

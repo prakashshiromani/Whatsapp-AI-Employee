@@ -92,6 +92,14 @@ from app.api.dashboard_q60 import delta_class as _q60_delta_class
 from app.api.dashboard_q60 import group_booking_sections as _q60_group_sections
 from app.api.dashboard_q60 import approval_price_parts as _q67_price_parts
 from app.i18n import UI_LANGUAGES, make_t, normalize_lang, translate
+from app.services.price_draft import (
+    clear_rollback_if_doc,
+    confirm_draft,
+    delete_draft_rows_for_document,
+    discard_draft,
+    draft_panel_data,
+    rollback_draft,
+)
 from app.services.testchat import real_customer, test_customer_ids
 from app.security.jwt_auth import create_token, verify_token
 
@@ -3260,6 +3268,13 @@ async def documents_page(
 
     def _doc_status_line(d: Document) -> str:
         # P21: preview wali status line (pill ke neeche).
+        # Step 4: price-list pending = draft Confirm ka intezaar
+        # (vectors bane nahi, "padh raha hai" jhooth hoga); indexed
+        # price-list = draft confirm ho gaya, prices live hain.
+        if d.kind == "price_list" and d.status == "pending_index":
+            return _msg(admin, "documents.draft_pending_line")
+        if d.kind == "price_list" and d.status == "indexed":
+            return _msg(admin, "documents.draft_confirmed_msg")
         if d.status == "indexed":
             _days = (datetime.now(tz).date() - d.created_at.astimezone(tz).date()).days
             _when = (
@@ -3276,22 +3291,36 @@ async def documents_page(
             return _msg(admin, "documents.failed_line")
         return DOC_KIND_LABELS.get(d.kind, d.kind)
 
-    documents = [
-        {
+    documents = []
+    for d in docs:
+        # Step 4: price-list doc ke neeche draft panel (DB read);
+        # doosre kind par draft=None.
+        panel = (
+            await draft_panel_data(db, biz, d)
+            if d.kind == "price_list" else None
+        )
+        documents.append({
             "id": d.id,
             "filename": d.filename,
+            "kind": d.kind,
             "kind_label": DOC_KIND_LABELS.get(d.kind, d.kind),
             "sic_class": _doc_sic.get(d.kind, "azure"),
-            "processing": d.status == "pending_index",
+            # Price draft "processing" nahi hai — owner ke Confirm ka
+            # intezaar hai, spinner jhooth hoga.
+            "processing": d.status == "pending_index" and d.kind != "price_list",
             "badge_variant": _badge(d.status)[0],
             "status": d.status,
             "status_label": DOC_STATUS_LABELS.get(d.status, d.status),
             "status_line": _doc_status_line(d),
-            "show_draft": d.kind == "price_list" and d.status == "indexed",
+            "chunk_count": d.chunk_count,
+            "draft": panel,
+            "show_draft": panel is not None,
             "when": _fmt_dt(d.created_at, tz, admin),
-        }
-        for d in docs
-    ]
+        })
+    _rollback_doc = next(
+        (d["id"] for d in documents if d["draft"] and d["draft"]["can_rollback"]),
+        None,
+    )
     ctx = await _ctx(
         db,
         admin,
@@ -3299,7 +3328,9 @@ async def documents_page(
         title=_msg(admin, "documents.title"),
         nav="documents",
         extra={"is_owner": _is_owner(admin),
-            "documents": documents, "msg": msg, "err": err},
+            "documents": documents, "msg": msg, "err": err,
+            "can_rollback": _rollback_doc is not None,
+            "rollback_doc_id": _rollback_doc},
     )
     return _templates.TemplateResponse(request, "documents.html", ctx)
 
@@ -3345,8 +3376,19 @@ async def documents_delete_ui(
     ).scalar_one_or_none()
     if doc is None:
         return RedirectResponse(url="/dashboard/documents?err=Document+nahi+mila", status_code=303)
+    # Step 4: draft rows bhi band (live prices par asar nahi);
+    # rollback isi doc ka tha to settings saaf.
+    await delete_draft_rows_for_document(db, doc)
+    clear_rollback_if_doc(biz, doc.id)
     doc.status = "deleted"
     await db.commit()
+    if not doc.chunk_count:
+        # Vectors bane hi nahi (price draft / failed doc) — "AI ki
+        # yaad saaf nahi hui" wala err yahan jhooth hoga.
+        return RedirectResponse(
+            url="/dashboard/documents?msg=" + quote_plus(_msg(admin, "documents.deleted_msg")),
+            status_code=303,
+        )
     try:
         from app.rag.ingest import collection_name, delete_document_vectors
 
@@ -3361,7 +3403,7 @@ async def documents_delete_ui(
             status_code=303,
         )
     return RedirectResponse(
-        url="/dashboard/documents?msg=" + _msg(admin, "documents.deleted_msg").replace(" ", "+"),
+        url="/dashboard/documents?msg=" + quote_plus(_msg(admin, "documents.deleted_msg")),
         status_code=303,
     )
 
@@ -3390,7 +3432,7 @@ async def documents_upload_ui(
             status_code=303,
         )
     try:
-        await upload_document(
+        result = await upload_document(
             file=file,
             kind=kind,  # type: ignore[arg-type]
             admin=admin,
@@ -3409,12 +3451,243 @@ async def documents_upload_ui(
         )
     # Onboarding Step 2 ka DB saboot: pehla document aate hi status
     # price_list_uploaded (wizard dots isi se aage badhte hain).
-    if (biz.onboarding_status or "pending") in ("pending", "type_chosen"):
+    # Failed doc par ye daava jhooth hoga, isliye status check.
+    if result.get("status") in ("pending_index", "indexed") and \
+            (biz.onboarding_status or "pending") in ("pending", "type_chosen"):
         biz.onboarding_status = "price_list_uploaded"
         await db.commit()
+    if result.get("status") == "failed":
+        return RedirectResponse(
+            url="/dashboard/documents?err=" + quote_plus(_msg(admin, "documents.failed_line")),
+            status_code=303,
+        )
+    if kind == "price_list" and result.get("status") == "pending_index":
+        # Draft taiyaar hai, price abhi live nahi — wahi sach bolo.
+        return RedirectResponse(
+            url="/dashboard/documents?msg=" + quote_plus(_msg(admin, "documents.draft_pending_line")),
+            status_code=303,
+        )
     return RedirectResponse(
         url="/dashboard/documents?msg=Document+mil+gaya.+AI+padh+raha+hai", status_code=303
     )
+
+
+# ------------------------------------------------- Step 4 price draft routes
+# Saare POST owner-gated hain, business_id session ke biz se aata hai
+# (form se kabhi nahi). Form me next optional hai — onboarding Step 3
+# se aaye to wapas /dashboard/onboarding; allowlist ke bahar ka next
+# documents par gira deta hai (open redirect nahi).
+
+
+def _draft_next_path(raw: str | None) -> str:
+    candidate = (raw or "").strip()
+    if candidate in ("/dashboard/onboarding", "onboarding"):
+        return "/dashboard/onboarding"
+    return "/dashboard/documents"
+
+
+def _draft_redirect(admin: Any, next_raw: str | None, key: str,
+                    *, is_err: bool = False, **kwargs: Any) -> RedirectResponse:
+    param = "err" if is_err else "msg"
+    return RedirectResponse(
+        url=f"{_draft_next_path(next_raw)}?{param}="
+            + quote_plus(_msg(admin, key, **kwargs)),
+        status_code=303,
+    )
+
+
+async def _get_price_list_doc(db: AsyncSession, biz: Business,
+                              doc_id: int) -> Document | None:
+    return (
+        await db.execute(
+            select(Document).where(
+                Document.id == doc_id,
+                Document.business_id == biz.id,
+                Document.kind == "price_list",
+                Document.status != "deleted",
+            )
+        )
+    ).scalar_one_or_none()
+
+
+@router.post("/documents/{doc_id}/draft/confirm")
+async def documents_draft_confirm(
+    request: Request,
+    doc_id: int,
+    next: str = Form(default=""),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Draft Confirm — ek transaction me prices live (price_draft)."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/documents/draft/confirm")
+    if forbidden is not None:
+        return forbidden
+    doc = await _get_price_list_doc(db, biz, doc_id)
+    if doc is None:
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True, reason="Document nahi mila")
+    try:
+        await confirm_draft(db, biz, doc, admin.id)
+    except ValueError as exc:
+        await db.rollback()
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True, reason=str(exc))
+    await db.commit()
+    return _draft_redirect(admin, next, "documents.draft_confirmed_msg")
+
+
+@router.post("/documents/{doc_id}/draft/rollback")
+async def documents_draft_rollback(
+    request: Request,
+    doc_id: int,
+    next: str = Form(default=""),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Purana price wapas lao — sirf usi doc ka jo confirm hua tha."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/documents/draft/rollback")
+    if forbidden is not None:
+        return forbidden
+    info = (biz.settings or {}).get("price_rollback")
+    if not isinstance(info, dict) or info.get("doc_id") != doc_id:
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True,
+                               reason="Is document ka rollback nahi hai")
+    try:
+        await rollback_draft(db, biz, admin_id=admin.id)
+    except ValueError as exc:
+        await db.rollback()
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True, reason=str(exc))
+    await db.commit()
+    return _draft_redirect(admin, next, "documents.draft_rollback_msg")
+
+
+@router.post("/documents/{doc_id}/draft/discard")
+async def documents_draft_discard(
+    request: Request,
+    doc_id: int,
+    next: str = Form(default=""),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Draft phenko — rows hatengi, doc band (superseded) hoga taaki
+    panel gayab ho. Confirmed doc discard nahi hota, rollback hai."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/documents/draft/discard")
+    if forbidden is not None:
+        return forbidden
+    doc = await _get_price_list_doc(db, biz, doc_id)
+    if doc is None or doc.status != "pending_index":
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True,
+                               reason="Ye draft ab discard nahi ho sakta")
+    await discard_draft(db, biz, doc)
+    doc.status = "superseded"
+    await db.commit()
+    return _draft_redirect(admin, next, "documents.draft_discarded_msg")
+
+
+@router.post("/documents/{doc_id}/draft/row/{service_id}/edit")
+async def documents_draft_row_edit(
+    request: Request,
+    doc_id: int,
+    service_id: int,
+    name: str = Form(default=""),
+    price_inr: str = Form(default=""),
+    duration_min: str = Form(default=""),
+    next: str = Form(default=""),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Ek draft row sudharo (naam/price/duration) — live nahi badalta."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/documents/draft/row/edit")
+    if forbidden is not None:
+        return forbidden
+    row = (
+        await db.execute(
+            select(Service).where(
+                Service.id == service_id,
+                Service.business_id == biz.id,
+                Service.source_document_id == doc_id,
+                Service.status == "draft",
+            )
+        )
+    ).scalar_one_or_none()
+    clean_name = " ".join((name or "").split())
+    try:
+        price = Decimal((price_inr or "").replace(",", "").replace("₹", "").strip())
+    except InvalidOperation:
+        price = Decimal("-1")
+    duration: int | None = None
+    duration_raw = (duration_min or "").strip()
+    if duration_raw:
+        try:
+            duration = int(duration_raw)
+        except ValueError:
+            duration = -1
+    if row is None or not clean_name or len(clean_name) > 100 \
+            or not price.is_finite() or price < 0 \
+            or price > Decimal("99999999.99") \
+            or (duration is not None and not 0 < duration <= 100000):
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True,
+                               reason="Row ki jaankari sahi nahi hai")
+    row.name = clean_name
+    row.price_inr = price
+    row.duration_min = duration
+    await db.commit()
+    return _draft_redirect(admin, next, "documents.draft_row_saved_msg")
+
+
+@router.post("/documents/{doc_id}/draft/row/{service_id}/delete")
+async def documents_draft_row_delete(
+    request: Request,
+    doc_id: int,
+    service_id: int,
+    next: str = Form(default=""),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Ek draft row hatao — live rows ko haath nahi lagta."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/documents/draft/row/delete")
+    if forbidden is not None:
+        return forbidden
+    row = (
+        await db.execute(
+            select(Service).where(
+                Service.id == service_id,
+                Service.business_id == biz.id,
+                Service.source_document_id == doc_id,
+                Service.status == "draft",
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        return _draft_redirect(admin, next, "documents.draft_blocked_err",
+                               is_err=True, reason="Draft row nahi mili")
+    await db.delete(row)
+    await db.commit()
+    return _draft_redirect(admin, next, "documents.draft_row_deleted_msg")
 
 
 # ----------------------------------------------------------------- S-9 Evals
@@ -4866,6 +5139,7 @@ async def settings_change_own_password(
 async def onboarding_page(
     request: Request,
     msg: str | None = None,
+    err: str | None = None,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -4955,6 +5229,24 @@ async def onboarding_page(
             "note": _msg(admin, "onboarding.check_prod_note"),
         },
     ]
+    # Step 4: Step 3 ka asal draft panel — sabse naye price-list doc
+    # ka panel (wahi component jo Documents par hai), ya None.
+    _latest_price_doc = (
+        await db.execute(
+            select(Document)
+            .where(
+                Document.business_id == biz.id,
+                Document.kind == "price_list",
+                Document.status != "deleted",
+            )
+            .order_by(Document.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    draft_panel = (
+        await draft_panel_data(db, biz, _latest_price_doc)
+        if _latest_price_doc is not None else None
+    )
     ctx = await _ctx(
         db,
         admin,
@@ -4964,6 +5256,8 @@ async def onboarding_page(
         extra={
             "types": types,
             "msg": msg,
+            "err": err,
+            "draft_panel": draft_panel,
             "onboarding_status": biz.onboarding_status,
             "wizard_step": wizard_step,
             # Step 4 ka number: asal display number DB me nahi hai,
