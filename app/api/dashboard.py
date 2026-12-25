@@ -8,6 +8,7 @@ import asyncio
 import hashlib
 import re
 import json
+import logging
 import math
 import sys
 from datetime import date, datetime, time, timedelta, timezone
@@ -23,7 +24,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from fastapi.templating import Jinja2Templates
 from pwdlib import PasswordHash
 from sqlalchemy import delete, func, or_, select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin import (
@@ -104,6 +105,7 @@ from app.services.testchat import real_customer, test_customer_ids
 from app.security.jwt_auth import create_token, verify_token
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
+logger = logging.getLogger(__name__)
 _templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] / "templates"))
 _password_hash = PasswordHash.recommended()
 
@@ -3532,11 +3534,20 @@ async def documents_draft_confirm(
                                is_err=True, reason="Document nahi mila")
     try:
         await confirm_draft(db, biz, doc, admin.id)
+        await db.commit()
     except ValueError as exc:
         await db.rollback()
         return _draft_redirect(admin, next, "documents.draft_blocked_err",
                                is_err=True, reason=str(exc))
-    await db.commit()
+    except SQLAlchemyError:
+        # 24 Dec phone proof: Confirm par Internal Server Error aaya
+        # aur owner ko wajah nahi mili. DB error par transaction
+        # rollback (draft waisa ka waisa, purana price live), asal
+        # traceback Render log me, owner ko saaf err — 500 page nahi.
+        await db.rollback()
+        logger.exception("price draft confirm DB error doc_id=%s", doc_id)
+        return _draft_redirect(admin, next, "documents.draft_failed_err",
+                               is_err=True)
     return _draft_redirect(admin, next, "documents.draft_confirmed_msg")
 
 
@@ -3563,11 +3574,16 @@ async def documents_draft_rollback(
                                reason="Is document ka rollback nahi hai")
     try:
         await rollback_draft(db, biz, admin_id=admin.id)
+        await db.commit()
     except ValueError as exc:
         await db.rollback()
         return _draft_redirect(admin, next, "documents.draft_blocked_err",
                                is_err=True, reason=str(exc))
-    await db.commit()
+    except SQLAlchemyError:
+        await db.rollback()
+        logger.exception("price draft rollback DB error doc_id=%s", doc_id)
+        return _draft_redirect(admin, next, "documents.draft_failed_err",
+                               is_err=True)
     return _draft_redirect(admin, next, "documents.draft_rollback_msg")
 
 

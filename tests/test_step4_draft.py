@@ -573,3 +573,144 @@ def test_milta_julta_naam_panel_aur_staff_mapping(monkeypatch):
             assert mapping is not None  # Ravi nayi row par copy hua
 
     _run_db_test(monkeypatch, scenario)
+
+
+def test_confirm_asal_phone_haalat_beard_trim_keratin(monkeypatch):
+    """24 Dec phone proof asal haalat: live Haircut/Beard/Facial/
+    Keratin 2500/Hair Spa, draft Beard Trim + Keratin 2000.
+    Confirm safal, naam Beard Trim live, staff mapping copy,
+    dobara Confirm idempotent (500/err nahi), rollback purana wapas."""
+    async def scenario(session, ids):
+        from sqlalchemy import select
+
+        from app.db.models import (
+            Business, Document, Service, Staff, StaffService,
+        )
+        from app.services.price_draft import confirm_draft, rollback_draft
+
+        async with session() as s:
+            extra = [
+                Service(business_id=ids["business_id"], name="Haircut",
+                        duration_min=30, price_inr=Decimal("500"),
+                        status="live", active=True),
+                Service(business_id=ids["business_id"], name="Beard",
+                        duration_min=15, price_inr=Decimal("200"),
+                        status="live", active=True),
+                Service(business_id=ids["business_id"], name="Facial",
+                        duration_min=45, price_inr=Decimal("800"),
+                        status="live", active=True),
+            ]
+            sana = Staff(business_id=ids["business_id"], name="Sana",
+                         working_hours={}, active=True)
+            s.add_all(extra + [sana])
+            await s.flush()
+            s.add_all([
+                StaffService(staff_id=ids["staff_id"],
+                             service_id=extra[1].id),   # Ravi -> Beard
+                StaffService(staff_id=sana.id,
+                             service_id=extra[1].id),   # Sana -> Beard
+                StaffService(staff_id=sana.id,
+                             service_id=ids["keratin_id"]),
+            ])
+            await s.commit()
+            sana_id = sana.id
+
+        result = await _upload(
+            session, ids, monkeypatch, filename="price-list.txt",
+            kind="price_list",
+            text=("Haircut - Rs 500 - 30 min\n"
+                  "Beard Trim - Rs 200 - 15 min\n"
+                  "Facial - Rs 800 - 60 min\n"
+                  "Keratin - Rs 2000 - 120 min\n"
+                  "Hair Spa - Rs 899 - 45 min\n"),
+        )
+        async with session() as s:
+            biz = await s.get(Business, ids["business_id"])
+            doc = await s.get(Document, result["id"])
+            out = await confirm_draft(s, biz, doc, ids["admin_id"])
+            await s.commit()
+            assert out["new_ids"]
+        beard = await _live_price(session, ids["business_id"], "Beard Trim")
+        keratin = await _live_price(session, ids["business_id"], "Keratin")
+        assert beard is not None and beard[1] == Decimal("200")
+        assert keratin is not None and keratin[1] == Decimal("2000")
+        assert await _live_price(session, ids["business_id"], "Beard") is None
+        async with session() as s:
+            maps = {
+                (m.staff_id, m.service_id)
+                for m in (await s.execute(select(StaffService))).scalars()
+            }
+        assert (ids["staff_id"], beard[0]) in maps
+        assert (sana_id, beard[0]) in maps
+        assert (sana_id, keratin[0]) in maps
+
+        # Dobara Confirm (double-click): err/500 nahi, kuch nahi badla.
+        async with session() as s:
+            biz = await s.get(Business, ids["business_id"])
+            doc = await s.get(Document, result["id"])
+            out2 = await confirm_draft(s, biz, doc, ids["admin_id"])
+            await s.commit()
+            assert out2.get("already_confirmed") is True
+        assert (await _live_price(
+            session, ids["business_id"], "Keratin"))[1] == Decimal("2000")
+
+        async with session() as s:
+            biz = await s.get(Business, ids["business_id"])
+            await rollback_draft(s, biz, admin_id=ids["admin_id"])
+            await s.commit()
+        assert (await _live_price(
+            session, ids["business_id"], "Keratin"))[1] == Decimal("2500")
+        assert await _live_price(
+            session, ids["business_id"], "Beard") is not None
+
+    _run_db_test(monkeypatch, scenario)
+
+
+def test_confirm_route_db_error_par_500_nahi(monkeypatch):
+    """Confirm route: DB error aaye to Internal Server Error page
+    nahi — rollback + saaf err redirect (24 Dec phone proof)."""
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import IntegrityError
+
+    from app.api import dashboard as dash
+
+    class _FakeDB:
+        def __init__(self):
+            self.rollbacks = 0
+            self.commits = 0
+
+        async def rollback(self):
+            self.rollbacks += 1
+
+        async def commit(self):
+            self.commits += 1
+
+    admin = SimpleNamespace(id=1, role="owner", language="hinglish")
+    biz = SimpleNamespace(id=1, settings={})
+    doc = SimpleNamespace(id=7, kind="price_list", status="pending_index")
+    fake_db = _FakeDB()
+
+    async def _admin(db, token):
+        return admin, biz
+
+    async def _gate(db, request, admin_, biz_, endpoint):
+        return None
+
+    async def _doc(db, biz_, doc_id):
+        return doc
+
+    async def _confirm(db, biz_, doc_, admin_id):
+        raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(dash, "_get_dashboard_admin", _admin)
+    monkeypatch.setattr(dash, "_owner_gate", _gate)
+    monkeypatch.setattr(dash, "_get_price_list_doc", _doc)
+    monkeypatch.setattr(dash, "confirm_draft", _confirm)
+
+    resp = asyncio.run(dash.documents_draft_confirm(
+        request=SimpleNamespace(), doc_id=7, next="",
+        access_token="x", db=fake_db))
+    assert resp.status_code == 303
+    assert "err=" in resp.headers["location"]
+    assert fake_db.rollbacks == 1 and fake_db.commits == 0

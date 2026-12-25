@@ -469,6 +469,16 @@ async def confirm_draft(db: AsyncSession, biz: Business, doc: Document,
             "deleted", "superseded", "failed"):
         raise ValueError("Ye document confirm nahi ho sakta")
     draft_rows = await _doc_rows(db, biz.id, doc.id, "draft")
+    if not draft_rows and doc.status == "indexed":
+        # Double-click / dobara Confirm: prices pehle hi live hain.
+        # Empty-draft block se err dikhana jhooth hoga — idempotent
+        # safalta do, kuch badlo mat (24 Dec phone proof: Confirm
+        # par Internal Server Error ke baad haalat saaf nahi thi).
+        already = await _doc_rows(db, biz.id, doc.id, "live")
+        if already:
+            return {"doc_id": doc.id, "prev_ids": [],
+                    "new_ids": [r.id for r in already],
+                    "already_confirmed": True}
     live_rows = await _services(db, biz.id, "live")
     issues = check_price_draft(
         [DraftRow(r.name, Decimal(r.price_inr), r.duration_min)

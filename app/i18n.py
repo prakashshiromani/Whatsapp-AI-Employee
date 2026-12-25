@@ -93,6 +93,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     'documents.draft_confirmed_msg': {"hinglish": 'Naya price live ho gaya', "english": 'New prices are live', "hindi": 'नई कीमत चालू हो गई'},
     'documents.draft_rollback_msg': {"hinglish": 'Purana price wapas live ho gaya', "english": 'Old prices are live again', "hindi": 'पुरानी कीमत वापस चालू हो गई'},
     'documents.draft_discarded_msg': {"hinglish": 'Draft hat gaya — price nahi badla', "english": 'Draft discarded — prices unchanged', "hindi": 'ड्राफ़्ट हट गया — कीमत नहीं बदली'},
+    'documents.draft_failed_err': {"hinglish": 'Confirm nahi hua — server par dikkat aayi, purana price hi live hai. Dobara try karo', "english": 'Not confirmed — a server problem occurred, the old price is still live. Try again', "hindi": 'Confirm नहीं हुआ — सर्वर पर दिक्कत आई, पुरानी कीमत ही चालू है। फिर कोशिश करें'},
     'documents.draft_blocked_err': {"hinglish": 'Confirm nahi hua — draft me dikkat hai, laal wali line sudharo', "english": 'Not confirmed — the draft has problems, fix the red lines', "hindi": 'Confirm नहीं हुआ — ड्राफ़्ट में दिक्कत है, लाल वाली पंक्ति सुधारें'},
     'documents.draft_row_saved_msg': {"hinglish": 'Draft row save ho gayi — Confirm par live hogi', "english": 'Draft row saved — it goes live on Confirm', "hindi": 'ड्राफ़्ट पंक्ति सेव हो गई — Confirm पर चालू होगी'},
     'documents.draft_row_deleted_msg': {"hinglish": 'Draft row hat gayi', "english": 'Draft row removed', "hindi": 'ड्राफ़्ट पंक्ति हट गई'},
