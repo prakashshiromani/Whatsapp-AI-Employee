@@ -388,7 +388,12 @@ async def execute_tool(
                 "staff_name": staff_name,
                 "target_date": args.target_date.isoformat(),
                 "human_date": human_date,
-                "closed": len(slots) == 0,
+                # Step6-bug1: band din sirf asal band din (weekly off /
+                # holiday). Khaali slots (lead/close/full) band nahi hai —
+                # wo slots_finished hai, bot sach bolega.
+                "closed": status == "closed",
+                "holiday": bool(detail.get("holiday")),
+                "slots_finished": status == "no_slots",
                 "slots": [s.isoformat() for s in slots],
                 "human_slots": human_slots,
                 "duration_min": detail["duration_min"],

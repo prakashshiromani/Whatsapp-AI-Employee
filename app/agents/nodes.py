@@ -1299,7 +1299,7 @@ async def _handle_order_confirm(
         confirmed=False,
     )
     tool_json = json.dumps(slots_res, ensure_ascii=False)
-    if slots_res.get("ok") and _is_closed_check(slots_res):
+    if slots_res.get("ok") and _needs_next_day_offer(slots_res):
         offer_built = await _build_closed_day_offer(
             ctx, {**slots_res, "service_id": int(first.id)}, "", step_no, lang=_lang(state)
         )
@@ -1450,7 +1450,7 @@ async def _build_closed_day_offer(
         f"{lead_text or ''}"
         + _lt(
             _lang_b,
-            "closed_day_line",
+            "slots_finished_line" if _is_slots_finished_check(offer) else "closed_day_line",
             date=human_date,
             closed_word=_lt(
                 _lang_b, "closed_word_holiday" if offer.get("holiday") else "closed_word"
@@ -1764,7 +1764,7 @@ async def _build_multi_closed_day_offer(
         f"{lead_text or ''}"
         + _lt(
             _lang_b,
-            "closed_day_line",
+            "slots_finished_line" if _is_slots_finished_check(offer) else "closed_day_line",
             date=human_date,
             closed_word=_lt(
                 _lang_b, "closed_word_holiday" if offer.get("holiday") else "closed_word"
@@ -1890,6 +1890,24 @@ def _is_closed_check(check: dict[str, Any]) -> bool:
     return False
 
 
+def _is_slots_finished_check(check: dict[str, Any]) -> bool:
+    """Khula din, par slot khatam (lead/close/full) — band din nahi.
+
+    Step6-bug1 (25 Dec): 18:43 par Friday khula tha, 30-min lead +
+    7 PM close se aaj ka slot bacha nahi, bot ne "band hai" kaha.
+    Registry ab slots_finished alag bhejta hai; wording sach wali
+    hogi, offer (kal ke slot) waisa hi jayega.
+    """
+    if check.get("slots_finished"):
+        return True
+    return str(check.get("availability_status") or check.get("status") or "") == "no_slots"
+
+
+def _needs_next_day_offer(check: dict[str, Any]) -> bool:
+    """Agla-din offer kab bane: asal band din YA slot khatam."""
+    return _is_closed_check(check) or _is_slots_finished_check(check)
+
+
 async def _multi_slot_offer(
     ctx: ToolContext,
     *,
@@ -1982,7 +2000,7 @@ async def _multi_slot_offer(
     staff_id = await _resolve_offer_staff_id(ctx, check)
     if staff_id is None:
         return None
-    if check.get("ok") and _is_closed_check(check) and check.get("next_open_slots"):
+    if check.get("ok") and _needs_next_day_offer(check) and check.get("next_open_slots"):
         next_slots = await _filter_multi_slots(
             ctx, list(check.get("next_open_slots") or []),
             first_service_id=first_id, staff_id=staff_id, total_duration=total_duration,
@@ -2074,7 +2092,7 @@ async def _multi_slot_offer(
                             {"service_id": first_id, "target_date": target_date.isoformat(), "staff_id": int(sid)},
                             "multi picker alt staff",
                         )
-                        if not (alt.get("ok") and not _is_closed_check(alt)):
+                        if not (alt.get("ok") and not _needs_next_day_offer(alt)):
                             continue
                         alt_slots = await _filter_multi_slots(
                             ctx, list(alt.get("slots") or []),
@@ -3328,7 +3346,7 @@ async def _build_discount_offer(
                     "writes_attempted": 0,
                     "changes_made": 0,
                 }
-        if check.get("closed") and check.get("next_open_slots"):
+        if _needs_next_day_offer(check) and check.get("next_open_slots"):
             offer_built = await _build_closed_day_offer(
                 ctx,
                 {**check, "service_id": int(service_id)},
@@ -5880,7 +5898,7 @@ async def _run_tool_loop(
                 if _check_e.get("human_summary"):
                     tool_outputs.append(str(_check_e["human_summary"]))
                 tool_events.append({"tool": "check_slots", "status": "done" if _check_e.get("ok") else "error", "summary": "eligible staff offer"})
-                if _check_e.get("ok") and _is_closed_check(_check_e) and _check_e.get("next_open_slots"):
+                if _check_e.get("ok") and _needs_next_day_offer(_check_e) and _check_e.get("next_open_slots"):
                     _built_e = await _build_closed_day_offer(
                         ctx, {**_check_e, "service_id": _svc_id_p}, _pmsg, step_no,
                         price_override_inr=_override_p, lead_text=_lead_e, lang=_lang_e,
@@ -5906,7 +5924,7 @@ async def _run_tool_loop(
                     context={"service_id": _svc_id_p},
                     extra=[f"{_svc_name_e} {_price_e}", _reply_e],
                 )
-            if _check.get("ok") and _is_closed_check(_check) and _check.get("next_open_slots"):
+            if _check.get("ok") and _needs_next_day_offer(_check) and _check.get("next_open_slots"):
                 _built = await _build_closed_day_offer(ctx, {**_check, "service_id": _svc_id_p}, _pmsg, step_no, price_override_inr=_override_p, lead_text=_lead_p, lang=_lang(state))
                 if _built is not None:
                     return _picker_return(_built["reply"], reply_kind="slot_list", pending_action=_built["pending_action"], pending_offer=_inject_disc(_built["pending_offer"]), context=None, extra=_built["extra_outputs"])
@@ -6011,7 +6029,7 @@ async def _run_tool_loop(
                                 if _alt.get("human_summary"):
                                     tool_outputs.append(str(_alt["human_summary"]))
                                 tool_events.append({"tool": "check_slots", "status": "done" if _alt.get("ok") else "error", "summary": "picker alt staff"})
-                                if _alt.get("ok") and not _alt.get("closed"):
+                                if _alt.get("ok") and not _needs_next_day_offer(_alt):
                                     _m3 = _match_typed_time(list(_alt.get("slots") or []), _eff_time_cand)
                                     if len(_m3) == 1:
                                         _alt_found = (_alt, _m3[0])
@@ -6131,7 +6149,7 @@ async def _run_tool_loop(
                                     if _oalt.get("human_summary"):
                                         tool_outputs.append(str(_oalt["human_summary"]))
                                     tool_events.append({"tool": "check_slots", "status": "done" if _oalt.get("ok") else "error", "summary": "staff choice other staff"})
-                                    if not (_oalt.get("ok") and not _oalt.get("closed")):
+                                    if not (_oalt.get("ok") and not _needs_next_day_offer(_oalt)):
                                         continue
                                     _om = _match_typed_time(list(_oalt.get("slots") or []), _eff_time_cand)
                                     _oiso = _om[0] if len(_om) == 1 else None
@@ -7656,7 +7674,7 @@ async def _run_tool_loop(
                         }
                     )
                     _built_pf = None
-                    if _check_pf.get("ok") and _check_pf.get("closed") and _check_pf.get("next_open_slots"):
+                    if _check_pf.get("ok") and _needs_next_day_offer(_check_pf) and _check_pf.get("next_open_slots"):
                         _built_pf = await _build_closed_day_offer(
                             ctx,
                             {**_check_pf, "service_id": prefetch_service_id},
@@ -7817,7 +7835,7 @@ async def _run_tool_loop(
                 convo.append({"role": "tool", "content": f"get_live_prices -> {price_str}"})
                 if (
                     prefetch_result.get("ok")
-                    and not prefetch_result.get("closed")
+                    and not _needs_next_day_offer(prefetch_result)
                     and parsed_prefetch.target_time is not None
                 ):
                     # Open day + manga hua time available: deterministic
@@ -7863,7 +7881,7 @@ async def _run_tool_loop(
                             }
                 if (
                     prefetch_result.get("ok")
-                    and not prefetch_result.get("closed")
+                    and not _needs_next_day_offer(prefetch_result)
                     and parsed_prefetch.target_time is not None
                     and prefetch_result.get("slots")
                 ):
@@ -7907,7 +7925,7 @@ async def _run_tool_loop(
                                     "summary": "alt staff prefetch",
                                 }
                             )
-                            if alt_result.get("ok") and not alt_result.get("closed"):
+                            if alt_result.get("ok") and not _needs_next_day_offer(alt_result):
                                 for iso in list(alt_result.get("slots") or []):
                                     slot_dt = datetime.fromisoformat(iso)
                                     if (slot_dt.hour, slot_dt.minute) == (
@@ -7970,7 +7988,7 @@ async def _run_tool_loop(
                         }
                 if (
                     prefetch_result.get("ok")
-                    and not prefetch_result.get("closed")
+                    and not _needs_next_day_offer(prefetch_result)
                     and parsed_prefetch.target_time is None
                 ):
                     # Slot dump ban (Picker fix): open day par slots
@@ -8034,7 +8052,7 @@ async def _run_tool_loop(
                         }
                 if (
                     prefetch_result.get("ok")
-                    and prefetch_result.get("closed")
+                    and _needs_next_day_offer(prefetch_result)
                     and prefetch_result.get("next_open_slots")
                 ):
                     # Closed day: deterministic offer straight away, no LLM needed.
@@ -8856,7 +8874,7 @@ async def _run_tool_loop(
                     kb_price_amounts.extend(sorted(extract_price_amounts(str(chunk.get("text", "")))))
             if tc.name == "check_slots" and result.get("ok"):
                 # Sticky: only a fresh check_slots result replaces/clears the closed-day offer.
-                if result.get("closed"):
+                if _needs_next_day_offer(result):
                     last_closed_offer = {**result, "service_id": tc.arguments.get("service_id")}
                 else:
                     last_closed_offer = None
@@ -9070,7 +9088,7 @@ async def _confirm_multi_booking(
                         reply_kind="slot_list",
                         extra=built["extra_outputs"],
                     )
-        if check.get("ok") and _is_closed_check(check) and check.get("next_open_slots"):
+        if check.get("ok") and _needs_next_day_offer(check) and check.get("next_open_slots"):
             filt = await _filter_multi_slots(
                 ctx, list(check.get("next_open_slots") or []),
                 first_service_id=int(services[0].id),
