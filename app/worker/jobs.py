@@ -1597,6 +1597,12 @@ async def _send_whatsapp_reply(
     customer_id = int(customer.id)
     conversation_id = int(conversation.id)
     if not is_window_open(conversation.last_inbound_at, now):
+        # M6 Step 6: pehle yahan window_violation log karke message
+        # gir jata tha aur dashboard template intezaar ka jhootha
+        # vaada karta tha (List A). Ab reply asal delivery queue me
+        # jata hai — window khulte hi free-form, warna approved
+        # template lagte hi template se jayega. Opted-out customer
+        # ka marketing-scope reply queue bhi nahi hoga.
         db.add(
             SecurityEvent(
                 business_id=business_id,
@@ -1607,6 +1613,24 @@ async def _send_whatsapp_reply(
                 details={"conversation_id": conversation_id},
             )
         )
+        if not bool(getattr(customer, "opted_out", False)):
+            try:
+                from app.services.delivery import enqueue_template_message
+
+                await enqueue_template_message(
+                    db,
+                    business_id=business_id,
+                    customer_id=customer_id,
+                    conversation_id=conversation_id,
+                    body=reply_text,
+                    now=now,
+                )
+            except Exception as exc:  # queue fail ho to job na gire
+                print(
+                    f"template queue fail customer_id={customer_id} "
+                    f"{type(exc).__name__}",
+                    flush=True,
+                )
         await db.commit()
         return
 

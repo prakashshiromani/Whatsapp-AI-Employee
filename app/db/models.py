@@ -200,6 +200,88 @@ class Job(Base):
     )
 
 
+class DeliveryQueue(Base):
+    """M6 Step 6: bahar jane wale kaam ki durable queue.
+
+    Teen prakar: booking_reminder (customer ko WhatsApp),
+    template_message (24h window band hone par gira hua reply —
+    pehle jobs.py window_violation log karke message gira deta
+    tha, ab asal queue me intezaar karta hai), n8n_webhook
+    (nayi booking par owner alert, retry ke saath).
+
+    dedupe_key unique hai — ek booking = ek reminder, ek booking =
+    ek n8n alert; sweep dobara chale to duplicate nahi banta.
+    payload me customer phone kabhi poora nahi (n8n masked).
+    Dashboard reminder ki haalat yahin se padhta hai (DB read).
+    """
+
+    __tablename__ = "delivery_queue"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"), nullable=False
+    )
+    kind: Mapped[str] = mapped_column(Text, nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="pending"
+    )
+    appointment_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("appointments.id", ondelete="CASCADE")
+    )
+    customer_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("customers.id", ondelete="SET NULL")
+    )
+    conversation_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("conversations.id", ondelete="SET NULL")
+    )
+    body: Mapped[str | None] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb")
+    )
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0")
+    )
+    available_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_error: Mapped[str | None] = mapped_column(Text)
+    wa_message_id: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('booking_reminder','template_message','n8n_webhook')",
+            name="ck_delivery_queue_kind",
+        ),
+        CheckConstraint(
+            "status IN ('pending','processing','awaiting_template',"
+            "'sent','failed','skipped')",
+            name="ck_delivery_queue_status",
+        ),
+        CheckConstraint("attempts >= 0", name="ck_delivery_queue_attempts"),
+        Index(
+            "idx_delivery_queue_due",
+            "available_at",
+            postgresql_where=text(
+                "status IN ('pending','awaiting_template')"
+            ),
+        ),
+        Index("idx_delivery_queue_appointment", "appointment_id", "kind"),
+        Index(
+            "idx_delivery_queue_business",
+            "business_id",
+            text("created_at DESC"),
+        ),
+    )
+
+
 class Document(Base):
     __tablename__ = "documents"
 
@@ -627,7 +709,10 @@ class SecurityEvent(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "event_type IN ('auth_failure','rate_limit','injection_attempt','grounding_fail','window_violation','idempotency_collision','provider_fail','price_draft_confirmed','business_type_changed','approval_decided','owner_alert')",
+            # j0k1l2m3n4o5 migration ne mcp_* DB me jode the, model
+            # peeche reh gaya tha — Step 6 me dono ek saath sach:
+            # mcp_* + reminder_sent/n8n_alert (migration k1l2m3n4o5p6).
+            "event_type IN ('auth_failure','rate_limit','injection_attempt','grounding_fail','window_violation','idempotency_collision','provider_fail','price_draft_confirmed','business_type_changed','approval_decided','owner_alert','mcp_auth_failure','mcp_tool_call','mcp_write','reminder_sent','n8n_alert')",
             name="ck_security_events_type",
         ),
         CheckConstraint("severity IN ('low','medium','high')", name="ck_security_events_severity"),

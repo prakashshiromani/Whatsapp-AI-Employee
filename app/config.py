@@ -101,6 +101,17 @@ class Settings(BaseSettings):
     langfuse_base_url: str = "https://us.cloud.langfuse.com"
     tavily_api_key: str = ""
     template_dry_run: bool = True
+    # M6 Step 6 (delivery queue): reminder + template + n8n.
+    # Sab default band/surakshit hain — template naam aur webhook
+    # URL env se aate hain, client/dashboard se kabhi nahi.
+    reminder_lead_hours: int = 3
+    delivery_sweep_enabled: bool = True
+    delivery_sweep_seconds: int = 60
+    wa_reminder_template_name: str = ""
+    wa_reminder_template_lang: str = "hi"
+    wa_generic_template_name: str = ""
+    n8n_webhook_url: str = ""
+    n8n_webhook_secret: str = ""
 
     @field_validator("database_url", mode="before")
     @classmethod

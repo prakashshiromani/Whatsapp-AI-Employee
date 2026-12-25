@@ -85,3 +85,17 @@ services:
         sync: false
       - key: TEMPLATE_DRY_RUN
         sync: false
+      - key: REMINDER_LEAD_HOURS
+        sync: false
+      - key: DELIVERY_SWEEP_ENABLED
+        sync: false
+      - key: WA_REMINDER_TEMPLATE_NAME
+        sync: false
+      - key: WA_REMINDER_TEMPLATE_LANG
+        sync: false
+      - key: WA_GENERIC_TEMPLATE_NAME
+        sync: false
+      - key: N8N_WEBHOOK_URL
+        sync: false
+      - key: N8N_WEBHOOK_SECRET
+        sync: false

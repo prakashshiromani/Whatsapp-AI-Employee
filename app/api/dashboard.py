@@ -61,6 +61,7 @@ from app.db.models import (
     Business,
     Conversation,
     Customer,
+    DeliveryQueue,
     Document,
     Handoff,
     Job,
@@ -2012,6 +2013,53 @@ async def bookings_page(
             .order_by(Appointment.starts_at.asc())
         )
     ).all()
+    # M6 Step 6: reminder ki asal haalat delivery_queue se (DB
+    # read) — sheet me wahi dikhega jo sach me hua hai, vaada
+    # nahi. Queue row na ho to settings ke hisaab se aane wala
+    # reminder ya band hone ki baat.
+    from app.services.delivery_core import (
+        lead_hours_from_settings as _lead_hours,
+    )
+    from app.services.delivery_core import (
+        reminder_enabled_from_settings as _reminder_on,
+    )
+
+    _reminder_rows: dict[int, DeliveryQueue] = {}
+    if rows:
+        for _dq in (
+            await db.execute(
+                select(DeliveryQueue)
+                .where(
+                    DeliveryQueue.kind == "booking_reminder",
+                    DeliveryQueue.appointment_id.in_([a.id for a, _c, _s, _t in rows]),
+                )
+                .order_by(DeliveryQueue.id.asc())
+            )
+        ).scalars().all():
+            _reminder_rows[int(_dq.appointment_id)] = _dq
+    _lead = _lead_hours(biz.settings, get_settings().reminder_lead_hours)
+    _rem_on = _reminder_on(biz.settings)
+
+    def _reminder_label(a: Appointment) -> str:
+        dq = _reminder_rows.get(int(a.id))
+        if dq is not None:
+            if dq.status == "sent":
+                return "Reminder bhej diya gaya"
+            if dq.status == "awaiting_template":
+                return "Reminder template ke intezaar me hai (24h window band hai)"
+            if dq.status in ("pending", "processing"):
+                return "Reminder queue me hai"
+            if dq.status == "failed":
+                return "Reminder nahi gaya (koshish fail ho gayi)"
+            if dq.last_error == "skip_opt_out":
+                return "Reminder nahi jayega (customer ne opt-out kiya hai)"
+            return "Reminder skip ho gaya"
+        if a.status != "confirmed":
+            return ""
+        if not _rem_on:
+            return "Reminder band hai (Settings se chalu karo)"
+        return f"Reminder booking se {_lead} ghante pehle jayega"
+
     _lang = _admin_lang(admin)
     _now = datetime.now(tz)
     appointments = []
@@ -2069,6 +2117,8 @@ async def bookings_page(
                 "date_label": _date_label(admin, a.starts_at.astimezone(tz).date(), style="weekday_short"),
                 "start_date": a.starts_at.astimezone(tz).date().isoformat(),
                 "start_hhmm": a.starts_at.astimezone(tz).strftime("%H:%M"),
+                # M6 Step 6: sheet me reminder ki DB-wali haalat.
+                "reminder_label": _reminder_label(a),
             }
         )
     _is_today = sel_date == today

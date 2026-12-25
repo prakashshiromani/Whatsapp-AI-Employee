@@ -892,6 +892,16 @@ async def book_appointment(
     verified = await session.get(Appointment, appt.id)
     if verified is None:
         raise BookingError("Appointment read-back verification failed")
+    # M6 Step 6: n8n owner alert queue karo. Best-effort hai —
+    # webhook band/fail ho to booking waisi hi pakki rehti hai,
+    # alert delivery queue se retry hoga.
+    try:
+        from app.services.delivery import enqueue_n8n_for_appointment
+
+        await enqueue_n8n_for_appointment(session, int(verified.id))
+    except Exception as exc:
+        print(f"n8n hook fail appt={verified.id} {type(exc).__name__}",
+              flush=True)
     return verified
 
 
@@ -1108,6 +1118,14 @@ async def book_multi_appointment(
         if row is None:
             raise BookingError("Appointment read-back verification failed")
         verified.append(row)
+    # M6 Step 6: har segment booking ka n8n alert (best-effort).
+    try:
+        from app.services.delivery import enqueue_n8n_for_appointment
+
+        for row in verified:
+            await enqueue_n8n_for_appointment(session, int(row.id))
+    except Exception as exc:
+        print(f"n8n hook fail multi {type(exc).__name__}", flush=True)
     return verified
 
 

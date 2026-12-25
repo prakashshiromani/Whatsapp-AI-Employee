@@ -8402,10 +8402,12 @@ async def _run_tool_loop(
                 extra_i: list[str] = []
                 for s_i in svc_rows_i:
                     p_i = _svc_price_str(s_i)
-                    parts_i.append(_lt(_lang(state), "price_reply", name=s_i.name, price=f"{_price_disp(p_i)}{_unit_suffix(s_i)}"))
+                    parts_i.append(_lt(_lang(state), "price_reply", name=(s_i.name or "").strip(), price=f"{_price_disp(p_i)}{_unit_suffix(s_i)}"))
                     extra_i.append(f"{s_i.name} {p_i}")
                 reply_text = " ".join(parts_i)
-                if info_ask:
+                # Price sawal ("price kya hai") par team wali line faltu
+                # hai — more_info sirf asal info sawal par, price par nahi.
+                if info_ask and not price_word:
                     reply_text += " " + _lt(_lang(state), "more_info_offer")
                 reply_text += " " + _offer_q
                 extra_i.append(reply_text)

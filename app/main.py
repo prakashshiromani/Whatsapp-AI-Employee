@@ -7,6 +7,8 @@ from pathlib import Path
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -24,12 +26,57 @@ START_TIME = time.monotonic()
 _IS_PROD = os.environ.get("APP_ENV", "").lower() in ("production", "prod") or bool(
     os.environ.get("RENDER")
 )
+async def _delivery_sweep_loop() -> None:
+    """M6 Step 6: har minute delivery queue ka chakkar.
+
+    Reminder due ho to queue+send, n8n alert retry, template
+    intezaar wali rows ki dobara jaanch. Render free par process
+    sota hai — jaagte hi pehla chakkar chhutey hue reminder pakad
+    lega (30 minute se kam bacha ho to core skip karta hai, spam
+    nahi). Test run me loop band rehta hai taaki seeded booking
+    par asal WhatsApp na chala jaye.
+    """
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    from app.config import get_settings
+    from app.services.delivery import run_sweep_once
+
+    settings = get_settings()
+    if not getattr(settings, "delivery_sweep_enabled", True):
+        print("delivery sweep band hai (DELIVERY_SWEEP_ENABLED)", flush=True)
+        return
+    interval = max(15, int(getattr(settings, "delivery_sweep_seconds", 60)))
+    await asyncio.sleep(10)
+    while True:
+        try:
+            summary = await run_sweep_once()
+            if summary.get("reminders_queued") or summary.get("processed"):
+                print(f"delivery sweep {summary}", flush=True)
+        except Exception as exc:  # loop kabhi na mare
+            print(f"delivery sweep loop fail {type(exc).__name__}", flush=True)
+        await asyncio.sleep(interval)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    task = asyncio.create_task(_delivery_sweep_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title="WhatsApp AI Employee OS",
     version="1.1",
     docs_url=None if _IS_PROD else "/docs",
     redoc_url=None if _IS_PROD else "/redoc",
     openapi_url=None if _IS_PROD else "/openapi.json",
+    lifespan=_lifespan,
 )
 
 

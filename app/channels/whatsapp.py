@@ -341,6 +341,10 @@ def extract_wa_message_id(response: Any) -> str | None:
 
 class WhatsAppSender(Protocol):
     async def send_text(self, to_wa_id: str, text: str) -> dict[str, Any]: ...
+    async def send_template(
+        self, to_wa_id: str, template_name: str, language: str,
+        params: list[str],
+    ) -> dict[str, Any]: ...
     async def send_interactive_buttons(
         self, to_wa_id: str, body_text: str, buttons: list[tuple[str, str]]
     ) -> dict[str, Any]: ...
@@ -399,6 +403,47 @@ class MetaWhatsAppClient:
                 "to": to_wa_id,
                 "type": "text",
                 "text": {"body": text},
+            }
+        )
+
+    async def send_template(
+        self,
+        to_wa_id: str,
+        template_name: str,
+        language: str,
+        params: list[str],
+    ) -> dict[str, Any]:
+        """Approved template message (24h window band ho tab).
+
+        Template naam caller env se deta hai — customer/dashboard
+        input kabhi template naam nahi banta (injection rok).
+        Params pehle se saaf hote hain (delivery_core
+        sanitize_template_param); yahan sirf shape banta hai.
+        """
+        name = (template_name or "").strip()
+        if not name:
+            return {"ok": False, "error": "template_name_khaali"}
+        components = []
+        if params:
+            components.append(
+                {
+                    "type": "body",
+                    "parameters": [
+                        {"type": "text", "text": str(x)[:1024]}
+                        for x in params
+                    ],
+                }
+            )
+        return await self._post(
+            {
+                "messaging_product": "whatsapp",
+                "to": to_wa_id,
+                "type": "template",
+                "template": {
+                    "name": name,
+                    "language": {"code": (language or "hi").strip() or "hi"},
+                    "components": components,
+                },
             }
         )
 

@@ -108,6 +108,7 @@
       <div><dt>{{ t('bookings.service') }}</dt><dd>{{ a.service_name }}</dd></div>
       <div><dt>{{ t('bookings.staff') }}</dt><dd>{{ a.staff_name }}</dd></div>
       <div><dt>{{ t('bookings.price') }}</dt><dd>₹{{ a.price }}{% if a.has_discount %}<span class="price-break">{{ t('bookings.price_breakdown', list=a.list_price, final=a.price, discount=a.discount_amount) }}</span>{% endif %}</dd></div>
+      {% if a.reminder_label %}<div><dt>Reminder</dt><dd>{{ a.reminder_label }}</dd></div>{% endif %}
     </dl>
     {% if a.customer_wa_id %}
     <div class="bk-contact-row">
