@@ -1220,6 +1220,18 @@ async def reschedule_appointment_detailed(
             raise SlotTakenError("New slot is already booked") from exc
         raise
     await session.refresh(appt)
+    # M6 Step 6 part 2 (IN-03/04): Sheet/Calendar sync event.
+    # Best-effort — sync fail ho to reschedule pakka rehta hai.
+    try:
+        from app.services.delivery import enqueue_n8n_booking_event
+
+        await enqueue_n8n_booking_event(
+            session, int(appt.id), event="booking_rescheduled",
+            old_starts_at=old_starts_at,
+        )
+    except Exception as exc:
+        print(f"n8n sync hook fail reschedule {type(exc).__name__}",
+              flush=True)
     return appt, meta
 
 
@@ -1277,6 +1289,16 @@ async def cancel_appointment_detailed(
     appt.status = "cancelled"
     await session.commit()
     await session.refresh(appt)
+    # M6 Step 6 part 2 (IN-03/04): Sheet status update + Calendar
+    # event hatane ka sync event. Best-effort, cancel pakka hai.
+    try:
+        from app.services.delivery import enqueue_n8n_booking_event
+
+        await enqueue_n8n_booking_event(
+            session, int(appt.id), event="booking_cancelled")
+    except Exception as exc:
+        print(f"n8n sync hook fail cancel {type(exc).__name__}",
+              flush=True)
     return appt, False
 
 

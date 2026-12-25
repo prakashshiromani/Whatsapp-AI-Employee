@@ -1,12 +1,15 @@
-"""M6 Step 6 delivery queue — reminder, template queue, n8n alert.
+"""M6 Step 6 delivery queue — reminder, template, n8n, owner WhatsApp.
 
-Ek hi durable queue (delivery_queue table) teen kaam karti hai:
+Ek hi durable queue (delivery_queue table) chaar kaam karti hai:
 1. booking_reminder — booking se pehle customer ko WhatsApp.
 2. template_message — 24h window band hone par gira hua reply
    (pehle jobs.py window_violation log karke message gira deta
    tha; ab asal queue me intezaar karta hai, List A sach hua).
 3. n8n_webhook — nayi booking par owner ko n8n se khabar,
    retry ke saath. Webhook fail ho to booking kabhi nahi rukti.
+4. owner_whatsapp — subah report aur naya lead alert owner ko
+   WhatsApp par (IN-02, faisla 25 Dec 2026). Bhejna app ke apne
+   sender se hai; Meta token n8n me kabhi nahi jata.
 
 Faisle pure core me hain (delivery_core.py); ye file DB + send
 hai. Sweep har minute chalta hai (main.py lifespan) aur booking
@@ -19,7 +22,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable
 
-from sqlalchemy import select, update
+from sqlalchemy import case, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +35,7 @@ from app.db.models import (
     Conversation,
     Customer,
     DeliveryQueue,
+    Lead,
     Message,
     SecurityEvent,
     Service,
@@ -43,17 +47,27 @@ from app.services.delivery_core import (
     MAX_LEAD_HOURS,
     MIN_GAP,
     backoff_seconds,
+    decide_owner_whatsapp,
     decide_reminder,
+    lead_alert_text,
     lead_hours_from_settings,
     n8n_booking_payload,
     n8n_dedupe_key,
+    n8n_lead_dedupe_key,
+    n8n_lead_payload,
+    n8n_sync_dedupe_key,
+    owner_lead_dedupe_key,
+    owner_number_from,
+    owner_report_dedupe_key,
     reminder_dedupe_key,
+    report_due_day,
     reminder_enabled_from_settings,
     reminder_template_params,
     reminder_text,
     sanitize_template_param,
     template_dedupe_key,
     validate_webhook_url,
+    webhook_url_for_route,
 )
 
 # Awaiting-template row itni der baad dobara jaanchi jati hai
@@ -192,8 +206,56 @@ async def enqueue_template_message(
     return row_id
 
 
+async def enqueue_owner_whatsapp(
+    db: AsyncSession,
+    *,
+    business_id: int,
+    body: str,
+    dedupe_key: str,
+    payload: dict[str, Any],
+    owner_number: str,
+    bell_title: str,
+    available_at: datetime | None = None,
+) -> int | None:
+    """Owner ko WhatsApp wala message queue karo (IN-02).
+
+    Owner number na ho to bhi row banti hai — message gira nahi,
+    queue me intezaar karega aur dashboard bell par khabar
+    jayegi; number settings/env me aate hi sweep bhej dega.
+    Bell sirf nayi row par (dedupe duplicate bell rokta hai).
+    Commit caller ka hai.
+    """
+    row_id = await enqueue(
+        db,
+        business_id=int(business_id),
+        kind="owner_whatsapp",
+        dedupe_key=dedupe_key,
+        body=body,
+        payload=payload,
+        available_at=available_at,
+    )
+    if row_id is not None and not owner_number:
+        try:
+            async with db.begin_nested():
+                await notify_owners(
+                    db,
+                    business_id=int(business_id),
+                    type="delivery",
+                    title=bell_title,
+                    body=("Owner ka WhatsApp number settings/env me "
+                          "nahi hai — number dalte hi message jayega"),
+                    link="/dashboard/settings",
+                )
+        except Exception as exc:  # bell best-effort hai
+            print(f"owner wa notify fail {type(exc).__name__}",
+                  flush=True)
+    return row_id
+
+
 async def _booking_payload(
-    db: AsyncSession, appointment_id: int
+    db: AsyncSession, appointment_id: int, *,
+    event: str = "booking_created", route: str = "owner_alert",
+    old_starts_at: datetime | None = None,
 ) -> tuple[Appointment, dict[str, Any]] | None:
     row = (
         await db.execute(
@@ -221,8 +283,79 @@ async def _booking_payload(
         starts_at=appt.starts_at,
         tz_name=biz.timezone,
         price_inr=int(appt.price_inr) if appt.price_inr is not None else None,
+        event=event,
+        ends_at=appt.ends_at,
+        status=appt.status,
+        old_starts_at=old_starts_at,
+        route=route,
     )
     return appt, payload
+
+
+async def enqueue_n8n_booking_event(
+    db: AsyncSession,
+    appointment_id: int,
+    *,
+    event: str = "booking_created",
+    old_starts_at: datetime | None = None,
+    settings: Any = None,
+    kick: bool = True,
+) -> list[int]:
+    """Booking event n8n queue karo (part 2: IN-02/03/04).
+
+    booking_created do jagah jata hai: owner alert workflow
+    (part 1, N8N_WEBHOOK_URL) aur Sheets/Calendar sync workflow
+    (N8N_SYNC_WEBHOOK_URL). Cancel/reschedule sirf sync par.
+    Jo webhook env me band hai uski row hi nahi banti. Kabhi
+    raise nahi karta — booking/cancel ispar nahi rukega, retry
+    delivery queue se hoga, dedupe duplicate rokta hai.
+    """
+    made: list[int] = []
+    try:
+        cfg = settings or get_settings()
+        routes = (
+            ["owner_alert", "sync"] if event == "booking_created"
+            else ["sync"]
+        )
+        for route in routes:
+            ok, _reason = validate_webhook_url(
+                webhook_url_for_route(cfg, route))
+            if not ok:
+                continue
+            found = await _booking_payload(
+                db, appointment_id, event=event, route=route,
+                old_starts_at=old_starts_at)
+            if found is None:
+                return made
+            appt, payload = found
+            dedupe = (
+                n8n_dedupe_key(int(appt.id)) if route == "owner_alert"
+                else n8n_sync_dedupe_key(event, int(appt.id),
+                                         appt.starts_at)
+            )
+            row_id = await enqueue(
+                db,
+                business_id=int(appt.business_id),
+                kind="n8n_webhook",
+                dedupe_key=dedupe,
+                appointment_id=int(appt.id),
+                customer_id=int(appt.customer_id),
+                payload=payload,
+            )
+            if row_id is not None:
+                made.append(row_id)
+        await db.commit()
+        if kick and made:
+            kick_delivery()
+        return made
+    except Exception as exc:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
+        print(f"n8n enqueue fail appt={appointment_id} event={event} "
+              f"{type(exc).__name__}", flush=True)
+        return made
 
 
 async def enqueue_n8n_for_appointment(
@@ -232,39 +365,173 @@ async def enqueue_n8n_for_appointment(
     settings: Any = None,
     kick: bool = True,
 ) -> int | None:
-    """Nayi booking par n8n alert queue karo. Webhook env me na ho
-    to koi row nahi banti (band default, queue me kachra nahi).
-    Kabhi raise nahi karta — booking ispar nahi rukegi."""
+    """Part 1 wala naam — nayi booking ka owner alert (+ sync).
+    Booking hook yahi bulata hai, naam badla nahi gaya."""
+    made = await enqueue_n8n_booking_event(
+        db, appointment_id, event="booking_created",
+        settings=settings, kick=kick)
+    return made[0] if made else None
+
+
+async def enqueue_lead_alerts(
+    db: AsyncSession,
+    lead_id: int,
+    *,
+    settings: Any = None,
+    kick: bool = True,
+    now: datetime | None = None,
+) -> list[int]:
+    """IN-02 naya lead alert queue karo — owner ko WhatsApp par
+    (faisla 25 Dec 2026), aur n8n lead webhook chalu ho to wahan
+    bhi (optional, env band = sirf WhatsApp). Lead nodes.py me
+    banta hai; hook ke bajaye sweep backstop scan se uthata hai
+    (reminder wala scan usool). Kabhi raise nahi karta."""
+    made: list[int] = []
     try:
         cfg = settings or get_settings()
-        ok, _reason = validate_webhook_url(getattr(cfg, "n8n_webhook_url", ""))
-        if not ok:
-            return None
-        found = await _booking_payload(db, appointment_id)
-        if found is None:
-            return None
-        appt, payload = found
-        row_id = await enqueue(
+        row = (
+            await db.execute(
+                select(Lead, Customer, Business)
+                .join(Customer, Customer.id == Lead.customer_id)
+                .join(Business, Business.id == Customer.business_id)
+                .where(Lead.id == int(lead_id))
+            )
+        ).first()
+        if row is None:
+            return made
+        lead, cust, biz = row
+        if str(cust.wa_id or "").startswith("test_admin_"):
+            return made  # F-5: test chat par asal alert nahi
+        owner_number = owner_number_from(
+            biz.owner_wa_id,
+            getattr(cfg, "owner_whatsapp_number", ""))
+        wa_id = await enqueue_owner_whatsapp(
             db,
-            business_id=int(appt.business_id),
-            kind="n8n_webhook",
-            dedupe_key=n8n_dedupe_key(int(appt.id)),
-            appointment_id=int(appt.id),
-            customer_id=int(appt.customer_id),
-            payload=payload,
+            business_id=int(biz.id),
+            body=lead_alert_text(
+                business_name=biz.name,
+                customer_name=cust.name,
+                customer_wa_id=cust.wa_id,
+                interest=lead.interest,
+                score=lead.score,
+                lead_id=int(lead.id),
+            ),
+            dedupe_key=owner_lead_dedupe_key(int(lead.id)),
+            payload={"event": "lead_created", "lead_id": int(lead.id)},
+            owner_number=owner_number,
+            bell_title="Naya lead aaya hai, WhatsApp alert ruka hai",
+            available_at=now,
         )
+        if wa_id is not None:
+            made.append(wa_id)
+        ok, _reason = validate_webhook_url(
+            webhook_url_for_route(cfg, "lead"))
+        if ok:
+            payload = n8n_lead_payload(
+                lead_id=int(lead.id),
+                business_id=int(biz.id),
+                business_name=biz.name,
+                customer_name=cust.name,
+                customer_wa_id=cust.wa_id,
+                interest=lead.interest,
+                score=lead.score,
+                stage=lead.stage,
+            )
+            row_id = await enqueue(
+                db,
+                business_id=int(biz.id),
+                kind="n8n_webhook",
+                dedupe_key=n8n_lead_dedupe_key(int(lead.id)),
+                customer_id=int(cust.id),
+                payload=payload,
+                available_at=now,
+            )
+            if row_id is not None:
+                made.append(row_id)
         await db.commit()
-        if kick and row_id is not None:
+        if kick and made:
             kick_delivery()
-        return row_id
+        return made
     except Exception as exc:
         try:
             await db.rollback()
         except Exception:
             pass
-        print(f"n8n enqueue fail appt={appointment_id} {type(exc).__name__}",
-              flush=True)
-        return None
+        print(f"lead alert enqueue fail lead={lead_id} "
+              f"{type(exc).__name__}", flush=True)
+        return made
+
+
+# Purana naam — bahar ka koi caller toote nahi.
+enqueue_n8n_lead = enqueue_lead_alerts
+
+
+async def sweep_lead_backstop(
+    db: AsyncSession, *, now: datetime, settings: Any
+) -> int:
+    """Taaza leads (24h) ka alert queue karo — WhatsApp hamesha,
+    n8n webhook chalu ho to wahan bhi. Dedupe duplicate rokta
+    hai; pehle deploy par purane leads ka bomb nahi."""
+    ids = (
+        await db.execute(
+            select(Lead.id)
+            .where(Lead.created_at >= now - N8N_BACKSTOP_WINDOW)
+            .order_by(Lead.id.asc())
+            .limit(100)
+        )
+    ).scalars().all()
+    made = 0
+    for lead_id in ids:
+        made += len(await enqueue_lead_alerts(
+            db, int(lead_id), settings=settings, kick=False, now=now))
+    return made
+
+
+async def sweep_morning_reports(
+    db: AsyncSession, *, now: datetime, settings: Any
+) -> int:
+    """Subah 9 baje (business timezone) owner report WhatsApp
+    queue karo — har business, ek din ek report (dedupe).
+    Report text app banata hai (build_report, endpoint wala hi
+    sach); n8n Schedule + callback wala raasta nahi liya —
+    wajah spec-step6-part2.md me hai. Ek business fail ho to
+    baaki na rukein."""
+    from app.api.report_api import build_report
+
+    hour = getattr(settings, "owner_report_hour", 9)
+    businesses = (await db.execute(select(Business))).scalars().all()
+    made = 0
+    for biz in businesses:
+        day = report_due_day(now, biz.timezone or "Asia/Kolkata", hour)
+        if day is None:
+            continue
+        try:
+            report = await build_report(db, biz, day)
+            owner_number = owner_number_from(
+                biz.owner_wa_id,
+                getattr(settings, "owner_whatsapp_number", ""))
+            row_id = await enqueue_owner_whatsapp(
+                db,
+                business_id=int(biz.id),
+                body=str(report["report_text"]),
+                dedupe_key=owner_report_dedupe_key(int(biz.id), day),
+                payload={"event": "morning_report",
+                         "date": day.isoformat()},
+                owner_number=owner_number,
+                bell_title="Subah report taiyaar hai, WhatsApp ruka hai",
+                available_at=now,
+            )
+            await db.commit()
+            if row_id is not None:
+                made += 1
+        except Exception as exc:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            print(f"morning report fail biz={biz.id} "
+                  f"{type(exc).__name__}", flush=True)
+    return made
 
 
 async def sweep_reminders(
@@ -332,9 +599,13 @@ async def sweep_n8n_backstop(
     """Booking hook chook gaya ho (doosra raasta/crash) to taaza
     bookings ka alert yahan se queue ho jata hai. Dedupe duplicate
     rokta hai."""
-    ok, _reason = validate_webhook_url(getattr(settings, "n8n_webhook_url", ""))
-    if not ok:
+    any_url = any(
+        validate_webhook_url(webhook_url_for_route(settings, r))[0]
+        for r in ("owner_alert", "sync")
+    )
+    if not any_url:
         return 0
+    made = 0
     ids = (
         await db.execute(
             select(Appointment.id)
@@ -346,13 +617,27 @@ async def sweep_n8n_backstop(
             .limit(100)
         )
     ).scalars().all()
-    made = 0
     for appt_id in ids:
-        row_id = await enqueue_n8n_for_appointment(
-            db, int(appt_id), settings=settings, kick=False
+        made += len(await enqueue_n8n_booking_event(
+            db, int(appt_id), event="booking_created",
+            settings=settings, kick=False))
+    # Dashboard/engine cancel hook chook gaya ho to taaza cancel
+    # ka sync event yahan se jayega (dedupe duplicate rokta hai).
+    cancelled_ids = (
+        await db.execute(
+            select(Appointment.id)
+            .where(
+                Appointment.status == "cancelled",
+                Appointment.updated_at >= now - N8N_BACKSTOP_WINDOW,
+            )
+            .order_by(Appointment.id.asc())
+            .limit(100)
         )
-        if row_id is not None:
-            made += 1
+    ).scalars().all()
+    for appt_id in cancelled_ids:
+        made += len(await enqueue_n8n_booking_event(
+            db, int(appt_id), event="booking_cancelled",
+            settings=settings, kick=False))
     return made
 
 
@@ -651,11 +936,133 @@ async def _process_template_message(
     return "sent"
 
 
+async def _owner_conversation(
+    db: AsyncSession, business_id: int, owner_number: str
+) -> Conversation | None:
+    """Owner ke number wali conversation — 24h window yahin se
+    pata chalta hai (owner ne business number par kab message
+    kiya tha). Na mile to window band maana jata hai."""
+    if not owner_number:
+        return None
+    cust = (
+        await db.execute(
+            select(Customer).where(
+                Customer.business_id == int(business_id),
+                Customer.wa_id == owner_number,
+            )
+        )
+    ).scalar_one_or_none()
+    if cust is None:
+        return None
+    return await _latest_conversation(db, int(cust.id))
+
+
+async def _process_owner_whatsapp(
+    db: AsyncSession, row: DeliveryQueue, *, now: datetime,
+    settings: Any, sender_for: SenderFor,
+) -> str:
+    """Owner ko WhatsApp (subah report / lead alert) — reminder
+    wala usool: window khula to free-form bold text, band ho to
+    approved template configured hone par template, warna
+    awaiting_template intezaar + bell enqueue samay par baj
+    chuki hai. Owner number na ho to pending intezaar, message
+    girta nahi."""
+    biz = await db.get(Business, int(row.business_id))
+    if biz is None:
+        await _finish(db, row, status="skipped", now=now,
+                      error="business_nahi_mila")
+        return "skipped"
+    owner_number = owner_number_from(
+        biz.owner_wa_id, getattr(settings, "owner_whatsapp_number", ""))
+    conv = await _owner_conversation(db, int(biz.id), owner_number)
+    template_name = getattr(settings, "wa_owner_template_name", "")
+    action = decide_owner_whatsapp(
+        owner_number=owner_number,
+        window_open=is_window_open(
+            conv.last_inbound_at if conv else None, now),
+        template_configured=_template_configured(settings, template_name),
+    )
+    if action == "wait_owner_number":
+        await _finish(
+            db, row, status="pending", now=now,
+            error="owner_number_nahi",
+            available_at=now + timedelta(hours=1),
+        )
+        return "wait"
+    if action == "awaiting_template":
+        await _finish(
+            db, row, status="awaiting_template", now=now,
+            error="template_not_configured",
+            available_at=now + AWAITING_RECHECK,
+        )
+        return "awaiting_template"
+    body = row.body or ""
+    sender = sender_for(biz)
+    try:
+        if action == "send_template":
+            send_template = getattr(sender, "send_template", None)
+            if send_template is None:
+                await _finish(
+                    db, row, status="awaiting_template", now=now,
+                    error="sender_template_nahi",
+                    available_at=now + AWAITING_RECHECK,
+                )
+                return "awaiting_template"
+            result = await send_template(
+                owner_number,
+                template_name.strip(),
+                getattr(settings, "wa_owner_template_lang", "hi"),
+                [sanitize_template_param(body)],
+            )
+            msg_type = "template"
+        else:
+            result = await sender.send_text(owner_number, body)
+            msg_type = "text"
+    except Exception as exc:
+        await db.rollback()
+        fresh = await db.get(DeliveryQueue, int(row.id))
+        return await _retry_or_fail(
+            db, fresh, now=now, error=f"send_fail:{type(exc).__name__}"
+        )
+    if isinstance(result, dict) and result.get("dry_run"):
+        await _finish(db, row, status="failed", now=now,
+                      error="dry_run_no_credentials")
+        return "failed"
+    if isinstance(result, dict) and result.get("ok") is False:
+        return await _retry_or_fail(
+            db, row, now=now, error=f"send_fail:{result.get('error')}"
+        )
+    wa_id = extract_wa_message_id(result)
+    await _record_outbound(
+        db,
+        conversation_id=int(conv.id) if conv else None,
+        body=body,
+        msg_type=msg_type,
+        wa_message_id=wa_id,
+    )
+    db.add(
+        SecurityEvent(
+            business_id=int(biz.id),
+            event_type="owner_alert",
+            severity="low",
+            details={
+                "event": str((row.payload or {}).get("event") or ""),
+                "channel": msg_type,
+            },
+        )
+    )
+    await _finish(db, row, status="sent", now=now, wa_message_id=wa_id)
+    return "sent"
+
+
 async def _process_n8n(
     db: AsyncSession, row: DeliveryQueue, *, now: datetime,
     settings: Any, http_post: HttpPost,
 ) -> str:
-    url = getattr(settings, "n8n_webhook_url", "") or ""
+    # Part 2: route payload me bandha hai (owner_alert/sync/lead);
+    # purani rows me route nahi — wo owner alert hi hain.
+    route = str((row.payload or {}).get("route") or "owner_alert")
+    url = webhook_url_for_route(settings, route)
     ok, reason = validate_webhook_url(url)
     if not ok:
         # Env se URL hat gaya — kuch der intezaar, phir skip.
@@ -711,7 +1118,20 @@ async def process_queue(
                 DeliveryQueue.status.in_(["pending", "awaiting_template"]),
                 DeliveryQueue.available_at <= now,
             )
-            .order_by(DeliveryQueue.available_at.asc(), DeliveryQueue.id.asc())
+            .order_by(
+                # Customer wala kaam pehle: reminder/jawab samay
+                # par na jaye to bekaar hai; owner report/alert
+                # aur n8n ek chakkar ruk sakte hain. Warna subah
+                # report + lead alert ki bheed reminder ko claim
+                # limit (20) ke peeche dhakel deti hai.
+                case(
+                    (DeliveryQueue.kind.in_(
+                        ["booking_reminder", "template_message"]), 0),
+                    else_=1,
+                ).asc(),
+                DeliveryQueue.available_at.asc(),
+                DeliveryQueue.id.asc(),
+            )
             .limit(int(limit))
             .with_for_update(skip_locked=True)
         )
@@ -739,6 +1159,11 @@ async def process_queue(
             elif row.kind == "n8n_webhook":
                 outcome = await _process_n8n(
                     db, row, now=now, settings=settings, http_post=http_post
+                )
+            elif row.kind == "owner_whatsapp":
+                outcome = await _process_owner_whatsapp(
+                    db, row, now=now, settings=settings,
+                    sender_for=sender_for
                 )
             else:
                 await _finish(db, row, status="skipped", now=now,
@@ -778,6 +1203,7 @@ async def run_sweep_once(
     sender_fn = sender_for or default_sender_for(cfg)
     post_fn = http_post or default_http_post
     summary: dict[str, Any] = {"reminders_queued": 0, "n8n_queued": 0,
+                               "leads_queued": 0, "reports_queued": 0,
                                "processed": {}}
     try:
         async with session_factory() as db:
@@ -794,6 +1220,12 @@ async def run_sweep_once(
                 db, now=moment, settings=cfg
             )
             summary["n8n_queued"] = await sweep_n8n_backstop(
+                db, now=moment, settings=cfg
+            )
+            summary["leads_queued"] = await sweep_lead_backstop(
+                db, now=moment, settings=cfg
+            )
+            summary["reports_queued"] = await sweep_morning_reports(
                 db, now=moment, settings=cfg
             )
             total: dict[str, int] = {}

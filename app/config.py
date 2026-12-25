@@ -111,6 +111,20 @@ class Settings(BaseSettings):
     wa_reminder_template_lang: str = "hi"
     wa_generic_template_name: str = ""
     n8n_webhook_url: str = ""
+    # M6 Step 6 part 2: Sheets/Calendar sync aur lead alert ke
+    # alag n8n webhook (alag workflow, alag path). Khaali = band,
+    # queue row hi nahi banti. URL sirf env se, dashboard se nahi.
+    n8n_sync_webhook_url: str = ""
+    n8n_lead_webhook_url: str = ""
+    # IN-02 owner WhatsApp (faisla 25 Dec 2026): subah report aur
+    # lead alert owner ko WhatsApp par. Number pehle business ke
+    # owner_wa_id se, ye env sirf demo fallback hai. Template naam
+    # khaali = window band hone par message queue me intezaar
+    # karega (template banana Prakash ka alag faisla, pending).
+    owner_whatsapp_number: str = ""
+    wa_owner_template_name: str = ""
+    wa_owner_template_lang: str = "hi"
+    owner_report_hour: int = 9
     n8n_webhook_secret: str = ""
 
     @field_validator("database_url", mode="before")

@@ -1,0 +1,805 @@
+{
+  "name": "Sheets Calendar Sync (WhatsApp AI Employee OS)",
+  "nodes": [
+    {
+      "id": "sync-note-01",
+      "name": "Note 01",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## Sheets + Calendar sync (IN-03/04)\nImport ke baad: 1) Google credential apna chuno (Sheets + Calendar dono node par). 2) Sheet ID daalo; Sheet ki pehli row me ye header banao: booking_id, customer, phone, service, staff, date_time, starts_at, price_inr, status, calendar_event_id. 3) Calendar chuno (primary = apna main calendar). 4) Publish karo. App env: N8N_SYNC_WEBHOOK_URL=http://localhost:5678/webhook/booking-sync\nSheet me poora phone number jata hai (owner ki apni Sheet hai, customer ko call karne ke liye); Sheet share karne par number dikhega. Calendar me phone masked hi hai.",
+        "height": 220,
+        "width": 420
+      }
+    },
+    {
+      "id": "sync-0001",
+      "name": "Booking Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking-sync",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "sync-0002",
+      "name": "Event Kaunsa Hai",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        460,
+        420
+      ],
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "booking_created",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "created"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "booking_rescheduled",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "rescheduled"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.body.event }}",
+                    "rightValue": "booking_cancelled",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "cancelled"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      }
+    },
+    {
+      "id": "sync-0003",
+      "name": "Calendar Event Banao",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        700,
+        240
+      ],
+      "parameters": {
+        "operation": "create",
+        "calendar": {
+          "__rl": true,
+          "value": "primary",
+          "mode": "id",
+          "cachedResultName": "primary"
+        },
+        "start": "={{ $json.body.calendar.start }}",
+        "end": "={{ $json.body.calendar.end }}",
+        "additionalFields": {
+          "summary": "={{ $json.body.calendar.title }}",
+          "description": "={{ $json.body.calendar.description }}"
+        }
+      },
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": null,
+          "name": "Google Calendar account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0004",
+      "name": "Sheet Me Likho (Nayi)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        940,
+        240
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "SHEET_ID_YAHAN_DAALO",
+          "mode": "id",
+          "cachedResultName": "Bookings Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookings",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Booking Webhook').item.json.body.sheet_row.booking_id }}",
+            "customer": "={{ $('Booking Webhook').item.json.body.sheet_row.customer }}",
+            "phone": "={{ $('Booking Webhook').item.json.body.sheet_row.phone }}",
+            "service": "={{ $('Booking Webhook').item.json.body.sheet_row.service }}",
+            "staff": "={{ $('Booking Webhook').item.json.body.sheet_row.staff }}",
+            "date_time": "={{ $('Booking Webhook').item.json.body.sheet_row.date_time }}",
+            "starts_at": "={{ $('Booking Webhook').item.json.body.sheet_row.starts_at }}",
+            "price_inr": "={{ $('Booking Webhook').item.json.body.sheet_row.price_inr }}",
+            "status": "={{ $('Booking Webhook').item.json.body.sheet_row.status }}",
+            "calendar_event_id": "={{ $('Calendar Event Banao').item.json.id }}"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "customer",
+              "displayName": "customer",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "service",
+              "displayName": "service",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "staff",
+              "displayName": "staff",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "date_time",
+              "displayName": "date_time",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "starts_at",
+              "displayName": "starts_at",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "price_inr",
+              "displayName": "price_inr",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "calendar_event_id",
+              "displayName": "calendar_event_id",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0005",
+      "name": "Sheet Se Event Dhoondho (Badla)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        700,
+        440
+      ],
+      "parameters": {
+        "operation": "get",
+        "documentId": {
+          "__rl": true,
+          "value": "SHEET_ID_YAHAN_DAALO",
+          "mode": "id",
+          "cachedResultName": "Bookings Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookings",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "booking_id",
+              "lookupValue": "={{ $json.body.appointment_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0006",
+      "name": "Calendar Event Badlo",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        940,
+        440
+      ],
+      "parameters": {
+        "operation": "update",
+        "calendar": {
+          "__rl": true,
+          "value": "primary",
+          "mode": "id",
+          "cachedResultName": "primary"
+        },
+        "eventId": "={{ $json.calendar_event_id }}",
+        "start": "={{ $('Booking Webhook').item.json.body.calendar.start }}",
+        "end": "={{ $('Booking Webhook').item.json.body.calendar.end }}",
+        "additionalFields": {
+          "summary": "={{ $('Booking Webhook').item.json.body.calendar.title }}",
+          "description": "={{ $('Booking Webhook').item.json.body.calendar.description }}"
+        }
+      },
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": null,
+          "name": "Google Calendar account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0007",
+      "name": "Sheet Update (Badla)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1180,
+        440
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "SHEET_ID_YAHAN_DAALO",
+          "mode": "id",
+          "cachedResultName": "Bookings Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookings",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Booking Webhook').item.json.body.sheet_row.booking_id }}",
+            "customer": "={{ $('Booking Webhook').item.json.body.sheet_row.customer }}",
+            "phone": "={{ $('Booking Webhook').item.json.body.sheet_row.phone }}",
+            "service": "={{ $('Booking Webhook').item.json.body.sheet_row.service }}",
+            "staff": "={{ $('Booking Webhook').item.json.body.sheet_row.staff }}",
+            "date_time": "={{ $('Booking Webhook').item.json.body.sheet_row.date_time }}",
+            "starts_at": "={{ $('Booking Webhook').item.json.body.sheet_row.starts_at }}",
+            "price_inr": "={{ $('Booking Webhook').item.json.body.sheet_row.price_inr }}",
+            "status": "={{ $('Booking Webhook').item.json.body.sheet_row.status }}"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "customer",
+              "displayName": "customer",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "service",
+              "displayName": "service",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "staff",
+              "displayName": "staff",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "date_time",
+              "displayName": "date_time",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "starts_at",
+              "displayName": "starts_at",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "price_inr",
+              "displayName": "price_inr",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0008",
+      "name": "Sheet Se Event Dhoondho (Cancel)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        700,
+        640
+      ],
+      "parameters": {
+        "operation": "get",
+        "documentId": {
+          "__rl": true,
+          "value": "SHEET_ID_YAHAN_DAALO",
+          "mode": "id",
+          "cachedResultName": "Bookings Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookings",
+          "mode": "name"
+        },
+        "filtersUI": {
+          "values": [
+            {
+              "lookupColumn": "booking_id",
+              "lookupValue": "={{ $json.body.appointment_id }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0009",
+      "name": "Calendar Event Hatao",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        940,
+        640
+      ],
+      "parameters": {
+        "operation": "delete",
+        "calendar": {
+          "__rl": true,
+          "value": "primary",
+          "mode": "id",
+          "cachedResultName": "primary"
+        },
+        "eventId": "={{ $json.calendar_event_id }}"
+      },
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": null,
+          "name": "Google Calendar account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0010",
+      "name": "Sheet Update (Cancel)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1180,
+        640
+      ],
+      "parameters": {
+        "operation": "appendOrUpdate",
+        "documentId": {
+          "__rl": true,
+          "value": "SHEET_ID_YAHAN_DAALO",
+          "mode": "id",
+          "cachedResultName": "Bookings Sheet"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Bookings",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "booking_id": "={{ $('Booking Webhook').item.json.body.sheet_row.booking_id }}",
+            "customer": "={{ $('Booking Webhook').item.json.body.sheet_row.customer }}",
+            "phone": "={{ $('Booking Webhook').item.json.body.sheet_row.phone }}",
+            "service": "={{ $('Booking Webhook').item.json.body.sheet_row.service }}",
+            "staff": "={{ $('Booking Webhook').item.json.body.sheet_row.staff }}",
+            "date_time": "={{ $('Booking Webhook').item.json.body.sheet_row.date_time }}",
+            "starts_at": "={{ $('Booking Webhook').item.json.body.sheet_row.starts_at }}",
+            "price_inr": "={{ $('Booking Webhook').item.json.body.sheet_row.price_inr }}",
+            "status": "={{ $('Booking Webhook').item.json.body.sheet_row.status }}"
+          },
+          "matchingColumns": [
+            "booking_id"
+          ],
+          "schema": [
+            {
+              "id": "booking_id",
+              "displayName": "booking_id",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "customer",
+              "displayName": "customer",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "phone",
+              "displayName": "phone",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "service",
+              "displayName": "service",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "staff",
+              "displayName": "staff",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "date_time",
+              "displayName": "date_time",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "starts_at",
+              "displayName": "starts_at",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "price_inr",
+              "displayName": "price_inr",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "type": "string",
+              "required": false,
+              "display": true,
+              "removed": false
+            }
+          ]
+        },
+        "options": {}
+      },
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": null,
+          "name": "Google Sheets account (Prakash apna chune)"
+        }
+      }
+    },
+    {
+      "id": "sync-0011",
+      "name": "OK Jawab",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1420,
+        440
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true }",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Booking Webhook": {
+      "main": [
+        [
+          {
+            "node": "Event Kaunsa Hai",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Event Kaunsa Hai": {
+      "main": [
+        [
+          {
+            "node": "Calendar Event Banao",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheet Se Event Dhoondho (Badla)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sheet Se Event Dhoondho (Cancel)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calendar Event Banao": {
+      "main": [
+        [
+          {
+            "node": "Sheet Me Likho (Nayi)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheet Se Event Dhoondho (Badla)": {
+      "main": [
+        [
+          {
+            "node": "Calendar Event Badlo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calendar Event Badlo": {
+      "main": [
+        [
+          {
+            "node": "Sheet Update (Badla)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheet Se Event Dhoondho (Cancel)": {
+      "main": [
+        [
+          {
+            "node": "Calendar Event Hatao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calendar Event Hatao": {
+      "main": [
+        [
+          {
+            "node": "Sheet Update (Cancel)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheet Me Likho (Nayi)": {
+      "main": [
+        [
+          {
+            "node": "OK Jawab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheet Update (Badla)": {
+      "main": [
+        [
+          {
+            "node": "OK Jawab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sheet Update (Cancel)": {
+      "main": [
+        [
+          {
+            "node": "OK Jawab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

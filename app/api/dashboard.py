@@ -2207,6 +2207,17 @@ async def bookings_status(
     if status == "cancelled" and appt.status == "confirmed":
         appt.status = "cancelled"
         await db.commit()
+        # M6 Step 6 part 2: dashboard cancel bhi Sheet/Calendar
+        # sync event bhejega (engine cancel wala hi raasta).
+        # Best-effort — cancel pakka hai, sync retry queue se hoga.
+        try:
+            from app.services.delivery import enqueue_n8n_booking_event
+
+            await enqueue_n8n_booking_event(
+                db, int(appt.id), event="booking_cancelled")
+        except Exception as exc:
+            print(f"n8n sync hook fail dashboard cancel "
+                  f"{type(exc).__name__}", flush=True)
         return RedirectResponse(url=f"{back}&msg=Booking+cancel+ho+gayi", status_code=303)
     if status == "completed" and appt.status == "confirmed":
         appt.status = "completed"

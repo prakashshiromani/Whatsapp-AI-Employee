@@ -122,6 +122,11 @@
       <div class="set-main"><b>{{ t('settings.ai_on') }}</b><span>{{ t('settings.ai_on_sub') }}</span></div>
       {% if is_owner %}<label class="switch set-switch" aria-label="AI chalu ya band karo"><input type="checkbox" name="ai_enabled" value="1" {% if ai.enabled %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if ai.enabled %}ok{% else %}cold{% endif %}"><i></i>{% if ai.enabled %}Chalu{% else %}Band{% endif %}</span>{% endif %}
     </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
+      <div class="set-main"><b>{{ t('settings.reminder_title') }}</b><span>{{ t('settings.reminder_sub', action=tpl.action_singular|capitalize) }}</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="{{ t('settings.reminder_title') }}"><input type="checkbox" name="reminder" value="1" {% if ai.reminder %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if ai.reminder %}ok{% else %}cold{% endif %}"><i></i>{% if ai.reminder %}Chalu{% else %}Band{% endif %}</span>{% endif %}
+    </div>
     <div class="coming-soon-head"><b>{{ t('settings.coming_soon') }}</b><span>{{ t('settings.coming_soon_sub') }}</span></div>
     <div class="set-row is-coming">
       <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></span>
@@ -129,18 +134,13 @@
       <input type="hidden" name="voice" value="{% if ai.voice %}1{% endif %}">
       <label class="switch set-switch" aria-label="{{ t('settings.voice_title') }}"><input type="checkbox" disabled {% if ai.voice %}checked{% endif %}><i></i></label>
     </div>
-    <div class="set-row">
+    <div class="set-row is-coming">
       <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></span>
       <div class="set-main"><b>{{ t('settings.photo_title') }}</b><span>{{ t('settings.photo_sub') }}</span></div>
       <input type="hidden" name="photo" value="{% if ai.photo %}1{% endif %}">
       <label class="switch set-switch" aria-label="{{ t('settings.photo_title') }}"><input type="checkbox" disabled {% if ai.photo %}checked{% endif %}><i></i></label>
     </div>
-    <div class="set-row">
-      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg></span>
-      <div class="set-main"><b>{{ t('settings.reminder_title') }}</b><span>{{ t('settings.reminder_sub', action=tpl.action_singular|capitalize) }}</span></div>
-      {% if is_owner %}<label class="switch set-switch" aria-label="{{ t('settings.reminder_title') }}"><input type="checkbox" name="reminder" value="1" {% if ai.reminder %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if ai.reminder %}ok{% else %}cold{% endif %}"><i></i>{% if ai.reminder %}Chalu{% else %}Band{% endif %}</span>{% endif %}
-    </div>
-    <div class="set-row">
+    <div class="set-row is-coming">
       <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span>
       <div class="set-main"><b>{{ t('settings.memory_title') }}</b><span>{{ t('settings.memory_sub') }}</span></div>
       <input type="hidden" name="memory" value="{% if ai.memory %}1{% endif %}">

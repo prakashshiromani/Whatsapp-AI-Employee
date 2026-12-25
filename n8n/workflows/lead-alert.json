@@ -1,0 +1,105 @@
+{
+  "name": "Lead Alert (WhatsApp AI Employee OS)",
+  "nodes": [
+    {
+      "id": "lead-note-01",
+      "name": "Note 01",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## Naya lead alert (IN-02) — optional workflow\nAsal lead alert app owner ko WhatsApp par bhejta hai. Ye workflow tabhi chalu karo jab n8n me bhi khabar chahiye: App env N8N_LEAD_WEBHOOK_URL=http://localhost:5678/webhook/lead-alert rakho, warna band rakho taaki duplicate khabar na jaye. lead_text ban jata hai. Phone masked aata hai. Email delivery abhi nahi hai (M9, baad ka update).",
+        "height": 220,
+        "width": 420
+      }
+    },
+    {
+      "id": "lead-0001",
+      "name": "Lead Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lead-alert",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "lead-0002",
+      "name": "Lead Text Banao",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "lead-text",
+              "name": "lead_text",
+              "type": "string",
+              "value": "=Naya lead! {{ $json.body.customer_name }} [{{ $json.body.score }}] — {{ $json.body.interest }}, phone {{ $json.body.customer_phone_masked }}, lead ID {{ $json.body.lead_id }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "lead-0003",
+      "name": "OK Jawab",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={ \"ok\": true }",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Lead Webhook": {
+      "main": [
+        [
+          {
+            "node": "Lead Text Banao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Text Banao": {
+      "main": [
+        [
+          {
+            "node": "OK Jawab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "pinData": {}
+}

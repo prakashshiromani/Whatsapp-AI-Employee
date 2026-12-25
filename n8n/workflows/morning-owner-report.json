@@ -1,0 +1,119 @@
+{
+  "name": "Subah Owner Report (WhatsApp AI Employee OS)",
+  "nodes": [
+    {
+      "id": "rpt-note-01",
+      "name": "Note 01",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        60
+      ],
+      "parameters": {
+        "content": "## Subah owner report (IN-02) — optional workflow\nAsal report app-side sweep har subah 9 baje (Asia/Kolkata) owner ko WhatsApp par bhejta hai; is workflow ki zaroorat nahi hai. Ye sirf manual report dekhne ke liye hai: 1) PC par python scripts/report_token.py create --business-id 1 chalao, token n8n Header Auth credential me rakho (naam X-Report-Token). 2) HTTP node ka URL apne app ka rakho — local demo: http://localhost:8000/api/n8n/daily-report ; live ho to Render wala URL. Email delivery abhi nahi hai (M9, baad ka update).",
+        "height": 220,
+        "width": 420
+      }
+    },
+    {
+      "id": "rpt-0001",
+      "name": "Har Subah 9 Baje",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        420
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "rpt-0002",
+      "name": "App Se Report Lao",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        480,
+        420
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "http://localhost:8000/api/n8n/daily-report",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": null,
+          "name": "Report Token (X-Report-Token)"
+        }
+      }
+    },
+    {
+      "id": "rpt-0003",
+      "name": "Report Text Banao",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        720,
+        420
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "report-text",
+              "name": "report_text",
+              "type": "string",
+              "value": "={{ $json.report_text }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Har Subah 9 Baje": {
+      "main": [
+        [
+          {
+            "node": "App Se Report Lao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "App Se Report Lao": {
+      "main": [
+        [
+          {
+            "node": "Report Text Banao",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "timezone": "Asia/Kolkata"
+  },
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "pinData": {}
+}

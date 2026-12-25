@@ -203,15 +203,18 @@ class Job(Base):
 class DeliveryQueue(Base):
     """M6 Step 6: bahar jane wale kaam ki durable queue.
 
-    Teen prakar: booking_reminder (customer ko WhatsApp),
+    Chaar prakar: booking_reminder (customer ko WhatsApp),
     template_message (24h window band hone par gira hua reply —
     pehle jobs.py window_violation log karke message gira deta
     tha, ab asal queue me intezaar karta hai), n8n_webhook
-    (nayi booking par owner alert, retry ke saath).
+    (nayi booking par owner alert, retry ke saath),
+    owner_whatsapp (subah report + lead alert owner ko WhatsApp).
 
-    dedupe_key unique hai — ek booking = ek reminder, ek booking =
-    ek n8n alert; sweep dobara chale to duplicate nahi banta.
-    payload me customer phone kabhi poora nahi (n8n masked).
+    dedupe_key unique hai — ek booking = ek reminder, ek lead =
+    ek alert, ek din = ek report; sweep dobara chale to duplicate
+    nahi banta. Payload me customer phone masked hai, sirf Sheets
+    sync route ke sheet_row me poora number jata hai (owner ka
+    faisla 25 Dec 2026, spec-step6-part2.md §8).
     Dashboard reminder ki haalat yahin se padhta hai (DB read).
     """
 
@@ -257,7 +260,8 @@ class DeliveryQueue(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "kind IN ('booking_reminder','template_message','n8n_webhook')",
+            "kind IN ('booking_reminder','template_message','n8n_webhook',"
+            "'owner_whatsapp')",
             name="ck_delivery_queue_kind",
         ),
         CheckConstraint(
