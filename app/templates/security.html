@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ t('security.title') }}</h1>
+<p class="date">{{ t('security.sub') }}</p>
+<div class="chips" role="group" aria-label="{{ t('security.title') }}">
+  <a class="chip-btn{% if sev_filter == 'all' %} on{% endif %}" href="/dashboard/security"{% if sev_filter == 'all' %} aria-current="page"{% endif %}>{{ t('security.filter_all') }}</a>
+  <a class="chip-btn{% if sev_filter == 'high' %} on{% endif %}" href="/dashboard/security?sev=high"{% if sev_filter == 'high' %} aria-current="page"{% endif %}>{{ t('security.sev_high') }}</a>
+  <a class="chip-btn{% if sev_filter == 'medium' %} on{% endif %}" href="/dashboard/security?sev=medium"{% if sev_filter == 'medium' %} aria-current="page"{% endif %}>{{ t('security.sev_medium') }}</a>
+  <a class="chip-btn{% if sev_filter == 'low' %} on{% endif %}" href="/dashboard/security?sev=low"{% if sev_filter == 'low' %} aria-current="page"{% endif %}>{{ t('security.sev_low') }}</a>
+</div>
+<div class="dash-sec"><b>{{ t('security.list_title') }}</b><span>{{ t('security.count_line', n=security_events|length if security_events else 0) }}</span></div>
+{% if security_events %}
+<div class="rows">
+  {% for ev in security_events %}
+  <div class="notif-item">
+    <span class="notif-ic{% if ev.severity == 'high' %} t-job{% elif ev.severity == 'medium' %} t-approval{% endif %}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4.5"/></svg></span>
+    <span class="notif-main">
+      <b>{{ ev.label }}</b>
+      <span>{{ ev.meaning }}</span>
+      {% if ev.detail %}<span>{{ ev.detail }}</span>{% endif %}
+      <span>{% if ev.customer %}{{ t('security.customer') }}: {{ ev.customer }} · {% endif %}{{ ev.when }}{% if ev.when_rel %} · {{ ev.when_rel }}{% endif %}</span>
+    </span>
+    <span class="badge {{ ev.badge_class }}"><i></i>{{ ev.severity_label }}</span>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="rows"><div class="empty-state"><div class="big">{{ t('security.empty') if sev_filter == 'all' else t('security.empty_filter') }}</div>{{ t('security.empty_sub') }}</div></div>
+{% endif %}
+<div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('security.note') }}</span></div>
+{% endblock %}

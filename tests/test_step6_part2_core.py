@@ -242,8 +242,9 @@ def test_lead_alert_text_masked_bold():
 
 def test_settings_reminder_row_coming_soon_ke_bahar():
     # Auto reminder chalu feature hai: row "Jald aa raha hai" section se
-    # pehle, chalu AI toggles ke saath. Voice/Photo/Memory uske baad,
-    # disabled aur is-coming dimming ke saath.
+    # pehle, chalu AI toggles ke saath. Step 7 se Memory bhi chalu
+    # feature hai (asal toggle, coming-soon ke bahar); sirf
+    # Voice/Photo uske baad, disabled aur is-coming dimming ke saath.
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1]
             / "app" / "templates" / "settings.html").read_text(
@@ -252,7 +253,10 @@ def test_settings_reminder_row_coming_soon_ke_bahar():
     coming = html.index("coming-soon-head")
     assert html.index('name="ai_enabled"') < reminder < coming
     assert 'name="reminder" value="1"' in html
-    for key in ("settings.voice_title", "settings.photo_title",
-                "settings.memory_title"):
+    # Memory Step 7 me chalu hua: reminder ke saath, coming-soon se
+    # pehle, asal owner toggle ke saath.
+    assert reminder < html.index("settings.memory_title") < coming
+    assert 'name="memory" value="1"' in html
+    for key in ("settings.voice_title", "settings.photo_title"):
         assert html.index(key) > coming
-    assert html.count("set-row is-coming") == 3
+    assert html.count("set-row is-coming") == 2

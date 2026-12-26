@@ -6,7 +6,7 @@
 {% if approvals %}
 <div class="card-stagger">
   {% for a in approvals %}
-  <article class="appr" data-approval-card data-sound="approval" aria-label="{{ a.customer_name }} — {{ a.service_name or a.title }}">
+  <article class="appr{% if a.is_injection %} appr-injection{% endif %}" data-approval-card{% if a.is_injection %} data-injection-card{% endif %} data-sound="approval" aria-label="{{ a.customer_name }} — {{ a.service_name or a.title }}">
     <div class="appr-top">
       <div class="ini {{ a.ini_class }}">{{ a.ini }}</div>
       <div class="who"><b>{{ a.customer_name }}</b><span>{{ t('approvals.whatsapp_line', when=a.when_rel) }}{% if a.history_line %} · {{ a.history_line }}{% endif %}</span></div>
@@ -15,6 +15,7 @@
     <h2 class="appr-title">{% if a.pct_off %}{% set _tp = a.title.split(a.pct_off|string + '%') %}{{ _tp[0] }}<b>{{ a.pct_off }}%</b>{{ _tp[1] if _tp|length > 1 }}{% else %}{{ a.title }}{% endif %}</h2>
     {% if a.customer_message %}<div class="appr-evidence"><span class="appr-evidence-label">{{ t('approvals.customer_wrote') }}</span><p class="appr-quote">“{% for p in a.customer_message_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}”</p></div>{% endif %}
     {% if a.detail %}<p class="appr-ai-detail"><span class="appr-evidence-label">{{ t('approvals.ai_understood') }}:</span> {{ a.detail }}</p>{% endif %}
+    {% if a.is_injection %}<p class="appr-warn">{{ t('approvals.injection_meaning') }}</p>{% endif %}
     {% if a.high_discount %}<p class="appr-warn">{{ t('approvals.high_discount_warn_pre') }} <b>{{ a.pct_off }}%</b> {{ t('approvals.high_discount_warn_post') }}</p>{% endif %}
     {% if a.old_price and a.new_price %}
     <div class="price-row">
@@ -30,12 +31,12 @@
     <div class="expiry" data-expires-epoch="{{ a.expires_epoch }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{% for p in a.expires_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}</span></div>
     {% if admin and (admin.role or 'owner') == 'owner' %}
     <div class="appr-btns">
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{% if a.final_inr is not none %}{{ t('approvals.confirm_approve', service=a.service_name or a.title, list=a.list_inr, amt=a.final_inr) }}{% else %}{{ t('approvals.confirm_approve', service=a.title, list='', amt='') }}{% endif %}">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{% if a.is_injection %}{{ t('approvals.injection_confirm_approve') }}{% elif a.final_inr is not none %}{{ t('approvals.confirm_approve', service=a.service_name or a.title, list=a.list_inr, amt=a.final_inr) }}{% else %}{{ t('approvals.confirm_approve', service=a.title, list='', amt='') }}{% endif %}">
         <input type="hidden" name="decision" value="approved">
         {% if a.high_discount or (a.pct_off and a.pct_off|int > 50) %}<label class="hd-confirm"><input type="checkbox" name="confirm_high_discount" value="true" required><span>{{ t('approvals.high_discount_confirm') }}</span></label>{% endif %}
         <button type="submit" class="btn-approve"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>{{ t('approvals.approve') }}</button>
       </form>
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{{ t('approvals.confirm_reject') }}">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{% if a.is_injection %}{{ t('approvals.injection_confirm_reject') }}{% else %}{{ t('approvals.confirm_reject') }}{% endif %}">
         <input type="hidden" name="decision" value="rejected">
         <button type="submit" class="btn-reject"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>{{ t('approvals.reject') }}</button>
       </form>

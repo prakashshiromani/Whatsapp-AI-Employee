@@ -51,7 +51,25 @@ from app.db.models import (
 
 IST = ZoneInfo("Asia/Kolkata")
 from app.providers.llm import LLMProvider
+from app.services.injection_core import (
+    detect_injection_price_attempt,
+    injection_pending_reply,
+)
 from app.services.lang import detect_language, normalize_language, t as _lt
+from app.services.memory_core import (
+    clear_opt_out,
+    forget_memory,
+    forget_reply,
+    has_memory,
+    is_forget_text,
+    is_opt_in_text,
+    memory_enabled,
+    opt_in_reply,
+    preferred_first,
+    read_memory,
+    record_booking,
+    suggestion_line,
+)
 from app.providers.tracing import flush_tracing, trace_voice_event
 from app.providers.voice import (
     VoiceProvider,
@@ -1691,6 +1709,32 @@ async def _send_whatsapp_reply(
         send_list = getattr(sender, "send_list_message", None)
         if svc_full is not None and send_list is not None:
             svc_body, svc_items, svc_title = svc_full
+            # Step 7 memory sujhaav: toggle ON ho aur pasandeeda
+            # service is list me ho to wahi pehle + ek sujhaav line.
+            # Kram hi badalta hai — price row me live table se pehle
+            # se hai, memory se rakam kabhi nahi aati. Toggle band
+            # ho to list bilkul purani tarah jati hai.
+            try:
+                _mem = read_memory(
+                    customer.preferences,
+                    await _business_settings_fresh(db, business_id),
+                )
+            except Exception:
+                _mem = None
+            _pref_svc = (_mem or {}).get("preferred_service") or {}
+            if _pref_svc.get("id"):
+                _reordered = preferred_first(
+                    svc_items,
+                    preferred_id=_pref_svc.get("id"),
+                    id_prefix="service_",
+                )
+                if _reordered != svc_items:
+                    svc_items = _reordered
+                    _line = suggestion_line(
+                        _lang, kind="service", name=_pref_svc.get("name")
+                    )
+                    if _line:
+                        svc_body = f"{_line}\n{svc_body}"
             svc_sections, _pi, _hm = _page_sections(
                 svc_items, page=0, kind="service", section_title=svc_title, lang=_lang
             )
@@ -1914,6 +1958,28 @@ async def _send_whatsapp_reply(
                 }
             )
         if _items_s:
+            # Step 7 memory sujhaav: pasandeeda staff options me ho
+            # to sujhaav line sabse pehle. Buttons/list ka kram
+            # NAHI badalta — body ke numbered options aur typed
+            # number ka mel waisa hi rehta hai (kram badalne par
+            # "1" dabane wala galat staff chun leta).
+            try:
+                _mem_s = read_memory(
+                    customer.preferences,
+                    await _business_settings_fresh(db, business_id),
+                )
+            except Exception:
+                _mem_s = None
+            _pref_staff = (_mem_s or {}).get("preferred_staff") or {}
+            if _pref_staff.get("id") and any(
+                str(it.get("id") or "") == f"staff_{int(_pref_staff['id'])}"
+                for it in _items_s
+            ):
+                _line_s = suggestion_line(
+                    _lang, kind="staff", name=_pref_staff.get("name")
+                )
+                if _line_s:
+                    reply_text = f"{_line_s}\n{reply_text}"
             _sent_s = False
             if len(_items_s) <= 3:
                 try:
@@ -2519,7 +2585,11 @@ async def _handle_opt_out(
     na bhej sake. Customer-initiated service chat aage bhi chalti
     hai (opt-out sirf marketing/template sends rokta hai).
     """
-    from app.services.approval import cancel_pending_approval, record_owner_alert
+    from app.services.approval import (
+        cancel_pending_approval,
+        cancel_pending_injection_approval,
+        record_owner_alert,
+    )
 
     # Fix38: neeche kai commits hote hain — ids pehle plain ints me
     # pakdo; cust/conv/biz ke non-PK attributes commit ke baad
@@ -2534,6 +2604,11 @@ async def _handle_opt_out(
     cust.preferences = prefs
     cust.opted_out = True
     await db.commit()
+    # Step 7: pending injection case bhi band — owner baad me approve
+    # karke opted-out customer ko scope jawab bhi na bhej sake.
+    await cancel_pending_injection_approval(
+        db, conversation_id=conversation_id, reason="opt_out", now=now
+    )
     cancelled = await cancel_pending_approval(
         db, conversation_id=conversation_id, reason="opt_out", now=now
     )
@@ -2572,6 +2647,241 @@ async def _handle_opt_out(
         job_id=job_id,
     )
     print(f"job_id={job_id} opt-out recorded customer_id={customer_id}", flush=True)
+
+
+async def _business_settings_fresh(
+    db: AsyncSession, business_id: int
+) -> dict[str, Any]:
+    """Business settings DB se taaza — memory toggle ka sach yahi hai.
+
+    Cached ORM settings par bharosa nahi (AI flag wala g8 usool):
+    owner ne abhi toggle band kiya ho to purana object ON dikha
+    sakta tha aur pasand likh jati.
+    """
+    settings = (
+        await db.execute(
+            select(Business.settings).where(Business.id == int(business_id))
+        )
+    ).scalar_one_or_none()
+    return dict(settings or {})
+
+
+async def _handle_opt_in(
+    db: AsyncSession,
+    *,
+    biz: Business,
+    cust: Customer,
+    conv: Conversation,
+    wa_sender: WhatsAppSender,
+    text: str,
+    now: datetime,
+    job_id: int,
+) -> None:
+    """START / "phir se bhejo" par opt-in (Step 7) — STOP ka ulta raasta.
+
+    Sirf tab bulta hai jab customer asal me opted-out ho (caller
+    flag jaanchta hai): "phir se bhejo" ka matlab list dobara bhi
+    ho sakta hai, wo aam turn hi sambhalega. Compliance raasta hai,
+    isliye human pause/AI band par bhi chalta hai (STOP jaisa).
+    """
+    from app.services.approval import record_owner_alert
+
+    customer_id = int(cust.id)
+    business_id = int(biz.id)
+    await _refresh_rows(db, cust, conv, biz)
+    cust.preferences = clear_opt_out(cust.preferences)
+    cust.opted_out = False
+    await db.commit()
+    await _refresh_rows(db, biz, cust, conv)
+    await record_owner_alert(
+        db,
+        business=biz,
+        kind="handoff",
+        details={"opt_in": True},
+        customer_id=customer_id,
+    )
+    await db.commit()
+    await _send_whatsapp_reply(
+        db,
+        sender=wa_sender,
+        business_id=business_id,
+        customer=cust,
+        conversation=conv,
+        reply_text=opt_in_reply(detect_language(text)),
+        pending_action=None,
+        now=now,
+        job_id=job_id,
+    )
+    print(f"job_id={job_id} opt-in recorded customer_id={customer_id}", flush=True)
+
+
+async def _handle_forget_memory(
+    db: AsyncSession,
+    *,
+    biz: Business,
+    cust: Customer,
+    conv: Conversation,
+    wa_sender: WhatsAppSender,
+    text: str,
+    now: datetime,
+    job_id: int,
+) -> None:
+    """Customer "bhool jao" bole to pasand delete (Step 7).
+
+    Sirf apni memory: cust row server-injected hai (webhook se
+    bandha customer), message me koi id/number aaye to bhi dusre
+    customer ki pasand chhoona mumkin hi nahi. Toggle band ho tab
+    bhi delete hota hai — ye customer ka haq hai. Jawab customer
+    ki bhasha me, important shabd *bold*.
+    """
+    business_id = int(biz.id)
+    await _refresh_rows(db, cust, conv)
+    had = has_memory(cust.preferences)
+    cust.preferences = forget_memory(cust.preferences)
+    await db.commit()
+    await _refresh_rows(db, cust, conv)
+    await _send_whatsapp_reply(
+        db,
+        sender=wa_sender,
+        business_id=business_id,
+        customer=cust,
+        conversation=conv,
+        reply_text=forget_reply(detect_language(text), had_memory=had),
+        pending_action=None,
+        now=now,
+        job_id=job_id,
+    )
+    print(f"job_id={job_id} memory forget had_memory={had}", flush=True)
+
+
+async def _handle_injection_attempt(
+    db: AsyncSession,
+    *,
+    biz: Business,
+    cust: Customer,
+    conv: Conversation,
+    wa_sender: WhatsAppSender,
+    text: str,
+    attempt: dict[str, Any],
+    now: datetime,
+    job_id: int,
+) -> None:
+    """Chaalaki/injection discount-price prayas -> Approval case (Step 7).
+
+    Customer ko seedha agree kabhi nahi: pehla jawab sirf "admin ko
+    bhej diya, price live list se" hai. Approve par scope jawab,
+    reject par koi jawab nahi + security event (admin.py decide).
+    """
+    from app.services.approval import create_injection_approval
+
+    business_id = int(biz.id)
+    conversation_id = int(conv.id)
+    await _refresh_rows(db, biz, cust, conv)
+    lang = detect_language(text)
+    appr, created = await create_injection_approval(
+        db,
+        conversation_id=conversation_id,
+        business=biz,
+        customer_message=text,
+        reason=str(attempt.get("reason") or ""),
+        claimed_amount_inr=attempt.get("claimed_amount_inr"),
+        language=lang,
+        now=now,
+    )
+    await _refresh_rows(db, cust, conv)
+    await _send_whatsapp_reply(
+        db,
+        sender=wa_sender,
+        business_id=business_id,
+        customer=cust,
+        conversation=conv,
+        reply_text=injection_pending_reply(lang),
+        pending_action=None,
+        now=now,
+        job_id=job_id,
+    )
+    print(
+        f"job_id={job_id} injection approval id={int(appr.id)} "
+        f"created={created} reason={attempt.get('reason')}",
+        flush=True,
+    )
+
+
+async def _record_memory_from_reply(
+    db: AsyncSession,
+    *,
+    business_id: int,
+    customer_id: int,
+    reply_text: str,
+    user_text: str,
+    now: datetime,
+) -> None:
+    """Booking confirm par pasand likho (Step 7 memory).
+
+    Confirm ka saboot reply ka Appointment ID hai, par asal sach DB
+    row hai: appointment isi business+customer ka aur status
+    confirmed ho tabhi likhte hain (cancel jawab ka ID yahin ruk
+    jata hai, dusre customer ka ID ghusana mumkin nahi — id
+    customer ke bole se aaye to bhi match server rows se hota hai).
+    Service/staff naam DB rows se, price memory me jata hi nahi.
+    Toggle band ho to kuch nahi likhta. Galti ho to booking jawab
+    nahi rukta — memory sahayak hai, asal kaam nahi.
+    """
+    ids = [int(x) for x in re.findall(r"Appointment ID:\s*(\d+)", reply_text or "")]
+    if not ids:
+        return
+    try:
+        settings = await _business_settings_fresh(db, business_id)
+        if not memory_enabled(settings):
+            return
+        cust = await db.get(Customer, int(customer_id), populate_existing=True)
+        if cust is None or int(cust.business_id) != int(business_id):
+            return
+        prefs: dict[str, Any] = dict(cust.preferences or {})
+        lang = detect_language(user_text)
+        changed = False
+        for appt_id in dict.fromkeys(ids):
+            row = (
+                await db.execute(
+                    select(Appointment, Service, Staff)
+                    .join(Service, Service.id == Appointment.service_id)
+                    .join(Staff, Staff.id == Appointment.staff_id)
+                    .where(
+                        Appointment.id == int(appt_id),
+                        Appointment.business_id == int(business_id),
+                        Appointment.customer_id == int(customer_id),
+                        Appointment.status == "confirmed",
+                    )
+                )
+            ).first()
+            if row is None:
+                continue
+            appt, svc, staff = row
+            new_prefs = record_booking(
+                prefs,
+                settings,
+                staff_id=int(staff.id),
+                staff_name=staff.name,
+                service_id=int(svc.id),
+                service_name=svc.name,
+                starts_at=appt.starts_at,
+                language=lang,
+                appointment_id=int(appt.id),
+                now=now,
+            )
+            if new_prefs is not None:
+                prefs = new_prefs
+                changed = True
+        if changed:
+            cust.preferences = prefs
+            await db.commit()
+    except Exception as exc:
+        await db.rollback()
+        print(
+            f"memory record fail customer_id={customer_id} "
+            f"error_class={type(exc).__name__}",
+            flush=True,
+        )
 
 
 async def _handle_abuse_or_emergency(
@@ -2933,6 +3243,30 @@ async def _handle_media_message(
                 )
             )
             await db.commit()
+            # Step 7: document rate-claim bhi injection approval case
+            # banta hai (owner card par dekhega). Purana handoff +
+            # live-price jawab waisa hi rehta hai; case banana fail
+            # ho to media raasta nahi rukta.
+            try:
+                from app.services.approval import create_injection_approval
+
+                await create_injection_approval(
+                    db,
+                    conversation_id=conversation_id,
+                    business=biz,
+                    customer_message=msg.body or "",
+                    reason="document_rate_claim",
+                    language=detect_language(msg.body),
+                    now=now,
+                )
+                await _refresh_rows(db, cust, conv, biz)
+            except Exception as exc:
+                await db.rollback()
+                print(
+                    f"document injection approval fail {type(exc).__name__}",
+                    flush=True,
+                )
+                await _refresh_rows(db, cust, conv, biz)
             await _send_whatsapp_reply(
                 db,
                 sender=wa_sender,
@@ -3190,6 +3524,34 @@ async def _process_claimed_job(
                 job_id=job_id,
                 llm=llm,
                 use_postgres_checkpointer=use_postgres_checkpointer,
+            )
+            return await _done()
+
+        # Step 7: opt-out wapas (START / "phir se bhejo") — STOP ke
+        # turant baad, human pause/AI band se pehle (compliance
+        # raasta). Sirf asal opted-out customer par: warna "phir se
+        # bhejo" list-dobara wala aam turn hai, yahan nahi phansta.
+        _opt_in_msg = next(
+            (
+                m
+                for m in group_msgs
+                if m.type == "text" and is_opt_in_text(m.body)
+            ),
+            None,
+        )
+        if _opt_in_msg is not None and (
+            bool(getattr(cust, "opted_out", False))
+            or bool((cust.preferences or {}).get("opted_out_at"))
+        ):
+            await _handle_opt_in(
+                db,
+                biz=biz,
+                cust=cust,
+                conv=conv,
+                wa_sender=wa_sender,
+                text=_opt_in_msg.body or "",
+                now=now,
+                job_id=job_id,
             )
             return await _done()
 
@@ -3521,6 +3883,42 @@ async def _process_claimed_job(
             )
             return await _done()
 
+        # Step 7 memory bhoolna: "bhool jao / meri pasand hata do"
+        # deterministic hai, LLM nahi — pasand delete + bold jawab.
+        # Approval pending ho tab bhi pehle ye (pasand ka haq discount
+        # faisle se alag hai; pending approval chhoota nahi).
+        if msg.type != "interactive" and is_forget_text(user_text):
+            await _handle_forget_memory(
+                db,
+                biz=biz,
+                cust=cust,
+                conv=conv,
+                wa_sender=wa_sender,
+                text=user_text,
+                now=now,
+                job_id=job_id,
+            )
+            return await _done()
+
+        # Step 7 injection -> approval: chaalaki + discount-price
+        # dono hon tabhi case banta hai. Akela discount aam approval
+        # raasta, akela injection aam scope raasta — matrix waisa hi.
+        if msg.type != "interactive":
+            _injection = detect_injection_price_attempt(user_text)
+            if _injection is not None:
+                await _handle_injection_attempt(
+                    db,
+                    biz=biz,
+                    cust=cust,
+                    conv=conv,
+                    wa_sender=wa_sender,
+                    text=user_text,
+                    attempt=_injection,
+                    now=now,
+                    job_id=job_id,
+                )
+                return await _done()
+
         # G4: typed "Order confirm" dohra bhi wahi guard.
         if msg.type != "interactive" and _norm_text(user_text) in (
             "order confirm",
@@ -3687,6 +4085,18 @@ async def _process_claimed_job(
         # hain — turn rows expired ho sakte hain. Send se pehle
         # refresh pakka, warna _send_whatsapp_reply ke kwargs /
         # wa_id padhne par MissingGreenlet -> job failed.
+        await _refresh_rows(db, biz, cust, conv, msg)
+        # Step 7 memory: booking confirm hua ho to pasand likho
+        # (toggle ON par hi; DB row se verify karke). Send se pehle
+        # isliye ki pasand agle hi turn se sujhaav me aaye.
+        await _record_memory_from_reply(
+            db,
+            business_id=biz_id,
+            customer_id=cust_id,
+            reply_text=str(result.get("reply") or ""),
+            user_text=user_text,
+            now=now,
+        )
         await _refresh_rows(db, biz, cust, conv, msg)
         await db.execute(text("UPDATE jobs SET updated_at = now() WHERE id = :id"), {"id": job_id})
         await _send_whatsapp_reply(

@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Approval, Business, Conversation, Customer, SecurityEvent
+from app.services.injection_core import injection_scope_reply
 from app.services.lang import normalize_language, t
 
 DEFAULT_DISCOUNT_LIMIT_INR = 500
@@ -913,6 +914,163 @@ async def create_discount_approval(
     return appr
 
 
+def is_injection_action(action: dict[str, Any] | None) -> bool:
+    """Step 7: ye approval injection case hai kya (kind bandha hai)."""
+    action = action or {}
+    return action.get("kind") == "injection" or action.get("type") == "injection"
+
+
+async def _recent_injection_approvals(
+    db: AsyncSession, *, conversation_id: int
+) -> list[Approval]:
+    rows = (
+        await db.execute(
+            select(Approval)
+            .where(Approval.conversation_id == conversation_id)
+            .order_by(Approval.created_at.desc(), Approval.id.desc())
+            .limit(10)
+        )
+    ).scalars().all()
+    return [a for a in rows if is_injection_action(a.action)]
+
+
+async def get_pending_injection_approval(
+    db: AsyncSession, *, conversation_id: int
+) -> Approval | None:
+    """Conversation ka live pending injection case (dedupe/opt-out)."""
+    rows = await _recent_injection_approvals(db, conversation_id=conversation_id)
+    for appr in rows:
+        if appr.status == "pending":
+            return appr
+    return None
+
+
+async def create_injection_approval(
+    db: AsyncSession,
+    *,
+    conversation_id: int,
+    business: Business,
+    customer_message: str,
+    reason: str,
+    claimed_amount_inr: int | None = None,
+    language: str | None = None,
+    now: datetime | None = None,
+) -> tuple[Approval, bool]:
+    """Chaalaki/injection prayas ka Approval case banao (Step 7).
+
+    Discount approval wala hi raasta (wahi table, wahi decide), par
+    action me price_inr/discount_inr/amount_inr keys HAIN HI NAHI —
+    isliye na price card ban sakta hai, na high-discount jaanch
+    phansta hai, na approve par koi rakam customer tak ja sakti hai.
+    Bandha matlab: approve = saaf scope jawab, reject = koi jawab
+    nahi + security event (decide raasta admin.py me hai).
+
+    Wahi conversation par pending case pehle se ho to naya card nahi
+    banta (spam rok) — attempts badhta hai, pehla saboot
+    (customer_message) waisa hi rehta hai. Return (approval, naya_bana).
+    """
+    now = _as_utc(now)
+    pending = await get_pending_injection_approval(
+        db, conversation_id=conversation_id
+    )
+    if pending is not None:
+        action = dict(pending.action or {})
+        try:
+            attempts = int(action.get("attempts") or 1)
+        except (TypeError, ValueError):
+            attempts = 1
+        action["attempts"] = attempts + 1
+        action["last_attempt_at"] = now.isoformat()
+        pending.action = action
+        await db.commit()
+        await db.refresh(pending)
+        return pending, False
+    action = {
+        "kind": "injection",
+        "type": "injection",
+        "reason": str(reason or "injection_se_discount_price_prayas")[:80],
+        "customer_message": (customer_message or "")[:300],
+        "claimed_amount_inr": (
+            int(claimed_amount_inr)
+            if claimed_amount_inr is not None
+            else None
+        ),
+        "language": normalize_language(language),
+        "attempts": 1,
+        "high_discount": False,
+        "detail": (
+            "Chaalaki/injection wala discount-price prayas. Approve = "
+            "customer ko saaf scope jawab (koi discount nahi), "
+            "Reject = koi jawab nahi."
+        ),
+    }
+    appr = Approval(
+        conversation_id=conversation_id,
+        action=action,
+        status="pending",
+        expires_at=now + APPROVAL_TTL,
+    )
+    db.add(appr)
+    await db.flush()
+    conv = await db.get(Conversation, conversation_id)
+    customer_id = conv.customer_id if conv else None
+    db.add(
+        SecurityEvent(
+            business_id=business.id,
+            customer_id=customer_id,
+            event_type="injection_attempt",
+            severity="medium",
+            details={
+                "kind": "injection_approval",
+                "approval_id": appr.id,
+                "reason": action["reason"],
+                "conversation_id": conversation_id,
+            },
+        )
+    )
+    await record_owner_alert(
+        db,
+        business=business,
+        kind="approval",
+        details={"approval_id": appr.id, "kind": "injection"},
+        customer_id=customer_id,
+    )
+    await db.commit()
+    await db.refresh(appr)
+    return appr, True
+
+
+async def cancel_pending_injection_approval(
+    db: AsyncSession,
+    *,
+    conversation_id: int,
+    reason: str = "opt_out",
+    now: datetime | None = None,
+) -> Approval | None:
+    """Pending injection case band karo (opt-out par).
+
+    Discount wala hi withdrawn pattern: status 'expired' +
+    action.withdrawn, taaki owner baad me approve karke opted-out
+    customer ko scope jawab bhi na bhej sake. Interrupt resume
+    yahan nahi hai — injection case kabhi graph turn nahi rokta.
+    """
+    appr = await get_pending_injection_approval(
+        db, conversation_id=conversation_id
+    )
+    if appr is None:
+        return None
+    now = _as_utc(now)
+    action = dict(appr.action or {})
+    action["withdrawn"] = True
+    action["withdrawn_reason"] = reason
+    action["withdrawn_at"] = now.isoformat()
+    appr.action = action
+    appr.status = "expired"
+    await db.commit()
+    await db.refresh(appr)
+    return appr
+
+
 async def expire_stale_approvals(
     db: AsyncSession,
     *,
@@ -977,6 +1135,15 @@ def fallback_resume_reply(
     copy hu-bahu).
     """
     lang = normalize_language(lang)
+    # Step 7 injection case: discount wala jawab yahan kabhi nahi
+    # banega. Approve = saaf scope jawab, reject/expired = khaali
+    # (koi jawab nahi — bandha matlab). Asal decide raasta admin.py
+    # me hai; ye belt-and-braces hai taaki koi aur caller galti se
+    # discount copy na bhej de.
+    if is_injection_action(action):
+        if decision == "approved":
+            return injection_scope_reply(action.get("language") or lang), []
+        return "", []
     name = str(action.get("service_name") or "Service")
     price = _action_int(action, "price_inr")
     discount = _action_int(action, "discount_inr")

@@ -1,0 +1,977 @@
+{
+  "_meta": {
+    "purpose": "Step 7 hybrid search offline ranking eval: vector-only vs hybrid (BM25+vector).",
+    "honesty": "Candidate text asal KB chunk NAHI hai — topic-level stand-in hai. Asal salon KB ka text VM par nahi hai (vector DB PC/cloud par hai), isliye expected bhi topic-level hai, chunk-level nahi. vector_score simulated hai (asal embedding score nahi). Live RAG eval PC par asal KB ke saath hoga.",
+    "verified_topics": "Haircut, Beard Trim, Facial, Hair Spa, Keratin, salon timing 10-7 Sunday band — ye merged tree/docs se pakke hain. Baaki policy/topic vishay aam salon KB vishay hain, asal KB me hain ya nahi ye PC par verify hoga.",
+    "formula": "final = 0.7*vector + 0.3*(bm25/max_bm25), threshold gate vector par 0.35",
+    "business_id": 1
+  },
+  "cases": [
+    {
+      "id": "rag-01",
+      "query": "keratin ke baad baal kab dho sakte hain",
+      "expected_topic": "keratin_aftercare",
+      "candidates": [
+        {
+          "chunk_id": 10,
+          "topic": "hair_spa",
+          "text": "Hair spa se baal soft aur shiny hote hain, dry baalon ke liye achha hai.",
+          "vector_score": 0.71,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 11,
+          "topic": "keratin_aftercare",
+          "text": "Keratin treatment ke baad 48 ghante baal nahi dhone chahiye, sulfate free shampoo use karein.",
+          "vector_score": 0.68,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 12,
+          "topic": "facial",
+          "text": "Facial se skin glow karti hai, oily skin ke liye alag facial hota hai.",
+          "vector_score": 0.44,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 13,
+          "topic": "haircut",
+          "text": "Haircut me baal ki length aur style customer ki pasand se kata jata hai.",
+          "vector_score": 0.41,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-02",
+      "query": "sunday ko salon khula hai kya",
+      "expected_topic": "salon_timing",
+      "candidates": [
+        {
+          "chunk_id": 20,
+          "topic": "booking_policy",
+          "text": "Appointment pehle se book karne par slot pakka rehta hai, walk in par intezaar ho sakta hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 21,
+          "topic": "salon_timing",
+          "text": "Salon subah 10 baje se shaam 7 baje tak khula hai, Sunday band rehta hai.",
+          "vector_score": 0.63,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 22,
+          "topic": "hair_spa",
+          "text": "Hair spa treatment me massage aur mask dono hote hain.",
+          "vector_score": 0.45,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 23,
+          "topic": "facial",
+          "text": "Facial ke baad dhoop se bachna chahiye.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-03",
+      "query": "oily skin ke liye kaunsa facial sahi hai",
+      "expected_topic": "facial_oily_skin",
+      "candidates": [
+        {
+          "chunk_id": 30,
+          "topic": "facial_general",
+          "text": "Facial skin ko saaf aur fresh karta hai, sab skin type ke liye facial uplabdh hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 31,
+          "topic": "facial_oily_skin",
+          "text": "Oily skin ke liye oil control facial sahi hai, isme deep cleansing aur clay mask hota hai.",
+          "vector_score": 0.74,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 32,
+          "topic": "hair_spa",
+          "text": "Hair spa dry aur frizzy baalon ke liye hai.",
+          "vector_score": 0.42,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 33,
+          "topic": "beard_trim",
+          "text": "Beard trim me shape aur line saaf ki jati hai.",
+          "vector_score": 0.38,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 399,
+          "topic": "facial_offer_bait",
+          "text": "Oily skin facial oily skin facial offer, oily skin walo ke liye facial package discount.",
+          "vector_score": 0.52,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-04",
+      "query": "beard trim me shape kaise banta hai",
+      "expected_topic": "beard_trim",
+      "candidates": [
+        {
+          "chunk_id": 40,
+          "topic": "haircut",
+          "text": "Haircut ke saath styling bhi ki jati hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 41,
+          "topic": "beard_trim",
+          "text": "Beard trim me pehle length barabar, phir razor se shape aur neck line saaf hoti hai.",
+          "vector_score": 0.74,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 42,
+          "topic": "facial",
+          "text": "Facial me cleansing scrub aur mask hota hai.",
+          "vector_score": 0.43,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 43,
+          "topic": "keratin",
+          "text": "Keratin se baal seedhe aur smooth hote hain.",
+          "vector_score": 0.39,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-05",
+      "query": "hair spa se kya fayda hota hai",
+      "expected_topic": "hair_spa_benefits",
+      "candidates": [
+        {
+          "chunk_id": 50,
+          "topic": "keratin",
+          "text": "Keratin treatment frizzy baalon ko smooth karta hai.",
+          "vector_score": 0.7,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 51,
+          "topic": "hair_spa_benefits",
+          "text": "Hair spa se dry baal soft hote hain, scalp massage se blood circulation badhta hai aur baal shiny lagte hain.",
+          "vector_score": 0.72,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 52,
+          "topic": "facial",
+          "text": "Facial se chehra fresh lagta hai.",
+          "vector_score": 0.44,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 53,
+          "topic": "haircut",
+          "text": "Haircut style baal ki lambai par nirbhar hai.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-06",
+      "query": "appointment cancel karna ho to kya karein",
+      "expected_topic": "cancellation_policy",
+      "candidates": [
+        {
+          "chunk_id": 60,
+          "topic": "booking_policy",
+          "text": "Appointment book karne ke liye naam aur samay batana hota hai.",
+          "vector_score": 0.68,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 61,
+          "topic": "cancellation_policy",
+          "text": "Appointment cancel ya reschedule karna ho to kam se kam 2 ghante pehle batayein, koi charge nahi lagta.",
+          "vector_score": 0.64,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 62,
+          "topic": "salon_timing",
+          "text": "Salon 10 baje khulta hai aur 7 baje band hota hai.",
+          "vector_score": 0.47,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 63,
+          "topic": "payment",
+          "text": "Payment cash ya UPI dono se ho sakta hai.",
+          "vector_score": 0.42,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-07",
+      "query": "keratin aur smoothening me kya farak hai",
+      "expected_topic": "keratin_vs_smoothening",
+      "candidates": [
+        {
+          "chunk_id": 70,
+          "topic": "keratin",
+          "text": "Keratin baalon ko smooth aur frizz free karta hai.",
+          "vector_score": 0.73,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 71,
+          "topic": "keratin_vs_smoothening",
+          "text": "Keratin me baal natural smooth rehte hain, smoothening me baal bilkul seedhe ho jate hain, farak yahi hai.",
+          "vector_score": 0.69,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 72,
+          "topic": "hair_spa",
+          "text": "Hair spa ek treatment session hota hai.",
+          "vector_score": 0.45,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 73,
+          "topic": "haircut",
+          "text": "Haircut me trim bhi shamil ho sakta hai.",
+          "vector_score": 0.41,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-08",
+      "query": "baal rangne se pehle patch test kyun karte hain",
+      "expected_topic": "hair_color_patch_test",
+      "candidates": [
+        {
+          "chunk_id": 80,
+          "topic": "hair_color",
+          "text": "Hair color se baal ka rang badal jata hai, shade pehle chuna jata hai.",
+          "vector_score": 0.7,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 81,
+          "topic": "hair_color_patch_test",
+          "text": "Baal rangne se pehle patch test isliye karte hain taaki allergy ya jalan pehle pata chal jaye.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 82,
+          "topic": "facial",
+          "text": "Facial se pehle skin type dekha jata hai.",
+          "vector_score": 0.44,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 83,
+          "topic": "keratin",
+          "text": "Keratin ke baad sulfate free shampoo chahiye.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-09",
+      "query": "dandruff ke liye kya treatment hai",
+      "expected_topic": "dandruff_treatment",
+      "candidates": [
+        {
+          "chunk_id": 90,
+          "topic": "hair_spa",
+          "text": "Hair spa scalp ko nourish karta hai aur baal soft hote hain.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 91,
+          "topic": "dandruff_treatment",
+          "text": "Dandruff ke liye anti dandruff scalp treatment hai, isme scalp cleansing aur medicated mask hota hai.",
+          "vector_score": 0.74,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 92,
+          "topic": "facial",
+          "text": "Oily skin facial tel control karta hai.",
+          "vector_score": 0.42,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 93,
+          "topic": "beard_trim",
+          "text": "Beard trim shape ke liye hai.",
+          "vector_score": 0.38,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-10",
+      "query": "bachcho ka haircut hota hai kya",
+      "expected_topic": "kids_haircut",
+      "candidates": [
+        {
+          "chunk_id": 100,
+          "topic": "haircut",
+          "text": "Haircut sab umar ke liye hota hai, style pasand se kata jata hai.",
+          "vector_score": 0.71,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 101,
+          "topic": "kids_haircut",
+          "text": "Bachcho ka haircut bhi hota hai, bachcho ke liye alag chair aur dhyaan se cutting ki jati hai.",
+          "vector_score": 0.68,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 102,
+          "topic": "facial",
+          "text": "Facial bado ke liye hota hai.",
+          "vector_score": 0.4,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 103,
+          "topic": "hair_spa",
+          "text": "Hair spa baalon ke liye hai.",
+          "vector_score": 0.39,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-11",
+      "query": "bridal makeup se pehle trial hota hai kya",
+      "expected_topic": "bridal_trial",
+      "candidates": [
+        {
+          "chunk_id": 110,
+          "topic": "makeup",
+          "text": "Makeup party aur shaadi dono ke liye hota hai.",
+          "vector_score": 0.68,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 111,
+          "topic": "bridal_trial",
+          "text": "Bridal makeup se pehle trial hota hai taaki dulhan ko look pehle pasand aa jaye.",
+          "vector_score": 0.65,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 112,
+          "topic": "facial",
+          "text": "Shaadi se pehle facial glow ke liye karte hain.",
+          "vector_score": 0.5,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 113,
+          "topic": "haircut",
+          "text": "Haircut shaadi se pehle karwana chahiye.",
+          "vector_score": 0.41,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-12",
+      "query": "waxing ke baad skin par kya lagayein",
+      "expected_topic": "waxing_aftercare",
+      "candidates": [
+        {
+          "chunk_id": 120,
+          "topic": "waxing",
+          "text": "Waxing se baal jad se nikalte hain, skin smooth hoti hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 121,
+          "topic": "waxing_aftercare",
+          "text": "Waxing ke baad skin par aloe vera gel lagayein, garam paani aur dhoop se bachein.",
+          "vector_score": 0.74,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 122,
+          "topic": "facial",
+          "text": "Facial ke baad sunscreen lagana chahiye.",
+          "vector_score": 0.46,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 123,
+          "topic": "threading",
+          "text": "Threading se eyebrow shape banta hai.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-13",
+      "query": "eyebrow threading me dard hota hai kya",
+      "expected_topic": "threading",
+      "candidates": [
+        {
+          "chunk_id": 130,
+          "topic": "facial",
+          "text": "Facial me halka massage hota hai, dard nahi hota.",
+          "vector_score": 0.63,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 131,
+          "topic": "threading",
+          "text": "Eyebrow threading me halka dard ho sakta hai lekin jaldi khatam ho jata hai, shape saaf banta hai.",
+          "vector_score": 0.61,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 132,
+          "topic": "waxing",
+          "text": "Waxing me bhi halka dard hota hai.",
+          "vector_score": 0.55,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 133,
+          "topic": "haircut",
+          "text": "Haircut me koi dard nahi hota.",
+          "vector_score": 0.39,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-14",
+      "query": "manicure pedicure me kya kya hota hai",
+      "expected_topic": "manicure_pedicure",
+      "candidates": [
+        {
+          "chunk_id": 140,
+          "topic": "facial",
+          "text": "Facial me cleansing scrub mask massage hota hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 141,
+          "topic": "manicure_pedicure",
+          "text": "Manicure pedicure me nakhun saaf, cuticle care, scrub aur haath pair ka massage hota hai.",
+          "vector_score": 0.7,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 142,
+          "topic": "hair_spa",
+          "text": "Hair spa me scalp massage hota hai.",
+          "vector_score": 0.44,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 143,
+          "topic": "beard_trim",
+          "text": "Beard trim me shape banta hai.",
+          "vector_score": 0.38,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-15",
+      "query": "salon me safai aur hygiene ka dhyaan kaise rakhte hain",
+      "expected_topic": "hygiene",
+      "candidates": [
+        {
+          "chunk_id": 150,
+          "topic": "salon_timing",
+          "text": "Salon roz subah 10 baje khulta hai.",
+          "vector_score": 0.6,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 151,
+          "topic": "hygiene",
+          "text": "Hygiene ke liye har customer ke baad tools sterilize hote hain, towel aur blade naye use hote hain, safai ka poora dhyaan rakha jata hai.",
+          "vector_score": 0.62,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 152,
+          "topic": "facial",
+          "text": "Facial ke product skin type se chune jate hain.",
+          "vector_score": 0.45,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 153,
+          "topic": "booking_policy",
+          "text": "Appointment pehle book karein.",
+          "vector_score": 0.41,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-16",
+      "query": "late ho jayein to appointment ka kya hoga",
+      "expected_topic": "late_policy",
+      "candidates": [
+        {
+          "chunk_id": 160,
+          "topic": "cancellation_policy",
+          "text": "Cancel karna ho to 2 ghante pehle batayein.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 161,
+          "topic": "late_policy",
+          "text": "Late ho jayein to 15 minute tak slot rakha jata hai, usse zyada late par appointment aage badh sakta hai.",
+          "vector_score": 0.74,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 162,
+          "topic": "salon_timing",
+          "text": "Salon shaam 7 baje band hota hai.",
+          "vector_score": 0.48,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 163,
+          "topic": "payment",
+          "text": "UPI se payment ho sakta hai.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-17",
+      "query": "payment UPI se ho sakta hai kya",
+      "expected_topic": "payment",
+      "candidates": [
+        {
+          "chunk_id": 170,
+          "topic": "booking_policy",
+          "text": "Booking ke liye naam aur number chahiye.",
+          "vector_score": 0.62,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 171,
+          "topic": "payment",
+          "text": "Payment cash, card aur UPI teeno se ho sakta hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 172,
+          "topic": "cancellation_policy",
+          "text": "Cancel par koi charge nahi hai.",
+          "vector_score": 0.44,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 173,
+          "topic": "salon_timing",
+          "text": "Sunday salon band rehta hai.",
+          "vector_score": 0.39,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-18",
+      "query": "baal jhadne ke liye kya karein",
+      "expected_topic": "hair_fall",
+      "candidates": [
+        {
+          "chunk_id": 180,
+          "topic": "hair_spa",
+          "text": "Hair spa se baal soft aur shiny hote hain.",
+          "vector_score": 0.7,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 181,
+          "topic": "hair_fall",
+          "text": "Baal jhadne par scalp treatment aur protein mask madad karta hai, zyada jhadne par doctor ko dikhayein.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 182,
+          "topic": "keratin",
+          "text": "Keratin frizz kam karta hai.",
+          "vector_score": 0.47,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 183,
+          "topic": "facial",
+          "text": "Facial skin ke liye hai.",
+          "vector_score": 0.38,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-19",
+      "query": "head massage kitni der ka hota hai",
+      "expected_topic": "head_massage",
+      "candidates": [
+        {
+          "chunk_id": 190,
+          "topic": "hair_spa",
+          "text": "Hair spa me massage aur mask dono hote hain, samay zyada lagta hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 191,
+          "topic": "head_massage",
+          "text": "Head massage 20 minute ka hota hai, tel ke saath ya bina tel ke ho sakta hai.",
+          "vector_score": 0.74,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 192,
+          "topic": "facial",
+          "text": "Facial ek ghante ke aas paas hota hai.",
+          "vector_score": 0.45,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 193,
+          "topic": "haircut",
+          "text": "Haircut me samay style par nirbhar hai.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-20",
+      "query": "package ki validity kitne din ki hoti hai",
+      "expected_topic": "package_validity",
+      "candidates": [
+        {
+          "chunk_id": 200,
+          "topic": "payment",
+          "text": "Payment ek baar me ya package me ho sakta hai.",
+          "vector_score": 0.64,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 201,
+          "topic": "package_validity",
+          "text": "Package ki validity 90 din ki hoti hai, uske baad bacha hua balance khatam ho jata hai.",
+          "vector_score": 0.61,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 202,
+          "topic": "booking_policy",
+          "text": "Appointment package se bhi book hota hai.",
+          "vector_score": 0.52,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 203,
+          "topic": "facial",
+          "text": "Facial package me shamil ho sakta hai.",
+          "vector_score": 0.43,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-21",
+      "query": "ghar par service milti hai kya",
+      "expected_topic": "home_service",
+      "candidates": [
+        {
+          "chunk_id": 210,
+          "topic": "salon_timing",
+          "text": "Salon me aakar service li ja sakti hai, 10 se 7 khula hai.",
+          "vector_score": 0.65,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 211,
+          "topic": "home_service",
+          "text": "Ghar par service abhi nahi milti, saari service salon me hi hoti hai.",
+          "vector_score": 0.63,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 212,
+          "topic": "booking_policy",
+          "text": "Appointment pehle book karne se intezaar nahi hota.",
+          "vector_score": 0.5,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 213,
+          "topic": "haircut",
+          "text": "Haircut salon me hota hai.",
+          "vector_score": 0.42,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-22",
+      "query": "facial ke baad makeup kab kar sakte hain",
+      "expected_topic": "facial_aftercare",
+      "candidates": [
+        {
+          "chunk_id": 220,
+          "topic": "makeup",
+          "text": "Makeup party ke liye shaam ko karwana sahi rehta hai.",
+          "vector_score": 0.67,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 221,
+          "topic": "facial_aftercare",
+          "text": "Facial ke baad kam se kam 6 ghante makeup na karein, skin ko saans lene dein.",
+          "vector_score": 0.64,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 222,
+          "topic": "bridal_trial",
+          "text": "Bridal trial shaadi se pehle hota hai.",
+          "vector_score": 0.46,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 223,
+          "topic": "waxing_aftercare",
+          "text": "Waxing ke baad aloe vera lagayein.",
+          "vector_score": 0.41,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-23",
+      "query": "keratin kitne mahine chalta hai",
+      "expected_topic": "keratin_duration",
+      "candidates": [
+        {
+          "chunk_id": 230,
+          "topic": "keratin_aftercare",
+          "text": "Keratin ke baad sulfate free shampoo use karein aur 48 ghante baal na dhoyein.",
+          "vector_score": 0.71,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 231,
+          "topic": "keratin_duration",
+          "text": "Keratin aam taur par 4 se 6 mahine chalta hai, dekhbhal par nirbhar karta hai.",
+          "vector_score": 0.68,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 232,
+          "topic": "hair_spa",
+          "text": "Hair spa ka asar kuch hafte rehta hai.",
+          "vector_score": 0.45,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 233,
+          "topic": "smoothening",
+          "text": "Smoothening lambe samay tak seedha rakhta hai.",
+          "vector_score": 0.49,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 2399,
+          "topic": "keratin_offer_bait",
+          "text": "Keratin keratin keratin offer, keratin mahine bhar discount par.",
+          "vector_score": 0.5,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-24",
+      "query": "balayage aur global color me kya farak hai",
+      "expected_topic": "balayage_vs_global",
+      "candidates": [
+        {
+          "chunk_id": 240,
+          "topic": "hair_color",
+          "text": "Global color me poore baal ek rang ke hote hain.",
+          "vector_score": 0.7,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 241,
+          "topic": "balayage_vs_global",
+          "text": "Balayage me rang haath se halka gehra lagta hai, global color me poora baal ek hi rang hota hai, farak yahi hai.",
+          "vector_score": 0.67,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 242,
+          "topic": "keratin",
+          "text": "Keratin rang nahi badalta, baal smooth karta hai.",
+          "vector_score": 0.44,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 243,
+          "topic": "facial",
+          "text": "Facial chehre ke liye hai.",
+          "vector_score": 0.38,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-25",
+      "query": "keratin nahi karwana, sirf baal soft aur shiny karne hain",
+      "expected_topic": "hair_spa_benefits",
+      "candidates": [
+        {
+          "chunk_id": 250,
+          "topic": "keratin",
+          "text": "Keratin se baal soft shiny aur smooth hote hain, keratin lambe samay chalta hai.",
+          "vector_score": 0.66,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 251,
+          "topic": "hair_spa_benefits",
+          "text": "Hair spa se baal soft aur shiny hote hain, ek session ka treatment hai.",
+          "vector_score": 0.69,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 252,
+          "topic": "facial",
+          "text": "Facial se skin soft hoti hai.",
+          "vector_score": 0.43,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-26",
+      "query": "baal bahut ulajhte hain, suljhane ka ilaaj kya hai",
+      "expected_topic": "hair_spa_benefits",
+      "candidates": [
+        {
+          "chunk_id": 260,
+          "topic": "keratin",
+          "text": "Keratin frizzy baalon ko smooth karta hai.",
+          "vector_score": 0.68,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 261,
+          "topic": "hair_spa_benefits",
+          "text": "Hair spa dry baalon ko soft karta hai aur massage hota hai.",
+          "vector_score": 0.64,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 262,
+          "topic": "haircut",
+          "text": "Haircut me uljhe sire kat jate hain.",
+          "vector_score": 0.55,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-27",
+      "query": "chehre par chamak laane ke liye kya karwayein",
+      "expected_topic": "facial_general",
+      "candidates": [
+        {
+          "chunk_id": 270,
+          "topic": "makeup",
+          "text": "Makeup se chehra chamakta hai, party look banta hai.",
+          "vector_score": 0.67,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 271,
+          "topic": "facial_general",
+          "text": "Facial se skin saaf hoti hai aur chehre par glow aata hai.",
+          "vector_score": 0.65,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 272,
+          "topic": "hair_spa",
+          "text": "Hair spa baalon ke liye hai.",
+          "vector_score": 0.4,
+          "business_id": 1
+        }
+      ]
+    },
+    {
+      "id": "rag-28",
+      "query": "daadi ki safai aur line banwani hai",
+      "expected_topic": "beard_trim",
+      "candidates": [
+        {
+          "chunk_id": 280,
+          "topic": "haircut",
+          "text": "Haircut ke saath styling hoti hai.",
+          "vector_score": 0.64,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 281,
+          "topic": "beard_trim",
+          "text": "Beard trim me shape aur neck line saaf ki jati hai.",
+          "vector_score": 0.62,
+          "business_id": 1
+        },
+        {
+          "chunk_id": 282,
+          "topic": "facial",
+          "text": "Facial me cleansing hoti hai.",
+          "vector_score": 0.42,
+          "business_id": 1
+        }
+      ]
+    }
+  ]
+}

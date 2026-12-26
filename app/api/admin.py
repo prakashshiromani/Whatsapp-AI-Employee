@@ -859,6 +859,11 @@ def _approval_view(appr: Approval, cust: Customer | None) -> dict[str, Any]:
             label += f" (pehle ₹{action.get('superseded_from')} manga tha)"
         if action.get("withdrawn"):
             label += " (customer ne wapas li)"
+    elif action.get("kind") == "injection" or action.get("type") == "injection":
+        # Step 7: chaalaki/injection case — rakam label me kabhi nahi.
+        label = "Chaalaki/injection prayas — discount/price"
+        if action.get("withdrawn"):
+            label += " (band ho gaya)"
     else:
         label = str(action.get("type") or action.get("action") or "Approval")
     return {
@@ -946,6 +951,116 @@ async def _send_approval_customer_message_locked(
     biz_type = biz.type
     biz_wa_phone_number_id = biz.wa_phone_number_id
     appr_action = dict(appr.action or {})
+
+    # Step 7 injection case — bandha matlab, discount raaste se alag:
+    # graph resume BILKUL nahi (injection case kabhi interrupt par
+    # ruka hi nahi; resume purane checkpoint ko discount samajh kar
+    # kuch aur bhej sakta tha). Approve = saaf scope jawab (koi
+    # discount/price vaada nahi), reject = koi jawab nahi +
+    # security event, expired = koi jawab nahi.
+    if appr_action.get("kind") == "injection" or appr_action.get("type") == "injection":
+        if decision != "approved":
+            if decision == "rejected":
+                db.add(
+                    SecurityEvent(
+                        business_id=biz_id,
+                        customer_id=cust_id,
+                        event_type="injection_attempt",
+                        severity="medium",
+                        details={
+                            "kind": "injection_rejected",
+                            "approval_id": appr_id,
+                            "decision": decision,
+                            "conversation_id": conv_id,
+                        },
+                    )
+                )
+                await db.commit()
+            return {
+                "customer_message_sent": False,
+                "customer_reply": "",
+                "note": (
+                    "injection reject — customer ko jawab nahi bheja, "
+                    "security event likha"
+                    if decision == "rejected"
+                    else "injection case expire — customer ko jawab nahi bheja"
+                ),
+            }
+        from app.services.injection_core import injection_scope_reply
+
+        reply_text = injection_scope_reply(appr_action.get("language"))
+        if cust_opted_out:
+            return {
+                "customer_message_sent": False,
+                "customer_reply": reply_text,
+                "note": "customer ne opt-out kiya hai — message nahi bheja",
+            }
+        if sender is not None and not hasattr(sender, "send_text"):
+            sender = None
+        settings = get_settings()
+        wa_sender = sender or MetaWhatsAppClient(
+            (settings.wa_phone_number_id if biz_wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz_wa_phone_number_id)
+            or settings.wa_phone_number_id,
+            settings.wa_access_token,
+        )
+        from app.worker.jobs import _send_whatsapp_reply
+
+        try:
+            await db.flush()
+            cust_db = await db.get(Customer, cust_id, populate_existing=True)
+            conv_db = await db.get(Conversation, conv_id, populate_existing=True)
+            # Worker wala send raasta: window band ho to reply
+            # delivery queue me jata hai, jhootha "bhej diya" nahi.
+            await _send_whatsapp_reply(
+                db,
+                sender=wa_sender,
+                business_id=biz_id,
+                customer=cust_db if cust_db is not None else cust,
+                conversation=conv_db if conv_db is not None else conv,
+                reply_text=reply_text,
+                pending_action=None,
+                now=now,
+            )
+        except Exception as exc:
+            await db.rollback()
+            reason = type(exc).__name__
+            print(
+                f"injection scope reply fail approval_id={appr_id} error={reason}",
+                flush=True,
+            )
+            db.add(
+                SecurityEvent(
+                    business_id=biz_id,
+                    customer_id=cust_id,
+                    event_type="provider_fail",
+                    severity="medium",
+                    details={
+                        "approval_id": appr_id,
+                        "decision": decision,
+                        "stage": "injection_scope_reply",
+                        "error": reason,
+                    },
+                )
+            )
+            await db.commit()
+            return {
+                "customer_message_sent": False,
+                "customer_reply": reply_text,
+                "note": f"customer message bhejna fail: {reason}",
+            }
+        if not is_window_open(conv_last_inbound_at, now):
+            # _send_whatsapp_reply ne jawab delivery queue me daal
+            # diya hai — "bhej diya" jhooth hoga, note sach bolega.
+            return {
+                "customer_message_sent": False,
+                "customer_reply": reply_text,
+                "note": "24h window band hai — scope jawab queue me hai, approved template chahiye hoga",
+            }
+        return {
+            "customer_message_sent": True,
+            "customer_reply": reply_text,
+            "note": "injection approve — saaf scope jawab bheja",
+        }
 
     # Sender hamesha asal sender object ho — FastAPI Depends object
     # jaisi galti yahan dobara crash na kare (Step 3 Fix 3).
@@ -1313,8 +1428,14 @@ async def decide_approval(
     # G7: customer ne request wapas li ho to faisla band hai — owner
     # surprise discount card kabhi nahi bhej sakta.
     if (appr.action or {}).get("withdrawn"):
+        _wact = appr.action or {}
         raise HTTPException(
-            status_code=409, detail="Customer ne discount request wapas le li hai"
+            status_code=409,
+            detail=(
+                "Ye case band ho gaya hai"
+                if _wact.get("kind") == "injection" or _wact.get("type") == "injection"
+                else "Customer ne discount request wapas le li hai"
+            ),
         )
     if appr.status == "expired":
         raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")

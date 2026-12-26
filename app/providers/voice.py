@@ -12,12 +12,18 @@ Design: m5-part1-pc-brief.md (verified 19 Dec 2026 against official docs).
   ask_text; TTS Sarvam -> edge-tts (hi-IN-SwaraNeural) -> raise so the
   worker sends text only. Never stay silent.
 - TTS cache (V-04): sha256(text|voice|model), memory + disk .cache/tts/.
+  Step 7: edge-tts fallback ka audio bhi wahi key se cache hota hai, aur
+  cache par size cap + purani safai hai. Sach ye hai ki Render Free par
+  disk restart/sleep par ud jata hai — cache wahan sirf process ki umar
+  bhar ka fayda hai, hamesha ka vaada nahi (asal sudhaar DB/object storage
+  hoga, ₹0 me abhi nahi).
 
 Provider calls happen only from providers/ (TRD rule 5). No SDKs for
 Sarvam — plain httpx REST. No secrets are ever logged.
 """
 import asyncio
 import base64
+from collections import OrderedDict
 import hashlib
 import re
 import shutil
@@ -43,6 +49,12 @@ TTS_URL = "https://api.sarvam.ai/text-to-speech"
 # Sarvam pricing (official pricing page, brief §3.3) — cost estimates only.
 STT_COST_INR_PER_MINUTE = 0.49
 TTS_COST_INR_PER_1000_CHARS = 2.00
+
+# Step 7 cache cap: disk par kul itne byte se zyada nahi, memory me itni
+# entry se zyada nahi. Cap paar ho to sabse purani (mtime / LRU) pehle udti
+# hai. Bina cap ke PC par .cache/tts badhta hi rehta tha (audit item 7).
+TTS_CACHE_MAX_BYTES = 50 * 1024 * 1024
+TTS_CACHE_MAX_MEMORY_ENTRIES = 128
 
 
 class VoiceUnavailableError(RuntimeError):
@@ -257,6 +269,8 @@ class SarvamVoiceClient:
         whisper_model: str = "small",
         app_env: str = "dev",
         cache_dir: str | Path = ".cache/tts",
+        cache_max_bytes: int = TTS_CACHE_MAX_BYTES,
+        cache_max_memory_entries: int = TTS_CACHE_MAX_MEMORY_ENTRIES,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.api_key = api_key
@@ -269,8 +283,11 @@ class SarvamVoiceClient:
         self.whisper_model = whisper_model
         self.app_env = app_env
         self.cache_dir = Path(cache_dir)
+        self.cache_max_bytes = max(cache_max_bytes, 0)
+        self.cache_max_memory_entries = max(cache_max_memory_entries, 0)
         self._transport = transport
-        self._tts_cache: dict[str, bytes] = {}
+        # key -> (audio, kind) jahan kind "ogg" ya "mp3" hai; LRU kram.
+        self._tts_cache: OrderedDict[str, tuple[bytes, str]] = OrderedDict()
         self._whisper = None  # lazy faster-whisper model
 
     # -- HTTP plumbing -----------------------------------------------------
@@ -411,24 +428,66 @@ class SarvamVoiceClient:
         raw = f"{text}|{self.tts_speaker}|{self.tts_model}".encode("utf-8")
         return hashlib.sha256(raw).hexdigest()
 
-    def _cache_get(self, key: str) -> bytes | None:
+    def _cache_get_entry(self, key: str) -> tuple[bytes, str] | None:
+        """(audio, kind) do; kind "ogg" (voice note) ya "mp3" (basic audio).
+
+        Edge-tts ka bina-ffmpeg MP3 bhi cache hota hai, lekin use OGG bolkar
+        kabhi nahi bheja jata — kind saath rehta hai taaki mime/is_voice_note
+        sach bole.
+        """
         if key in self._tts_cache:
+            self._tts_cache.move_to_end(key)
             return self._tts_cache[key]
-        try:
-            path = self.cache_dir / f"{key}.ogg"
-            if path.exists() and path.stat().st_size > 0:
-                data = path.read_bytes()
-                self._tts_cache[key] = data
-                return data
-        except Exception:
-            pass
+        for kind in ("ogg", "mp3"):
+            try:
+                path = self.cache_dir / f"{key}.{kind}"
+                if path.exists() and path.stat().st_size > 0:
+                    data = path.read_bytes()
+                    self._remember(key, data, kind)
+                    return data, kind
+            except Exception:
+                pass
         return None
 
-    def _cache_put(self, key: str, data: bytes) -> None:
-        self._tts_cache[key] = data
+    def _cache_get(self, key: str) -> bytes | None:
+        entry = self._cache_get_entry(key)
+        return entry[0] if entry else None
+
+    def _remember(self, key: str, data: bytes, kind: str) -> None:
+        self._tts_cache[key] = (data, kind)
+        self._tts_cache.move_to_end(key)
+        while len(self._tts_cache) > self.cache_max_memory_entries:
+            self._tts_cache.popitem(last=False)  # sabse purana (LRU) bahar
+
+    def _prune_disk_cache(self, keep: Path) -> None:
+        """Disk cap: kul size cap se zyada ho to purani file pehle udao.
+
+        Abhi likhi file (keep) kabhi nahi udti; wo akeli cap se badi ho to
+        disk par rehti hai lekin agli safai me purani hokar ud jayegi.
+        """
+        try:
+            files = [
+                f for f in self.cache_dir.iterdir()
+                if f.is_file() and f.suffix in (".ogg", ".mp3")
+            ]
+            total = sum(f.stat().st_size for f in files)
+            for f in sorted(files, key=lambda f: f.stat().st_mtime):
+                if total <= self.cache_max_bytes:
+                    break
+                if f == keep:
+                    continue
+                total -= f.stat().st_size
+                f.unlink(missing_ok=True)
+        except Exception:
+            pass  # safai fail ho to TTS nahi rukna chahiye
+
+    def _cache_put(self, key: str, data: bytes, kind: str = "ogg") -> None:
+        self._remember(key, data, kind)
         try:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
-            (self.cache_dir / f"{key}.ogg").write_bytes(data)
+            path = self.cache_dir / f"{key}.{kind}"
+            path.write_bytes(data)
+            self._prune_disk_cache(keep=path)
         except Exception:
             pass  # cache is an optimization; never fail TTS over it
 
@@ -477,11 +536,15 @@ class SarvamVoiceClient:
             raise VoiceUnavailableError("empty TTS text")
 
         cache_key = self._cache_key(spoken)
-        cached = self._cache_get(cache_key)
+        cached = self._cache_get_entry(cache_key)
         if cached is not None:
+            data, kind = cached
             return TTSResult(
-                audio_bytes=cached, cache_key=cache_key, latency_ms=0,
-                provider="sarvam", cache_hit=True, chars=len(spoken),
+                audio_bytes=data, cache_key=cache_key, latency_ms=0,
+                provider="sarvam" if kind == "ogg" else "edge-tts",
+                cache_hit=True, chars=len(spoken),
+                mime="audio/ogg" if kind == "ogg" else "audio/mpeg",
+                is_voice_note=(kind == "ogg"),
             )
 
         # Primary: Sarvam Bulbul v4-flash.
@@ -509,11 +572,15 @@ class SarvamVoiceClient:
         if mp3:
             converted = await asyncio.to_thread(convert_to_ogg_opus, mp3, ".mp3")
             if converted is not None:
+                # Step 7: edge fallback bhi cache — Sarvam band ho to har
+                # baar naya audio nahi banna chahiye (audit item 7).
+                self._cache_put(cache_key, converted, kind="ogg")
                 return TTSResult(
                     audio_bytes=converted, cache_key=cache_key,
                     latency_ms=int((time.monotonic() - t0) * 1000),
                     provider="edge-tts", chars=len(spoken),
                 )
+            self._cache_put(cache_key, mp3, kind="mp3")
             return TTSResult(
                 audio_bytes=mp3, cache_key=cache_key,
                 latency_ms=int((time.monotonic() - t0) * 1000),

@@ -93,6 +93,17 @@ from app.api.dashboard_q60 import build_week_chart as _q60_week_chart
 from app.api.dashboard_q60 import delta_class as _q60_delta_class
 from app.api.dashboard_q60 import group_booking_sections as _q60_group_sections
 from app.api.dashboard_q60 import approval_price_parts as _q67_price_parts
+from app.api.dashboard_step7 import (
+    customer_label as _sec_customer_label,
+    delivery_status_view as _delivery_status_view,
+    memory_enabled_from_settings as _memory_on,
+    normalize_severity_filter as _sec_sev_filter,
+    security_detail_line as _sec_detail_line,
+    security_event_label_key as _sec_label_key,
+    security_event_meaning_key as _sec_meaning_key,
+    severity_badge_class as _sec_sev_badge,
+    severity_label_key as _sec_sev_label_key,
+)
 from app.i18n import UI_LANGUAGES, make_t, normalize_lang, translate
 from app.services.price_draft import (
     clear_rollback_if_doc,
@@ -2428,13 +2439,20 @@ async def approvals_page(
             # amount bhi dikhe; faisla latest amount par hota hai.
             if action.get("superseded_from") is not None:
                 detail += f" · pehle ₹{action.get('superseded_from')} manga tha (customer ne badla)"
+        elif action.get("kind") == "injection" or action.get("type") == "injection":
+            # Step 7 (engine pack): chaalaki/injection case card.
+            label = _msg(admin, "approvals.injection_title", name=_first_name)
+            detail = _msg(admin, "approvals.injection_body", name=_first_name)
+            if action.get("attempts") and int(action.get("attempts") or 1) > 1:
+                detail += f" · {int(action['attempts'])} baar prayas hua"
         else:
             label = str(action.get("type") or action.get("action") or "Approval wala kaam")
             detail = str(action.get("detail") or action.get("reason") or "")
         _letter, _icls = _ini(c.name or c.wa_id)
         _is_discount = action.get("type") == "discount"
+        _is_injection = action.get("kind") == "injection" or action.get("type") == "injection"
         _is_refund = "refund" in str(action.get("type") or "").lower()
-        _tag = "Discount" if _is_discount else ("Refund" if _is_refund else "Approval")
+        _tag = "Discount" if _is_discount else (_msg(admin, "approvals.injection_tag") if _is_injection else ("Refund" if _is_refund else "Approval"))
         # 21 Dec discountfix: card par % off + bada-discount warning +
         # customer ke asal shabd, taaki galat parse owner turant pakde.
         _pct_off = None
@@ -2456,6 +2474,8 @@ async def approvals_page(
             )
         elif _is_refund and action.get("amount_inr") is not None:
             _title = _msg(admin, "approvals.refund_title", name=_first_name, amt=action.get("amount_inr"))
+        elif _is_injection:
+            _title = label
         else:
             _title = label
         # Q67: rakam approval record se (_parts upar bana hai).
@@ -2466,7 +2486,7 @@ async def approvals_page(
         # card par confirm checkbox isi par dikhega, server rok
         # decide_approval me hai.
         _high_discount = _high_discount or bool(action.get("high_discount"))
-        _customer_msg = str(action.get("customer_message") or "").strip() if _is_discount else ""
+        _customer_msg = str(action.get("customer_message") or "").strip() if (_is_discount or _is_injection) else ""
         _expires_text = _expires_in(a.expires_at, tz, admin)
         # AP-6: customer itihaas — kitni baar aaya, aakhri booking.
         _visit_count = (
@@ -2521,6 +2541,9 @@ async def approvals_page(
                     else None
                 ),
                 "high_discount": _high_discount,
+                # Step 7 (engine pack): injection card pehchan.
+                "kind": "injection" if _is_injection else str(action.get("type") or ""),
+                "is_injection": _is_injection,
                 "customer_message": _customer_msg,
                 # Q10: quote ke number/rakam bold; expiry ki duration bold
                 "customer_message_parts": _bold_parts(
@@ -2571,7 +2594,11 @@ async def approvals_page(
                         else f"Discount — {_dact.get('service_name') or 'Service'}"
                     )
                     if _dact.get("type") == "discount"
-                    else str(_dact.get("type") or _dact.get("action") or "Approval")
+                    else (
+                        _msg(admin, "approvals.injection_tag")
+                        if _dact.get("kind") == "injection" or _dact.get("type") == "injection"
+                        else str(_dact.get("type") or _dact.get("action") or "Approval")
+                    )
                 ),
                 # Q67: faisla ho chuki entry par bhi poori rakam —
                 # record wali list → final (kam sahit), taaki owner
@@ -4407,7 +4434,9 @@ async def settings_page(
                 "voice": bool(ai.get("voice", True)),
                 "photo": bool(ai.get("photo", True)),
                 "reminder": bool(ai.get("reminder", True)),
-                "memory": bool(ai.get("memory", True)),
+                # Step 7: memory default OFF — owner chalu kare
+                # tabhi chalegi (dashboard_step7 wala contract).
+                "memory": _memory_on(settings),
                 "discount_limit_inr": ai.get("discount_limit_inr", 500),
             },
             "notif": {
@@ -5576,6 +5605,85 @@ async def more_page(
     return _templates.TemplateResponse(request, "more.html", ctx)
 
 
+# ------------------------------------------------------- Security jaanch
+
+
+@router.get("/security", response_class=HTMLResponse)
+async def security_page(
+    request: Request,
+    sev: str | None = None,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 7: security_events owner ko dikhao (DB read).
+
+    Data pehle se likha jata tha, dikhta kahin nahi tha. Owner-only
+    page (_owner_page_gate — staff seedha URL khole to rok + event
+    log). business_id hamesha session ke biz se, client se kabhi
+    nahi. Customer phone masked, detail sirf whitelist keys
+    (dashboard_step7) — hash/ip/token page par kabhi nahi.
+    """
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect(request, expired=bool(access_token))
+    gate = await _owner_page_gate(db, request, admin, biz, "/dashboard/security")
+    if gate is not None:
+        return gate
+    tz = ZoneInfo(biz.timezone)
+    sev_filter = _sec_sev_filter(sev)
+    query = (
+        select(SecurityEvent, Customer)
+        .outerjoin(
+            Customer,
+            (Customer.id == SecurityEvent.customer_id)
+            & (Customer.business_id == biz.id),
+        )
+        .where(SecurityEvent.business_id == biz.id)
+    )
+    if sev_filter != "all":
+        query = query.where(SecurityEvent.severity == sev_filter)
+    rows = (
+        await db.execute(
+            query.order_by(
+                SecurityEvent.created_at.desc(), SecurityEvent.id.desc()
+            ).limit(50)
+        )
+    ).all()
+    lang = _admin_lang(admin)
+    events = [
+        {
+            "id": ev.id,
+            "event_type": ev.event_type,
+            "label": _msg(admin, _sec_label_key(ev.event_type)),
+            "meaning": _msg(admin, _sec_meaning_key(ev.event_type)),
+            "severity": (ev.severity or "").strip().lower(),
+            "severity_label": _msg(admin, _sec_sev_label_key(ev.severity)),
+            "badge_class": _sec_sev_badge(ev.severity),
+            "when": _fmt_dt(ev.created_at, tz, admin),
+            "when_rel": _rel_time(ev.created_at, tz, admin),
+            "customer": (
+                _sec_customer_label(cust.name, cust.wa_id)
+                if cust is not None
+                else ""
+            ),
+            "detail": _sec_detail_line(ev.details, lang),
+        }
+        for ev, cust in rows
+    ]
+    ctx = await _ctx(
+        db,
+        admin,
+        biz,
+        title=_msg(admin, "security.title"),
+        nav="more",
+        extra={
+            "security_events": events,
+            "sev_filter": sev_filter,
+        },
+    )
+    return _templates.TemplateResponse(request, "security.html", ctx)
+
+
 # ----------------------------------------------------------------- Test Chat
 
 
@@ -5617,6 +5725,43 @@ async def chat_page(
         }
         for m, c in failed_rows
     ]
+    # Step 7: delivery tick — asal customer ko gaye aakhri outgoing
+    # message ki haalat messages.status se (DB read). Fail wala
+    # upar retry ke saath jaisa tha waisa hi hai; yahan har status
+    # dikhta hai: bheja/pahuncha/padha/fail. Test chat bahar (F-5),
+    # business_id session ke biz se.
+    delivery_rows = (
+        await db.execute(
+            select(Message, Customer)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == biz.id,
+                Message.direction == "out",
+                Conversation.is_test.is_not(True),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(20)
+        )
+    ).all()
+    delivery_messages = []
+    for m, c in delivery_rows:
+        _label_key, _badge, _ticks = _delivery_status_view(m.status)
+        delivery_messages.append(
+            {
+                "id": m.id,
+                # Naam na ho to masked phone — poora number nahi.
+                "customer_name": _title_name(c.name)
+                if c.name
+                else _sec_customer_label(None, c.wa_id),
+                "body": (m.body or f"[{m.type}]")[:300],
+                "when": _fmt_dt(m.created_at, tz),
+                "status": (m.status or "").strip().lower(),
+                "status_label": _msg(admin, _label_key),
+                "badge_class": _badge,
+                "ticks": _ticks,
+            }
+        )
     ctx = await _ctx(
         db,
         admin,
@@ -5626,6 +5771,7 @@ async def chat_page(
         extra={
             "token": access_token,
             "failed_messages": failed_messages,
+            "delivery_messages": delivery_messages,
             "msg": msg,
             "err": err,
         },

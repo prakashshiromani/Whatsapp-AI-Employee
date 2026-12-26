@@ -127,6 +127,11 @@
       <div class="set-main"><b>{{ t('settings.reminder_title') }}</b><span>{{ t('settings.reminder_sub', action=tpl.action_singular|capitalize) }}</span></div>
       {% if is_owner %}<label class="switch set-switch" aria-label="{{ t('settings.reminder_title') }}"><input type="checkbox" name="reminder" value="1" {% if ai.reminder %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if ai.reminder %}ok{% else %}cold{% endif %}"><i></i>{% if ai.reminder %}Chalu{% else %}Band{% endif %}</span>{% endif %}
     </div>
+    <div class="set-row">
+      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span>
+      <div class="set-main"><b>{{ t('settings.memory_title') }}</b><span>{{ t('settings.memory_sub') }}</span></div>
+      {% if is_owner %}<label class="switch set-switch" aria-label="{{ t('settings.memory_title') }}"><input type="checkbox" name="memory" value="1" {% if ai.memory %}checked{% endif %}><i></i></label>{% else %}<span class="badge {% if ai.memory %}ok{% else %}cold{% endif %}"><i></i>{% if ai.memory %}Chalu{% else %}Band{% endif %}</span>{% endif %}
+    </div>
     <div class="coming-soon-head"><b>{{ t('settings.coming_soon') }}</b><span>{{ t('settings.coming_soon_sub') }}</span></div>
     <div class="set-row is-coming">
       <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3"/></svg></span>
@@ -139,12 +144,6 @@
       <div class="set-main"><b>{{ t('settings.photo_title') }}</b><span>{{ t('settings.photo_sub') }}</span></div>
       <input type="hidden" name="photo" value="{% if ai.photo %}1{% endif %}">
       <label class="switch set-switch" aria-label="{{ t('settings.photo_title') }}"><input type="checkbox" disabled {% if ai.photo %}checked{% endif %}><i></i></label>
-    </div>
-    <div class="set-row is-coming">
-      <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></span>
-      <div class="set-main"><b>{{ t('settings.memory_title') }}</b><span>{{ t('settings.memory_sub') }}</span></div>
-      <input type="hidden" name="memory" value="{% if ai.memory %}1{% endif %}">
-      <label class="switch set-switch" aria-label="{{ t('settings.memory_title') }}"><input type="checkbox" disabled {% if ai.memory %}checked{% endif %}><i></i></label>
     </div>
     <div class="set-row">
       <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.6 2.6 21.4 11.4a2 2 0 0 1 0 2.8l-7.2 7.2a2 2 0 0 1-2.8 0L2.6 12.6A2 2 0 0 1 2 11.2V4a2 2 0 0 1 2-2h7.2a2 2 0 0 1 1.4.6z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg></span>

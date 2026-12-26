@@ -1979,6 +1979,12 @@ async def _multi_slot_offer(
     check = await _check(check_args, "multi picker slots")
     status = str(check.get("availability_status") or "")
     names_joined = " + ".join(names)
+    # Step 7 regression fix (26 Dec): lead_text discount card hai —
+    # har raaste par reply ke saath jayega. Pehle sirf open-day
+    # builder ko milta tha; band din (Sunday) par closed-day offer
+    # card bina banta tha aur matrix addon_choice discount cell
+    # girta tha. Card girna kabhi nahi chahiye.
+    _lead_m = lead_text or ""
     if status in ("horizon_exceeded", "past_date", "staff_not_found"):
         nearest_h = str(check.get("human_nearest_bookable_date") or "")
         if status == "horizon_exceeded":
@@ -1991,7 +1997,7 @@ async def _multi_slot_offer(
         else:
             avail_names = ", ".join(str(s.get("staff_name")) for s in list(check.get("available_staff") or []))
             lead_h = f"Maafi, ye staff nahi mila. Available staff: {avail_names}. "
-        reply_h = lead_h + f"*{names_joined}* ke liye wahi date pakki karoon?"
+        reply_h = _lead_m + lead_h + f"*{names_joined}* ke liye wahi date pakki karoon?"
         ctx_h = _draft_context(services, time_cand=time_cand)
         if check.get("nearest_bookable_date"):
             ctx_h["date_iso"] = str(check["nearest_bookable_date"])
@@ -2009,7 +2015,8 @@ async def _multi_slot_offer(
             built = await _build_multi_closed_day_offer(
                 ctx,
                 {**check, "service_id": first_id, "service_ids": service_ids, "staff_id": staff_id, "next_open_slots": next_slots},
-                user_message, step_no, lang=detect_language(user_message),
+                user_message, step_no, lead_text=_lead_m or None,
+                lang=detect_language(user_message),
             )
             if built is not None:
                 return _out(
@@ -2017,11 +2024,11 @@ async def _multi_slot_offer(
                     pending_action=built["pending_action"], pending_offer=built["pending_offer"],
                     extra=built["extra_outputs"],
                 )
-        reply_f = f"Maafi, *{_human_date_label(target_date, ctx.now)}* ko *{names_joined}* ke liye samay nahi mil raha. Koi aur din bata dijiye?"
+        reply_f = _lead_m + f"Maafi, *{_human_date_label(target_date, ctx.now)}* ko *{names_joined}* ke liye samay nahi mil raha. Koi aur din bata dijiye?"
         return _out(reply_f, context=_draft_context(services, time_cand=time_cand), extra=[reply_f])
 
     if not (check.get("ok") and check.get("slots")):
-        reply_f = f"Maafi, *{_human_date_label(target_date, ctx.now)}* ko *{names_joined}* ke saare slots full hain. Koi aur din bata dijiye?"
+        reply_f = _lead_m + f"Maafi, *{_human_date_label(target_date, ctx.now)}* ko *{names_joined}* ke saare slots full hain. Koi aur din bata dijiye?"
         return _out(reply_f, context=_draft_context(services, time_cand=time_cand), extra=[reply_f])
 
     raw_slots = list(check["slots"])
@@ -2034,7 +2041,7 @@ async def _multi_slot_offer(
         total_duration=total_duration,
     )
     if not slots:
-        reply_f = f"Maafi, *{_human_date_label(target_date, ctx.now)}* ko *{names_joined}* ke liye kul {total_duration} min ka samay nahi mil raha. Koi aur din bata dijiye?"
+        reply_f = _lead_m + f"Maafi, *{_human_date_label(target_date, ctx.now)}* ko *{names_joined}* ke liye kul {total_duration} min ka samay nahi mil raha. Koi aur din bata dijiye?"
         return _out(reply_f, context=_draft_context(services, time_cand=time_cand), extra=[reply_f])
 
     chosen = slots[0]
@@ -2054,7 +2061,7 @@ async def _multi_slot_offer(
             )
             if built is not None:
                 labels = sorted({datetime.fromisoformat(i).astimezone(IST).strftime("%I:%M %p").lstrip("0") for i in matches})
-                reply_c = f"Aap *{labels[0]}* bol rahe hain ya *{labels[-1]}*? Neeche se chunein:"
+                reply_c = _lead_m + f"Aap *{labels[0]}* bol rahe hain ya *{labels[-1]}*? Neeche se chunein:"
                 return _out(
                     reply_c, reply_kind="time_choice",
                     pending_action=built["pending_action"],
