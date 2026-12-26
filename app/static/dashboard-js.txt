@@ -668,6 +668,9 @@
       form.addEventListener('submit', function (ev) {
         var bad = [];
         form.querySelectorAll('input[required], textarea[required]').forEach(function (inp) {
+          /* Sirf is form ke field: form="doosra-form" wale input
+             (WhatsApp connect) settings save na rokein. */
+          if (inp.form !== form || inp.disabled) return;
           var err = inp.parentNode.querySelector('.field-error');
           var msg = '';
           if (!inp.value.trim()) msg = txt('required', 'Ye bharna zaroori hai');
@@ -1244,8 +1247,9 @@
       var waChangePanel = document.querySelector('[data-wa-change-form]');
       var waSetOpen = function (open) {
         if (!waChangePanel) return;
-        if (open) { waChangePanel.removeAttribute('hidden'); waChangeBtn.setAttribute('aria-expanded', 'true'); }
-        else { waChangePanel.setAttribute('hidden', ''); waChangeBtn.setAttribute('aria-expanded', 'false'); }
+        var waInp = waChangePanel.querySelector('input[name="wa_phone_number_id"]');
+        if (open) { waChangePanel.removeAttribute('hidden'); waChangeBtn.setAttribute('aria-expanded', 'true'); if (waInp) waInp.required = true; }
+        else { waChangePanel.setAttribute('hidden', ''); waChangeBtn.setAttribute('aria-expanded', 'false'); if (waInp) waInp.required = false; }
       };
       waChangeBtn.addEventListener('click', function () {
         waSetOpen(waChangePanel && waChangePanel.hasAttribute('hidden'));
