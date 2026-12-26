@@ -40,6 +40,56 @@ from app.tools.registry import ToolContext
 
 _checkpointer_setup_done = False
 
+# Latency pack (26 Dec 2026): AsyncPostgresSaver har turn naya
+# banta tha — har baar Neon tak naya connection (TLS + auth)
+# state load se pehle judta tha, logs me lock->state gap 9-10s
+# ka ek hissa yahi tha. Ab saver process-level singleton hai,
+# bilkul fallback MemorySaver ki tarah; pool andar ke connection
+# dobara use hote hain. Fail ho to singleton reset — agla turn
+# taaza connection banayega, atka pool kabhi chipka nahi rehta.
+_pg_saver: Any = None
+_pg_saver_cm: Any = None
+_pg_saver_lock = asyncio.Lock()
+
+
+async def _get_pg_saver() -> Any:
+    global _pg_saver, _pg_saver_cm, _checkpointer_setup_done
+    if _pg_saver is not None:
+        return _pg_saver
+    async with _pg_saver_lock:
+        if _pg_saver is not None:
+            return _pg_saver
+        cm = AsyncPostgresSaver.from_conn_string(_pg_conn_string())
+        saver = await cm.__aenter__()
+        try:
+            if not _checkpointer_setup_done:
+                # Cloud DB (Neon) cold start + pehli baar table setup
+                # 5s se zyada le sakta hai; chhota timeout har turn ko
+                # MemorySaver fallback par gira deta tha (state loss).
+                await asyncio.wait_for(saver.setup(), timeout=30.0)
+                _checkpointer_setup_done = True
+        except Exception:
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+            raise
+        _pg_saver_cm = cm
+        _pg_saver = saver
+        return saver
+
+
+async def _reset_pg_saver() -> None:
+    global _pg_saver, _pg_saver_cm
+    cm = _pg_saver_cm
+    _pg_saver = None
+    _pg_saver_cm = None
+    if cm is not None:
+        try:
+            await cm.__aexit__(None, None, None)
+        except Exception:
+            pass
+
 # M6 Step 1 fix (2026-12-20): fallback MemorySaver process-level singleton
 # hai. Pehle har turn naya MemorySaver() banta tha, to Postgres checkpointer
 # fail hote hi (Windows tests me ProactorEventLoop) pichhle turn ka state —
@@ -753,16 +803,9 @@ async def run_agent_turn(
     elif use_postgres_checkpointer:
         try:
             async def _run_with_pg() -> AgentState:
-                global _checkpointer_setup_done
-                async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as saver:
-                    if not _checkpointer_setup_done:
-                        # Cloud DB (Neon) cold start + pehli baar table setup
-                        # 5s se zyada le sakta hai; chhota timeout har turn ko
-                        # MemorySaver fallback par gira deta tha (state loss).
-                        await asyncio.wait_for(saver.setup(), timeout=30.0)
-                        _checkpointer_setup_done = True
-                    print(f"{jtag}state load checkpointer=Postgres", flush=True)
-                    return await asyncio.wait_for(_invoke(saver), timeout=45.0)
+                saver = await _get_pg_saver()
+                print(f"{jtag}state load checkpointer=Postgres", flush=True)
+                return await asyncio.wait_for(_invoke(saver), timeout=45.0)
 
             final_state = await _run_with_pg()
             # Safal PG state Memory me mirror — agla turn PG
@@ -779,6 +822,7 @@ async def run_agent_turn(
             # (fix61 Batch 1: g32, addon STOP, f7). Aadha chala
             # turn ho to uncommitted writes phenkne ke liye force
             # rollback, par refresh ke saath.
+            await _reset_pg_saver()
             try:
                 await rollback_and_refresh(db, force=_phase["started"])
             except Exception:
@@ -794,13 +838,13 @@ async def run_agent_turn(
             # Fallback state PG me wapas likhne ki koshish —
             # agla PG turn purane state par na laute.
             try:
-                async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as _saver_m:
-                    await asyncio.wait_for(
-                        _mirror_state(_saver_m, config, dict(final_state), ctx=ctx, llm=llm_client),
-                        timeout=5.0,
-                    )
+                _saver_m = await _get_pg_saver()
+                await asyncio.wait_for(
+                    _mirror_state(_saver_m, config, dict(final_state), ctx=ctx, llm=llm_client),
+                    timeout=5.0,
+                )
             except Exception:
-                pass
+                await _reset_pg_saver()
     else:
         print(f"{jtag}state load checkpointer=MemorySaver", flush=True)
         final_state = await _invoke(_get_fallback_memory_saver())
@@ -1193,9 +1237,10 @@ async def write_db_resume_card_state(
         )
 
     try:
-        async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as saver:
-            await asyncio.wait_for(_write(saver), timeout=30.0)
+        saver = await _get_pg_saver()
+        await asyncio.wait_for(_write(saver), timeout=30.0)
     except Exception as exc:
+        await _reset_pg_saver()
         print(
             f"approval_resume card_state PG fail ({type(exc).__name__}) -> MemorySaver",
             flush=True,
@@ -1625,12 +1670,8 @@ async def resume_approval_turn(
     elif use_postgres_checkpointer:
         try:
             async def _run_with_pg() -> dict[str, Any] | None:
-                global _checkpointer_setup_done
-                async with AsyncPostgresSaver.from_conn_string(_pg_conn_string()) as saver:
-                    if not _checkpointer_setup_done:
-                        await asyncio.wait_for(saver.setup(), timeout=30.0)
-                        _checkpointer_setup_done = True
-                    return await asyncio.wait_for(_invoke_resume(saver), timeout=45.0)
+                saver = await _get_pg_saver()
+                return await asyncio.wait_for(_invoke_resume(saver), timeout=45.0)
 
             final_state = await _run_with_pg()
             if final_state is not None:
@@ -1641,6 +1682,7 @@ async def resume_approval_turn(
         except Exception as exc:
             # Upar run_agent_turn wala hi niyam: poison par hi
             # rollback, aadha resume ho to force + refresh.
+            await _reset_pg_saver()
             try:
                 await rollback_and_refresh(db, force=_resume_phase["started"])
             except Exception:

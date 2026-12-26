@@ -56,6 +56,7 @@ from app.services.injection_core import (
     injection_pending_reply,
 )
 from app.services.lang import detect_language, normalize_language, t as _lt
+from app.services.ttl_cache import TTLCache
 from app.services.memory_core import (
     clear_opt_out,
     forget_memory,
@@ -109,6 +110,11 @@ STT_ASK_TEXT_REPLY = (
 BURST_DEBOUNCE_SECONDS = 0.9
 BURST_MAX_WAIT_SECONDS = 3.0
 BURST_MAX_GROUP = 10
+# Latency pack: approval expiry sweep har turn par DB chakkar
+# tha; 60s me ek baar per business kaafi hai (expiry 24h ki hai,
+# dashboard list apna sweep khud chalata hai).
+_EXPIRY_SWEEP_CACHE = TTLCache()
+EXPIRY_SWEEP_TTL_SECONDS = 60.0
 # G3 deferral retry (fixfull 2026-12-20, failure 10): interactive
 # burst me baad wala job pehle lock le le to _process_claimed_job
 # saare jobs pending chhod kar laut jata tha — aur polling hai
@@ -382,7 +388,11 @@ async def _refresh_rows(db: AsyncSession, *rows: Any) -> None:
     # kaam karta hai (identity-map wala wahi object taaza hota hai)
     # lekin row na mile to None deta hai, exception nahi. Ek hi
     # object do baar aaye (msg + group_msgs) to ek hi baar taaza karo.
-    seen: set[tuple[type, int]] = set()
+    # Latency pack: ek hi type ki kai rows (group messages) ek
+    # IN query me taaza hoti hain — pehle har row ka alag Neon
+    # chakkar tha. populate_existing identity-map wale wahi
+    # object taaza karta hai, vyavhaar purana hi hai.
+    by_type: dict[type, list[int]] = {}
     for row in rows:
         if row is None:
             continue
@@ -390,20 +400,28 @@ async def _refresh_rows(db: AsyncSession, *rows: Any) -> None:
             row_id = int(row.id)
         except Exception:
             continue
-        key = (type(row), row_id)
-        if key in seen:
-            continue
-        seen.add(key)
+        ids = by_type.setdefault(type(row), [])
+        if row_id not in ids:
+            ids.append(row_id)
+    for row_type, ids in by_type.items():
         try:
-            fresh = await db.get(type(row), row_id, populate_existing=True)
-            if fresh is None:
-                print(
-                    f"refresh skip {type(row).__name__} id={row_id} row missing",
-                    flush=True,
+            found = (
+                await db.execute(
+                    select(row_type)
+                    .where(row_type.id.in_(ids))
+                    .execution_options(populate_existing=True)
                 )
+            ).scalars().all()
+            found_ids = {int(r.id) for r in found}
+            for row_id in ids:
+                if row_id not in found_ids:
+                    print(
+                        f"refresh skip {row_type.__name__} id={row_id} row missing",
+                        flush=True,
+                    )
         except Exception as exc:
             print(
-                f"refresh fail {type(row).__name__} id={row_id} "
+                f"refresh fail {row_type.__name__} ids={ids} "
                 f"error_class={type(exc).__name__}",
                 flush=True,
             )
@@ -1407,7 +1425,11 @@ async def _send_list_page(
     # Fix38: caller aksar commit ke turant baad yahan aata hai —
     # expired customer/conversation attributes (wa_id) MissingGreenlet
     # dete the. Pehle refresh, phir plain values pakdo.
-    await _refresh_rows(db, customer, conversation)
+    # Latency pack: caller ne abhi refresh kiya ho to dobara
+    # wahi do Neon chakkar nahi (already_fresh sirf wahi caller
+    # deta hai jisne turant pehle refresh kiya ho).
+    if not already_fresh:
+        await _refresh_rows(db, customer, conversation)
     wa_id = customer.wa_id
     conversation_id = int(conversation.id)
     kind = str(stored.get("kind") or "slot")
@@ -1602,6 +1624,7 @@ async def _send_whatsapp_reply(
     pending_booking_context: dict[str, Any] | None = None,
     pending_approval: dict[str, Any] | None = None,
     discount_context: dict[str, Any] | None = None,
+    already_fresh: bool = False,
 ) -> None:
     # Fix38: ye function aksar commit/rollback ke turant baad bulta
     # hai (agent turn, opt-out, media). Expired attributes
@@ -2255,6 +2278,11 @@ async def _collect_burst_group(
                     messages[int(mid)] = sibling_msg
                     sibling_job_ids.append(int(jid))
                     claimed_any = True
+        # Latency pack: interactive tap apna alag turn hai —
+        # debounce sleep us par sirf deri hai (siblings upar
+        # claim ho chuke hain, caller unhe release/defer karega).
+        if first_msg.type == "interactive":
+            break
         if len(messages) >= BURST_MAX_GROUP:
             break
         if waited >= BURST_MAX_WAIT_SECONDS:
@@ -3437,6 +3465,7 @@ async def _process_claimed_job(
 ) -> bool:
     """Claim ho chuke job ko per-customer lock ke andar process karo."""
     now = datetime.now(timezone.utc)
+    _t_turn_start = time.monotonic()
     settings = get_settings()
     # Fix38: poore turn ke liye plain ids pehle pakdo. Burst claim,
     # expiry sweep, agent turn — har kadam commit/rollback kar sakta
@@ -3565,8 +3594,17 @@ async def _process_claimed_job(
         # to resume bilkul nahi chalta. Resume idempotent hai aur
         # claim pehle hi ho chuka hai — double-process ka khatra
         # nahi.
-        if await _ai_enabled_fresh(db, biz_id):
-            was_human = conv.status == "human"
+        # Latency pack: AI flag ek hi baar padho (pehle gate par
+        # dobara wahi query chalti thi). Toggle isi turn ke
+        # beech badle to agla turn naya flag lega — kuch second
+        # ka farq, gate ka sach phir bhi DB se hi aaya hai.
+        _ai_on = await _ai_enabled_fresh(db, biz_id)
+        if _ai_on and conv.status == "human":
+            # Resume sirf human-pause par kaam ka hai; bot conv par
+            # uski do query har turn ka kharcha thi. ai_disabled
+            # handoff bot conv par bacha ho to wo agle human
+            # pause / dashboard se saaf hoga, gate nahi rukta.
+            was_human = True
             resumed_ids = await _resume_ai_disabled_conversations(db, [conv_id])
             if conv_id in resumed_ids:
                 await db.commit()
@@ -3584,9 +3622,14 @@ async def _process_claimed_job(
         # ko khabar jati hai (koi bhi job is business ka sweep chala deta
         # hai; decide/list raaste bhi sweep karte hain).
         try:
-            from app.api.admin import notify_expired_approvals
+            _sweep_key = f"expiry_sweep:{biz_id}"
+            if _EXPIRY_SWEEP_CACHE.get(_sweep_key) is None:
+                from app.api.admin import notify_expired_approvals
 
-            await notify_expired_approvals(db, business_id=biz_id, sender=wa_sender, now=now)
+                await notify_expired_approvals(db, business_id=biz_id, sender=wa_sender, now=now)
+                _EXPIRY_SWEEP_CACHE.set(
+                    _sweep_key, True, ttl_seconds=EXPIRY_SWEEP_TTL_SECONDS
+                )
         except Exception as exc:
             print(f"job_id={job_id} approval expiry sweep fail {type(exc).__name__}", flush=True)
             await db.rollback()
@@ -3599,7 +3642,7 @@ async def _process_claimed_job(
         # nahi deta; message pehle hi save hai (webhook), aur handoff
         # queue me owner ko dikhta hai — chupchaap gayab nahi hota.
         # g8 fix: yahan bhi DB wala taaza flag hi sach hai.
-        if not await _ai_enabled_fresh(db, biz_id):
+        if not _ai_on:
             print(f"job_id={job_id} skipped (AI band hai — owner handoff)", flush=True)
             existing_handoff = (
                 await db.execute(
@@ -4025,9 +4068,8 @@ async def _process_claimed_job(
             print(f"job_id={job_id} staff tap id={msg.reply_id} label={_staff_label!r}", flush=True)
 
         # G11: typed number / "aur" last-shown list se resolve karo.
-        # Fix38: cust.preferences padhne se pehle refresh (beech ke
-        # kadam commit kar sakte hain).
-        await _refresh_rows(db, cust)
+        # Latency pack: upar wala cust refresh hi kaafi hai — beech
+        # me koi commit nahi hua, dobara refresh sirf deri tha.
         if msg.type != "interactive":
             stored = _fresh_last_list(cust, now)
             choice = _typed_list_choice(user_text, stored)
@@ -4059,6 +4101,7 @@ async def _process_claimed_job(
                     flush=True,
                 )
 
+        _t_agent_start = time.monotonic()
         try:
             result = await asyncio.wait_for(
                 run_agent_turn(
@@ -4081,24 +4124,16 @@ async def _process_claimed_job(
             print(f"job_id={job_id} llm timeout after 25s error_class=timeout", flush=True)
             raise
         print(f"job_id={job_id} llm reply ready", flush=True)
+        _t_reply_ready = time.monotonic()
         # Fix38: agent turn ke andar nodes commit/rollback karte
         # hain — turn rows expired ho sakte hain. Send se pehle
         # refresh pakka, warna _send_whatsapp_reply ke kwargs /
         # wa_id padhne par MissingGreenlet -> job failed.
+        # Latency pack: ek hi refresh (pehle do the + jobs update
+        # query), memory record send ke BAAD hai — customer ko
+        # jawab pehle mile, pasand phir bhi agle turn se pehle
+        # likh jati hai kyunki customer lock _done tak held hai.
         await _refresh_rows(db, biz, cust, conv, msg)
-        # Step 7 memory: booking confirm hua ho to pasand likho
-        # (toggle ON par hi; DB row se verify karke). Send se pehle
-        # isliye ki pasand agle hi turn se sujhaav me aaye.
-        await _record_memory_from_reply(
-            db,
-            business_id=biz_id,
-            customer_id=cust_id,
-            reply_text=str(result.get("reply") or ""),
-            user_text=user_text,
-            now=now,
-        )
-        await _refresh_rows(db, biz, cust, conv, msg)
-        await db.execute(text("UPDATE jobs SET updated_at = now() WHERE id = :id"), {"id": job_id})
         await _send_whatsapp_reply(
             db,
             sender=wa_sender,
@@ -4117,8 +4152,29 @@ async def _process_claimed_job(
             pending_booking_context=result.get("pending_booking_context"),
             pending_approval=result.get("pending_approval"),
             discount_context=result.get("discount_context"),
+            already_fresh=True,
         )
         print(f"job_id={job_id} reply send ok", flush=True)
+        _t_sent = time.monotonic()
+        print(
+            f"job_id={job_id} turn timing precheck_ms="
+            f"{int((_t_agent_start - _t_turn_start) * 1000)} "
+            f"agent_ms={int((_t_reply_ready - _t_agent_start) * 1000)} "
+            f"send_ms={int((_t_sent - _t_reply_ready) * 1000)} "
+            f"total_ms={int((_t_sent - _t_turn_start) * 1000)}",
+            flush=True,
+        )
+        # Step 7 memory send ke baad (upar wajah hai). Send fail
+        # ho to pasand nahi likhti — jawab gaya hi nahi, booking
+        # confirm customer tak pahuncha hi nahi.
+        await _record_memory_from_reply(
+            db,
+            business_id=biz_id,
+            customer_id=cust_id,
+            reply_text=str(result.get("reply") or ""),
+            user_text=user_text,
+            now=now,
+        )
         flush_tracing()
         return await _done()
     except Exception as exc:
