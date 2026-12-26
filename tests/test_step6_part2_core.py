@@ -61,6 +61,13 @@ def test_created_payload_sheet_full_phone_calendar_masked():
     assert "phone_masked" not in row
     assert row["service"] == "Haircut" and row["staff"] == "Ravi"
     assert row["price_inr"] == 500 and row["status"] == "confirmed"
+    # Sheet starts_at din-mahina-saal + samay (Prakash, 26 Dec
+    # 2026) — ISO UTC Sheet me padha nahi jata tha. START
+    # 27 Dec 2026, 5:00 PM IST hai.
+    assert row["starts_at"] == "27-12-2026 05:00 PM"
+    assert "+00:00" not in row["starts_at"] and "T" not in row["starts_at"]
+    # Calendar ke machine fields ISO hi rehne chahiye.
+    assert "T" in p["calendar"]["start"]
     # Poora number sirf sheet_row me hai, payload me aur kahin nahi.
     rest = {k: v for k, v in p.items() if k != "sheet_row"}
     assert PHONE not in str(rest)

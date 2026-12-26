@@ -217,6 +217,19 @@ def _local_label(starts_at: datetime, tz_name: str) -> tuple[str, str]:
     return day, clock
 
 
+def _sheet_datetime_label(starts_at: datetime, tz_name: str) -> str:
+    """Sheet ke starts_at column ka format: din-mahina-saal, phir
+    samay — Prakash ka manga format (26 Dec 2026). ISO UTC
+    (2026-12-27T06:30:00+00:00) Sheet me padha nahi jata tha.
+    Calendar/payload ke machine fields ISO hi rehte hain."""
+    try:
+        tz = ZoneInfo(tz_name or "Asia/Kolkata")
+    except Exception:
+        tz = ZoneInfo("Asia/Kolkata")
+    local = _aware(starts_at).astimezone(tz)
+    return local.strftime("%d-%m-%Y %I:%M %p")
+
+
 def reminder_text(
     *,
     business_name: str,
@@ -352,8 +365,7 @@ def n8n_booking_payload(
             "service": svc,
             "staff": staff,
             "date_time": f"{day}, {clock}",
-            "starts_at": _aware(starts_at).astimezone(
-                timezone.utc).isoformat(),
+            "starts_at": _sheet_datetime_label(starts_at, tz_name),
             "price_inr": price,
             "status": clean_text(status, 20) or "confirmed",
         },
