@@ -36,7 +36,13 @@ import {
   useSafeAreaInsets,
 } from 'react-native-safe-area-context';
 
+import { SessionProvider, useSession } from './src/auth/session';
 import { persister, queryClient } from './src/cache/queryClient';
+import { Gradient, GRADIENTS } from './src/components/Gradient';
+import { ToastProvider } from './src/components/Toast';
+import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
+import { I18nProvider, useI18n } from './src/i18n';
+import { LoginScreen } from './src/screens/LoginScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
 import { BookingsScreen } from './src/screens/BookingsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -44,6 +50,7 @@ import { DhachaScreen } from './src/components/DhachaScreen';
 import { LeadsScreen } from './src/screens/LeadsScreen';
 import { MoreScreen, type MoreItem } from './src/screens/MoreScreen';
 import { NotificationsScreen } from './src/screens/NotificationsScreen';
+import { playSound } from './src/sound';
 import { colors, fonts } from './src/theme';
 
 const Tab = createBottomTabNavigator();
@@ -60,7 +67,13 @@ const TAB_ICONS: Record<string, IconName> = {
   Leads: 'people-outline',
   More: 'menu',
 };
-const TAB_LABELS: Record<string, string> = { Home: 'Today' };
+const TAB_LABEL_KEYS: Record<string, string> = {
+  Home: 'nav.home',
+  Bookings: 'nav.bookings',
+  Approvals: 'nav.approvals',
+  Leads: 'nav.leads',
+  More: 'nav.more',
+};
 
 // Gradient feel bina nayi dependency ke: icon brand aur accent ke beech
 // ka ujla neela, label gehra brand neela, upar wali line teen rang ke
@@ -89,6 +102,7 @@ function LightningTab({
   const flash = useRef(new Animated.Value(0)).current;
   const pop = useRef(new Animated.Value(1)).current;
   const icon = TAB_ICONS[label];
+  const { t } = useI18n();
 
   const strike = () => {
     flash.stopAnimation();
@@ -130,7 +144,7 @@ function LightningTab({
       onLongPress={onLongPress}
       onPressIn={strike}
       accessibilityRole="tab"
-      accessibilityLabel={label}
+      accessibilityLabel={t(TAB_LABEL_KEYS[label] ?? label)}
       accessibilityState={{ selected: focused }}
       style={styles.tab}
     >
@@ -199,7 +213,7 @@ function LightningTab({
             { color: focused ? colors.brandDeep : colors.faint },
           ]}
         >
-          {TAB_LABELS[label] ?? label}
+          {t(TAB_LABEL_KEYS[label] ?? label)}
         </Text>
       </Animated.View>
     </Pressable>
@@ -256,6 +270,9 @@ function LightningTabBar({
             canPreventDefault: true,
           });
           if (!focused && !event.defaultPrevented) {
+            // Tab switch par halka pop (Prakash ki ummeed); sound
+            // toggle OFF ho to playSound khud chup rehta hai.
+            void playSound('pop');
             navigation.navigate(route.name, route.params);
           }
         };
@@ -275,7 +292,7 @@ function LightningTabBar({
   );
 }
 
-type Detail = { title: string; note?: string };
+type Detail = { titleKey: string; noteKey?: string; titleVars?: Record<string, string> };
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -301,13 +318,99 @@ export default function App() {
         client={queryClient}
         persistOptions={{ persister, maxAge: 24 * 60 * 60 * 1000 }}
       >
-        <Shell />
+        <I18nProvider>
+          <SessionProvider>
+            <ToastProvider>
+              <Gate />
+            </ToastProvider>
+          </SessionProvider>
+        </I18nProvider>
       </PersistQueryClientProvider>
     </SafeAreaProvider>
   );
 }
 
+// Upar wale gear/bell ka click animation: gear halka ghoomta hai,
+// bell halka hilta hai, dabne par scale .92 aur peeche halka
+// light-blue wash — bilkul tab switch wala feel (web dashboard.css
+// press-glow rgba(29,127,224,.14) + hover accent-soft #E0F2FE),
+// taaki saaf lage button daba hai (Prakash, 27 Dec 2026).
+function HeaderIconButton({
+  icon,
+  label,
+  kind,
+  onPress,
+}: {
+  icon: IconName;
+  label: string;
+  kind: 'gear' | 'bell';
+  onPress: () => void;
+}) {
+  const v = useRef(new Animated.Value(0)).current;
+  const press = () => {
+    v.setValue(0);
+    Animated.sequence([
+      Animated.timing(v, { toValue: 1, duration: 160, useNativeDriver: true }),
+      Animated.spring(v, { toValue: 0, friction: 4, tension: 140, useNativeDriver: true }),
+    ]).start();
+    onPress();
+  };
+  const rotate = v.interpolate({
+    inputRange: [0, 1],
+    outputRange: kind === 'gear' ? ['0deg', '70deg'] : ['0deg', '18deg'],
+  });
+  const scale = v.interpolate({ inputRange: [0, 1], outputRange: [1, 0.92] });
+  return (
+    <Pressable
+      onPress={press}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      hitSlop={4}
+      style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+    >
+      {/* Press wash — tab wali halki neeli roshni, dabte hi aati hai,
+          chhodte hi gayab. Gol ripple nahi, poora dabba rangta hai. */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.iconBtnWash, { opacity: v }]}
+      />
+      <Animated.View style={{ transform: [{ rotate }, { scale }] }}>
+        <Ionicons name={icon} size={20} color="#1D6FD1" />
+      </Animated.View>
+    </Pressable>
+  );
+}
+
+function Gate() {
+  const { state } = useSession();
+  if (state.status === 'checking') {
+    return (
+      <View style={styles.loading}>
+        <FxPop>
+          <Gradient colors={GRADIENTS.mark} style={styles.splashMark}>
+            <Text style={styles.splashMarkText}>AI</Text>
+          </Gradient>
+        </FxPop>
+        <ActivityIndicator color={colors.brand} style={{ marginTop: 18 }} />
+      </View>
+    );
+  }
+  if (state.status === 'signedOut') return <LoginScreen notice={state.notice} />;
+  return <Shell />;
+}
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'AI';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
+}
+
 function Shell() {
+  const { state, signOut } = useSession();
+  const { t } = useI18n();
+  const business = state.status === 'signedIn' ? state.business : null;
+  const businessName = business?.name ?? 'WhatsApp AI OS';
   // Bell / More item se khulne wali screen — tab bar ke upar, back ke saath.
   // Bottom nav hamesha dikhta hai, web dashboard ki tarah.
   const [detail, setDetail] = useState<Detail | null>(null);
@@ -324,41 +427,32 @@ function Shell() {
                 <View style={[styles.topbar, { paddingTop: 44 }]}>
                   <View style={styles.brandWrap}>
                     <View>
-                      <View style={styles.avatar}>
-                        <Text style={styles.avatarText}>GS</Text>
-                      </View>
+                      <Gradient colors={GRADIENTS.mark} style={styles.avatar}>
+                        <Text style={styles.avatarText}>{initials(businessName)}</Text>
+                      </Gradient>
                       <View style={styles.presence} />
                     </View>
                     <View>
-                      <Text style={styles.brandName}>WhatsApp AI OS</Text>
+                      <Text style={styles.brandName} numberOfLines={1}>{businessName}</Text>
                       <View style={styles.aiPill}>
-                        <View style={styles.aiDot} />
-                        <Text style={styles.aiPillText}>AI employee is active</Text>
+                        <AiPulseDot color="#15803D" size={6} />
+                        <Text style={styles.aiPillText}>{t('base.ai_on')}</Text>
                       </View>
                     </View>
                   </View>
                   <View style={styles.headerActions}>
-                    <Pressable
-                      onPress={() =>
-                        setDetail({
-                          title: 'Settings',
-                          note: 'This is the Settings layout. Real settings for hours, discount and sound will come in a later step — no toggle works yet.',
-                        })
-                      }
-                      accessibilityRole="button"
-                      accessibilityLabel="Open settings"
-                      style={styles.iconBtn}
-                    >
-                      <Ionicons name="settings-outline" size={20} color="#1D6FD1" />
-                    </Pressable>
-                    <Pressable
-                      onPress={() => setDetail({ title: 'Notifications' })}
-                      accessibilityRole="button"
-                      accessibilityLabel="Notifications"
-                      style={styles.iconBtn}
-                    >
-                      <Ionicons name="notifications-outline" size={20} color="#1D6FD1" />
-                    </Pressable>
+                    <HeaderIconButton
+                      icon="settings-outline"
+                      kind="gear"
+                      label={t('nav.settings')}
+                      onPress={() => setDetail({ titleKey: 'nav.settings', noteKey: 'app.settings_note' })}
+                    />
+                    <HeaderIconButton
+                      icon="notifications-outline"
+                      kind="bell"
+                      label={t('nav.notifications')}
+                      onPress={() => setDetail({ titleKey: 'nav.notifications' })}
+                    />
                   </View>
                 </View>
               ),
@@ -375,10 +469,12 @@ function Shell() {
                 <MoreScreen
                   onOpen={(item: MoreItem) =>
                     setDetail({
-                      title: item.title,
-                      note: `This is the ${item.title} layout. Real data will come in a later step.`,
+                      titleKey: item.titleKey,
+                      noteKey: item.key === 'settings' ? 'app.settings_note' : 'app.layout_note',
+                      titleVars: { title: t(item.titleKey) },
                     })
                   }
+                  onLogout={() => void signOut()}
                 />
               )}
             </Tab.Screen>
@@ -399,14 +495,19 @@ function Shell() {
                 >
                   <Ionicons name="arrow-back" size={24} color={colors.brandInk} />
                 </Pressable>
-                <Text style={styles.detailTitle}>{detail.title}</Text>
+                <Text style={styles.detailTitle}>{t(detail.titleKey)}</Text>
                 <View style={styles.detailSpacer} />
               </View>
-              {detail.title === 'Notifications' ? (
-                <NotificationsScreen />
-              ) : (
-                <DhachaScreen title={detail.title} note={detail.note ?? ''} />
-              )}
+              <FxScreen key={detail.titleKey}>
+                {detail.titleKey === 'nav.notifications' ? (
+                  <NotificationsScreen />
+                ) : (
+                  <DhachaScreen
+                    title={t(detail.titleKey)}
+                    note={detail.noteKey ? t(detail.noteKey, detail.titleVars) : ''}
+                  />
+                )}
+              </FxScreen>
             </View>
           )}
         </NavigationContainer>
@@ -431,7 +532,6 @@ const styles = StyleSheet.create({
     width: 42,
     height: 42,
     borderRadius: 21,
-    backgroundColor: '#2563EB',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -471,6 +571,24 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
+    // Web .gear-btn/.bell shadow: 0 2px 8px rgba(15,45,90,.06)
+    shadowColor: '#0F2D5A',
+    shadowOpacity: 0.06,
+    shadowRadius: 4,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
+  },
+  // Web hover/press background accent-soft #E0F2FE — tab wash wala rang.
+  iconBtnPressed: { backgroundColor: colors.accentSoft },
+  iconBtnWash: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: 13,
+    backgroundColor: 'rgba(29,127,224,0.14)',
   },
   // bottom inline aata hai (tab bar + inset) — nav kabhi nahi dabta.
   detailRoot: {
@@ -496,6 +614,19 @@ const styles = StyleSheet.create({
     color: colors.brandInk,
   },
   detailSpacer: { width: 24 },
+  splashMark: {
+    width: 72,
+    height: 72,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: colors.brand,
+    shadowOpacity: 0.32,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 6,
+  },
+  splashMarkText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 24 },
   loading: {
     flex: 1,
     backgroundColor: colors.bg,

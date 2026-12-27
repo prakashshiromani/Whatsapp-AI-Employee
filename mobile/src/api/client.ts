@@ -52,6 +52,13 @@ export interface TokenPair {
   business: BusinessInfo;
 }
 
+// Session gaya (token_invalid) to app ko khabar — session state login
+// screen dikhayega. Login/refresh ki apni galti par ye nahi chalega.
+let authLostHandler: (() => void) | null = null;
+export function setAuthLostHandler(fn: (() => void) | null): void {
+  authLostHandler = fn;
+}
+
 const ACCESS_KEY = 'm7.access_token';
 const REFRESH_KEY = 'm7.refresh_token';
 
@@ -91,7 +98,7 @@ async function parseBody(res: Response): Promise<Json> {
 function toApiError(status: number, body: Json): ApiError {
   const err = (body.error ?? {}) as { code?: string; message?: string };
   const code = (err.code ?? 'server_error') as ApiErrorCode;
-  return new ApiError(code, err.message ?? 'Kuch galat ho gaya. Dobara try karo.', status);
+  return new ApiError(code, err.message ?? 'Something went wrong. Please try again.', status);
 }
 
 async function rawRequest(
@@ -110,7 +117,7 @@ async function rawRequest(
     });
   } catch {
     // Net band / server so raha hai — screen cache dikhayegi (Step 3).
-    throw new ApiError('network_error', 'Network nahi mil raha. Dobara try karo.', 0);
+    throw new ApiError('network_error', 'No network. Please try again.', 0);
   }
   const body = await parseBody(res);
   if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
@@ -126,7 +133,7 @@ export async function refreshTokens(): Promise<TokenPair> {
   refreshInFlight = (async () => {
     const refresh = await getRefresh();
     if (!refresh) {
-      throw new ApiError('token_invalid', 'Login zaroori hai.', 401);
+      throw new ApiError('token_invalid', 'Please log in again.', 401);
     }
     const data = await rawRequest('/auth/refresh', {
       method: 'POST',
@@ -139,8 +146,11 @@ export async function refreshTokens(): Promise<TokenPair> {
   try {
     return await refreshInFlight;
   } catch (e) {
-    // Refresh fail = session gaya, purane token saaf karo.
-    await clearTokens();
+    // Sirf token_invalid par session gaya mana jayega. Net band ho to
+    // token rakha rahega, warna har net glitch par logout ho jayega.
+    if (e instanceof ApiError && e.code === 'token_invalid') {
+      await clearTokens();
+    }
     throw e;
   } finally {
     refreshInFlight = null;
@@ -158,8 +168,19 @@ export async function apiRequest<T>(
     return (await rawRequest(path, { ...init, token })) as T;
   } catch (e) {
     if (e instanceof ApiError && e.code === 'token_expired') {
-      const pair = await refreshTokens();
-      return (await rawRequest(path, { ...init, token: pair.access_token })) as T;
+      try {
+        const pair = await refreshTokens();
+        return (await rawRequest(path, { ...init, token: pair.access_token })) as T;
+      } catch (e2) {
+        if (e2 instanceof ApiError && e2.code === 'token_invalid') {
+          authLostHandler?.();
+        }
+        throw e2;
+      }
+    }
+    if (e instanceof ApiError && e.code === 'token_invalid') {
+      await clearTokens();
+      authLostHandler?.();
     }
     throw e;
   }

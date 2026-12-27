@@ -1,10 +1,7 @@
 import { DhachaScreen } from '../components/DhachaScreen';
+import { useI18n } from '../i18n';
 
 export function ApprovalsScreen() {
-  return (
-    <DhachaScreen
-      title="Approvals"
-      note="This is the app layout. Pending approvals will show in Step 3, approve/reject in Step 4."
-    />
-  );
+  const { t } = useI18n();
+  return <DhachaScreen title={t('approvals.title')} note={t('app.approvals_note')} />;
 }

@@ -1,10 +1,7 @@
 import { DhachaScreen } from '../components/DhachaScreen';
+import { useI18n } from '../i18n';
 
 export function LeadsScreen() {
-  return (
-    <DhachaScreen
-      title="Leads"
-      note="This is the app layout. Leads will come with real data in a later step."
-    />
-  );
+  const { t } = useI18n();
+  return <DhachaScreen title={t('leads.title')} note={t('app.leads_note')} />;
 }

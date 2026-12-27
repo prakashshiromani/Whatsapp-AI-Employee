@@ -1,10 +1,7 @@
 import { DhachaScreen } from '../components/DhachaScreen';
+import { useI18n } from '../i18n';
 
 export function NotificationsScreen() {
-  return (
-    <DhachaScreen
-      title="Notifications"
-      note="This is the app layout. Notifications will open fast with cache in Step 3 — this was the slowest screen on the web."
-    />
-  );
+  const { t } = useI18n();
+  return <DhachaScreen title={t('notifications.title')} note={t('app.notifications_note')} />;
 }

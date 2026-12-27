@@ -1,0 +1,120 @@
+// Session state — Step 2.
+// App khulte hi SecureStore me token hai to /me se session check hota
+// hai; access token expire ho to client chupke se refresh kar leta hai
+// (15 din tak login bana rehta hai, Prakash ka faisla 27 Dec 2026).
+// Token invalid/revoked aaye to login screen, crash kabhi nahi.
+// Net band ho to session rakha jata hai — net aane par data taza hoga,
+// bina wajah logout nahi hoga.
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+
+import {
+  api,
+  ApiError,
+  hasSession,
+  login as apiLogin,
+  logout as apiLogout,
+  setAuthLostHandler,
+  type BusinessInfo,
+  type UserInfo,
+} from '../api/client';
+import { queryClient } from '../cache/queryClient';
+
+export type SessionState =
+  | { status: 'checking' }
+  | { status: 'signedOut'; notice?: string }
+  | { status: 'signedIn'; user: UserInfo | null; business: BusinessInfo | null };
+
+interface SessionApi {
+  state: SessionState;
+  signIn: (username: string, password: string) => Promise<void>;
+  signOut: () => Promise<void>;
+}
+
+const SessionContext = createContext<SessionApi | null>(null);
+
+export function useSession(): SessionApi {
+  const ctx = useContext(SessionContext);
+  if (!ctx) throw new Error('useSession SessionProvider ke andar hi chalega');
+  return ctx;
+}
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [state, setState] = useState<SessionState>({ status: 'checking' });
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const toSignedOut = useCallback((notice?: string) => {
+    // Purane business ka cache naye login ko kabhi na dikhe.
+    queryClient.clear();
+    setState({ status: 'signedOut', notice });
+  }, []);
+
+  useEffect(() => {
+    // Kisi bhi API call par token_invalid aaye to seedha login screen.
+    setAuthLostHandler(() => {
+      if (stateRef.current.status === 'signedIn') {
+        toSignedOut('Your session has ended. Please log in again.');
+      }
+    });
+    return () => setAuthLostHandler(null);
+  }, [toSignedOut]);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        if (!(await hasSession())) {
+          if (alive) setState({ status: 'signedOut' });
+          return;
+        }
+        const me = await api.me();
+        if (alive) {
+          setState({ status: 'signedIn', user: me.user, business: me.business });
+        }
+      } catch (e) {
+        if (!alive) return;
+        if (e instanceof ApiError && e.code === 'token_invalid') {
+          toSignedOut('Your session has ended. Please log in again.');
+        } else {
+          // Net/server ki dikkat — token abhi bhi phone par hai, login
+          // bana rakho. Naam baad me taza ho jayega.
+          setState({ status: 'signedIn', user: null, business: null });
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [toSignedOut]);
+
+  const signIn = useCallback(async (username: string, password: string) => {
+    // Password sirf is call me rehta hai — log/cache/storage me kabhi nahi.
+    const pair = await apiLogin(username.trim(), password, 'Android app');
+    queryClient.clear();
+    setState({ status: 'signedIn', user: pair.user, business: pair.business });
+  }, []);
+
+  const signOut = useCallback(async () => {
+    try {
+      await apiLogout();
+    } catch {
+      // Server tak baat na pahunche tab bhi phone se token saaf hota hai
+      // (client.logout ka finally) — logout kabhi atakta nahi.
+    }
+    toSignedOut();
+  }, [toSignedOut]);
+
+  return (
+    <SessionContext.Provider value={{ state, signIn, signOut }}>
+      {children}
+    </SessionContext.Provider>
+  );
+}

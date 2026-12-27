@@ -2,15 +2,17 @@
 // Nakli number/data yahan kabhi nahi dikhega (DB-change test).
 import { StyleSheet, Text, View } from 'react-native';
 
+import { FxSlide } from './fx';
+
 import { colors, fonts, radius, spacing } from '../theme';
 
 export function DhachaScreen({ title, note }: { title: string; note: string }) {
   return (
     <View style={styles.root}>
-      <View style={styles.card}>
+      <FxSlide style={styles.card}>
         <Text style={styles.title}>{title}</Text>
         <Text style={styles.note}>{note}</Text>
-      </View>
+      </FxSlide>
     </View>
   );
 }
