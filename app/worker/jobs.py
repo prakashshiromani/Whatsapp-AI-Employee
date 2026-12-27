@@ -4519,8 +4519,28 @@ async def _process_claimed_job(
                 timeout=25.0,
             )
         except asyncio.TimeoutError:
-            print(f"job_id={job_id} llm timeout after 25s error_class=timeout", flush=True)
-            raise
+            # LLM timeout fallback (27 Dec live job 111): pehle
+            # raise hota tha, job failed, customer ko kuch nahi
+            # gaya aur retry bhi nahi (failed job dead hai).
+            # Ab imaandar fallback jawab bhej kar job done.
+            # Booking ka koi vaada nahi, sirf team connect.
+            print(f"job_id={job_id} llm timeout after 25s error_class=timeout fallback bheja", flush=True)
+            await db.rollback()
+            await _refresh_cust_conv(db, cust, conv)
+            await _send_whatsapp_reply(
+                db,
+                sender=wa_sender,
+                business_id=biz_id,
+                customer=cust,
+                conversation=conv,
+                reply_text=_lt(detect_language(user_text), "provider_fail"),
+                pending_action=None,
+                now=now,
+                job_id=job_id,
+                already_fresh=True,
+                business_settings=_biz_settings_plain,
+            )
+            return await _done()
         print(f"job_id={job_id} llm reply ready", flush=True)
         _t_reply_ready = time.monotonic()
         # Fix38: agent turn ke andar nodes commit/rollback karte

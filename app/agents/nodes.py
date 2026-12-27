@@ -610,18 +610,37 @@ ADDON_DONE_ROW_ID = "addon_done"
 
 
 def _is_addon_done_text(text_low: str) -> bool:
-    """Add-on loop band karne wala text ("Bas, aage badho" jaisa)."""
-    low = " ".join((text_low or "").lower().split())
+    """Add-on loop band karne wala text ("Bas, aage badho" jaisa).
+
+    Typed-bas (27 Dec, Prakash): user dhyaan na de to list tap ke
+    bajaye "bas" type kar dega — bot ko khud aage badhna chahiye.
+    Isliye punctuation ("Bas.", "bas!"), filler ("ok bas",
+    "theek hai bas", "bas bhai") aur "ho gaya/done hai" variants
+    bhi proceed hain. Suraksha: sirf chhota exact jawab; "bas
+    haircut chahiye" ya "booking ho gaya kya" proceed nahi hai.
+    """
+    low = " ".join((text_low or "").lower().split()).strip(" .,!?")
     if not low:
         return False
-    if low in ("bas", "bas itna hi", "itna hi", "done", "nahi", "no", "nahi chahiye"):
-        return True
-    return any(
+    if any(
         phrase in low
         for phrase in (
             "aage badho", "aage badh", "bas karo", "bas itna", "itna hi kaafi",
             "aur nahi", "no more", "bas, aage", "bas aage",
         )
+    ):
+        return True
+    # Filler shabd hata kar exact match ("ok theek hai bas bhai").
+    words = [
+        w.strip(" .,!?")
+        for w in low.split()
+        if w.strip(" .,!?") not in ("ok", "okay", "theek", "thik", "hai", "bhai", "ji", "please")
+    ]
+    core = " ".join(words)
+    return core in (
+        "bas", "bas bas", "bas itna hi", "itna hi", "done", "done hai",
+        "nahi", "no", "nahi chahiye", "nahi bas", "bas nahi",
+        "ho gaya", "ho gya", "bas ho gaya", "bas ho gya",
     )
 
 
@@ -5511,6 +5530,21 @@ async def _run_tool_loop(
                             pending_offer=_mres_a["pending_offer"],
                             context=_mres_a["context"], extra=_mres_a["extra"],
                         )
+                    # Bas-aage deterministic (27 Dec job 111):
+                    # multi offer None de (band din/staff na mile)
+                    # to raasta LLM me gir jata tha aur wahi atka.
+                    # Ab sach wala din-sawal, draft context ke saath.
+                    _total_n, _dur_n, _names_n = _multi_totals(_proceed_svcs)
+                    _reply_n2 = (
+                        f"*{' + '.join(_names_n)}* (*{_price_disp(_total_n)}*) "
+                        f"· Kul samay: *{_dur_n} min* — us din slot nahi ban paya. "
+                        "Kaun se din ka appointment book karoon?"
+                    )
+                    return _picker_return(
+                        _reply_n2,
+                        context=_draft_context(_proceed_svcs, time_cand=_eff_time_cand),
+                        extra=[f"{' + '.join(_names_n)} {_total_n}", _reply_n2],
+                    )
                 if len(_proceed_svcs) > 1 and _eff_date is None:
                     _total_a, _dur_a, _names_a = _multi_totals(_proceed_svcs)
                     if _eff_time_cand is not None:
@@ -8796,18 +8830,26 @@ async def _run_tool_loop(
         t_llm = time.monotonic()
         print(f"{jtag}llm call start role={role}", flush=True)
         try:
-            resp = await llm.generate(
-                system_prompt=system_prompt,
-                messages=convo,
-                tools=tools,
+            # LLM timeout fallback (27 Dec live job 111): ek call
+            # 12s se zyada atke to provider chain 25s wale turn
+            # timeout tak kheenchti thi aur customer ko kuch nahi
+            # gaya. Cap yahin hai, timeout neeche provider_fail
+            # fallback me jata hai, raise nahi hota.
+            resp = await asyncio.wait_for(
+                llm.generate(
+                    system_prompt=system_prompt,
+                    messages=convo,
+                    tools=tools,
+                ),
+                timeout=12.0,
             )
             llm_ms = int((time.monotonic() - t_llm) * 1000)
             print(f"{jtag}llm call end provider={resp.provider} status=ok ({llm_ms}ms)", flush=True)
-        except asyncio.TimeoutError:
-            llm_ms = int((time.monotonic() - t_llm) * 1000)
-            print(f"{jtag}llm timeout after {llm_ms}ms error_class=timeout", flush=True)
-            raise
         except Exception as _llm_exc:
+            # Timeout bhi provider_fail hai: pehle TimeoutError
+            # raise hota tha, turn crash, customer chup. Ab wahi
+            # imaandar fallback + handoff jo baaki provider
+            # gadbad par jata hai.
             # Provider ki koi bhi gadbad (AllProvidersFailedError ya
             # achanak RuntimeError) turn crash nahi karegi — sach
             # wala handoff jayega, customer khaali haath nahi rahega.
@@ -9090,6 +9132,45 @@ async def _run_tool_loop(
                 handoff_reason = tc.arguments.get("reason")
                 changes_made += 1
             convo.append({"role": "tool", "content": f"{tc.name} -> {result_str}"})
+            if tc.name == "check_slots" and result.get("ok"):
+                # Deterministic slot offer (27 Dec live job 111):
+                # check_slots ke baad slot list tay hai, use shabdon
+                # me badalne ke liye dusra LLM chakkar bekaar tha
+                # aur wahi atka. Offer server data se banta hai.
+                _offer_in = {**result, "service_id": tc.arguments.get("service_id")}
+                _built = None
+                if _needs_next_day_offer(result):
+                    _built = await _build_closed_day_offer(
+                        ctx, _offer_in, state.get("user_message", ""),
+                        step_no, lang=_lang(state),
+                    )
+                elif list(result.get("slots") or []):
+                    _built = await _build_open_day_offer(
+                        ctx, _offer_in, str(result["slots"][0]),
+                        step_no, lang=_lang(state),
+                    )
+                if _built is not None:
+                    tool_outputs.extend(_built["extra_outputs"])
+                    price_outputs.extend(_built["extra_outputs"])
+                    return {
+                        "reply": _built["reply"],
+                        "tools_ran": tools_ran,
+                        "tool_outputs": tool_outputs,
+                        "price_outputs": price_outputs,
+                        "kb_sources": kb_sources,
+                        "kb_price_amounts": kb_price_amounts,
+                        "tool_events": tool_events,
+                        "writes_attempted": writes_attempted,
+                        "changes_made": changes_made,
+                        "no_change_reason": no_change_reason,
+                        "pending_action": _built["pending_action"],
+                        "pending_offer": _built["pending_offer"],
+                        "reply_kind": "slot_list",
+                        "pending_booking_service": None,
+                        "handoff": handoff,
+                        "handoff_reason": handoff_reason,
+                        "llm_usage": llm_usage,
+                    }
 
     # Exceeded MAX_TOOL_LOOPS safely
     return {
