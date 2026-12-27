@@ -46,8 +46,10 @@ def test_interactive_tap_par_debounce_sleep_nahi():
         "async def _release_jobs", 1
     )[0]
     assert 'first_msg.type == "interactive"' in burst
-    # Text burst ka debounce waisa hi hai (merge vyavhaar nahi badla).
-    assert "BURST_DEBOUNCE_SECONDS = 0.9" in JOBS
+    # Latency pack 4: debounce env se tune hota hai, default 0.9 hi hai
+    # (merge vyavhaar nahi badla), seema 0.3-1.5 ke andar bandhi hai.
+    assert 'os.environ.get("BURST_DEBOUNCE_SECONDS", "0.9")' in JOBS
+    assert "BURST_DEBOUNCE_SECONDS = _burst_debounce_seconds()" in JOBS
 
 
 def test_ai_flag_ek_baar_padha_jata_hai():
@@ -70,7 +72,8 @@ def test_memory_send_ke_baad_likhti_hai():
     ready_to_send = claimed.split("llm reply ready", 1)[1].split(
         "reply send ok", 1
     )[0]
-    assert ready_to_send.count("_refresh_rows(db, cust, conv)") == 1
+    # Latency pack 3/4: send se pehle refresh bilkul nahi (already_fresh).
+    assert ready_to_send.count("_refresh_rows(db, cust, conv)") == 0
     assert "UPDATE jobs SET updated_at" not in ready_to_send
     assert "already_fresh=True" in ready_to_send
 

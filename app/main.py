@@ -17,6 +17,7 @@ from app.api.admin import router as admin_router
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.dashboard import router as dashboard_router
+from app.api.flows import router as flows_router
 from app.api.report_api import router as report_router
 from app.api.webhook import router as webhook_router
 
@@ -98,6 +99,9 @@ app.include_router(chat_router)
 app.include_router(dashboard_router)
 app.include_router(report_router)
 app.include_router(webhook_router)
+# Flows endpoint dormant hai (static Flow, endpoint wired nahi);
+# key na ho to 427 deta hai, jhootha active kabhi nahi.
+app.include_router(flows_router)
 
 # M6 Step 2: dashboard CSS/JS (app/static) — sirf static files, koi data nahi
 app.mount(

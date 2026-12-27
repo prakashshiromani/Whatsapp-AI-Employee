@@ -580,6 +580,10 @@ async def run_agent_turn(
     slot_tap_id: str | None = None,
     service_tap_id: str | None = None,
     booking_tap_id: str | None = None,
+    customer_opted_out_at: str | None = None,
+    flow_service_ids: list[int] | None = None,
+    flow_date_iso: str | None = None,
+    flow_time_cand: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Execute one conversation turn through LangGraph with grounding and Zero-Work Guard."""
     run_id = f"run_{uuid.uuid4().hex[:12]}"
@@ -629,11 +633,14 @@ async def run_agent_turn(
         _refresh: dict[str, Any] = {}
         _pa_prev = prev_values.get("pending_approval") or {}
         if _pa_prev.get("approval_id"):
-            _appr_row = await db.get(Approval, int(_pa_prev["approval_id"]))
+            # Latency pack 4: get + refresh do chakkar the;
+            # populate_existing ek hi query me taaza row deta hai.
+            _appr_row = await db.get(
+                Approval, int(_pa_prev["approval_id"]), populate_existing=True
+            )
             if _appr_row is None:
                 _refresh["pending_approval"] = None
             if _appr_row is not None:
-                await db.refresh(_appr_row)
                 if _appr_row.status == "pending":
                     _act = dict(_appr_row.action or {})
                     _refresh["pending_approval"] = {
@@ -649,8 +656,34 @@ async def run_agent_turn(
                     }
                 else:
                     _refresh["pending_approval"] = None
-        _cust_row = await db.get(Customer, customer_id)
-        _opted_at = str(((_cust_row.preferences or {}).get("opted_out_at") or "")) if _cust_row is not None else ""
+        # Latency pack 4: caller customer row taaza laata hai,
+        # opted_out_at wahi se plain value me aa jata hai — har
+        # turn ek db.get chakkar bekaar tha. Param na mile
+        # (eval/dusre caller) to purana raasta waisa hi hai.
+        if customer_opted_out_at is not None:
+            _opted_at = str(customer_opted_out_at or "")
+        else:
+            _cust_row = await db.get(Customer, customer_id)
+            _opted_at = str(((_cust_row.preferences or {}).get("opted_out_at") or "")) if _cust_row is not None else ""
+        # Flows multi-select (27 Dec): worker token verify +
+        # live whitelist karke ids deta hai. Yahan wo maujooda
+        # pending_booking_context me merge hoti hain (picker ka
+        # din/samay bacha rehta hai; token wala din sirf tab
+        # lagta hai jab context me din na ho) — nodes ka multi
+        # draft raasta wahi purana hai, naya state key nahi.
+        if flow_service_ids:
+            _prev_ctx = dict(prev_values.get("pending_booking_context") or {})
+            _flow_ctx = {
+                **_prev_ctx,
+                "kind": "flow_selected",
+                "service_id": int(flow_service_ids[0]),
+                "service_ids": [int(i) for i in flow_service_ids],
+            }
+            if not _flow_ctx.get("date_iso") and flow_date_iso:
+                _flow_ctx["date_iso"] = str(flow_date_iso)[:10]
+            if not _flow_ctx.get("time_cand") and flow_time_cand:
+                _flow_ctx["time_cand"] = flow_time_cand
+            _refresh["pending_booking_context"] = _flow_ctx
         if _opted_at and _opted_at != str(prev_values.get("opt_out_cleared_at") or ""):
             _refresh.update(
                 {

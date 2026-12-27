@@ -5668,6 +5668,7 @@ async def _run_tool_loop(
                 _draft_ids_p = [int(s.id) for s in _add_svcs_p]
 
         # Service resolve: tap > typed single service > context > marker.
+        _picker_choice_p = False
         _svc_id_p: int | None = None
         if _tap_service_id is not None:
             _svc_tap = await ctx.db.get(Service, _tap_service_id)
@@ -5708,6 +5709,7 @@ async def _run_tool_loop(
             )
             if _choice_p is not None and int(_choice_p.get("id") or 0):
                 _svc_id_p = int(_choice_p["id"])
+                _picker_choice_p = True
                 if _parsed_p.target_date is None:
                     _typed = None
                     _eff_time_cand = _pctx.get("time_cand")
@@ -5858,6 +5860,69 @@ async def _run_tool_loop(
             if len(_multi_svcs_p) == 1:
                 _draft_ids_p = [int(_multi_svcs_p[0].id)]
                 _svc_id_p = _draft_ids_p[0]
+
+        # Multi-service (27 Dec, Prakash screenshot): WhatsApp list
+        # single-select hai, isliye date pata hone par bhi list-tap /
+        # number-choice par pehle add-on loop khulega — customer
+        # Haircut + Beard + Facial ek-ek karke jod sakta hai, "Bas,
+        # aage badho" par kul duration/price ke slot aayenge (addon
+        # handler date_iso sambhalta hai). Pakka samay bola ho,
+        # discount chal raha ho, ya revision (pending_offer) ho to
+        # loop nahi — purana seedha raasta.
+        if (
+            _svc_id_p is not None
+            and _eff_date is not None
+            and (_tap_service_id is not None or _picker_choice_p)
+            and _typed is None
+            and _parsed_p.target_time is None
+            and not _discount_fresh_turn
+            and not _cancel_words
+            and not _order_turn_p
+            and not pending_offer
+            and len(_draft_ids_p) <= 1
+            # Flow se chuni single service par add-on loop nahi —
+            # customer CheckboxGroup me faisla kar chuka hai,
+            # seedha slot offer (branch 2) jayega.
+            and _pctx.get("kind") != "flow_selected"
+        ):
+            _svc_obj_m = await ctx.db.get(Service, _svc_id_p)
+            if (
+                _svc_obj_m is not None
+                and _svc_obj_m.business_id == ctx.business_id
+                and _svc_obj_m.status == "live"
+                and _svc_obj_m.active
+            ):
+                _ctx_addon_m = await _addon_choice_context(
+                    ctx, [_svc_obj_m],
+                    date_iso=_eff_date.isoformat(),
+                    time_cand=_eff_time_cand,
+                    origin="service_picker_tap",
+                )
+                _remaining_m = [
+                    o for o in _ctx_addon_m["services"] if int(o.get("id") or 0)
+                ]
+                if _remaining_m:
+                    _price_m = _svc_price_str(_svc_obj_m)
+                    _reply_m = (
+                        f"Theek hai, *{_svc_obj_m.name}* (*{_price_disp(_price_m)}*) "
+                        f"· *{_svc_obj_m.duration_min} min* chuna. "
+                        "Kuch aur add karein? Neeche list se chunein, ya "
+                        "*Bas, aage badho* dabaiye — phir samay dikhata hoon:"
+                    )
+                    _src_m = [f"{_svc_obj_m.name} {_price_m}"]
+                    _src_m += [f"{o['name']} {o['price_inr']}" for o in _remaining_m]
+                    _src_m.append(_reply_m)
+                    return _picker_return(
+                        _reply_m,
+                        reply_kind="service_list",
+                        context=_ctx_addon_m,
+                        extra=_src_m,
+                        marker={
+                            "service_id": int(_svc_obj_m.id),
+                            "service_name": _svc_obj_m.name,
+                            "price_inr": _price_m,
+                        },
+                    )
 
         # 2) Service pata + date pata: deterministic slot offer.
         if _svc_id_p is not None and _eff_date is not None and not _discount_fresh_turn and not _cancel_words and not _order_turn_p:
@@ -6349,7 +6414,9 @@ async def _run_tool_loop(
                 # din-samay wala raasta chalta hai. Date pehle se
                 # pakki ho to branch-2 slot list waisa hi hai
                 # (g9/g11 Fix38 contract).
-                if _tap_service_id is not None and not _order_turn_p:
+                # Flow single-select par bhi add-on loop nahi:
+                # neeche din-samay sawal hi jayega (faisla ho chuka).
+                if _tap_service_id is not None and not _order_turn_p and _pctx.get("kind") != "flow_selected":
                     _ctx_addon_d = await _addon_choice_context(
                         ctx, [_svc_obj2], time_cand=_eff_time_cand,
                         origin="service_info_tap",
@@ -6458,10 +6525,11 @@ async def _run_tool_loop(
                         _tlabel += f" {str(_eff_time_cand['ampm']).upper()}"
                     _time_line = f"Aapne *{_tlabel}* ka time chuna hai — service chunte hi wahi slot check kar dunga. "
                 if _human_d:
-                    _reply_s = f"{_time_line}*{_human_d}* ke liye kaunsi service chahiye? Neeche list se chunein:"
+                    _reply_s = f"{_time_line}*{_human_d}* ke liye kaunsi service chahiye? Neeche list se chunein — ek se zyada chahiye to ek-ek karke add kar sakte hain:"
                 else:
-                    _reply_s = f"{_time_line}Kaunsi service chahiye? Neeche list se chunein:"
+                    _reply_s = f"{_time_line}Kaunsi service chahiye? Neeche list se chunein — ek se zyada chahiye to ek-ek karke add kar sakte hain:"
                 _context_s = {
+                    "kind": "service_picker",
                     "date_iso": _eff_date.isoformat() if _eff_date else None,
                     "human_date": _human_d,
                     "time_cand": _eff_time_cand,

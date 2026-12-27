@@ -48,10 +48,13 @@ def test_claim_watermark_returning_me():
 
 
 def test_send_refresh_do_query():
+    # Latency pack 3/4: send se pehle refresh gaya hi (already_fresh=True
+    # asal me maana jata hai), do query wala purana guard ab zero query hai.
     claimed = JOBS.split("async def _process_claimed_job", 1)[1]
     ready = claimed.split("llm reply ready", 1)[1].split("reply send ok", 1)[0]
-    assert "_refresh_rows(db, cust, conv)" in ready
+    assert "_refresh_rows(db, cust, conv)" not in ready
     assert "_refresh_rows(db, biz, cust, conv, msg)" not in ready
+    assert "already_fresh=True" in ready
 
 
 def test_webhook_msg_job_cte():

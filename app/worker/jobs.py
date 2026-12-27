@@ -1,6 +1,7 @@
 """Durable inbox worker: FOR UPDATE SKIP LOCKED + per-customer advisory lock (TRD §6, WA-05)."""
 import asyncio
 import hashlib
+import os
 import re
 import time
 from contextlib import asynccontextmanager
@@ -55,6 +56,17 @@ from app.services.injection_core import (
     detect_injection_price_attempt,
     injection_pending_reply,
 )
+from app.services.flows_core import (
+    FLOW_CTA_TEXT,
+    build_flow_services_data,
+    flow_body_text,
+    is_flow_token_used,
+    make_flow_token,
+    mark_flow_token_used,
+    parse_selected_service_ids,
+    verify_flow_token,
+    whitelist_service_ids,
+)
 from app.services.lang import detect_language, normalize_language, t as _lt
 from app.services.ttl_cache import TTLCache
 from app.services.memory_core import (
@@ -107,8 +119,48 @@ STT_ASK_TEXT_REPLY = (
 # G3: burst debounce — pehle job ke baad itna ruk kar naye sibling
 # messages ikatthe karo, taaki "Haircut"/"kal"/"4 baje kar do" teen
 # alag turns ki jagah ek turn bane. Tests monkeypatch kar sakte hain.
-BURST_DEBOUNCE_SECONDS = 0.9
+# Latency pack 4: debounce env se tune ho sakta hai (Render par
+# bina code badle), seema ke andar hi — 0.3s se kam par tukda
+# message alag turn banne ka khatra, 1.5s se zyada sirf deri.
+def _burst_debounce_seconds() -> float:
+    try:
+        value = float(os.environ.get("BURST_DEBOUNCE_SECONDS", "0.9"))
+    except (TypeError, ValueError):
+        value = 0.9
+    return min(1.5, max(0.3, value))
+
+
+BURST_DEBOUNCE_SECONDS = _burst_debounce_seconds()
 BURST_MAX_WAIT_SECONDS = 3.0
+# Latency budget (pack 4 design): turn timing log me budget_ok
+# tabhi 1 jab teeno hisse seema me hon. Ye log ka nishan hai,
+# jawab rokne wala gate nahi — budget toote to logs me dikhega.
+LATENCY_BUDGET_PRECHECK_MS = 2500
+LATENCY_BUDGET_AGENT_MS = 4000
+LATENCY_BUDGET_SEND_MS = 2000
+
+
+def _latency_budget_ok(precheck_ms: int, agent_ms: int, send_ms: int) -> bool:
+    return (
+        precheck_ms <= LATENCY_BUDGET_PRECHECK_MS
+        and agent_ms <= LATENCY_BUDGET_AGENT_MS
+        and send_ms <= LATENCY_BUDGET_SEND_MS
+    )
+
+
+# Latency pack 4: burst arrival signal (in-process). Webhook inbox
+# commit ke baad signal deta hai; burst collect debounce ke dauran
+# signal na aaye to dusri sibling-select query bekaar hai (koi
+# naya message aaya hi nahi). Ek hi process hai (Render free);
+# dusra process kabhi aaye to signal miss par sibling apna alag
+# turn banega — message khoyega nahi, sirf coalesce nahi hoga.
+_BURST_ARRIVAL_EVENTS: dict[int, asyncio.Event] = {}
+
+
+def signal_burst_arrival(conversation_id: int) -> None:
+    event = _BURST_ARRIVAL_EVENTS.get(int(conversation_id))
+    if event is not None:
+        event.set()
 BURST_MAX_GROUP = 10
 # Latency pack: approval expiry sweep har turn par DB chakkar
 # tha; 60s me ek baar per business kaafi hai (expiry 24h ki hai,
@@ -533,6 +585,24 @@ async def _resume_ai_disabled_conversations(
     return resumed
 
 
+async def _refresh_cust_conv(db: AsyncSession, cust: Customer, conv: Conversation) -> None:
+    """Customer + conversation ek JOIN query me taaza karo.
+
+    Latency pack 4: send se pehle _refresh_rows type-wise do
+    query bhejta tha (Customer ek, Conversation ek). Ek JOIN +
+    populate_existing wahi identity-map objects taaza karta hai,
+    ek chakkar kam. Flush pehle, _refresh_rows jaisa hi — refresh
+    unflushed badlav phenk deta hai.
+    """
+    await db.flush()
+    await db.execute(
+        select(Customer, Conversation)
+        .join(Conversation, Conversation.customer_id == Customer.id)
+        .where(Customer.id == int(cust.id), Conversation.id == int(conv.id))
+        .execution_options(populate_existing=True)
+    )
+
+
 async def _sync_job_identity(db: AsyncSession, job_ids: list[int]) -> None:
     """Raw UPDATE ke baad identity-map wale Job objects DB sach se milao.
 
@@ -803,6 +873,55 @@ async def _check_customer_daily_cap(
         )
     ).scalar_one()
     return count <= DAILY_CUSTOMER_CAP
+
+
+async def _check_daily_cap_and_pending_discount(
+    db: AsyncSession, *, customer_id: int, conversation_id: int, now: datetime
+) -> tuple[bool, bool]:
+    """Daily cap + pending-discount maujoodgi, ek hi statement.
+
+    Latency pack 4: pehle cap upsert (1 chakkar) aur baad me
+    approval precheck ki recent-approvals query (1 chakkar) alag
+    jaati thi, jabki zyadaatar turn par pending approval hota hi
+    nahi. Ek CTE dono sach laata hai: cap count aur ye ki recent
+    10 approvals me koi pending discount hai ya nahi (wahi
+    paribhasha jo get_pending_discount_approval use karta hai).
+    Pending ho to precheck asal object taaza padhta hai; na ho
+    to uski query hi nahi jaati. Cap ka sach wahi hai — AI band /
+    human pause wale turn yahan tak aate hi nahi, isliye un par
+    cap ab bhi nahi badhta.
+    """
+    day_key = f"cust_daily:{customer_id}:{now.date().isoformat()}"
+    row = (
+        await db.execute(
+            text(
+                """
+                WITH cap AS (
+                    INSERT INTO rate_limit_counters (key, window_start, count, updated_at)
+                    VALUES (:key, :now, 1, :now)
+                    ON CONFLICT (key) DO UPDATE SET
+                        count = rate_limit_counters.count + 1,
+                        updated_at = :now
+                    RETURNING count
+                ), recent AS (
+                    SELECT action, status FROM approvals
+                    WHERE conversation_id = :cid
+                    ORDER BY created_at DESC, id DESC
+                    LIMIT 10
+                )
+                SELECT (SELECT count FROM cap) AS cap_count,
+                       EXISTS (
+                           SELECT 1 FROM recent
+                           WHERE status = 'pending'
+                             AND action->>'type' = 'discount'
+                       ) AS has_pending_discount
+                """
+            ),
+            {"key": day_key, "now": now, "cid": int(conversation_id)},
+        )
+    ).first()
+    cap_ok = int(row[0]) <= DAILY_CUSTOMER_CAP
+    return cap_ok, bool(row[1])
 
 
 async def _record_failed_outbound(
@@ -1633,6 +1752,7 @@ async def _send_whatsapp_reply(
     pending_approval: dict[str, Any] | None = None,
     discount_context: dict[str, Any] | None = None,
     already_fresh: bool = False,
+    business_settings: dict[str, Any] | None = None,
 ) -> None:
     # Fix38: ye function aksar commit/rollback ke turant baad bulta
     # hai (agent turn, opt-out, media). Expired attributes
@@ -1641,7 +1761,12 @@ async def _send_whatsapp_reply(
     # refresh, phir plain values; baaki function sirf wahi use karta
     # hai. _store_last_list/_clear_last_list ke liye customer object
     # refresh ke baad taaza hai.
-    await _refresh_rows(db, customer, conversation)
+    # Latency pack 3: already_fresh asal me maano — pehle caller
+    # refresh karke bhi yahan do query dobara jaati thi (param
+    # tha, istemal nahi tha). Caller turant pehle refresh karta
+    # hai, beech me commit nahi.
+    if not already_fresh:
+        await _refresh_rows(db, customer, conversation)
     wa_id = customer.wa_id
     customer_id = int(customer.id)
     conversation_id = int(conversation.id)
@@ -1748,7 +1873,7 @@ async def _send_whatsapp_reply(
             try:
                 _mem = read_memory(
                     customer.preferences,
-                    await _business_settings_fresh(db, business_id),
+                    (business_settings if business_settings is not None else await _business_settings_fresh(db, business_id)),
                 )
             except Exception:
                 _mem = None
@@ -1766,14 +1891,94 @@ async def _send_whatsapp_reply(
                     )
                     if _line:
                         svc_body = f"{_line}\n{svc_body}"
+            # Flows multi-select (27 Dec): service picker par list
+            # ki jagah CheckboxGroup Flow — customer 1-3 services
+            # ek saath chunta hai. Sirf tab jab env on + flow_id
+            # set (per-business settings override pehle) + services
+            # 1-20 + picker context ho (add-on loop list hi rahegi).
+            # Flow fail ho to neeche purani list/add-on raasta
+            # waisa hi chalega — customer kabhi dead-end par nahi.
+            _flow_sent = False
+            _pctx_send = pending_booking_context or {}
+            if _pctx_send.get("kind") == "service_picker":
+                try:
+                    _settings_send = get_settings()
+                    _biz_settings_send = (
+                        business_settings
+                        if business_settings is not None
+                        else await _business_settings_fresh(db, business_id)
+                    )
+                    _flow_enabled = _biz_settings_send.get("flow_enabled")
+                    if not isinstance(_flow_enabled, bool):
+                        _flow_enabled = bool(
+                            getattr(_settings_send, "wa_flow_enabled", False)
+                        )
+                    _flow_id = str(
+                        _biz_settings_send.get("flow_id")
+                        or getattr(_settings_send, "wa_flow_id", "")
+                        or ""
+                    ).strip()
+                    _flow_data = build_flow_services_data(svc_items)
+                    _send_flow = getattr(sender, "send_flow_message", None)
+                    if (
+                        _flow_enabled
+                        and _flow_id
+                        and 1 <= len(_flow_data) <= 20
+                        and _send_flow is not None
+                    ):
+                        _flow_token = make_flow_token(
+                            _settings_send.wa_app_secret,
+                            business_id=business_id,
+                            customer_id=customer_id,
+                            date_iso=_pctx_send.get("date_iso"),
+                            time_cand=_pctx_send.get("time_cand"),
+                            now_ts=int(now.timestamp()),
+                        )
+                        if _flow_token:
+                            _flow_body = flow_body_text(svc_body)
+                            _flow_res = await _send_flow(
+                                wa_id,
+                                _flow_body,
+                                flow_id=_flow_id,
+                                flow_cta=FLOW_CTA_TEXT,
+                                flow_token=_flow_token,
+                                services_data=_flow_data,
+                                mode=str(
+                                    getattr(_settings_send, "wa_flow_mode", "draft")
+                                    or "draft"
+                                ),
+                            )
+                            if isinstance(_flow_res, dict) and _flow_res.get("ok"):
+                                _flow_sent = True
+                                sent_interactive = True
+                                sent_body = _flow_body
+                                sent_wa_message_id = extract_wa_message_id(_flow_res)
+                                print(
+                                    f"job_id={job_id} send service flow ok options={len(_flow_data)}",
+                                    flush=True,
+                                )
+                            else:
+                                print(
+                                    f"job_id={job_id} send service flow fail -> list fallback",
+                                    flush=True,
+                                )
+                except Exception as exc:  # Flow galti list ko na roke
+                    print(
+                        f"job_id={job_id} flow send skip {type(exc).__name__}",
+                        flush=True,
+                    )
             svc_sections, _pi, _hm = _page_sections(
                 svc_items, page=0, kind="service", section_title=svc_title, lang=_lang
             )
-            try:
-                svc_res = await send_list(wa_id, svc_body, _lt(_lang, "services_btn"), svc_sections)
-            except Exception as exc:
-                svc_res = {"ok": False, "error": type(exc).__name__}
-            if isinstance(svc_res, dict) and svc_res.get("ok"):
+            svc_res = {"ok": False, "error": "flow_sent"} if _flow_sent else None
+            if not _flow_sent:
+                try:
+                    svc_res = await send_list(wa_id, svc_body, _lt(_lang, "services_btn"), svc_sections)
+                except Exception as exc:
+                    svc_res = {"ok": False, "error": type(exc).__name__}
+            if _flow_sent:
+                pass
+            elif isinstance(svc_res, dict) and svc_res.get("ok"):
                 sent_interactive = True
                 sent_body = svc_body
                 sent_wa_message_id = extract_wa_message_id(svc_res)
@@ -1997,7 +2202,7 @@ async def _send_whatsapp_reply(
             try:
                 _mem_s = read_memory(
                     customer.preferences,
-                    await _business_settings_fresh(db, business_id),
+                    (business_settings if business_settings is not None else await _business_settings_fresh(db, business_id)),
                 )
             except Exception:
                 _mem_s = None
@@ -2280,12 +2485,24 @@ async def _collect_burst_group(
                 )
             ).all()
             await db.commit()
-            for jid, mid in claimed:
-                sibling_msg = await db.get(Message, int(mid))
-                if sibling_msg is not None:
-                    messages[int(mid)] = sibling_msg
-                    sibling_job_ids.append(int(jid))
-                    claimed_any = True
+            # Latency pack 4: sibling messages ek IN query me —
+            # pehle har sibling ka alag db.get chakkar tha.
+            _claimed_mids = [int(mid) for _jid, mid in claimed]
+            if _claimed_mids:
+                _sibling_rows = (
+                    await db.execute(
+                        select(Message)
+                        .where(Message.id.in_(_claimed_mids))
+                        .execution_options(populate_existing=True)
+                    )
+                ).scalars().all()
+                _by_id = {int(m.id): m for m in _sibling_rows}
+                for jid, mid in claimed:
+                    sibling_msg = _by_id.get(int(mid))
+                    if sibling_msg is not None:
+                        messages[int(mid)] = sibling_msg
+                        sibling_job_ids.append(int(jid))
+                        claimed_any = True
         # Latency pack: interactive tap apna alag turn hai —
         # debounce sleep us par sirf deri hai (siblings upar
         # claim ho chuke hain, caller unhe release/defer karega).
@@ -2297,13 +2514,31 @@ async def _collect_burst_group(
             break
         if not claimed_any and waited > 0:
             break
-        await asyncio.sleep(BURST_DEBOUNCE_SECONDS)
+        # Latency pack 4: neend ki jagah arrival signal ka intezaar.
+        # Signal aaye to turant agli select; na aaye to dusri
+        # select hi bekaar hai — koi naya message aaya hi nahi,
+        # sibling hota to webhook signal deta. (Dusre process se
+        # aaya sibling coalesce nahi hoga, apna turn banega.)
+        _arrival = _BURST_ARRIVAL_EVENTS.setdefault(
+            int(conversation_id), asyncio.Event()
+        )
+        _arrival.clear()
+        try:
+            await asyncio.wait_for(_arrival.wait(), timeout=BURST_DEBOUNCE_SECONDS)
+            _signalled = True
+        except asyncio.TimeoutError:
+            _signalled = False
         waited += BURST_DEBOUNCE_SECONDS
+        if not _signalled:
+            break
     ordered = [messages[k] for k in sorted(messages)]
     # Fix38: sibling claim ka commit first_msg ko expire kar deta
     # hai (expire_on_commit sessions) — caller m.type/m.body padhta
-    # hai, isliye saare group messages taaza karke do.
-    await _refresh_rows(db, *ordered)
+    # hai, isliye group messages taaza karke do. Latency pack 4:
+    # sibling claim hi na hua ho to koi commit hua hi nahi,
+    # first_msg claim JOIN se taaza hai — refresh bekaar tha.
+    if sibling_job_ids:
+        await _refresh_rows(db, *ordered)
     if sibling_job_ids:
         print(
             f"job_id={first_job_id} burst group size={len(ordered)} "
@@ -3027,6 +3262,8 @@ async def _approval_pending_precheck(
     now: datetime,
     llm: LLMProvider | None,
     use_postgres_checkpointer: bool,
+    biz_type: str | None = None,
+    pending_discount_hint: bool | None = None,
 ) -> str | None:
     """Approval pending rehte customer ke jawab (G7/D04/D05, M28-M33).
 
@@ -3048,8 +3285,17 @@ async def _approval_pending_precheck(
     # seedha padhna MissingGreenlet deta tha.
     conversation_id = int(conv.id)
     business_id = int(biz.id)
-    await _refresh_rows(db, biz)
-    booking_type = biz.type in ("salon", "clinic", "coaching")
+    # Latency pack 3: biz refresh yahan bekaar tha — caller claim
+    # JOIN / sweep-refresh se biz taaza laata hai aur beech me
+    # koi commit nahi hota (daily cap upsert rows expire nahi
+    # karta). biz.type wahi taaza sach hai.
+    booking_type = (biz_type if biz_type is not None else biz.type) in ("salon", "clinic", "coaching")
+    # Latency pack 4: gates wali ek-statement query pehle hi bata
+    # chuki hai ki pending discount hai hi nahi — recent-approvals
+    # query tab bekaar hai. Hint True/None par purana raasta:
+    # asal object DB se taaza padho.
+    if pending_discount_hint is False:
+        return None
     appr = await get_pending_discount_approval(db, conversation_id=conversation_id)
     if appr is None:
         return None
@@ -3470,6 +3716,7 @@ async def _process_claimed_job(
     sender: WhatsAppSender | None = None,
     voice: VoiceProvider | None = None,
     use_postgres_checkpointer: bool = True,
+    fail_watermark_hint: int | None = None,
 ) -> bool:
     """Claim ho chuke job ko per-customer lock ke andar process karo."""
     now = datetime.now(timezone.utc)
@@ -3497,14 +3744,21 @@ async def _process_claimed_job(
     # Message row isse badi id legi. Query fail ho to inbound id
     # hi nishan hai (purani failed rows aam taur par isse chhoti
     # hoti hain).
+    # Latency pack 3: claim ke RETURNING me watermark pehle hi
+    # aa chuka hai (process_job) — wahi query yahan dobara chalti
+    # thi, har turn ek bekaar Neon chakkar. Hint na mile (dusre
+    # caller) to purana raasta waisa hi hai.
     fail_watermark = msg_id
-    try:
-        async with db.begin_nested():
-            fail_watermark = max(
-                msg_id, await _conversation_message_watermark(db, conv_id)
-            )
-    except Exception:
-        pass
+    if fail_watermark_hint is not None:
+        fail_watermark = max(msg_id, int(fail_watermark_hint))
+    else:
+        try:
+            async with db.begin_nested():
+                fail_watermark = max(
+                    msg_id, await _conversation_message_watermark(db, conv_id)
+                )
+        except Exception:
+            pass
     try:
         # G3: burst siblings ikatthe karo. Interactive tap group me ho
         # to coalescing band — tap apna alag turn hai (pehla message
@@ -3512,8 +3766,14 @@ async def _process_claimed_job(
         group_msgs, sibling_job_ids = await _collect_burst_group(
             db, first_job_id=job_id, first_msg=msg, conversation_id=conv_id
         )
-        # Burst claim ke commit ke baad turn rows taaza karo.
-        await _refresh_rows(db, msg, conv, cust, biz)
+        # Latency pack 3: refresh sirf tab jab sibling claim ka
+        # commit hua ho (wahi rows expire karta hai). Sibling na
+        # hon to rows claim JOIN se taaza hain aur group messages
+        # _collect_burst_group khud refresh karke deta hai —
+        # chaar type-query har turn bekaar jaati thi.
+        if sibling_job_ids:
+            await _refresh_rows(db, msg, conv, cust, biz)
+        _t_burst_done = time.monotonic()
         group_job_ids = [job_id] + sibling_job_ids
         if len(group_msgs) > 1 and any(m.type == "interactive" for m in group_msgs):
             earliest = group_msgs[0]
@@ -3629,9 +3889,11 @@ async def _process_claimed_job(
         # M6 Step 3: 24h expiry sweep — expire hue approvals ke customers
         # ko khabar jati hai (koi bhi job is business ka sweep chala deta
         # hai; decide/list raaste bhi sweep karte hain).
+        _sweep_ran = False
         try:
             _sweep_key = f"expiry_sweep:{biz_id}"
             if _EXPIRY_SWEEP_CACHE.get(_sweep_key) is None:
+                _sweep_ran = True
                 from app.api.admin import notify_expired_approvals
 
                 await notify_expired_approvals(db, business_id=biz_id, sender=wa_sender, now=now)
@@ -3639,12 +3901,29 @@ async def _process_claimed_job(
                     _sweep_key, True, ttl_seconds=EXPIRY_SWEEP_TTL_SECONDS
                 )
         except Exception as exc:
+            _sweep_ran = True
             print(f"job_id={job_id} approval expiry sweep fail {type(exc).__name__}", flush=True)
             await db.rollback()
         # Fix38: sweep commit bhi kar sakta hai aur fail hone par
         # rollback bhi — dono ke baad biz.settings/conv.status
-        # expired hote hain. AI toggle padhne se pehle refresh pakka.
-        await _refresh_rows(db, biz, conv, cust, msg, *group_msgs)
+        # expired hote hain. Latency pack 3: sweep throttle par
+        # ruka ho (zyadaatar turn) to kuch expire hi nahi hua —
+        # chaar refresh query tab bekaar thi, sirf sweep chale
+        # tab refresh karo.
+        if _sweep_ran:
+            await _refresh_rows(db, biz, conv, cust, msg, *group_msgs)
+        # Latency pack 3: biz settings plain dict me yahin pakdo
+        # (biz yahan pakka taaza hai) — send ke list raaste memory
+        # toggle ke liye wahi settings DB se dobara padhte the.
+        # Toggle isi turn ke beech badle to agla turn lega.
+        _biz_settings_plain = dict(biz.settings or {})
+        _biz_type_plain = str(biz.type or "")
+        # Latency pack 4: opted_out_at plain value yahin pakdo —
+        # graph turn ke andar customer row dobara padhta tha sirf
+        # is ek nishan ke liye, jabki cust yahan taaza hai.
+        _opted_out_at_plain = str(
+            ((cust.preferences or {}).get("opted_out_at") or "")
+        )
 
         # M6 Step 3: AI master toggle (S-11). AI band ho to bot jawab
         # nahi deta; message pehle hi save hai (webhook), aur handoff
@@ -3672,7 +3951,12 @@ async def _process_claimed_job(
                 )
             return await _done(status="skipped", last_error="ai_disabled")
 
-        if not await _check_customer_daily_cap(db, customer_id=cust_id, now=now):
+        _cap_ok, _pending_discount_hint = (
+            await _check_daily_cap_and_pending_discount(
+                db, customer_id=cust_id, conversation_id=conv_id, now=now
+            )
+        )
+        if not _cap_ok:
             db.add(
                 SecurityEvent(
                     business_id=biz_id,
@@ -3818,6 +4102,88 @@ async def _process_claimed_job(
                 )
                 print(f"job_id={job_id} stale show_slots already-booked guard", flush=True)
                 return await _done()
+
+        # Flows multi-select jawab (nfm_reply): body
+        # "flow_selected:service_3,service_5", reply_id signed
+        # flow_token. Token verify (signature/expiry/business/
+        # customer) + replay rok + live DB whitelist + cap 3 ke
+        # baad hi agent turn chalega; ids client se kabhi bharosa
+        # nahi. Kuch bhi galat ho to safe jawab, booking nahi,
+        # crash nahi. wa_message_id duplicate webhook pehle hi
+        # rukta hai; token dobara submit yahan rukta hai.
+        _flow_ids: list[int] = []
+        _flow_date_iso: str | None = None
+        _flow_time_cand: dict[str, Any] | None = None
+        _flow_names: list[str] = []
+        _is_flow_reply = bool(
+            msg.type == "interactive"
+            and (
+                str(msg.body or "").startswith("flow_selected:")
+                or str(msg.reply_id or "").startswith("flow1.")
+                or msg.reply_id == "flow_invalid"
+            )
+        )
+        if _is_flow_reply:
+            _flow_token_in = str(msg.reply_id or "")
+            _flow_payload = verify_flow_token(
+                settings.wa_app_secret,
+                _flow_token_in,
+                business_id=biz_id,
+                customer_id=cust_id,
+                now_ts=int(now.timestamp()),
+            )
+            _flow_raw_ids = parse_selected_service_ids(
+                str(msg.body or "").removeprefix("flow_selected:").split(",")
+                if str(msg.body or "").startswith("flow_selected:")
+                else []
+            )
+            _flow_ok = False
+            if _flow_payload is not None and _flow_raw_ids:
+                if is_flow_token_used(
+                    cust.preferences, _flow_token_in, now_ts=int(now.timestamp())
+                ):
+                    print(f"job_id={job_id} flow token replay roka", flush=True)
+                else:
+                    _live_rows = await _live_service_rows(db, biz_id)
+                    _live_by_id = {int(s.id): s for s in _live_rows}
+                    _flow_ids = whitelist_service_ids(
+                        _flow_raw_ids, list(_live_by_id.keys())
+                    )
+                    if _flow_ids:
+                        _flow_ok = True
+                        _flow_names = [_live_by_id[i].name for i in _flow_ids]
+                        _flow_date_iso = _flow_payload.get("d")
+                        _tc = _flow_payload.get("t")
+                        _flow_time_cand = _tc if isinstance(_tc, dict) else None
+                        # Token ab chala hua nishan: wahi Flow
+                        # dobara submit booking dobara nahi kholega.
+                        cust.preferences = mark_flow_token_used(
+                            cust.preferences,
+                            _flow_token_in,
+                            exp=int(_flow_payload.get("exp") or 0),
+                            now_ts=int(now.timestamp()),
+                        )
+            if not _flow_ok:
+                await _send_whatsapp_reply(
+                    db,
+                    sender=wa_sender,
+                    business_id=biz_id,
+                    customer=cust,
+                    conversation=conv,
+                    reply_text=(
+                        "Maafi, ye selection samajh nahi aaya. "
+                        "Service ka naam likh dijiye, main booking aage badhata hoon."
+                    ),
+                    pending_action=None,
+                    now=now,
+                    job_id=job_id,
+                )
+                print(f"job_id={job_id} flow reply invalid -> safe reply", flush=True)
+                return await _done()
+            print(
+                f"job_id={job_id} flow reply ok services={_flow_ids}",
+                flush=True,
+            )
 
         # Text parts banao: text + voice transcript + image caption.
         # Document caption media raaste par jata hai (price claim
@@ -4004,6 +4370,8 @@ async def _process_claimed_job(
                 now=now,
                 llm=llm,
                 use_postgres_checkpointer=use_postgres_checkpointer,
+                biz_type=_biz_type_plain,
+                pending_discount_hint=_pending_discount_hint,
             )
             if handled_reply is not None:
                 await _send_whatsapp_reply(
@@ -4020,6 +4388,15 @@ async def _process_claimed_job(
                 print(f"job_id={job_id} approval-pending precheck handled", flush=True)
                 return await _done()
 
+        if _flow_ids:
+            # Agent turn ko sach wala text: chuni services ke naam
+            # (live DB se). Supervisor tap se booking intent
+            # pakdega; asal ids graph context se jati hain.
+            user_text = (
+                " aur ".join(_flow_names) + " dono book kar do"
+                if len(_flow_names) > 1
+                else f"{_flow_names[0]} book kar do"
+            )
         # M6 Step 1: tapped row ids agent turn ko jate hain.
         slot_tap_id = (
             msg.reply_id
@@ -4041,6 +4418,10 @@ async def _process_claimed_job(
             )
             else None
         )
+        if _flow_ids:
+            # Pehli chuni service tap jaisi: booking intent +
+            # handoff guard supervisor me waisa hi chalega.
+            service_tap_id = build_service_row_id(_flow_ids[0])
         # Area A G6: booking list tap -> booking_tap_id graph tak.
         booking_tap_id = (
             msg.reply_id
@@ -4053,8 +4434,13 @@ async def _process_claimed_job(
             else None
         )
         # Fix38: staff/typed list reads cust.preferences padhte
-        # hain — pehle refresh (beech ke kadam commit kar sakte hain).
-        await _refresh_rows(db, cust)
+        # hain. Latency pack 3: aam text turn par beech me koi
+        # commit nahi hua (approval precheck khaali lautaa hai),
+        # cust claim/sweep refresh se taaza hai — refresh sirf
+        # voice/media turn par, jahan transcribe/media kadam
+        # commit kar sakte hain.
+        if is_voice or media_msgs:
+            await _refresh_rows(db, cust)
         # Area A G8: staff tap -> staff naam text (nodes ka
         # _choice_from_text naam se chunta hai; graph me staff_tap_id
         # param nahi hai).
@@ -4125,6 +4511,10 @@ async def _process_claimed_job(
                     slot_tap_id=slot_tap_id,
                     service_tap_id=service_tap_id,
                     booking_tap_id=booking_tap_id,
+                    flow_service_ids=_flow_ids or None,
+                    flow_date_iso=_flow_date_iso,
+                    flow_time_cand=_flow_time_cand,
+                    customer_opted_out_at=_opted_out_at_plain,
                 ),
                 timeout=25.0,
             )
@@ -4144,7 +4534,7 @@ async def _process_claimed_job(
         # Latency pack 2: send ko sirf cust+conv chahiye (biz_id
         # plain int jata hai, msg send me padha hi nahi jata) —
         # refresh 4 query se 2 query.
-        await _refresh_rows(db, cust, conv)
+        await _refresh_cust_conv(db, cust, conv)
         await _send_whatsapp_reply(
             db,
             sender=wa_sender,
@@ -4164,15 +4554,21 @@ async def _process_claimed_job(
             pending_approval=result.get("pending_approval"),
             discount_context=result.get("discount_context"),
             already_fresh=True,
+            business_settings=_biz_settings_plain,
         )
         print(f"job_id={job_id} reply send ok", flush=True)
         _t_sent = time.monotonic()
+        _precheck_ms = int((_t_agent_start - _t_turn_start) * 1000)
+        _agent_ms = int((_t_reply_ready - _t_agent_start) * 1000)
+        _send_ms = int((_t_sent - _t_reply_ready) * 1000)
         print(
-            f"job_id={job_id} turn timing precheck_ms="
-            f"{int((_t_agent_start - _t_turn_start) * 1000)} "
-            f"agent_ms={int((_t_reply_ready - _t_agent_start) * 1000)} "
-            f"send_ms={int((_t_sent - _t_reply_ready) * 1000)} "
-            f"total_ms={int((_t_sent - _t_turn_start) * 1000)}",
+            f"job_id={job_id} turn timing precheck_ms={_precheck_ms} "
+            f"burst_ms={int((_t_burst_done - _t_turn_start) * 1000)} "
+            f"gates_ms={int((_t_agent_start - _t_burst_done) * 1000)} "
+            f"agent_ms={_agent_ms} "
+            f"send_ms={_send_ms} "
+            f"total_ms={int((_t_sent - _t_turn_start) * 1000)} "
+            f"budget_ok={1 if _latency_budget_ok(_precheck_ms, _agent_ms, _send_ms) else 0}",
             flush=True,
         )
         # Step 7 memory send ke baad (upar wajah hai). Send fail
@@ -4440,6 +4836,7 @@ async def process_job(
                         sender=sender,
                         voice=voice,
                         use_postgres_checkpointer=use_postgres_checkpointer,
+                        fail_watermark_hint=fail_watermark,
                     )
             if not deferred:
                 # Turn ke baad apna job pending bacha hai to ye

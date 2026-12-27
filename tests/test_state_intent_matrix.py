@@ -977,8 +977,11 @@ def expect_for(state_id: str, intent_id: str, cat: str):
                       note="Step 8: tap -> confirm card; list dobara nahi; tap akela booking nahi")
     if I == "service_tap":
         if S == "service_picker":
-            return Expect(kinds=("slot_list", "confirm"), db="none",
-                          note="service chuni -> yaad samay par slot check")
+            # Multi-service (Prakash 27 Dec): service tap par add-on loop
+            # khulta hai, seedha slot nahi. "Bas, aage badho" par slot aata hai.
+            return Expect(kinds=("service_list",), contains=("Kuch aur add karein",),
+                          db="none",
+                          note="service chuni -> add-on loop (multi-service)")
         return Expect(kinds=("service_list", "slot_list", "confirm"), db="none",
                       note="addon list tap: service draft me judti hai")
     if I == "stale_tap":

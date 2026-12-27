@@ -1,5 +1,6 @@
 """Meta WhatsApp Cloud API adapter & payload parsers (TRD §6, api.md §5.1)."""
 import asyncio
+import json
 import re
 from dataclasses import dataclass
 from datetime import date, datetime, time
@@ -165,9 +166,11 @@ class InboundMessage:
     profile_name: str | None = None
     media_mime: str | None = None
     media_voice: bool = False
-    # M6 Step 1: interactive reply identity. reply_kind is "button" or
-    # "list"; reply_id is the tapped button/row id (slot rows use
-    # build_slot_row_id). body stays the human title for history/LLM.
+    # M6 Step 1: interactive reply identity. reply_kind is "button",
+    # "list" or "flow" (Flows nfm_reply: reply_id = signed flow_token,
+    # body = "flow_selected:service_3,service_5"). reply_id is the
+    # tapped button/row id (slot rows use build_slot_row_id). body
+    # stays the human title for history/LLM (flow par ids wala sach).
     reply_id: str | None = None
     reply_kind: str | None = None
     # Scenario pack G3: Meta ka bheja hua message timestamp (epoch
@@ -254,6 +257,21 @@ def parse_webhook_events(
                             or inter["list_reply"].get("id")
                             or ""
                         )
+                    elif inter.get("type") == "nfm_reply" or "nfm_reply" in inter:
+                        # Flows multi-select (27 Dec): webhook me
+                        # flow_id NAHI aata — response_json (JSON
+                        # string) me flow_token + selected_services
+                        # aate hain. Token hi pehchan hai, worker
+                        # use verify + whitelist karke hi aage
+                        # badhta hai. Malformed par crash nahi:
+                        # reply_id "flow_invalid" aur khaali ids —
+                        # worker safe jawab dega, booking nahi.
+                        reply_kind = "flow"
+                        _token, _ids = parse_flow_response(
+                            (inter.get("nfm_reply") or {}).get("response_json")
+                        )
+                        reply_id = _token or "flow_invalid"
+                        body = "flow_selected:" + ",".join(_ids)
                 elif msg_type == "audio":
                     audio = msg.get("audio", {})
                     media_id = str(audio.get("id", "")) or None
@@ -311,6 +329,33 @@ def parse_webhook_events(
     return inbound, statuses
 
 
+def parse_flow_response(response_json: Any) -> tuple[str | None, list[str]]:
+    """nfm_reply.response_json se (flow_token, selected ids) nikalo.
+
+    response_json JSON string hota hai; kabhi dict bhi aa sakta
+    hai. Galat shape par (None, []) — caller crash nahi karta.
+    Ids yahan sirf saaf hoti hain, bharosa worker ke whitelist
+    par hai (live DB), yahan nahi.
+    """
+    data: Any = response_json
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except (TypeError, ValueError):
+            return None, []
+    if not isinstance(data, dict):
+        return None, []
+    token = str(data.get("flow_token") or "").strip() or None
+    raw_ids = data.get("selected_services")
+    ids: list[str] = []
+    if isinstance(raw_ids, (list, tuple)):
+        for value in raw_ids:
+            text = str(value or "").strip()
+            if text and text not in ids:
+                ids.append(text)
+    return token, ids
+
+
 def extract_wa_message_id(response: Any) -> str | None:
     """Meta send response se outbound wamid nikalo (WS-E).
 
@@ -354,6 +399,18 @@ class WhatsAppSender(Protocol):
         body_text: str,
         button_text: str,
         sections: list[dict[str, Any]],
+    ) -> dict[str, Any]: ...
+    async def send_flow_message(
+        self,
+        to_wa_id: str,
+        body_text: str,
+        *,
+        flow_id: str,
+        flow_cta: str,
+        flow_token: str,
+        services_data: list[dict[str, Any]],
+        mode: str = "draft",
+        screen: str = "SERVICES",
     ) -> dict[str, Any]: ...
     async def send_audio(self, to_wa_id: str, audio_bytes: bytes) -> dict[str, Any]: ...
     async def send_voice(self, to_wa_id: str, ogg_bytes: bytes) -> dict[str, Any]: ...
@@ -524,6 +581,71 @@ class MetaWhatsAppClient:
             result = await self._post(payload)
         except Exception as exc:
             print(f"send fail list {type(exc).__name__}", flush=True)
+            return {"ok": False, "error": type(exc).__name__}
+        return {"ok": True, **result}
+
+    async def send_flow_message(
+        self,
+        to_wa_id: str,
+        body_text: str,
+        *,
+        flow_id: str,
+        flow_cta: str,
+        flow_token: str,
+        services_data: list[dict[str, Any]],
+        mode: str = "draft",
+        screen: str = "SERVICES",
+    ) -> dict[str, Any]:
+        """Static Flow message (multi-service CheckboxGroup).
+
+        flow_action=navigate + flow_action_payload.data se is
+        send ki live services Flow screen me jati hain — endpoint
+        ki zaroorat nahi. mode draft = bina publish test,
+        published = live customers ke liye (publish gate alag).
+        Never raises: {"ok": False} par caller purani list par
+        gir jata hai, customer dead-end par nahi rukta.
+        """
+        fid = str(flow_id or "").strip()
+        token = str(flow_token or "").strip()
+        services = [
+            {
+                "id": str(s.get("id") or "")[:200],
+                "title": str(s.get("title") or "")[:40],
+                "description": str(s.get("description") or "")[:72],
+            }
+            for s in (services_data or [])[:20]
+            if str(s.get("id") or "").strip() and str(s.get("title") or "").strip()
+        ]
+        if not fid or not token or not services:
+            return {"ok": False, "error": "flow_payload_khaali"}
+        payload = {
+            "messaging_product": "whatsapp",
+            "to": to_wa_id,
+            "type": "interactive",
+            "interactive": {
+                "type": "flow",
+                "body": {"text": body_text[:1024]},
+                "action": {
+                    "name": "flow",
+                    "parameters": {
+                        "flow_message_version": "3",
+                        "flow_token": token,
+                        "flow_id": fid,
+                        "flow_cta": str(flow_cta or "Services chunein")[:30],
+                        "mode": "published" if str(mode).strip().lower() == "published" else "draft",
+                        "flow_action": "navigate",
+                        "flow_action_payload": {
+                            "screen": str(screen or "SERVICES"),
+                            "data": {"services": services, "flow_token": token},
+                        },
+                    },
+                },
+            },
+        }
+        try:
+            result = await self._post(payload)
+        except Exception as exc:
+            print(f"send fail flow {type(exc).__name__}", flush=True)
             return {"ok": False, "error": type(exc).__name__}
         return {"ok": True, **result}
 

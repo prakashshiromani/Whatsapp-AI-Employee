@@ -19,7 +19,7 @@ from app.config import get_settings
 from app.db.connection import AsyncSessionLocal, get_db
 from app.db.models import Business, Conversation, Customer, SecurityEvent
 from app.security.hmac_verify import verify_signature
-from app.worker.jobs import process_job, sweep_stuck_jobs
+from app.worker.jobs import process_job, signal_burst_arrival, sweep_stuck_jobs
 
 router = APIRouter(tags=["webhook"])
 logger = logging.getLogger("whatsapp_ai.webhook")
@@ -179,6 +179,7 @@ async def receive_webhook(
             )
 
     created_job_ids: list[int] = []
+    created_conv_ids: list[int] = []
     now = datetime.now(timezone.utc)
 
     for msg in inbound_msgs:
@@ -194,35 +195,42 @@ async def receive_webhook(
         if biz is None:
             continue
 
-        # Upsert customer atomically
-        cust_id = (
+        # Latency pack 3: customer upsert + khuli conversation
+        # dhoondhna + last_inbound_at update ek hi statement me —
+        # pehle teen alag Neon chakkar the (upsert, conv select,
+        # commit se pehle update flush). Sach wahi: sabse nayi
+        # non-test, non-closed conversation; na mile to neeche
+        # nayi banti hai.
+        _cc = (
             await db.execute(
                 text(
                     """
-                    INSERT INTO customers (business_id, wa_id, name)
-                    VALUES (:bid, :wa_id, :name)
-                    ON CONFLICT (business_id, wa_id) DO UPDATE SET
-                        name = COALESCE(NULLIF(customers.name, ''), NULLIF(EXCLUDED.name, ''))
-                    RETURNING id
+                    WITH c AS (
+                      INSERT INTO customers (business_id, wa_id, name)
+                      VALUES (:bid, :wa_id, :name)
+                      ON CONFLICT (business_id, wa_id) DO UPDATE SET
+                          name = COALESCE(NULLIF(customers.name, ''), NULLIF(EXCLUDED.name, ''))
+                      RETURNING id
+                    ), cv AS (
+                      SELECT id FROM conversations
+                      WHERE customer_id = (SELECT id FROM c)
+                        AND is_test = false AND status <> 'closed'
+                      ORDER BY id DESC LIMIT 1
+                    ), u AS (
+                      UPDATE conversations SET last_inbound_at = :now
+                      WHERE id IN (SELECT id FROM cv)
+                      RETURNING id
+                    )
+                    SELECT (SELECT id FROM c) AS cust_id,
+                           (SELECT id FROM cv) AS conv_id
                     """
                 ),
-                {"bid": biz.id, "wa_id": msg.wa_id, "name": msg.profile_name},
+                {"bid": biz.id, "wa_id": msg.wa_id, "name": msg.profile_name, "now": now},
             )
-        ).scalar_one()
-
-        conv = (
-            await db.execute(
-                select(Conversation)
-                .where(
-                    Conversation.customer_id == cust_id,
-                    Conversation.is_test.is_(False),
-                    Conversation.status != "closed",
-                )
-                .order_by(Conversation.id.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if conv is None:
+        ).first()
+        cust_id = int(_cc[0])
+        conv_id = int(_cc[1]) if _cc[1] is not None else None
+        if conv_id is None:
             conv = Conversation(
                 customer_id=cust_id,
                 status="bot",
@@ -231,8 +239,7 @@ async def receive_webhook(
             )
             db.add(conv)
             await db.flush()
-        else:
-            conv.last_inbound_at = now
+            conv_id = int(conv.id)
 
         # Atomic idempotent message insert (WA-04 replay defense).
         # Latency pack 2: message + job ek hi CTE statement me —
@@ -256,7 +263,7 @@ async def receive_webhook(
                     """
                 ),
                 {
-                    "cid": conv.id,
+                    "cid": conv_id,
                     "mid": msg.wa_message_id,
                     "mtype": msg.msg_type,
                     "body": msg.body,
@@ -269,10 +276,19 @@ async def receive_webhook(
         if inserted_msg_id is not None:
             print(f"inbox saved msg_id={inserted_msg_id} ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
             created_job_ids.append(int(_ins[1]))
+            created_conv_ids.append(int(conv_id))
         else:
             print(f"inbox duplicate ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
 
     await asyncio.wait_for(db.commit(), timeout=3.0)
+
+    # Latency pack 4: burst collect ko khabar do ki is
+    # conversation me naya message pakka save ho gaya hai —
+    # wahi signal uski dusri sibling-select query bachata hai
+    # jab koi sibling aaya hi na ho. Commit ke BAAD hi signal,
+    # warna collect aadha-save message dhoondhega.
+    for _cid in created_conv_ids:
+        signal_burst_arrival(_cid)
 
     for jid in created_job_ids:
         background_tasks.add_task(_run_job_background, jid, llm, sender)

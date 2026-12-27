@@ -125,6 +125,18 @@ class Settings(BaseSettings):
     wa_owner_template_name: str = ""
     wa_owner_template_lang: str = "hi"
     owner_report_hour: int = 9
+    # Flows multi-service select (27 Dec): sab default band.
+    # wa_flow_enabled on + wa_flow_id set ho tabhi service picker
+    # par list ki jagah Flow jata hai; warna purani list/add-on
+    # loop waisa hi. Mode draft = bina publish test (test number
+    # par yahi chalega), published = publish ke baad live.
+    # Per-business override Business.settings["flow_id"] se ho
+    # sakta hai. Private key sirf future endpoint ke liye hai,
+    # static Flow ko iski zaroorat nahi; chat me kabhi nahi.
+    wa_flow_enabled: bool = False
+    wa_flow_id: str = ""
+    wa_flow_mode: str = "draft"
+    wa_flow_private_key_pem: str = ""
     n8n_webhook_secret: str = ""
 
     @field_validator("database_url", mode="before")
@@ -133,6 +145,14 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return _normalize_database_url(value)
         return value
+
+    @field_validator("wa_flow_mode", mode="before")
+    @classmethod
+    def _flow_mode_safe(cls, value: object) -> object:
+        # Galat mode par draft hi chalega — published galti se
+        # kabhi nahi lagega jab Flow publish hi na hua ho.
+        text = str(value or "draft").strip().lower()
+        return text if text in ("draft", "published") else "draft"
 
     @model_validator(mode="after")
     def _jwt_secret_strong_in_prod(self) -> "Settings":
