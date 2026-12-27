@@ -44,7 +44,8 @@
           "color": "#1D7FE0",
           "defaultChannel": "default"
         }
-      ]
+      ],
+      "@react-native-community/datetimepicker"
     ],
     "scheme": "whatsappaiemployee"
   }

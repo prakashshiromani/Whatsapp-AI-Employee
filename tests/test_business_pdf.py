@@ -232,7 +232,9 @@ def _cleanup(ids):
 def test_apply_one_transaction_and_holiday_label():
     from sqlalchemy import select
 
-    from app.db.models import Business, Document, Service, Staff
+    from app.db.models import (
+        Business, Document, SecurityEvent, Service, Staff,
+    )
     from app.services.business_pdf import apply_business_draft
 
     ids = _seed()
@@ -290,6 +292,13 @@ def test_apply_one_transaction_and_holiday_label():
                 doc = await db.get(Document, summary["faq_doc_id"])
                 assert doc.kind == "faq"
                 assert "Home service?" in doc.content
+                # Audit event ck_security_events_type ke andar ka
+                # maujooda type use kare (naya naam = IntegrityError).
+                events = (await db.execute(select(SecurityEvent).where(
+                    SecurityEvent.business_id == ids["biz_id"]))).scalars().all()
+                assert [e.event_type for e in events] == [
+                    "price_draft_confirmed"]
+                assert events[0].details["action"] == "business_pdf_apply"
             await engine.dispose()
 
         asyncio.run(_main())

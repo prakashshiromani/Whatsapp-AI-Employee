@@ -812,11 +812,14 @@ async def apply_business_draft(
     biz.settings = settings
     if (biz.onboarding_status or "pending") != "completed":
         biz.onboarding_status = "draft_confirmed"
+    # ck_security_events_type me naya naam nahi hai; price draft
+    # confirm wala maujooda type hi sahi hai (details se asal
+    # action saaf hai) — bina migration ke audit record banta hai.
     db.add(SecurityEvent(
-        business_id=biz.id, event_type="business_pdf_applied",
+        business_id=biz.id, event_type="price_draft_confirmed",
         severity="low",
         details={
-            "action": "apply", "admin_id": admin_id,
+            "action": "business_pdf_apply", "admin_id": admin_id,
             "services": summary["services"], "staff": summary["staff"],
             "faqs": summary["faqs"],
             "closed_dates": summary["closed_dates"],
