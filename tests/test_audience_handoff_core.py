@@ -73,6 +73,10 @@ def test_lang_templates_all_three_languages_bold():
         "audience_both", "unknown_fact_text",
     ):
         assert src.count(f'"{key}"') == 3, key
+    # unknown-fact reply chhota hai, lambi bakwaas nahi (27 Dec 2026)
+    assert "Is sawal ka jawab mere paas nahi hai, main ise *team* ko bhej raha hoon." in src
+    assert "andaze se nahi bolunga" not in src
+    assert "Tab tak booking" not in src
 
 
 def test_nodes_guard_before_llm_and_partial_handoff():
@@ -98,6 +102,8 @@ def test_settings_and_onboarding_have_audience_chips():
         assert 'name="audience"' in html
         for value in ("mens", "womens", "both"):
             assert f'value="{value}"' in html
+        # chaar chip: mens/womens/both + Not set (Prakash 27 Dec 2026 wapas)
+        assert html.count('name="audience"') == 4
         # unset valid hai — required kabhi nahi
         assert 'name="audience" required' not in html
     # onboarding me audience radio type wala JS trigger na kare
