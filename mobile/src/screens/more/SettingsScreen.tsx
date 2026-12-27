@@ -1,0 +1,2168 @@
+// Settings — web settings.html hu-bahu section/order/shabd, light-blue.
+// Har save asal mobile API par jata hai; success tick/toast sirf asal
+// safalta par. WhatsApp connect web par hota hai — yahan sirf asal
+// status + saaf note, nakli connect button nahi. Password kabhi
+// log/cache/storage me nahi jata, sirf usi ek API call me rehta hai.
+import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as DocumentPicker from 'expo-document-picker';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Image,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Switch,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+
+import { apiRequest, apiUpload, ApiError } from '../../api/client';
+import { useSession } from '../../auth/session';
+import { ActionSheet, useActionError } from '../../components/ActionUi';
+import { Badge, ErrorCard, FxSlide, Ini, LoadingCard, NoteLine, PageTitle } from '../../components/DataUi';
+import { FxButton, type FxButtonVariant, type FxButtonState } from '../../components/FxButton';
+import { Gradient, GRADIENTS } from '../../components/Gradient';
+import { useToast } from '../../components/Toast';
+import { LANGS, useI18n, type Lang } from '../../i18n';
+import { isSoundOn, playSound, setSoundOn, setSoundVolume, type SoundName } from '../../sound';
+import { colors, fonts, radius } from '../../theme';
+
+// Web app/i18n.py ke settings shabd hu-bahu (mobile i18n me abhi ye
+// keys nahi hain, isliye screen ke andar rakhe hain).
+const STRINGS: Record<string, Record<Lang, string>> = {
+ "settings.sub_preview": {
+  "hinglish": "{type}, staff aur AI — sab control yahin se",
+  "english": "{type}, staff and AI — all controls live here",
+  "hindi": "{type}, staff और AI — सब कंट्रोल यहीं से"
+ },
+ "settings.staff_note": {
+  "hinglish": "Tum staff login se aaye ho — settings dekh sakte ho, badlav sirf owner kar sakta hai.",
+  "english": "You're signed in with a staff login — you can view settings, only the owner can change them.",
+  "hindi": "आप स्टाफ़ लॉगिन से आए हैं — सेटिंग्स देख सकते हैं, बदलाव सिर्फ़ मालिक कर सकता है।"
+ },
+ "settings.business_profile": {
+  "hinglish": "Business Profile",
+  "english": "Business Profile",
+  "hindi": "व्यवसाय प्रोफ़ाइल"
+ },
+ "settings.wa_connection": {
+  "hinglish": "WhatsApp Connection",
+  "english": "WhatsApp Connection",
+  "hindi": "WhatsApp कनेक्शन"
+ },
+ "settings.working_hours": {
+  "hinglish": "Working Hours",
+  "english": "Working hours",
+  "hindi": "काम के घंटे"
+ },
+ "settings.ai_section": {
+  "hinglish": "AI employee",
+  "english": "AI employee",
+  "hindi": "AI कर्मचारी"
+ },
+ "settings.staff_title": {
+  "hinglish": "Staff",
+  "english": "Staff",
+  "hindi": "स्टाफ़"
+ },
+ "settings.customer_sees_name": {
+  "hinglish": "Customer ko yahi naam dikhta hai",
+  "english": "Customers see this name",
+  "hindi": "ग्राहक को यही नाम दिखता है"
+ },
+ "settings.logo_label": {
+  "hinglish": "Business logo (photo)",
+  "english": "Business logo (photo)",
+  "hindi": "बिज़नेस लोगो (फ़ोटो)"
+ },
+ "settings.logo_hint": {
+  "hinglish": "PNG, JPG ya WebP, 1 MB tak. Logo na ho to naam ke pehle akshar dikhenge.",
+  "english": "PNG, JPG or WebP, up to 1 MB. Without a logo, your name initials are shown.",
+  "hindi": "PNG, JPG या WebP, 1 MB तक। लोगो न हो तो नाम के पहले अक्षर दिखेंगे।"
+ },
+ "settings.business_type": {
+  "hinglish": "Business type",
+  "english": "Business type",
+  "hindi": "व्यवसाय का प्रकार"
+ },
+ "settings.business_type_sub": {
+  "hinglish": "Template isi se banta hai — service/item, slot/delivery, booking/order",
+  "english": "The template comes from this — service/item, slot/delivery, booking/order",
+  "hindi": "टेम्पलेट इसी से बनता है — service/item, slot/delivery, booking/order"
+ },
+ "settings.audience": {
+  "hinglish": "Shop kis ke liye hai",
+  "english": "Who is this shop for",
+  "hindi": "Shop किसके लिए है"
+ },
+ "settings.audience_sub": {
+  "hinglish": "Bot ladies/gents wale sawal ka jawab isi se dega. Na chuno to aisa sawal team ko jayega, bot andaza nahi lagayega.",
+  "english": "The bot answers ladies/gents questions from this. If unset, such questions go to the team; the bot will not guess.",
+  "hindi": "Bot ladies/gents वाले सवाल का जवाब इसी से देगा। न चुनो तो ऐसा सवाल team को जाएगा, bot अंदाज़ा नहीं लगाएगा।"
+ },
+ "settings.audience_mens": {
+  "hinglish": "Sirf gents",
+  "english": "Men only",
+  "hindi": "सिर्फ gents"
+ },
+ "settings.audience_womens": {
+  "hinglish": "Sirf ladies",
+  "english": "Women only",
+  "hindi": "सिर्फ ladies"
+ },
+ "settings.audience_both": {
+  "hinglish": "Dono",
+  "english": "Both",
+  "hindi": "दोनों"
+ },
+ "settings.audience_unset": {
+  "hinglish": "Abhi nahi batana",
+  "english": "Not set yet",
+  "hindi": "अभी नहीं बताना"
+ },
+ "settings.wa_connected_title": {
+  "hinglish": "Connected",
+  "english": "Connected",
+  "hindi": "जुड़ा हुआ"
+ },
+ "settings.wa_partial_title": {
+  "hinglish": "WhatsApp number",
+  "english": "WhatsApp number",
+  "hindi": "WhatsApp नंबर"
+ },
+ "settings.wa_not_connected": {
+  "hinglish": "Abhi connected nahi hai",
+  "english": "Not connected yet",
+  "hindi": "अभी जुड़ा नहीं है"
+ },
+ "settings.wa_window_line": {
+  "hinglish": "{number} · 24h window: {state}",
+  "english": "{number} · 24h window: {state}",
+  "hindi": "{number} · 24h window: {state}"
+ },
+ "settings.wa_number_id": {
+  "hinglish": "Number ID {masked}",
+  "english": "Number ID {masked}",
+  "hindi": "Number ID {masked}"
+ },
+ "settings.wa_open": {
+  "hinglish": "khula hai",
+  "english": "open",
+  "hindi": "खुला है"
+ },
+ "settings.wa_closed": {
+  "hinglish": "band hai",
+  "english": "closed",
+  "hindi": "बंद है"
+ },
+ "settings.wa_last_msg_line": {
+  "hinglish": "Aakhri customer message: {when}",
+  "english": "Last customer message: {when}",
+  "hindi": "आखिरी ग्राहक संदेश: {when}"
+ },
+ "settings.wa_window_until": {
+  "hinglish": "window {when} tak khula hai",
+  "english": "window open until {when}",
+  "hindi": "विंडो {when} तक खुली है"
+ },
+ "settings.wa_template_needed": {
+  "hinglish": "ab message ke liye approved template chahiye hoga",
+  "english": "an approved template is needed to message now",
+  "hindi": "अब संदेश के लिए approved template चाहिए होगा"
+ },
+ "settings.wa_partial_sub": {
+  "hinglish": "Number ID ka saboot ya pehla customer message baki hai — dono milte hi Connected dikhega.",
+  "english": "Proof of the Number ID or the first customer message is still missing — Connected will show once both are there.",
+  "hindi": "Number ID का सबूत या पहला ग्राहक संदेश बाकी है — दोनों मिलते ही Connected दिखेगा।"
+ },
+ "settings.wa_live": {
+  "hinglish": "Live",
+  "english": "Live",
+  "hindi": "Live"
+ },
+ "settings.wa_partial": {
+  "hinglish": "Setup aadha hai",
+  "english": "Setup incomplete",
+  "hindi": "सेटअप अधूरा है"
+ },
+ "settings.wa_not_connected_badge": {
+  "hinglish": "Nahi juda",
+  "english": "Not connected",
+  "hindi": "जुड़ा नहीं"
+ },
+ "settings.failed_msgs": {
+  "hinglish": "Fail hue message",
+  "english": "Failed messages",
+  "hindi": "फ़ेल हुए संदेश"
+ },
+ "settings.failed_some": {
+  "hinglish": "{n} message fail hue hain — Chat screen par dobara bhejne ka button hai",
+  "english": "{n} messages failed — there is a resend button on the Chat screen",
+  "hindi": "{n} संदेश फ़ेल हुए हैं — Chat स्क्रीन पर दोबारा भेजने का बटन है"
+ },
+ "settings.failed_none": {
+  "hinglish": "Koi message fail nahi hua",
+  "english": "No message has failed",
+  "hindi": "कोई संदेश फ़ेल नहीं हुआ"
+ },
+ "settings.wa_connect_guide": {
+  "hinglish": "Meta app dashboard me Use cases → Connect on WhatsApp → Customize → Basic setup kholo, wahan se Phone Number ID copy karke yahan daalo. Phir apne phone se bot ko “Namaste” bhejo — pehla message aate hi connection live ho jayega. Token server par rehta hai, yahan sirf Number ID chahiye.",
+  "english": "In the Meta app dashboard open Use cases → Connect on WhatsApp → Customize → Basic setup, copy the Phone Number ID and paste it here. Then send “Namaste” to the bot from your phone — the connection goes live with the first message. The token stays on the server; only the Number ID is needed here.",
+  "hindi": "Meta app dashboard में Use cases → Connect on WhatsApp → Customize → Basic setup खोलें, वहाँ से Phone Number ID कॉपी करके यहाँ डालें। फिर अपने फ़ोन से बॉट को “Namaste” भेजें — पहला संदेश आते ही कनेक्शन लाइव हो जाएगा। टोकन सर्वर पर रहता है, यहाँ सिर्फ़ Number ID चाहिए।"
+ },
+ "settings.working_hours_sub": {
+  "hinglish": "{type} ke open/close hours + band din",
+  "english": "{type} open/close hours + closed days",
+  "hindi": "{type} के खुलने/बंद होने के घंटे + बंद दिन"
+ },
+ "settings.open_day": {
+  "hinglish": "Khula",
+  "english": "Open",
+  "hindi": "खुला"
+ },
+ "settings.closed_day": {
+  "hinglish": "Band din",
+  "english": "Closed",
+  "hindi": "बंद दिन"
+ },
+ "settings.half_day": {
+  "hinglish": "Aadha din",
+  "english": "Half day",
+  "hindi": "आधा दिन"
+ },
+ "settings.ai_section_sub": {
+  "hinglish": "Band karne par bot chup ho jayega",
+  "english": "Turn it off and the bot goes quiet",
+  "hindi": "बंद करने पर बॉट चुप हो जाएगा"
+ },
+ "settings.ai_on": {
+  "hinglish": "AI chalu hai",
+  "english": "AI is on",
+  "hindi": "AI चालू है"
+ },
+ "settings.ai_on_sub": {
+  "hinglish": "Band karne par bot jawab nahi dega — customer ke message Handoff queue me tumhe dikhenge",
+  "english": "Turn it off and the bot stops replying — customer messages will show in your Handoff queue",
+  "hindi": "बंद करने पर बॉट जवाब नहीं देगा — ग्राहक के संदेश हैंडऑफ कतार में आपको दिखेंगे"
+ },
+ "settings.reminder_title": {
+  "hinglish": "Auto reminder",
+  "english": "Auto reminder",
+  "hindi": "ऑटो रिमाइंडर"
+ },
+ "settings.reminder_sub": {
+  "hinglish": "{action} se pehle customer ko WhatsApp par yaad dilana",
+  "english": "Remind the customer on WhatsApp before the {action}",
+  "hindi": "{action} से पहले ग्राहक को WhatsApp पर याद दिलाना"
+ },
+ "settings.memory_title": {
+  "hinglish": "Customer memory",
+  "english": "Customer memory",
+  "hindi": "ग्राहक मेमोरी"
+ },
+ "settings.memory_sub": {
+  "hinglish": "Customer ki pasand (staff, service, samay) yaad rakhna — band ho to AI kuch yaad nahi rakhega",
+  "english": "Remember customer preferences (staff, service, time) — when off, the AI remembers nothing",
+  "hindi": "ग्राहक की पसंद (स्टाफ़, सेवा, समय) याद रखना — बंद हो तो AI कुछ याद नहीं रखेगा"
+ },
+ "settings.coming_soon": {
+  "hinglish": "Jald aa raha hai",
+  "english": "Coming soon",
+  "hindi": "जल्द आ रहा है"
+ },
+ "settings.coming_soon_sub": {
+  "hinglish": "Ye features abhi band hain — chalu hote hi yahin switch milega.",
+  "english": "These features are off for now — the switch will appear here when they go live.",
+  "hindi": "ये फ़ीचर अभी बंद हैं — चालू होते ही यहाँ स्विच मिलेगा।"
+ },
+ "settings.voice_title": {
+  "hinglish": "Voice jawab",
+  "english": "Voice replies",
+  "hindi": "आवाज़ जवाब"
+ },
+ "settings.voice_sub": {
+  "hinglish": "Customer voice bheje to AI voice me jawab de — ye feature abhi chalu nahi hai",
+  "english": "When a customer sends a voice note, the AI replies by voice — this feature is not live yet",
+  "hindi": "ग्राहक आवाज़ भेजे तो AI आवाज़ में जवाब दे — यह फ़ीचर अभी चालू नहीं है"
+ },
+ "settings.photo_title": {
+  "hinglish": "Photo samajhna",
+  "english": "Understand photos",
+  "hindi": "फ़ोटो समझना"
+ },
+ "settings.photo_sub": {
+  "hinglish": "Customer photo bheje to AI pehchane — ye feature abhi chalu nahi hai",
+  "english": "When a customer sends a photo, the AI recognises it — this feature is not live yet",
+  "hindi": "ग्राहक फ़ोटो भेजे तो AI पहचाने — यह फ़ीचर अभी चालू नहीं है"
+ },
+ "settings.discount_limit": {
+  "hinglish": "Discount limit",
+  "english": "Discount limit",
+  "hindi": "छूट की सीमा"
+ },
+ "settings.discount_limit_sub": {
+  "hinglish": "Isse bada discount Admin approval ke bina nahi hoga",
+  "english": "A bigger discount won't happen without Admin approval",
+  "hindi": "इससे बड़ी छूट एडमिन मंज़ूरी के बिना नहीं होगी"
+ },
+ "settings.reply_language_note": {
+  "hinglish": "AI customer ki bhasha me jawab deta hai — Hinglish, English ya Hindi, apne aap.",
+  "english": "The AI replies in the customer's language — Hinglish, English or Hindi, on its own.",
+  "hindi": "AI ग्राहक की भाषा में जवाब देता है — हिंग्लिश, अंग्रेज़ी या हिन्दी, अपने आप।"
+ },
+ "settings.booking_section": {
+  "hinglish": "Booking settings",
+  "english": "Booking settings",
+  "hindi": "बुकिंग सेटिंग्स"
+ },
+ "settings.booking_section_sub": {
+  "hinglish": "Slot inhi niyamon se bante hain",
+  "english": "Slots are made by these rules",
+  "hindi": "स्लॉट इन्हीं नियमों से बनते हैं"
+ },
+ "settings.min_lead": {
+  "hinglish": "Booking kitni der pehle",
+  "english": "Minimum booking lead time",
+  "hindi": "बुकिंग कितनी देर पहले"
+ },
+ "settings.min_lead_sub": {
+  "hinglish": "Customer isse kam samay pehle ki booking nahi kar sakta (minute)",
+  "english": "Customers can't book closer than this (minutes)",
+  "hindi": "ग्राहक इससे कम समय पहले की बुकिंग नहीं कर सकता (मिनट)"
+ },
+ "settings.buffer": {
+  "hinglish": "Do booking ke beech ka samay",
+  "english": "Gap between bookings",
+  "hindi": "दो बुकिंग के बीच का समय"
+ },
+ "settings.buffer_sub": {
+  "hinglish": "Ek booking ke baad itna khali samay rahega (minute)",
+  "english": "This much free time stays after each booking (minutes)",
+  "hindi": "एक बुकिंग के बाद इतना खाली समय रहेगा (मिनट)"
+ },
+ "settings.approval_alert": {
+  "hinglish": "Approval alert",
+  "english": "Approval alert",
+  "hindi": "मंज़ूरी की सूचना"
+ },
+ "settings.approval_alert_sub": {
+  "hinglish": "Bada discount approval maange to dashboard par sound + toast se batao",
+  "english": "Alert on the dashboard with sound + toast when a big discount needs approval",
+  "hindi": "बड़ी छूट मंज़ूरी मांगे तो डैशबोर्ड पर आवाज़ + सूचना से बताएँ"
+ },
+ "settings.lead_alert": {
+  "hinglish": "Naya lead alert",
+  "english": "New lead alert",
+  "hindi": "नई लीड की सूचना"
+ },
+ "settings.lead_alert_sub": {
+  "hinglish": "Garam lead aaye to dashboard par batao",
+  "english": "Alert on the dashboard when a hot lead arrives",
+  "hindi": "गरम लीड आए तो डैशबोर्ड पर बताएँ"
+ },
+ "settings.handoff_alert": {
+  "hinglish": "Handoff alert",
+  "english": "Handoff alert",
+  "hindi": "हैंडऑफ की सूचना"
+ },
+ "settings.handoff_alert_sub": {
+  "hinglish": "Customer insaan maange to dashboard par batao",
+  "english": "Alert on the dashboard when a customer asks for a human",
+  "hindi": "ग्राहक इंसान मांगे तो डैशबोर्ड पर बताएँ"
+ },
+ "settings.morning_report": {
+  "hinglish": "Roz subah report",
+  "english": "Daily morning report",
+  "hindi": "रोज़ सुबह रिपोर्ट"
+ },
+ "settings.sound_motion": {
+  "hinglish": "Sound aur motion",
+  "english": "Sound and motion",
+  "hindi": "आवाज़ और मोशन"
+ },
+ "settings.admin_only": {
+  "hinglish": "Sirf Admin ke liye",
+  "english": "For Admin only",
+  "hindi": "सिर्फ़ एडमिन के लिए"
+ },
+ "settings.sound": {
+  "hinglish": "Sound",
+  "english": "Sound",
+  "hindi": "आवाज़"
+ },
+ "settings.sound_sub": {
+  "hinglish": "Dashboard ke important event par sound baje (default chalu hai)",
+  "english": "A sound plays on important dashboard events (on by default)",
+  "hindi": "डैशबोर्ड के ज़रूरी इवेंट पर आवाज़ बजेगी (डिफ़ॉल्ट चालू है)"
+ },
+ "settings.volume": {
+  "hinglish": "Volume",
+  "english": "Volume",
+  "hindi": "आवाज़ की तेज़ी"
+ },
+ "settings.volume_sub": {
+  "hinglish": "Sound kitna tez ho",
+  "english": "How loud the sound is",
+  "hindi": "आवाज़ कितनी तेज़ हो"
+ },
+ "settings.sound_test": {
+  "hinglish": "Sound suno",
+  "english": "Hear the sound",
+  "hindi": "आवाज़ सुनें"
+ },
+ "settings.sound_test_sub": {
+  "hinglish": "Kisi bhi button ko dabao — wahi sound bajega jo asal event par bajta hai",
+  "english": "Tap any button — the same sound plays as on the real event",
+  "hindi": "किसी भी बटन को दबाएँ — वही आवाज़ बजेगी जो असली इवेंट पर बजती है"
+ },
+ "settings.snd_booking": {
+  "hinglish": "Nayi Booking",
+  "english": "New booking",
+  "hindi": "नई बुकिंग"
+ },
+ "settings.snd_message": {
+  "hinglish": "Naya Message",
+  "english": "New message",
+  "hindi": "नया संदेश"
+ },
+ "settings.snd_success": {
+  "hinglish": "Success",
+  "english": "Success",
+  "hindi": "सफलता"
+ },
+ "settings.snd_approval": {
+  "hinglish": "Approval Alert",
+  "english": "Approval alert",
+  "hindi": "मंज़ूरी अलर्ट"
+ },
+ "settings.snd_handoff": {
+  "hinglish": "Handoff Alert",
+  "english": "Handoff alert",
+  "hindi": "हैंडऑफ अलर्ट"
+ },
+ "settings.snd_error": {
+  "hinglish": "Error",
+  "english": "Error",
+  "hindi": "एरर"
+ },
+ "settings.snd_order": {
+  "hinglish": "Order / Payment",
+  "english": "Order / Payment",
+  "hindi": "ऑर्डर / पेमेंट"
+ },
+ "settings.snd_report": {
+  "hinglish": "Subah Report",
+  "english": "Morning report",
+  "hindi": "सुबह रिपोर्ट"
+ },
+ "settings.motion": {
+  "hinglish": "Motion",
+  "english": "Motion",
+  "hindi": "मोशन"
+ },
+ "settings.motion_sub": {
+  "hinglish": "Screen badalne ki animation",
+  "english": "Screen-change animation",
+  "hindi": "स्क्रीन बदलने की एनिमेशन"
+ },
+ "settings.motion_full": {
+  "hinglish": "Full",
+  "english": "Full",
+  "hindi": "फुल"
+ },
+ "settings.motion_less": {
+  "hinglish": "Kam",
+  "english": "Less",
+  "hindi": "कम"
+ },
+ "settings.save_changes": {
+  "hinglish": "Badlav save karo",
+  "english": "Save changes",
+  "hindi": "बदलाव सेव करें"
+ },
+ "settings.ui_language_sub": {
+  "hinglish": "Dashboard ki screen ki bhasha",
+  "english": "The dashboard screen's language",
+  "hindi": "डैशबोर्ड की स्क्रीन की भाषा"
+ },
+ "settings.ui_language_save": {
+  "hinglish": "Bhasha save karo",
+  "english": "Save language",
+  "hindi": "भाषा सेव करें"
+ },
+ "settings.special_holiday": {
+  "hinglish": "Khaas chhutti (tarikh)",
+  "english": "Special holiday (date)",
+  "hindi": "ख़ास छुट्टी (तारीख़)"
+ },
+ "settings.weekly_closed_hint": {
+  "hinglish": "Hafte ka band din Working Hours se set hota hai",
+  "english": "The weekly closed day is set in Working Hours",
+  "hindi": "हफ़्ते का बंद दिन काम के घंटों से तय होता है"
+ },
+ "settings.special_holiday_row": {
+  "hinglish": "Khaas chhutti — is din booking nahi hogi",
+  "english": "Special holiday — no bookings on this day",
+  "hindi": "ख़ास छुट्टी — इस दिन बुकिंग नहीं होगी"
+ },
+ "settings.remove": {
+  "hinglish": "Hatao",
+  "english": "Remove",
+  "hindi": "हटाएँ"
+ },
+ "settings.no_special_holiday": {
+  "hinglish": "Koi khaas chhutti nahi hai",
+  "english": "No special holidays",
+  "hindi": "कोई ख़ास छुट्टी नहीं है"
+ },
+ "settings.weekly_closed_prefix": {
+  "hinglish": "Hafte ka band din:",
+  "english": "Weekly closed day:",
+  "hindi": "हफ़्ते का बंद दिन:"
+ },
+ "settings.add_special_holiday": {
+  "hinglish": "Khaas chhutti jodo",
+  "english": "Add a special holiday",
+  "hindi": "ख़ास छुट्टी जोड़ें"
+ },
+ "settings.special_holiday_date": {
+  "hinglish": "Khaas chhutti ki date",
+  "english": "Special holiday date",
+  "hindi": "ख़ास छुट्टी की तारीख़"
+ },
+ "settings.special_holiday_owner_only": {
+  "hinglish": "Khaas chhutti badalna sirf owner kar sakta hai.",
+  "english": "Only the owner can change special holidays.",
+  "hindi": "ख़ास छुट्टी बदलना सिर्फ़ मालिक कर सकता है।"
+ },
+ "settings.staff_section": {
+  "hinglish": "Staff",
+  "english": "Staff",
+  "hindi": "स्टाफ़"
+ },
+ "settings.people_suffix": {
+  "hinglish": "log",
+  "english": "people",
+  "hindi": "लोग"
+ },
+ "settings.all_staff_hint": {
+  "hinglish": "Jis service par kisi ka tick nahi hai, wo service sab staff kar sakte hain: {names}. Kisi ek ko rokna ho to baaki staff par tick karo.",
+  "english": "A service with no ticks can be done by all staff: {names}. To limit it, tick the other staff.",
+  "hindi": "जिस सेवा पर किसी का टिक नहीं है, वो सेवा सब स्टाफ़ कर सकते हैं: {names}। किसी एक को रोकना हो तो बाकी स्टाफ़ पर टिक करें।"
+ },
+ "settings.break_word": {
+  "hinglish": "Break",
+  "english": "Break",
+  "hindi": "ब्रेक"
+ },
+ "settings.staff_services_title": {
+  "hinglish": "{name} kya-kya karta hai",
+  "english": "Services {name} does",
+  "hindi": "{name} क्या-क्या करता है"
+ },
+ "settings.staff_services_hint": {
+  "hinglish": "Tick karo — koi tick nahi matlab sab services",
+  "english": "Tick the services — no tick means all services",
+  "hindi": "टिक करें — कोई टिक नहीं मतलब सारी सेवाएँ"
+ },
+ "settings.staff_services_save": {
+  "hinglish": "Services save karo",
+  "english": "Save services",
+  "hindi": "सेवाएँ सेव करें"
+ },
+ "settings.break_title": {
+  "hinglish": "{name} ka break",
+  "english": "{name}'s break",
+  "hindi": "{name} का ब्रेक"
+ },
+ "settings.break_start_label": {
+  "hinglish": "Break shuru",
+  "english": "Break starts",
+  "hindi": "ब्रेक शुरू"
+ },
+ "settings.break_end": {
+  "hinglish": "Break khatm",
+  "english": "Break ends",
+  "hindi": "ब्रेक खत्म"
+ },
+ "settings.break_save": {
+  "hinglish": "Break save karo",
+  "english": "Save break",
+  "hindi": "ब्रेक सेव करें"
+ },
+ "settings.break_note": {
+  "hinglish": "Break roz same rahega. Dono time khali karke save karne se break hat jayega.",
+  "english": "The break stays the same every day. Save with both times empty to remove the break.",
+  "hindi": "ब्रेक रोज़ एक जैसा रहेगा। दोनों समय खाली करके सेव करने से ब्रेक हट जाएगा।"
+ },
+ "settings.staff_deactivate": {
+  "hinglish": "Staff band karo",
+  "english": "Deactivate staff",
+  "hindi": "स्टाफ़ बंद करें"
+ },
+ "settings.staff_deactivate_confirm": {
+  "hinglish": "{name} ko band kar dein? Nayi booking inhe nahi milegi.",
+  "english": "Deactivate {name}? They will not get new bookings.",
+  "hindi": "{name} को बंद कर दें? नई बुकिंग इन्हें नहीं मिलेगी।"
+ },
+ "settings.no_staff": {
+  "hinglish": "Abhi koi staff nahi hai",
+  "english": "No staff yet",
+  "hindi": "अभी कोई स्टाफ़ नहीं है"
+ },
+ "settings.add_staff_label": {
+  "hinglish": "Naya staff jodo",
+  "english": "Add new staff",
+  "hindi": "नया स्टाफ़ जोड़ें"
+ },
+ "settings.staff_name_ph": {
+  "hinglish": "Staff ka naam",
+  "english": "Staff name",
+  "hindi": "स्टाफ़ का नाम"
+ },
+ "settings.staff_owner_only": {
+  "hinglish": "Staff jodna sirf owner kar sakta hai.",
+  "english": "Only the owner can add staff.",
+  "hindi": "स्टाफ़ जोड़ना सिर्फ़ मालिक कर सकता है।"
+ },
+ "settings.dashboard_access": {
+  "hinglish": "Dashboard access",
+  "english": "Dashboard access",
+  "hindi": "डैशबोर्ड पहुँच"
+ },
+ "settings.team_login": {
+  "hinglish": "Team login",
+  "english": "Team login",
+  "hindi": "टीम लॉगिन"
+ },
+ "settings.team_created": {
+  "hinglish": "bana {date}",
+  "english": "created {date}",
+  "hindi": "बना {date}"
+ },
+ "settings.team_you": {
+  "hinglish": "tum",
+  "english": "you",
+  "hindi": "आप"
+ },
+ "settings.team_last_login": {
+  "hinglish": "Aakhri login: {when}",
+  "english": "Last login: {when}",
+  "hindi": "आख़िरी लॉगिन: {when}"
+ },
+ "settings.new_password_suffix": {
+  "hinglish": "ka naya password",
+  "english": "'s new password",
+  "hindi": "का नया पासवर्ड"
+ },
+ "settings.change_password_btn": {
+  "hinglish": "Password badlo",
+  "english": "Change password",
+  "hindi": "पासवर्ड बदलें"
+ },
+ "settings.remove_access": {
+  "hinglish": "Access hatao",
+  "english": "Remove access",
+  "hindi": "पहुँच हटाएँ"
+ },
+ "settings.create_team_login": {
+  "hinglish": "Team login banao — username",
+  "english": "Create a team login — username",
+  "hindi": "टीम लॉगिन बनाएँ — यूज़रनेम"
+ },
+ "settings.create_team_login_btn": {
+  "hinglish": "Team login banao",
+  "english": "Create team login",
+  "hindi": "टीम लॉगिन बनाएँ"
+ },
+ "settings.team_note": {
+  "hinglish": "Team login se dashboard use ho sakega. Approvals, price aur settings ke badlav sirf owner karega. Koi password bhool jaye to yahin se naya password de do.",
+  "english": "Team logins can use the dashboard. Only the owner can change approvals, prices and settings. If someone forgets their password, set a new one from here.",
+  "hindi": "टीम लॉगिन से डैशबोर्ड इस्तेमाल होगा। मंज़ूरी, कीमत और सेटिंग्स के बदलाव सिर्फ़ मालिक करेगा। कोई पासवर्ड भूल जाए तो यहीं से नया पासवर्ड दे दें।"
+ },
+ "settings.access_owner_only": {
+  "hinglish": "Dashboard access sirf owner sambhal sakta hai.",
+  "english": "Only the owner can manage dashboard access.",
+  "hindi": "डैशबोर्ड पहुँच सिर्फ़ मालिक संभाल सकता है।"
+ },
+ "settings.own_password": {
+  "hinglish": "Apna login password",
+  "english": "Your login password",
+  "hindi": "अपना लॉगिन पासवर्ड"
+ },
+ "settings.old_password": {
+  "hinglish": "Purana password",
+  "english": "Old password",
+  "hindi": "पुराना पासवर्ड"
+ },
+ "settings.old_password_ph": {
+  "hinglish": "Abhi wala password",
+  "english": "Current password",
+  "hindi": "अभी वाला पासवर्ड"
+ },
+ "settings.new_password": {
+  "hinglish": "Naya password",
+  "english": "New password",
+  "hindi": "नया पासवर्ड"
+ },
+ "settings.new_password_ph": {
+  "hinglish": "Naya password (kam se kam 8 akshar)",
+  "english": "New password (at least 8 characters)",
+  "hindi": "नया पासवर्ड (कम से कम 8 अक्षर)"
+ },
+ "settings.new_password2": {
+  "hinglish": "Naya password dobara likho",
+  "english": "Type the new password again",
+  "hindi": "नया पासवर्ड फिर लिखें"
+ },
+ "settings.new_password2_ph": {
+  "hinglish": "Wahi naya password dobara",
+  "english": "Same new password again",
+  "hindi": "वही नया पासवर्ड दोबारा"
+ },
+ "settings.password_note": {
+  "hinglish": "Password badalne ke baad is device ka login chalta rahega; naya login naye password se hoga.",
+  "english": "After changing the password, this device stays logged in; new logins will use the new password.",
+  "hindi": "पासवर्ड बदलने के बाद इस डिवाइस का लॉगिन चलता रहेगा; नया लॉगिन नए पासवर्ड से होगा।"
+ },
+ "settings.data_security": {
+  "hinglish": "Data aur suraksha",
+  "english": "Data and security",
+  "hindi": "डेटा और सुरक्षा"
+ },
+ "settings.open_test_chat": {
+  "hinglish": "Test Chat kholo",
+  "english": "Open Test Chat",
+  "hindi": "टेस्ट चैट खोलें"
+ },
+ "settings.see_onboarding": {
+  "hinglish": "Onboarding dekho",
+  "english": "See onboarding",
+  "hindi": "ऑनबोर्डिंग देखें"
+ },
+ "settings.see_onboarding_sub": {
+  "hinglish": "Setup ke 4 kadam",
+  "english": "The 4 setup steps",
+  "hindi": "सेटअप के 4 चरण"
+ },
+ "settings.ai_off_confirm": {
+  "hinglish": "AI band kar dein? Customer ke message Handoff queue me aayenge, AI jawab nahi dega.",
+  "english": "Turn AI off? Customer messages will go to the Handoff queue; AI will not reply.",
+  "hindi": "AI बंद कर दें? ग्राहक के मैसेज हैंडऑफ़ कतार में आएंगे, AI जवाब नहीं देगा।"
+ },
+ "settings.staff_active": {
+  "hinglish": "Chalu",
+  "english": "Active",
+  "hindi": "चालू"
+ },
+ "settings.staff_inactive": {
+  "hinglish": "Band",
+  "english": "Inactive",
+  "hindi": "बंद"
+ }
+};
+
+const EXTRA: Record<string, Record<Lang, string>> = {
+  saved: { hinglish: 'Save ho gaya', english: 'Saved', hindi: 'सेव हो गया' },
+  edit: { hinglish: 'Edit', english: 'Edit', hindi: 'बदलें' },
+  biz_name: { hinglish: 'Business naam', english: 'Business name', hindi: 'बिज़नेस का नाम' },
+  phone: { hinglish: 'Phone', english: 'Phone', hindi: 'फ़ोन' },
+  phone_ph: { hinglish: 'Apna business phone', english: 'Your business phone', hindi: 'अपना बिज़नेस फ़ोन' },
+  address: { hinglish: 'Address', english: 'Address', hindi: 'पता' },
+  address_ph: { hinglish: 'Dukaan ka address', english: 'Shop address', hindi: 'दुकान का पता' },
+  logo_web: {
+    hinglish: 'Logo web dashboard se lagta hai — app me abhi logo upload nahi hai.',
+    english: 'The logo is set from the web dashboard — logo upload is not in the app yet.',
+    hindi: 'लोगो वेब डैशबोर्ड से लगता है — ऐप में अभी लोगो अपलोड नहीं है।',
+  },
+  wa_web_note: {
+    hinglish: 'WhatsApp connect/change web dashboard se hota hai — app me sirf asal status dikhta hai.',
+    english: 'WhatsApp connect/change happens on the web dashboard — the app only shows the real status.',
+    hindi: 'WhatsApp कनेक्ट/बदलाव वेब डैशबोर्ड से होता है — ऐप में सिर्फ़ असली स्थिति दिखती है।',
+  },
+  on: { hinglish: 'Chalu', english: 'On', hindi: 'चालू' },
+  off: { hinglish: 'Band', english: 'Off', hindi: 'बंद' },
+  morning_sub: {
+    hinglish: 'Dashboard kholne par subah ki report ka chime — din me ek baar. WhatsApp par report Step 6 me aayegi',
+    english: 'Morning report chime when the dashboard opens — once a day. The WhatsApp report comes in Step 6',
+    hindi: 'डैशबोर्ड खोलने पर सुबह की रिपोर्ट का चाइम — दिन में एक बार। WhatsApp रिपोर्ट Step 6 में आएगी',
+  },
+  add_staff: { hinglish: 'Staff jodo', english: 'Add staff', hindi: 'स्टाफ़ जोड़ें' },
+  username_ph: { hinglish: 'Username (3-32 akshar)', english: 'Username (3-32 characters)', hindi: 'यूज़रनेम (3-32 अक्षर)' },
+  password: { hinglish: 'Password', english: 'Password', hindi: 'पासवर्ड' },
+  password_ph: { hinglish: 'Password (kam se kam 8 akshar)', english: 'Password (at least 8 characters)', hindi: 'पासवर्ड (कम से कम 8 अक्षर)' },
+  password2: { hinglish: 'Password dobara likho', english: 'Type the password again', hindi: 'पासवर्ड दोबारा लिखें' },
+  password2_ph: { hinglish: 'Wahi password dobara', english: 'Same password again', hindi: 'वही पासवर्ड दोबारा' },
+  pw_mismatch: { hinglish: 'Dono password ek jaise nahi hain', english: 'The two passwords do not match', hindi: 'दोनों पासवर्ड एक जैसे नहीं हैं' },
+  pw_short: { hinglish: 'Password kam se kam 8 akshar ka rakho', english: 'Password must be at least 8 characters', hindi: 'पासवर्ड कम से कम 8 अक्षर का रखें' },
+  required: { hinglish: 'Ye khana bharna zaroori hai', english: 'This field is required', hindi: 'यह खाना भरना ज़रूरी है' },
+  bad_time: { hinglish: 'Time HH:MM me likho, jaise 10:00', english: 'Write time as HH:MM, e.g. 10:00', hindi: 'समय HH:MM में लिखें, जैसे 10:00' },
+  bad_date: { hinglish: 'Date YYYY-MM-DD me likho, jaise 2026-12-31', english: 'Write date as YYYY-MM-DD, e.g. 2026-12-31', hindi: 'तारीख़ YYYY-MM-DD में लिखें, जैसे 2026-12-31' },
+  bad_number: { hinglish: 'Sahi number likho', english: 'Enter a valid number', hindi: 'सही नंबर लिखें' },
+  team_remove_confirm: {
+    hinglish: '{username} ka dashboard access hata dein? Iske baad ye login nahi kar payega.',
+    english: 'Remove dashboard access for {username}? They will not be able to log in after this.',
+    hindi: '{username} का डैशबोर्ड एक्सेस हटा दें? इसके बाद यह लॉगिन नहीं कर पाएगा।',
+  },
+  data_note: {
+    hinglish: 'Customer ka data sirf tumhare business ke liye hai — doosre business ka data kabhi nahi dikhta. Demo data reset ka asal raasta abhi nahi bana hai, isliye yahan reset button nahi rakha. Reset Step 7 hardening ke saath aayega.',
+    english: "Customer data is only for your business — another business's data is never shown. There is no real demo-data reset path yet, so there is no reset button here. Reset will come with Step 7 hardening.",
+    hindi: 'ग्राहक का डेटा सिर्फ़ आपके बिज़नेस के लिए है — दूसरे बिज़नेस का डेटा कभी नहीं दिखता। डेमो डेटा रीसेट का असली रास्ता अभी नहीं बना है, इसलिए यहाँ रीसेट बटन नहीं रखा। रीसेट Step 7 हार्डनिंग के साथ आएगा।',
+  },
+  back: { hinglish: 'Peeche', english: 'Back', hindi: 'पीछे' },
+  owner_only: { hinglish: 'Sirf owner badal sakta hai', english: 'Only the owner can change this', hindi: 'सिर्फ़ मालिक बदल सकता है' },
+  test_chat_sub: { hinglish: 'AI employee ko khud parakho', english: 'Test the AI employee yourself', hindi: 'AI कर्मचारी को ख़ुद परखें' },
+};
+
+// --- Defensive data reading: backend field naam thode alag ho sakte
+// hain, isliye har value kai sambhav naamon se padhi jati hai. ---
+type Obj = Record<string, unknown>;
+const obj = (v: unknown): Obj => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Obj) : {});
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const str = (o: Obj, ...keys: string[]): string => {
+  for (const k of keys) if (typeof o[k] === 'string' && o[k]) return o[k] as string;
+  for (const k of keys) if (typeof o[k] === 'number') return String(o[k]);
+  return '';
+};
+const num = (o: Obj, ...keys: string[]): number | null => {
+  for (const k of keys) {
+    if (typeof o[k] === 'number' && Number.isFinite(o[k])) return o[k] as number;
+    if (typeof o[k] === 'string' && o[k] !== '' && Number.isFinite(Number(o[k]))) return Number(o[k]);
+  }
+  return null;
+};
+const bool = (o: Obj, ...keys: string[]): boolean | null => {
+  for (const k of keys) {
+    if (typeof o[k] === 'boolean') return o[k] as boolean;
+    if (o[k] === 1 || o[k] === '1' || o[k] === 'true') return true;
+    if (o[k] === 0 || o[k] === '0' || o[k] === 'false') return false;
+  }
+  return null;
+};
+
+interface HourRow { key: string; label: string; open: string; close: string; closed: boolean; half: boolean }
+const DAYS: [string, string][] = [
+  ['mon', 'Monday'], ['tue', 'Tuesday'], ['wed', 'Wednesday'], ['thu', 'Thursday'],
+  ['fri', 'Friday'], ['sat', 'Saturday'], ['sun', 'Sunday'],
+];
+function parseHours(raw: unknown): HourRow[] {
+  const rows = Array.isArray(raw) ? raw : arr(obj(raw).rows ?? obj(raw).days);
+  const byKey = new Map<string, Obj>();
+  rows.forEach((r, i) => {
+    const o = obj(r);
+    const key = str(o, 'key', 'day', 'weekday').toLowerCase().slice(0, 3) || DAYS[i]?.[0] || '';
+    if (key) byKey.set(key, o);
+  });
+  if (!Array.isArray(raw) && raw && typeof raw === 'object') {
+    for (const [k, v] of Object.entries(obj(raw))) {
+      if (v && typeof v === 'object') byKey.set(k.toLowerCase().slice(0, 3), obj(v));
+    }
+  }
+  return DAYS.map(([key, label]) => {
+    const o = byKey.get(key) ?? {};
+    return {
+      key,
+      label: str(o, 'label', 'day_label') || label,
+      open: str(o, 'open', 'open_time', 'opens_at') || '10:00',
+      close: str(o, 'close', 'close_time', 'closes_at') || '19:00',
+      closed: bool(o, 'closed', 'is_closed') ?? false,
+      half: bool(o, 'half', 'half_day') ?? false,
+    };
+  });
+}
+
+interface StaffItem {
+  id: string; name: string; active: boolean; stateLabel: string; timing: string;
+  breakStart: string; breakEnd: string; serviceIds: string[];
+}
+interface TeamItem {
+  id: string; username: string; role: string; roleLabel: string;
+  created: string; lastLogin: string; isSelf: boolean;
+}
+
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export function SettingsScreen({
+  onBack,
+  onOpenTestChat,
+  onOpenSetup,
+  onLogout,
+}: {
+  onBack?: () => void;
+  onOpenTestChat?: () => void;
+  onOpenSetup?: () => void;
+  onLogout?: () => void;
+} = {}) {
+  const { lang, setLang, t } = useI18n();
+  const { showToast } = useToast();
+  const actionError = useActionError();
+  const qc = useQueryClient();
+  const { state } = useSession();
+  const user = state.status === 'signedIn' ? state.user : null;
+  const isOwner = user?.role === 'owner';
+
+  const s = useCallback(
+    (key: string, vars?: Record<string, string>) => {
+      let text = STRINGS[key]?.[lang] ?? EXTRA[key]?.[lang] ?? STRINGS[key]?.english ?? EXTRA[key]?.english;
+      if (!text) return t(key, vars);
+      if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, v);
+      return text;
+    },
+    [lang, t],
+  );
+
+  const q = useQuery({
+    queryKey: ['settings'],
+    queryFn: () => apiRequest<Obj>('/settings'),
+  });
+  const data = obj(q.data);
+  const profile = obj(data.profile ?? data.business);
+  const whatsapp = obj(data.whatsapp ?? data.wa);
+  const togglesSrc = { ...obj(data.ai), ...obj(data.notifications), ...obj(data.toggles) };
+  const bookingSrc = { ...data, ...obj(data.booking) };
+  const prefs = { ...data, ...obj(data.preferences), ...obj(data.ui_preferences), ...obj(data.sound_motion) };
+
+  const bizType = str(profile, 'biz_type', 'type', 'business_type') || str(data, 'biz_type', 'type') || 'salon';
+  const staff: StaffItem[] = arr(data.staff).map((r) => {
+    const o = obj(r);
+    const active = bool(o, 'active', 'is_active') ?? true;
+    return {
+      id: str(o, 'id'),
+      name: str(o, 'name'),
+      active,
+      stateLabel: str(o, 'state_label') || s(active ? 'settings.staff_active' : 'settings.staff_inactive'),
+      timing: str(o, 'timing_label', 'timing'),
+      breakStart: str(o, 'break_start'),
+      breakEnd: str(o, 'break_end'),
+      serviceIds: arr(o.service_ids).map(String),
+    };
+  });
+  const servicesAll = arr(data.services_all ?? data.services).map((r) => {
+    const o = obj(r);
+    return { id: str(o, 'id'), name: str(o, 'name') };
+  }).filter((x) => x.id && x.name);
+  const unmapped = arr(data.unmapped_services).map(String).filter(Boolean);
+  const closedDays = arr(data.closed_days ?? data.closed_dates).map((r) =>
+    typeof r === 'string' ? { date: r, label: r } : { date: str(obj(r), 'date', 'closed_date'), label: str(obj(r), 'label', 'date', 'closed_date') },
+  ).filter((x) => x.date);
+  const team: TeamItem[] = arr(data.team ?? data.team_logins).map((r) => {
+    const o = obj(r);
+    const role = str(o, 'role') || 'staff';
+    return {
+      id: str(o, 'id'),
+      username: str(o, 'username'),
+      role,
+      roleLabel: str(o, 'role_label') || (role === 'owner' ? 'Admin' : 'Dashboard access'),
+      created: str(o, 'created_label', 'created_at'),
+      lastLogin: str(o, 'last_login_label', 'last_login_at') || '—',
+      isSelf: bool(o, 'is_self') ?? (!!user && str(o, 'username') === user.username),
+    };
+  });
+
+  // Form state — data aate hi ek baar bharta hai; save ke baad refetch
+  // user ke aadhe badlav ko nahi udata.
+  const [profileEdit, setProfileEdit] = useState(false);
+  const [pName, setPName] = useState('');
+  const [pPhone, setPPhone] = useState('');
+  const [pAddress, setPAddress] = useState('');
+  const [pType, setPType] = useState('salon');
+  const [audience, setAudience] = useState('');
+  const [hours, setHours] = useState<HourRow[]>(() => parseHours(null));
+  const [tg, setTg] = useState({
+    ai: true, reminder: true, memory: false, voice: false, photo: false,
+    approval: true, lead: true, handoff: true, morning: true,
+  });
+  const [discount, setDiscount] = useState(0);
+  const [minLead, setMinLead] = useState('0');
+  const [bufferMin, setBufferMin] = useState('0');
+  const [newHoliday, setNewHoliday] = useState('');
+  const [newStaff, setNewStaff] = useState('');
+  const [staffEdits, setStaffEdits] = useState<Record<string, { breakStart: string; breakEnd: string; serviceIds: string[] }>>({});
+  const [teamUser, setTeamUser] = useState('');
+  const [teamPw, setTeamPw] = useState('');
+  const [teamPw2, setTeamPw2] = useState('');
+  const [teamPwEdits, setTeamPwEdits] = useState<Record<string, { pw: string; pw2: string; open: boolean }>>({});
+  const [curPw, setCurPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [newPw2, setNewPw2] = useState('');
+  const [sound, setSound] = useState(true);
+  const [volume, setVolume] = useState(70);
+  const [motion, setMotion] = useState<'full' | 'kam'>('full');
+  const [confirm, setConfirm] = useState<{ title: string; message: string; label: string; run: () => void } | null>(null);
+
+  const inited = useRef(false);
+  useEffect(() => {
+    if (!q.data || inited.current) return;
+    inited.current = true;
+    setPName(str(profile, 'name', 'business_name'));
+    setPPhone(str(profile, 'phone'));
+    setPAddress(str(profile, 'address'));
+    setPType(bizType);
+    setAudience(str(profile, 'audience') || str(data, 'audience'));
+    setHours(parseHours(data.hours ?? data.working_hours));
+    setTg({
+      ai: bool(togglesSrc, 'ai_active', 'ai_enabled', 'enabled') ?? true,
+      reminder: bool(togglesSrc, 'reminder', 'reminders') ?? true,
+      memory: bool(togglesSrc, 'memory') ?? false,
+      voice: bool(togglesSrc, 'voice') ?? false,
+      photo: bool(togglesSrc, 'photo') ?? false,
+      approval: bool(togglesSrc, 'approval_alert') ?? true,
+      lead: bool(togglesSrc, 'lead_alert') ?? true,
+      handoff: bool(togglesSrc, 'handoff_alert') ?? true,
+      morning: bool(togglesSrc, 'morning_report') ?? true,
+    });
+    setDiscount(num(data, 'discount_limit', 'discount_limit_inr') ?? num(togglesSrc, 'discount_limit_inr', 'discount_limit') ?? 0);
+    setMinLead(String(num(bookingSrc, 'min_lead_minutes', 'booking_min_lead_minutes') ?? 0));
+    setBufferMin(String(num(bookingSrc, 'buffer_min', 'booking_buffer_min') ?? 0));
+    const vol = num(prefs, 'volume', 'sound_volume');
+    if (vol !== null) setVolume(Math.min(100, Math.max(0, vol)));
+    const mot = str(prefs, 'motion');
+    if (mot === 'kam' || mot === 'less') setMotion('kam');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [q.data]);
+
+  useEffect(() => {
+    isSoundOn().then(setSound).catch(() => undefined);
+    AsyncStorage.multiGet(['m7.sound_volume', 'm7.motion'])
+      .then((pairs) => {
+        for (const [k, v] of pairs) {
+          if (k === 'm7.sound_volume' && v && Number.isFinite(Number(v))) setVolume(Math.min(100, Math.max(0, Number(v))));
+          if (k === 'm7.motion' && (v === 'kam' || v === 'full')) setMotion(v);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  // Har action ka apna busy/success/error — double-tap lock ref se.
+  const [btnState, setBtnState] = useState<Record<string, FxButtonState>>({});
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const lock = useRef(new Set<string>());
+  const run = useCallback(
+    async (key: string, fn: () => Promise<void>, successMsg?: string) => {
+      if (lock.current.has(key)) return;
+      lock.current.add(key);
+      setErrors((e) => ({ ...e, [key]: '' }));
+      setBtnState((b) => ({ ...b, [key]: 'busy' }));
+      try {
+        await fn();
+        setBtnState((b) => ({ ...b, [key]: 'success' }));
+        showToast(successMsg ?? s('saved'), 'success');
+        void qc.invalidateQueries({ queryKey: ['settings'] });
+        setTimeout(() => setBtnState((b) => ({ ...b, [key]: 'idle' })), 1000);
+      } catch (e) {
+        setBtnState((b) => ({ ...b, [key]: 'idle' }));
+        const msg = e instanceof ApiError && e.message && e.code === 'validation_error' ? e.message : actionError(e);
+        setErrors((prev) => ({ ...prev, [key]: msg }));
+        void playSound('error');
+      } finally {
+        lock.current.delete(key);
+      }
+    },
+    [actionError, qc, s, showToast],
+  );
+  const fail = (key: string, msg: string) => {
+    setErrors((e) => ({ ...e, [key]: msg }));
+    void playSound('error');
+  };
+
+  const togglesPayload = (next = tg) => ({
+    ai_enabled: next.ai,
+    ai_active: next.ai,
+    reminder: next.reminder,
+    memory: next.memory,
+    approval_alert: next.approval,
+    lead_alert: next.lead,
+    handoff_alert: next.handoff,
+    morning_report: next.morning,
+    notifications: next.approval || next.lead || next.handoff || next.morning,
+  });
+
+  const scrollRef = useRef<{ scrollTo: (o: { y: number; animated?: boolean }) => void } | null>(null);
+  const sectionY = useRef<Record<string, number>>({});
+  const anchor = (id: string) => ({
+    onLayout: (e: { nativeEvent: { layout: { y: number } } }) => {
+      sectionY.current[id] = e.nativeEvent.layout.y;
+    },
+  });
+  const jump = (id: string) => {
+    const y = sectionY.current[id];
+    if (y !== undefined) scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
+  };
+
+  const waStateRaw = str(whatsapp, 'state', 'status').toLowerCase();
+  const waConnected = bool(whatsapp, 'connected', 'is_connected') ?? waStateRaw === 'connected';
+  const waPartial = !waConnected && (waStateRaw === 'partial' || !!str(whatsapp, 'number_masked', 'masked_number', 'phone_number_id_masked'));
+  const waMasked = str(whatsapp, 'number_masked', 'masked_number', 'phone_number_id_masked', 'number');
+  const waWindowOpen = bool(whatsapp, 'window_open', 'is_window_open');
+  const failedJobs = num(whatsapp, 'failed_jobs', 'failed_messages') ?? num(data, 'failed_jobs') ?? 0;
+  const logoUrl = str(profile, 'logo_url');
+  const weeklyClosed = hours.filter((h) => h.closed).map((h) => h.label).join(', ');
+
+  const saveBtn = (
+    key: string,
+    label: string,
+    variant: FxButtonVariant,
+    onPress: () => void,
+    disabled = false,
+  ) => (
+    <FxButton
+      variant={variant}
+      state={btnState[key] ?? 'idle'}
+      disabled={disabled}
+      onPress={onPress}
+      accessibilityLabel={label}
+      outerStyle={styles.saveOuter}
+      style={{ ...styles.primaryBtn, ...(disabled ? styles.btnDisabled : null) }}
+      background={<Gradient colors={GRADIENTS.primary} style={styles.btnBg} />}
+      busyContent={<Text style={styles.primaryText}>{t('common.loading')}</Text>}
+      successContent={<Text style={styles.successText}>✓ {s('saved')}</Text>}
+    >
+      <Text style={styles.primaryText}>{label}</Text>
+    </FxButton>
+  );
+  const errLine = (key: string) =>
+    errors[key] ? (
+      <Text style={styles.errorText} accessibilityLiveRegion="polite">{errors[key]}</Text>
+    ) : null;
+  const ownerNote = !isOwner ? <NoteLine icon="lock-closed-outline" text={s('owner_only')} /> : null;
+
+  const toggleRow = (
+    icon: keyof typeof Ionicons.glyphMap,
+    title: string,
+    sub: string,
+    value: boolean,
+    onChange: ((v: boolean) => void) | null,
+  ) => (
+    <View style={styles.row}>
+      <View style={styles.iconBox}><Ionicons name={icon} size={19} color={colors.accentDeep} /></View>
+      <View style={styles.main}>
+        <Text style={styles.rowTitle}>{title}</Text>
+        <Text style={styles.rowSub}>{sub}</Text>
+      </View>
+      {onChange && isOwner ? (
+        <Switch
+          value={value}
+          onValueChange={onChange}
+          trackColor={{ false: '#D4D4D8', true: colors.brand }}
+          thumbColor="#fff"
+          accessibilityLabel={title}
+        />
+      ) : (
+        <Badge kind={value ? 'ok' : 'cold'} label={s(value ? 'on' : 'off')} />
+      )}
+    </View>
+  );
+
+  const chips = <T extends string>(
+    options: { value: T; label: string }[],
+    value: T,
+    onPick: (v: T) => void,
+    disabled = false,
+  ) => (
+    <View style={styles.chipRow}>
+      {options.map((o) => {
+        const active = o.value === value;
+        return (
+          <Pressable
+            key={o.value || 'unset'}
+            disabled={disabled}
+            onPress={() => onPick(o.value)}
+            accessibilityRole="button"
+            accessibilityLabel={o.label}
+            accessibilityState={{ selected: active, disabled }}
+            style={({ pressed }) => [pressed && !disabled && styles.chipPressed]}
+          >
+            {active ? (
+              <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
+                <Text style={styles.chipTextActive}>{o.label}</Text>
+              </Gradient>
+            ) : (
+              <View style={[styles.chip, disabled && styles.chipDisabled]}>
+                <Text style={styles.chipText}>{o.label}</Text>
+              </View>
+            )}
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+
+  const field = (
+    label: string,
+    value: string,
+    onChange: (v: string) => void,
+    opts: { placeholder?: string; secure?: boolean; keyboard?: 'default' | 'phone-pad' | 'numeric'; maxLength?: number; editable?: boolean } = {},
+  ) => (
+    <View style={styles.fieldWrap}>
+      <Text style={styles.fieldLabel}>{label}</Text>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        placeholder={opts.placeholder}
+        placeholderTextColor={colors.faint}
+        secureTextEntry={opts.secure}
+        autoCapitalize="none"
+        autoCorrect={false}
+        keyboardType={opts.keyboard ?? 'default'}
+        maxLength={opts.maxLength}
+        editable={opts.editable ?? true}
+        accessibilityLabel={label}
+        style={[styles.input, (opts.editable ?? true) === false && styles.inputDisabled]}
+      />
+    </View>
+  );
+
+  const section = (id: string, title: string, sub: string | undefined, index: number, children: ReactNode) => (
+    <FxSlide key={id} index={index}>
+      <View {...anchor(id)}>
+        <View style={styles.secHead}>
+          <Text style={styles.secTitle}>{title}</Text>
+          {sub ? <Text style={styles.secSub}>{sub}</Text> : null}
+        </View>
+        <View style={styles.card}>{children}</View>
+      </View>
+    </FxSlide>
+  );
+
+  let idx = 0;
+  return (
+    <View style={styles.root}>
+      <ScrollView
+        ref={(r) => { scrollRef.current = r as typeof scrollRef.current; }}
+        contentContainerStyle={styles.content}
+        removeClippedSubviews
+        keyboardShouldPersistTaps="handled"
+        refreshControl={
+          <RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} colors={[colors.brand]} tintColor={colors.brand} />
+        }
+      >
+        {onBack ? (
+          <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={s('back')} style={styles.backBtn}>
+            <Ionicons name="chevron-back" size={20} color={colors.brandDeep} />
+            <Text style={styles.backText}>{s('back')}</Text>
+          </Pressable>
+        ) : null}
+        <PageTitle
+          title={t('nav.settings')}
+          sub={s('settings.sub_preview', { type: bizType.charAt(0).toUpperCase() + bizType.slice(1) })}
+        />
+        {!isOwner ? <NoteLine icon="lock-closed-outline" text={s('settings.staff_note')} /> : null}
+        {!q.data && q.isPending ? <LoadingCard /> : null}
+        {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
+
+        {q.data ? (
+          <>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.navChips}>
+              {[
+                ['sec-profile', s('settings.business_profile')],
+                ['wa-connect', s('settings.wa_connection')],
+                ['sec-hours', s('settings.working_hours')],
+                ['sec-ai', s('settings.ai_section')],
+                ['staff', s('settings.staff_title')],
+              ].map(([id, label]) => (
+                <Pressable key={id} onPress={() => jump(id)} accessibilityRole="button" accessibilityLabel={label} style={styles.navChip}>
+                  <Text style={styles.navChipText}>{label}</Text>
+                </Pressable>
+              ))}
+            </ScrollView>
+
+            {section('sec-profile', s('settings.business_profile'), undefined, idx++, (
+              <>
+                <View style={styles.row}>
+                  {logoUrl ? <Image source={{ uri: logoUrl }} style={styles.logo} accessibilityLabel={s('settings.logo_label')} /> : <Ini name={pName || bizType} size={48} />}
+                  <View style={styles.main}>
+                    <Text style={styles.profileName}>{pName || '—'}</Text>
+                    <Text style={styles.rowSub}>{bizType.charAt(0).toUpperCase() + bizType.slice(1)}{pPhone ? ` · ${pPhone}` : ''}</Text>
+                    <Text style={styles.rowSub}>{pAddress ? `${pAddress} · ` : ''}{s('settings.customer_sees_name')}</Text>
+                  </View>
+                  {isOwner ? (
+                    <Pressable onPress={() => setProfileEdit((v) => !v)} accessibilityRole="button" accessibilityLabel={s('edit')} accessibilityState={{ expanded: profileEdit }} style={styles.editBtn}>
+                      <Text style={styles.editText}>{s('edit')}</Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+                {isOwner && profileEdit ? (
+                  <View style={styles.formBlock}>
+                    {field(s('biz_name'), pName, setPName, { maxLength: 120 })}
+                    {field(s('phone'), pPhone, setPPhone, { placeholder: s('phone_ph'), keyboard: 'phone-pad', maxLength: 30 })}
+                    {field(s('address'), pAddress, setPAddress, { placeholder: s('address_ph'), maxLength: 300 })}
+                    <Text style={styles.rowSub}>{s('settings.logo_hint')}</Text>
+                    <View style={styles.chipRow}>
+                      <Pressable
+                        onPress={() =>
+                          void run('logo', async () => {
+                            const picked = await DocumentPicker.getDocumentAsync({
+                              type: ['image/png', 'image/jpeg', 'image/webp'],
+                              copyToCacheDirectory: true,
+                              multiple: false,
+                            });
+                            if (picked.canceled || !picked.assets?.length) return;
+                            const asset = picked.assets[0];
+                            if (asset.size && asset.size > 1024 * 1024) {
+                              throw new ApiError('validation_error', 'Logo 1 MB se bada hai, chhoti image dalo.', 422);
+                            }
+                            await apiUpload('/settings/logo', () => {
+                              const form = new FormData();
+                              form.append('file', {
+                                uri: asset.uri,
+                                name: asset.name,
+                                type: asset.mimeType ?? 'image/png',
+                              } as unknown as Blob);
+                              return form;
+                            });
+                          })
+                        }
+                        accessibilityRole="button"
+                        accessibilityLabel={s('settings.logo_label')}
+                        style={styles.editBtn}
+                      >
+                        <Text style={styles.editText}>{s('settings.logo_label')}</Text>
+                      </Pressable>
+                      {logoUrl ? (
+                        <Pressable
+                          onPress={() =>
+                            void run('logo-remove', async () => {
+                              await apiRequest('/settings/logo/remove', { method: 'POST', body: {} });
+                            })
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel="Remove logo"
+                          style={styles.editBtn}
+                        >
+                          <Text style={styles.editText}>Remove logo</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    {errLine('logo')}
+                    {errLine('logo-remove')}
+                  </View>
+                ) : null}
+                <View style={styles.typeBlock}>
+                  <Text style={styles.rowTitle}>{s('settings.business_type')}</Text>
+                  <Text style={styles.rowSub}>{s('settings.business_type_sub')}</Text>
+                  {chips(
+                    ['salon', 'kirana', 'clinic', 'coaching'].map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) })),
+                    pType,
+                    setPType,
+                    !isOwner,
+                  )}
+                </View>
+                <View style={styles.typeBlock}>
+                  <Text style={styles.rowTitle}>{s('settings.audience')}</Text>
+                  <Text style={styles.rowSub}>{s('settings.audience_sub')}</Text>
+                  {chips(
+                    [
+                      { value: 'mens', label: s('settings.audience_mens') },
+                      { value: 'womens', label: s('settings.audience_womens') },
+                      { value: 'both', label: s('settings.audience_both') },
+                      { value: '', label: s('settings.audience_unset') },
+                    ],
+                    audience,
+                    setAudience,
+                    !isOwner,
+                  )}
+                </View>
+                {errLine('profile')}
+                {isOwner
+                  ? saveBtn('profile', s('settings.save_changes'), 'confirm', () => {
+                      if (!pName.trim()) return fail('profile', s('required'));
+                      void run('profile', async () => {
+                        await apiRequest('/settings/profile', {
+                          method: 'POST',
+                          body: { name: pName.trim(), phone: pPhone.trim(), address: pAddress.trim(), biz_type: pType, audience },
+                        });
+                      });
+                    })
+                  : ownerNote}
+              </>
+            ))}
+
+            {section('wa-connect', s('settings.wa_connection'), undefined, idx++, (
+              <>
+                <View style={styles.row}>
+                  <View style={[styles.iconBox, styles.waIcon]}><Ionicons name="logo-whatsapp" size={20} color="#075E54" /></View>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>
+                      {waConnected ? s('settings.wa_connected_title') : waPartial ? s('settings.wa_partial_title') : s('settings.wa_not_connected')}
+                    </Text>
+                    {waConnected && waMasked ? (
+                      <Text style={styles.rowSub}>
+                        {s('settings.wa_window_line', {
+                          number: s('settings.wa_number_id', { masked: waMasked }),
+                          state: s(waWindowOpen ? 'settings.wa_open' : 'settings.wa_closed'),
+                        })}
+                      </Text>
+                    ) : null}
+                    {waConnected && str(whatsapp, 'last_message_at', 'last_msg', 'last_customer_message') ? (
+                      <Text style={styles.rowSub}>
+                        {s('settings.wa_last_msg_line', { when: str(whatsapp, 'last_message_at', 'last_msg', 'last_customer_message') })}
+                        {waWindowOpen && str(whatsapp, 'window_closes', 'window_closes_at')
+                          ? ` · ${s('settings.wa_window_until', { when: str(whatsapp, 'window_closes', 'window_closes_at') })}`
+                          : !waWindowOpen
+                            ? ` · ${s('settings.wa_template_needed')}`
+                            : ''}
+                      </Text>
+                    ) : null}
+                    {waPartial && waMasked ? <Text style={styles.rowSub}>{s('settings.wa_number_id', { masked: waMasked })}</Text> : null}
+                    {waPartial ? <Text style={styles.rowSub}>{s('settings.wa_partial_sub')}</Text> : null}
+                  </View>
+                  <Badge
+                    kind={waConnected ? 'ok' : waPartial ? 'warm' : 'cold'}
+                    label={waConnected ? s('settings.wa_live') : waPartial ? s('settings.wa_partial') : s('settings.wa_not_connected_badge')}
+                  />
+                </View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.failed_msgs')}</Text>
+                    <Text style={styles.rowSub}>{failedJobs ? s('settings.failed_some', { n: String(failedJobs) }) : s('settings.failed_none')}</Text>
+                  </View>
+                  <Badge kind={failedJobs ? 'bad' : 'ok'} label={`${failedJobs} fail`} />
+                </View>
+                <NoteLine icon="information-circle-outline" text={s('wa_web_note')} />
+                <Text style={styles.guideText}>{s('settings.wa_connect_guide')}</Text>
+              </>
+            ))}
+
+            {section('sec-hours', s('settings.working_hours'), s('settings.working_hours_sub', { type: bizType.charAt(0).toUpperCase() + bizType.slice(1) }), idx++, (
+              <>
+                {hours.map((h, i) => (
+                  <View key={h.key} style={[styles.hoursRow, i > 0 && styles.rowBorderTop, h.closed && styles.rowOff]}>
+                    <Text style={styles.dayLabel}>{h.label}</Text>
+                    {isOwner ? (
+                      <>
+                        <View style={styles.hoursInputs}>
+                          <TextInput
+                            value={h.open}
+                            editable={!h.closed}
+                            onChangeText={(v) => setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, open: v } : r)))}
+                            accessibilityLabel={`${h.label} open`}
+                            style={[styles.timeInput, h.closed && styles.inputDisabled]}
+                            maxLength={5}
+                            keyboardType="numbers-and-punctuation"
+                          />
+                          <Text style={styles.rowSub}>–</Text>
+                          <TextInput
+                            value={h.close}
+                            editable={!h.closed}
+                            onChangeText={(v) => setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, close: v } : r)))}
+                            accessibilityLabel={`${h.label} close`}
+                            style={[styles.timeInput, h.closed && styles.inputDisabled]}
+                            maxLength={5}
+                            keyboardType="numbers-and-punctuation"
+                          />
+                          {h.half ? <Text style={styles.halfChip}>{s('settings.half_day')}</Text> : null}
+                        </View>
+                        <Text style={styles.hoursState}>{s(h.closed ? 'settings.closed_day' : 'settings.open_day')}</Text>
+                        <Switch
+                          value={!h.closed}
+                          onValueChange={(v) => setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, closed: !v } : r)))}
+                          trackColor={{ false: '#D4D4D8', true: colors.brand }}
+                          thumbColor="#fff"
+                          accessibilityLabel={h.label}
+                        />
+                      </>
+                    ) : (
+                      <Text style={styles.rowSub}>
+                        {h.closed ? s('settings.closed_day') : `${h.open} – ${h.close}${h.half ? ` (${s('settings.half_day').toLowerCase()})` : ''}`}
+                      </Text>
+                    )}
+                  </View>
+                ))}
+                {errLine('hours')}
+                {isOwner
+                  ? saveBtn('hours', s('settings.save_changes'), 'morph', () => {
+                      if (hours.some((h) => !h.closed && (!TIME_RE.test(h.open) || !TIME_RE.test(h.close)))) {
+                        return fail('hours', s('bad_time'));
+                      }
+                      void run('hours', async () => {
+                        await apiRequest('/settings/hours', {
+                          method: 'POST',
+                          body: {
+                            hours: Object.fromEntries(hours.map((h) => [h.key, h.closed ? null : [h.open, h.close]])),
+                          },
+                        });
+                      });
+                    })
+                  : ownerNote}
+              </>
+            ))}
+
+            {section('sec-ai', s('settings.ai_section'), s('settings.ai_section_sub'), idx++, (
+              <>
+                {toggleRow('flash-outline', s('settings.ai_on'), s('settings.ai_on_sub'), tg.ai, (v) => {
+                  if (!v) {
+                    setConfirm({
+                      title: t('common.confirm_title'),
+                      message: s('settings.ai_off_confirm'),
+                      label: t('common.confirm_yes'),
+                      run: () => setTg((p) => ({ ...p, ai: false })),
+                    });
+                  } else setTg((p) => ({ ...p, ai: true }));
+                })}
+                <View style={styles.rowBorderTop}>
+                  {toggleRow('notifications-outline', s('settings.reminder_title'), s('settings.reminder_sub', { action: ({ salon: 'Booking', clinic: 'Appointment', coaching: 'Admission', kirana: 'Order' } as Record<string, string>)[bizType] ?? 'Booking' }), tg.reminder, (v) => setTg((p) => ({ ...p, reminder: v })))}
+                </View>
+                <View style={styles.rowBorderTop}>
+                  {toggleRow('refresh-outline', s('settings.memory_title'), s('settings.memory_sub'), tg.memory, (v) => setTg((p) => ({ ...p, memory: v })))}
+                </View>
+                <View style={styles.comingHead}>
+                  <Text style={styles.rowTitle}>{s('settings.coming_soon')}</Text>
+                  <Text style={styles.rowSub}>{s('settings.coming_soon_sub')}</Text>
+                </View>
+                <View style={styles.rowOff}>{toggleRow('mic-outline', s('settings.voice_title'), s('settings.voice_sub'), tg.voice, null)}</View>
+                <View style={[styles.rowBorderTop, styles.rowOff]}>{toggleRow('image-outline', s('settings.photo_title'), s('settings.photo_sub'), tg.photo, null)}</View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.iconBox}><Ionicons name="pricetag-outline" size={19} color={colors.accentDeep} /></View>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.discount_limit')}</Text>
+                    <Text style={styles.rowSub}>{s('settings.discount_limit_sub')}</Text>
+                  </View>
+                  {isOwner ? (
+                    <View style={styles.stepper}>
+                      <Pressable onPress={() => setDiscount((d) => Math.max(0, d - 50))} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
+                        <Text style={styles.stepText}>−</Text>
+                      </Pressable>
+                      <Text style={styles.stepVal}>₹{discount}</Text>
+                      <Pressable onPress={() => setDiscount((d) => d + 50)} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
+                        <Text style={styles.stepText}>+</Text>
+                      </Pressable>
+                    </View>
+                  ) : (
+                    <Text style={styles.stepVal}>₹{discount}</Text>
+                  )}
+                </View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.iconBox}><Ionicons name="language-outline" size={19} color={colors.accentDeep} /></View>
+                  <Text style={[styles.rowSub, styles.main]}>{s('settings.reply_language_note')}</Text>
+                </View>
+                {errLine('ai')}
+                {isOwner
+                  ? saveBtn('ai', s('settings.save_changes'), 'liquid', () => {
+                      void run('ai', async () => {
+                        await apiRequest('/settings/toggles', { method: 'POST', body: togglesPayload() });
+                        await apiRequest('/settings/discount', {
+                          method: 'POST',
+                          body: { discount_limit_inr: discount, discount_limit: discount },
+                        });
+                      });
+                    })
+                  : ownerNote}
+              </>
+            ))}
+
+            {section('sec-booking', s('settings.booking_section'), s('settings.booking_section_sub'), idx++, (
+              <>
+                <View style={styles.row}>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.min_lead')}</Text>
+                    <Text style={styles.rowSub}>{s('settings.min_lead_sub')}</Text>
+                  </View>
+                  {isOwner ? (
+                    <TextInput value={minLead} onChangeText={setMinLead} keyboardType="numeric" accessibilityLabel={s('settings.min_lead')} style={styles.numInput} />
+                  ) : (
+                    <Text style={styles.stepVal}>{minLead} minute</Text>
+                  )}
+                </View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.buffer')}</Text>
+                    <Text style={styles.rowSub}>{s('settings.buffer_sub')}</Text>
+                  </View>
+                  {isOwner ? (
+                    <TextInput value={bufferMin} onChangeText={setBufferMin} keyboardType="numeric" accessibilityLabel={s('settings.buffer')} style={styles.numInput} />
+                  ) : (
+                    <Text style={styles.stepVal}>{bufferMin} minute</Text>
+                  )}
+                </View>
+                {errLine('booking')}
+                {isOwner
+                  ? saveBtn('booking', s('settings.save_changes'), 'border', () => {
+                      const lead = Number(minLead);
+                      const buf = Number(bufferMin);
+                      if (!Number.isFinite(lead) || lead < 0 || lead > 10080 || !Number.isFinite(buf) || buf < 0 || buf > 480) {
+                        return fail('booking', s('bad_number'));
+                      }
+                      void run('booking', async () => {
+                        await apiRequest('/settings/booking', {
+                          method: 'POST',
+                          body: { min_lead_minutes: lead, buffer_min: buf },
+                        });
+                      });
+                    })
+                  : ownerNote}
+              </>
+            ))}
+
+            {section('sec-notif', t('notifications.title'), undefined, idx++, (
+              <>
+                {toggleRow('checkmark-circle-outline', s('settings.approval_alert'), s('settings.approval_alert_sub'), tg.approval, (v) => setTg((p) => ({ ...p, approval: v })))}
+                <View style={styles.rowBorderTop}>{toggleRow('people-outline', s('settings.lead_alert'), s('settings.lead_alert_sub'), tg.lead, (v) => setTg((p) => ({ ...p, lead: v })))}</View>
+                <View style={styles.rowBorderTop}>{toggleRow('chatbubble-outline', s('settings.handoff_alert'), s('settings.handoff_alert_sub'), tg.handoff, (v) => setTg((p) => ({ ...p, handoff: v })))}</View>
+                <View style={styles.rowBorderTop}>{toggleRow('sunny-outline', s('settings.morning_report'), s('morning_sub'), tg.morning, (v) => setTg((p) => ({ ...p, morning: v })))}</View>
+                {errLine('notif')}
+                {isOwner
+                  ? saveBtn('notif', s('settings.save_changes'), 'tap', () => {
+                      void run('notif', async () => {
+                        await apiRequest('/settings/toggles', { method: 'POST', body: togglesPayload() });
+                      });
+                    })
+                  : ownerNote}
+              </>
+            ))}
+
+            {section('sec-sound', s('settings.sound_motion'), s('settings.admin_only'), idx++, (
+              <>
+                <View style={styles.row}>
+                  <View style={styles.iconBox}><Ionicons name={sound ? 'volume-high-outline' : 'volume-mute-outline'} size={19} color={colors.accentDeep} /></View>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.sound')}</Text>
+                    <Text style={styles.rowSub}>{s('settings.sound_sub')}</Text>
+                  </View>
+                  <Switch
+                    value={sound}
+                    onValueChange={(v) => {
+                      setSound(v);
+                      void setSoundOn(v);
+                    }}
+                    trackColor={{ false: '#D4D4D8', true: colors.brand }}
+                    thumbColor="#fff"
+                    accessibilityLabel={s('settings.sound')}
+                  />
+                </View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.volume')}</Text>
+                    <Text style={styles.rowSub}>{s('settings.volume_sub')}</Text>
+                    <View style={styles.volBar}>
+                      <View style={[styles.volFill, { width: `${volume}%` }]} />
+                    </View>
+                  </View>
+                  <View style={styles.stepper}>
+                    <Pressable onPress={() => setVolume((v) => Math.max(0, v - 10))} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
+                      <Text style={styles.stepText}>−</Text>
+                    </Pressable>
+                    <Text style={styles.stepVal}>{volume}%</Text>
+                    <Pressable onPress={() => setVolume((v) => Math.min(100, v + 10))} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
+                      <Text style={styles.stepText}>+</Text>
+                    </Pressable>
+                  </View>
+                </View>
+                <View style={[styles.formBlock, styles.rowBorderTop]}>
+                  <Text style={styles.rowTitle}>{s('settings.sound_test')}</Text>
+                  <Text style={styles.rowSub}>{s('settings.sound_test_sub')}</Text>
+                  <View style={styles.chipRow}>
+                    {([
+                      ['booking', 'settings.snd_booking'], ['pop', 'settings.snd_message'],
+                      ['success', 'settings.snd_success'], ['approval', 'settings.snd_approval'],
+                      ['handoff', 'settings.snd_handoff'], ['error', 'settings.snd_error'],
+                      ['order', 'settings.snd_order'], ['report', 'settings.snd_report'],
+                    ] as [SoundName, string][]).map(([name, key]) => (
+                      <Pressable key={name} onPress={() => void playSound(name, true)} accessibilityRole="button" accessibilityLabel={s(key)} style={styles.chip}>
+                        <Text style={styles.chipText}>{s(key)}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                </View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.iconBox}><Ionicons name="list-outline" size={19} color={colors.accentDeep} /></View>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.motion')}</Text>
+                    <Text style={styles.rowSub}>{s('settings.motion_sub')}</Text>
+                  </View>
+                  {chips(
+                    [
+                      { value: 'full' as const, label: s('settings.motion_full') },
+                      { value: 'kam' as const, label: s('settings.motion_less') },
+                    ],
+                    motion,
+                    setMotion,
+                  )}
+                </View>
+                {errLine('sound')}
+                {saveBtn('sound', s('settings.save_changes'), 'elastic', () => {
+                  void run('sound', async () => {
+                    await AsyncStorage.multiSet([
+                      ['m7.sound_volume', String(volume)],
+                      ['m7.motion', motion],
+                    ]);
+                    await setSoundOn(sound);
+                    await setSoundVolume(volume);
+                    if (isOwner) {
+                      await apiRequest('/settings/device', {
+                        method: 'POST',
+                        body: { sound, volume, motion },
+                      });
+                    }
+                  });
+                })}
+              </>
+            ))}
+
+            {section('sec-lang', t('settings.ui_language'), s('settings.ui_language_sub'), idx++, (
+              <View style={styles.formBlock}>
+                <View style={styles.chipRow}>
+                  {LANGS.map((o) => {
+                    const active = lang === o.value;
+                    return (
+                      <Pressable
+                        key={o.value}
+                        onPress={() => {
+                          setLang(o.value);
+                          showToast(t('msg.language_changed'));
+                        }}
+                        accessibilityRole="button"
+                        accessibilityLabel={o.label}
+                        accessibilityState={{ selected: active }}
+                      >
+                        {active ? (
+                          <Gradient colors={GRADIENTS.chip} style={styles.chipActive}><Text style={styles.chipTextActive}>{o.label}</Text></Gradient>
+                        ) : (
+                          <View style={styles.chip}><Text style={styles.chipText}>{o.label}</Text></View>
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Text style={styles.rowSub}>{t('settings.ui_language_note')}</Text>
+              </View>
+            ))}
+
+            {section('sec-holiday', s('settings.special_holiday'), s('settings.weekly_closed_hint'), idx++, (
+              <>
+                {closedDays.length ? (
+                  closedDays.map((cd, i) => (
+                    <View key={cd.date} style={[styles.row, i > 0 && styles.rowBorderTop]}>
+                      <View style={styles.main}>
+                        <Text style={styles.rowTitle}>{cd.label}</Text>
+                        <Text style={styles.rowSub}>{s('settings.special_holiday_row')}</Text>
+                      </View>
+                      {isOwner ? (
+                        <Pressable
+                          onPress={() =>
+                            void run(`holiday-${cd.date}`, async () => {
+                              await apiRequest('/settings/closed-dates/remove', {
+                                method: 'POST',
+                                body: { closed_date: cd.date },
+                              });
+                            })
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={`${s('settings.remove')} ${cd.label}`}
+                          style={styles.editBtn}
+                        >
+                          <Text style={styles.editText}>{s('settings.remove')}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                  ))
+                ) : (
+                  <View style={styles.formBlock}>
+                    <Text style={styles.emptyBig}>{s('settings.no_special_holiday')}</Text>
+                    {weeklyClosed ? <Text style={styles.rowSub}>{s('settings.weekly_closed_prefix')} {weeklyClosed}</Text> : null}
+                  </View>
+                )}
+                {isOwner ? (
+                  <View style={[styles.formBlock, styles.rowBorderTop]}>
+                    {field(s('settings.add_special_holiday'), newHoliday, setNewHoliday, { placeholder: 'YYYY-MM-DD' })}
+                    {errLine('holiday')}
+                    {saveBtn('holiday', s('settings.add_special_holiday'), 'magnetic', () => {
+                      if (!DATE_RE.test(newHoliday.trim())) return fail('holiday', s('bad_date'));
+                      void run('holiday', async () => {
+                        await apiRequest('/settings/closed-dates', {
+                          method: 'POST',
+                          body: { closed_date: newHoliday.trim() },
+                        });
+                        setNewHoliday('');
+                      });
+                    })}
+                  </View>
+                ) : (
+                  <NoteLine icon="lock-closed-outline" text={s('settings.special_holiday_owner_only')} />
+                )}
+              </>
+            ))}
+
+            <FxSlide index={idx++}>
+              <View {...anchor('staff')}>
+                <View style={styles.secHead}>
+                  <Text style={styles.secTitle}>{s('settings.staff_section')}</Text>
+                  <Text style={styles.secSub}>{staff.length} {s('settings.people_suffix')}</Text>
+                </View>
+                {unmapped.length ? (
+                  <NoteLine icon="alert-circle-outline" text={s('settings.all_staff_hint', { names: unmapped.join(', ') })} />
+                ) : null}
+                {staff.length === 0 ? (
+                  <View style={styles.card}><Text style={styles.emptyBig}>{s('settings.no_staff')}</Text></View>
+                ) : (
+                  staff.map((st) => {
+                    const edit = staffEdits[st.id] ?? { breakStart: st.breakStart, breakEnd: st.breakEnd, serviceIds: st.serviceIds };
+                    const setEdit = (patch: Partial<typeof edit>) =>
+                      setStaffEdits((m) => ({ ...m, [st.id]: { ...edit, ...patch } }));
+                    return (
+                      <View key={st.id || st.name} style={[styles.card, styles.staffCard, !st.active && styles.rowOff]}>
+                        <View style={styles.row}>
+                          <Ini name={st.name} />
+                          <View style={styles.main}>
+                            <Text style={styles.rowTitle}>{st.name}</Text>
+                            {st.timing ? <Text style={styles.rowSub}>{st.timing}</Text> : null}
+                            {st.breakStart ? <Text style={styles.rowSub}>{s('settings.break_word')} {st.breakStart} – {st.breakEnd}</Text> : null}
+                          </View>
+                          <Badge kind={st.active ? 'ok' : 'cold'} label={st.stateLabel} />
+                        </View>
+                        {isOwner && servicesAll.length ? (
+                          <View style={[styles.formBlock, styles.rowBorderTop]}>
+                            <Text style={styles.rowTitle}>{s('settings.staff_services_title', { name: st.name })}</Text>
+                            <Text style={styles.rowSub}>{s('settings.staff_services_hint')}</Text>
+                            <View style={styles.chipRow}>
+                              {servicesAll.map((svc) => {
+                                const active = edit.serviceIds.includes(svc.id);
+                                return (
+                                  <Pressable
+                                    key={svc.id}
+                                    onPress={() =>
+                                      setEdit({
+                                        serviceIds: active
+                                          ? edit.serviceIds.filter((x) => x !== svc.id)
+                                          : [...edit.serviceIds, svc.id],
+                                      })
+                                    }
+                                    accessibilityRole="button"
+                                    accessibilityLabel={svc.name}
+                                    accessibilityState={{ selected: active }}
+                                  >
+                                    {active ? (
+                                      <Gradient colors={GRADIENTS.chip} style={styles.chipActive}><Text style={styles.chipTextActive}>{svc.name}</Text></Gradient>
+                                    ) : (
+                                      <View style={styles.chip}><Text style={styles.chipText}>{svc.name}</Text></View>
+                                    )}
+                                  </Pressable>
+                                );
+                              })}
+                            </View>
+                            {errLine(`staff-svc-${st.id}`)}
+                            {saveBtn(`staff-svc-${st.id}`, s('settings.staff_services_save'), 'tap', () => {
+                              void run(`staff-svc-${st.id}`, async () => {
+                                await apiRequest(`/settings/staff/${st.id}/services`, {
+                                  method: 'POST',
+                                  body: { service_ids: edit.serviceIds },
+                                });
+                              });
+                            })}
+                          </View>
+                        ) : null}
+                        {isOwner ? (
+                          <View style={[styles.formBlock, styles.rowBorderTop]}>
+                            <Text style={styles.rowTitle}>{s('settings.break_title', { name: st.name })}</Text>
+                            <View style={styles.twoCol}>
+                              <View style={styles.col}>{field(s('settings.break_start_label'), edit.breakStart, (v) => setEdit({ breakStart: v }), { placeholder: 'HH:MM' })}</View>
+                              <View style={styles.col}>{field(s('settings.break_end'), edit.breakEnd, (v) => setEdit({ breakEnd: v }), { placeholder: 'HH:MM' })}</View>
+                            </View>
+                            <Text style={styles.rowSub}>{s('settings.break_note')}</Text>
+                            {errLine(`staff-break-${st.id}`)}
+                            {saveBtn(`staff-break-${st.id}`, s('settings.break_save'), 'border', () => {
+                              const a = edit.breakStart.trim();
+                              const b = edit.breakEnd.trim();
+                              if ((a && !TIME_RE.test(a)) || (b && !TIME_RE.test(b)) || (!!a !== !!b)) {
+                                return fail(`staff-break-${st.id}`, s('bad_time'));
+                              }
+                              void run(`staff-break-${st.id}`, async () => {
+                                await apiRequest(`/settings/staff/${st.id}/breaks`, {
+                                  method: 'POST',
+                                  body: { break_start: a || null, break_end: b || null },
+                                });
+                              });
+                            })}
+                            {st.active ? (
+                              <Pressable
+                                onPress={() =>
+                                  setConfirm({
+                                    title: t('common.confirm_title'),
+                                    message: s('settings.staff_deactivate_confirm', { name: st.name }),
+                                    label: s('settings.staff_deactivate'),
+                                    run: () =>
+                                      void run(`staff-del-${st.id}`, async () => {
+                                        await apiRequest(`/settings/staff/${st.id}/deactivate`, {
+                                          method: 'POST',
+                                          body: { active: false },
+                                        });
+                                      }),
+                                  })
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={`${s('settings.staff_deactivate')} ${st.name}`}
+                                style={styles.dangerBtn}
+                              >
+                                <Text style={styles.dangerText}>{s('settings.staff_deactivate')}</Text>
+                              </Pressable>
+                            ) : null}
+                            {errLine(`staff-del-${st.id}`)}
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })
+                )}
+                {isOwner ? (
+                  <View style={[styles.card, styles.formBlock]}>
+                    {field(s('settings.add_staff_label'), newStaff, setNewStaff, { placeholder: s('settings.staff_name_ph'), maxLength: 80 })}
+                    {errLine('staff-add')}
+                    {saveBtn('staff-add', s('add_staff'), 'magnetic', () => {
+                      if (!newStaff.trim()) return fail('staff-add', s('required'));
+                      void run('staff-add', async () => {
+                        await apiRequest('/settings/staff', { method: 'POST', body: { name: newStaff.trim() } });
+                        setNewStaff('');
+                      });
+                    })}
+                  </View>
+                ) : (
+                  <NoteLine icon="lock-closed-outline" text={s('settings.staff_owner_only')} />
+                )}
+              </View>
+            </FxSlide>
+
+            {section('sec-team', s('settings.dashboard_access'), s('settings.team_login'), idx++, (
+              <>
+                {team.map((acc, i) => {
+                  const edit = teamPwEdits[acc.id] ?? { pw: '', pw2: '', open: false };
+                  const setEdit = (patch: Partial<typeof edit>) =>
+                    setTeamPwEdits((m) => ({ ...m, [acc.id]: { ...edit, ...patch } }));
+                  return (
+                    <View key={acc.id || acc.username} style={i > 0 ? styles.rowBorderTop : undefined}>
+                      <View style={styles.row}>
+                        <View style={styles.main}>
+                          <Text style={styles.rowTitle}>{acc.username}</Text>
+                          <Text style={styles.rowSub}>
+                            {acc.roleLabel}
+                            {acc.created ? ` · ${s('settings.team_created', { date: acc.created })}` : ''}
+                            {acc.isSelf ? ` · ${s('settings.team_you')}` : ''}
+                            {` · ${s('settings.team_last_login', { when: acc.lastLogin })}`}
+                          </Text>
+                        </View>
+                        <Badge kind={acc.role === 'owner' ? 'ok' : 'cold'} label={acc.roleLabel} />
+                      </View>
+                      {isOwner && acc.role === 'staff' ? (
+                        <View style={styles.formBlock}>
+                          <Pressable
+                            onPress={() => setEdit({ open: !edit.open })}
+                            accessibilityRole="button"
+                            accessibilityLabel={`${acc.username} ${s('settings.change_password_btn')}`}
+                            accessibilityState={{ expanded: edit.open }}
+                            style={styles.editBtn}
+                          >
+                            <Text style={styles.editText}>{s('settings.change_password_btn')}</Text>
+                          </Pressable>
+                          {edit.open ? (
+                            <>
+                              {field(`${acc.username}${s('settings.new_password_suffix')}`, edit.pw, (v) => setEdit({ pw: v }), { secure: true, placeholder: s('password_ph') })}
+                              {field(s('password2'), edit.pw2, (v) => setEdit({ pw2: v }), { secure: true, placeholder: s('password2_ph') })}
+                              {errLine(`team-pw-${acc.id}`)}
+                              {saveBtn(`team-pw-${acc.id}`, s('settings.change_password_btn'), 'confirm', () => {
+                                if (edit.pw.length < 8) return fail(`team-pw-${acc.id}`, s('pw_short'));
+                                if (edit.pw !== edit.pw2) return fail(`team-pw-${acc.id}`, s('pw_mismatch'));
+                                void run(`team-pw-${acc.id}`, async () => {
+                                  await apiRequest(`/settings/team-logins/${acc.id}/password`, {
+                                    method: 'POST',
+                                    body: { password: edit.pw, password2: edit.pw2 },
+                                  });
+                                  setEdit({ pw: '', pw2: '', open: false });
+                                });
+                              })}
+                            </>
+                          ) : null}
+                          {errLine(`team-del-${acc.id}`)}
+                          <Pressable
+                            onPress={() =>
+                              setConfirm({
+                                title: t('common.confirm_title'),
+                                message: s('team_remove_confirm', { username: acc.username }),
+                                label: s('settings.remove_access'),
+                                run: () =>
+                                  void run(`team-del-${acc.id}`, async () => {
+                                    await apiRequest(`/settings/team-logins/${acc.id}/delete`, { method: 'POST', body: {} });
+                                  }),
+                              })
+                            }
+                            accessibilityRole="button"
+                            accessibilityLabel={`${s('settings.remove_access')} ${acc.username}`}
+                            style={styles.dangerBtn}
+                          >
+                            <Text style={styles.dangerText}>{s('settings.remove_access')}</Text>
+                          </Pressable>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })}
+                {isOwner ? (
+                  <View style={[styles.formBlock, team.length ? styles.rowBorderTop : undefined]}>
+                    {field(s('settings.create_team_login'), teamUser, setTeamUser, { placeholder: s('username_ph'), maxLength: 32 })}
+                    {field(s('password'), teamPw, setTeamPw, { secure: true, placeholder: s('password_ph') })}
+                    {field(s('password2'), teamPw2, setTeamPw2, { secure: true, placeholder: s('password2_ph') })}
+                    {errLine('team-add')}
+                    {saveBtn('team-add', s('settings.create_team_login_btn'), 'liquid', () => {
+                      if (teamUser.trim().length < 3) return fail('team-add', s('required'));
+                      if (teamPw.length < 8) return fail('team-add', s('pw_short'));
+                      if (teamPw !== teamPw2) return fail('team-add', s('pw_mismatch'));
+                      void run('team-add', async () => {
+                        await apiRequest('/settings/team-logins', {
+                          method: 'POST',
+                          body: { username: teamUser.trim(), password: teamPw, password2: teamPw2 },
+                        });
+                        setTeamUser('');
+                        setTeamPw('');
+                        setTeamPw2('');
+                      });
+                    })}
+                    <Text style={styles.rowSub}>{s('settings.team_note')}</Text>
+                  </View>
+                ) : (
+                  <NoteLine icon="lock-closed-outline" text={s('settings.access_owner_only')} />
+                )}
+              </>
+            ))}
+
+            {section('sec-password', s('settings.change_password_btn'), s('settings.own_password'), idx++, (
+              <View style={styles.formBlock}>
+                {field(s('settings.old_password'), curPw, setCurPw, { secure: true, placeholder: s('settings.old_password_ph') })}
+                {field(s('settings.new_password'), newPw, setNewPw, { secure: true, placeholder: s('settings.new_password_ph') })}
+                {field(s('settings.new_password2'), newPw2, setNewPw2, { secure: true, placeholder: s('settings.new_password2_ph') })}
+                {errLine('password')}
+                {saveBtn('password', s('settings.change_password_btn'), 'confirm', () => {
+                  if (!curPw) return fail('password', s('required'));
+                  if (newPw.length < 8) return fail('password', s('pw_short'));
+                  if (newPw !== newPw2) return fail('password', s('pw_mismatch'));
+                  void run('password', async () => {
+                    await apiRequest('/settings/password', {
+                      method: 'POST',
+                      body: { current_password: curPw, new_password: newPw, new_password2: newPw2 },
+                    });
+                    setCurPw('');
+                    setNewPw('');
+                    setNewPw2('');
+                  });
+                })}
+                <Text style={styles.rowSub}>{s('settings.password_note')}</Text>
+              </View>
+            ))}
+
+            {section('sec-data', s('settings.data_security'), undefined, idx++, (
+              <>
+                {onOpenTestChat ? (
+                  <Pressable onPress={onOpenTestChat} accessibilityRole="button" accessibilityLabel={s('settings.open_test_chat')} style={styles.row}>
+                    <View style={styles.iconBox}><Ionicons name="chatbubble-outline" size={19} color={colors.accentDeep} /></View>
+                    <View style={styles.main}>
+                      <Text style={styles.rowTitle}>{s('settings.open_test_chat')}</Text>
+                      <Text style={styles.rowSub}>{s('test_chat_sub')}</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.faint} />
+                  </Pressable>
+                ) : null}
+                {isOwner && onOpenSetup ? (
+                  <Pressable onPress={onOpenSetup} accessibilityRole="button" accessibilityLabel={s('settings.see_onboarding')} style={[styles.row, onOpenTestChat ? styles.rowBorderTop : undefined]}>
+                    <View style={styles.iconBox}><Ionicons name="shield-checkmark-outline" size={19} color={colors.accentDeep} /></View>
+                    <View style={styles.main}>
+                      <Text style={styles.rowTitle}>{s('settings.see_onboarding')}</Text>
+                      <Text style={styles.rowSub}>{s('settings.see_onboarding_sub')}</Text>
+                    </View>
+                    <Ionicons name="chevron-forward" size={18} color={colors.faint} />
+                  </Pressable>
+                ) : null}
+                <View style={[styles.formBlock, onOpenTestChat || (isOwner && onOpenSetup) ? styles.rowBorderTop : undefined]}>
+                  <Text style={styles.rowSub}>{s('data_note')}</Text>
+                </View>
+              </>
+            ))}
+
+            {onLogout ? (
+              <Pressable onPress={onLogout} accessibilityRole="button" accessibilityLabel={t('more.logout')} style={styles.logoutBtn}>
+                <Text style={styles.logoutText}>{t('more.logout')}</Text>
+              </Pressable>
+            ) : null}
+          </>
+        ) : null}
+      </ScrollView>
+      <ActionSheet
+        visible={!!confirm}
+        title={confirm?.title ?? ''}
+        message={confirm?.message}
+        options={confirm ? [{ label: confirm.label, danger: true, onPress: confirm.run }] : []}
+        cancelLabel={t('common.confirm_no')}
+        onClose={() => setConfirm(null)}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: { flex: 1, backgroundColor: colors.bg },
+  content: { padding: 16, paddingBottom: 32, gap: 12, width: '100%', maxWidth: 560, alignSelf: 'center' },
+  backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 44, alignSelf: 'flex-start' },
+  backText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
+  navChips: { gap: 8, paddingVertical: 2 },
+  navChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  navChipText: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.brandDeep },
+  secHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginTop: 8, marginBottom: 6, paddingHorizontal: 2 },
+  secTitle: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: colors.brandInk },
+  secSub: { flexShrink: 1, textAlign: 'right', fontFamily: fonts.body, fontSize: 12, color: colors.muted },
+  card: { backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line, borderRadius: radius.card, overflow: 'hidden', paddingVertical: 4 },
+  staffCard: { marginBottom: 10 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 11, minHeight: 58 },
+  rowBorderTop: { borderTopWidth: 1, borderTopColor: colors.line },
+  rowOff: { opacity: 0.55 },
+  iconBox: { width: 36, height: 36, borderRadius: 10, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  waIcon: { backgroundColor: '#E7F6EC' },
+  main: { flex: 1, gap: 1 },
+  rowTitle: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.ink2 },
+  rowSub: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C' },
+  profileName: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk },
+  logo: { width: 48, height: 48, borderRadius: 24 },
+  editBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 11, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignSelf: 'flex-start' },
+  editText: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.brandDeep },
+  formBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 10 },
+  typeBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 6, borderTopWidth: 1, borderTopColor: colors.line },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
+  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, shadowColor: colors.brand, shadowOpacity: 0.22, shadowRadius: 6, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  chipDisabled: { opacity: 0.55 },
+  chipPressed: { transform: [{ scale: 0.96 }] },
+  chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
+  chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
+  fieldWrap: { gap: 5 },
+  fieldLabel: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.ink2 },
+  input: { minHeight: 48, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 13, fontFamily: fonts.body, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
+  inputDisabled: { backgroundColor: colors.surface2, color: colors.muted },
+  guideText: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C', paddingHorizontal: 13, paddingBottom: 11 },
+  hoursRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 13, paddingVertical: 8, minHeight: 58 },
+  dayLabel: { width: 82, fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
+  hoursInputs: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  timeInput: { width: 64, minHeight: 44, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 10, paddingHorizontal: 8, textAlign: 'center', fontFamily: fonts.bodySemi, fontSize: 14, color: colors.ink2, backgroundColor: '#fff' },
+  hoursState: { fontFamily: fonts.bodySemi, fontSize: 12, color: colors.muted, width: 52, textAlign: 'right' },
+  halfChip: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#B45309', backgroundColor: '#FEF3D8', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
+  comingHead: { paddingHorizontal: 13, paddingTop: 12, paddingBottom: 2, borderTopWidth: 1, borderTopColor: colors.line, gap: 1 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  stepBtn: { width: 44, height: 44, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
+  stepText: { fontFamily: fonts.bodyBold, fontSize: 18, color: colors.brandDeep },
+  stepVal: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk, minWidth: 52, textAlign: 'center' },
+  numInput: { width: 84, minHeight: 48, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 10, textAlign: 'center', fontFamily: fonts.bodySemi, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
+  volBar: { height: 6, borderRadius: 3, backgroundColor: colors.surface3, marginTop: 8, overflow: 'hidden' },
+  volFill: { height: 6, borderRadius: 3, backgroundColor: colors.brand },
+  emptyBig: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
+  twoCol: { flexDirection: 'row', gap: 10 },
+  col: { flex: 1 },
+  dangerBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
+  dangerText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#DC2626' },
+  errorText: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 19, color: '#DC2626', paddingHorizontal: 13, paddingVertical: 6 },
+  saveOuter: { marginHorizontal: 13, marginVertical: 10 },
+  primaryBtn: { minHeight: 50, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, overflow: 'hidden' },
+  btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  btnDisabled: { opacity: 0.55 },
+  primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
+  successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
+  logoutBtn: { minHeight: 52, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  logoutText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
+});

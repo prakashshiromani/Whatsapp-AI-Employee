@@ -48,7 +48,15 @@ import { LoginScreen } from './src/screens/LoginScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
 import { BookingDetailScreen, BookingsScreen } from './src/screens/BookingsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
-import { DhachaScreen } from './src/components/DhachaScreen';
+import { DocumentsScreen } from './src/screens/more/DocumentsScreen';
+import { EvalsScreen } from './src/screens/more/EvalsScreen';
+import { HandoffsScreen } from './src/screens/more/HandoffsScreen';
+import { ReportScreen } from './src/screens/more/ReportScreen';
+import { SecurityScreen } from './src/screens/more/SecurityScreen';
+import { ServicesScreen } from './src/screens/more/ServicesScreen';
+import { SettingsScreen } from './src/screens/more/SettingsScreen';
+import { SetupReviewScreen } from './src/screens/more/SetupReviewScreen';
+import { TestChatScreen } from './src/screens/more/TestChatScreen';
 import { LeadsScreen } from './src/screens/LeadsScreen';
 import { MoreScreen, type MoreItem } from './src/screens/MoreScreen';
 import { NotificationsScreen } from './src/screens/NotificationsScreen';
@@ -327,8 +335,22 @@ function LightningTabBar({
   );
 }
 
+type MoreKey =
+  | 'handoffs' | 'services' | 'documents' | 'report' | 'evals'
+  | 'security' | 'testchat' | 'settings' | 'setup';
+const MORE_TITLE_KEYS: Record<MoreKey, string> = {
+  handoffs: 'more.handoffs',
+  services: 'nav.services',
+  documents: 'more.documents',
+  report: 'more.report',
+  evals: 'more.evals',
+  security: 'more.security',
+  testchat: 'more.test_chat',
+  settings: 'more.settings',
+  setup: 'more.setup_again',
+};
 type Detail =
-  | { kind: 'placeholder'; titleKey: string; noteKey?: string; titleVars?: Record<string, string> }
+  | { kind: 'more'; titleKey: string; moreKey: MoreKey }
   | { kind: 'notifications'; titleKey: string }
   | { kind: 'booking'; titleKey: string; bookingId: number };
 
@@ -595,13 +617,16 @@ function Shell() {
     clearDetail();
     navRef.current?.navigate(tab);
   };
-  const openMore = (titleKey: string) =>
-    pushDetail({
-      kind: 'placeholder',
-      titleKey,
-      noteKey: titleKey === 'nav.settings' ? 'app.settings_note' : 'app.layout_note',
-      titleVars: { title: t(titleKey) },
-    });
+  // More ki 9 asal screens — key ya purana titleKey dono chalega
+  // (Home shortcut / notification link titleKey bhejte hain).
+  const openMore = (keyOrTitle: string) => {
+    const byTitle = (Object.entries(MORE_TITLE_KEYS) as [MoreKey, string][])
+      .find(([, title]) => title === keyOrTitle)?.[0];
+    const moreKey = (byTitle ??
+      (keyOrTitle === 'nav.settings' ? 'settings' : keyOrTitle)) as MoreKey;
+    if (!(moreKey in MORE_TITLE_KEYS)) return;
+    pushDetail({ kind: 'more', titleKey: MORE_TITLE_KEYS[moreKey], moreKey });
+  };
   const openBooking = (booking: BookingItem) =>
     pushDetail({ kind: 'booking', titleKey: 'nav.bookings', bookingId: booking.id });
   const openNotifLink = (link: string) => {
@@ -759,7 +784,7 @@ function Shell() {
             <Tab.Screen name="More">
               {() => (
                 <MoreScreen
-                  onOpen={(item: MoreItem) => openMore(item.titleKey)}
+                  onOpen={(item: MoreItem) => openMore(item.key)}
                   onLogout={() => void signOut()}
                 />
               )}
@@ -785,16 +810,37 @@ function Shell() {
                 <View style={styles.detailSpacer} />
               </View>
               <FxScreen
-                key={detail.kind === 'booking' ? `booking-${detail.bookingId}` : detail.titleKey}
+                key={detail.kind === 'booking' ? `booking-${detail.bookingId}` : detail.kind === 'more' ? `more-${detail.moreKey}` : detail.titleKey}
               >
                 {detail.kind === 'notifications' ? (
                   <NotificationsScreen onOpenLink={openNotifLink} />
                 ) : detail.kind === 'booking' ? (
                   <BookingDetailScreen bookingId={detail.bookingId} />
+                ) : detail.moreKey === 'handoffs' ? (
+                  <HandoffsScreen />
+                ) : detail.moreKey === 'services' ? (
+                  <ServicesScreen />
+                ) : detail.moreKey === 'documents' ? (
+                  <DocumentsScreen onOpenTestChat={() => openMore('testchat')} />
+                ) : detail.moreKey === 'report' ? (
+                  <ReportScreen onOpenTab={openTab} />
+                ) : detail.moreKey === 'evals' ? (
+                  <EvalsScreen />
+                ) : detail.moreKey === 'security' ? (
+                  <SecurityScreen />
+                ) : detail.moreKey === 'testchat' ? (
+                  <TestChatScreen onGoHome={() => openTab('Home')} />
+                ) : detail.moreKey === 'settings' ? (
+                  <SettingsScreen
+                    onOpenTestChat={() => openMore('testchat')}
+                    onOpenSetup={() => openMore('setup')}
+                    onLogout={() => void signOut()}
+                  />
                 ) : (
-                  <DhachaScreen
-                    title={t(detail.titleKey)}
-                    note={detail.noteKey ? t(detail.noteKey, detail.titleVars) : ''}
+                  <SetupReviewScreen
+                    onOpenDocuments={() => openMore('documents')}
+                    onOpenSettings={() => openMore('settings')}
+                    onFinish={() => openTab('Home')}
                   />
                 )}
               </FxScreen>

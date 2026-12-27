@@ -196,6 +196,43 @@ export async function apiRequest<T>(
   }
 }
 
+// Multipart upload (Documents PDF, Settings logo) — wahi token,
+// wahi token_expired par ek refresh + dobara try. FormData dobara
+// banana padta hai isliye factory milti hai.
+export async function apiUpload<T>(
+  path: string,
+  makeForm: () => FormData,
+): Promise<T> {
+  const send = async (token: string | null): Promise<Json> => {
+    let res: Response;
+    try {
+      res = await fetch(`${MOBILE_API}${path}`, {
+        method: 'POST',
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        body: makeForm(),
+      });
+    } catch {
+      throw new ApiError('network_error', 'No network. Please try again.', 0);
+    }
+    const body = await parseBody(res);
+    if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
+    return (body.data ?? {}) as Json;
+  };
+  try {
+    return (await send(await getAccess())) as T;
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'token_expired') {
+      const pair = await refreshTokens();
+      return (await send(pair.access_token)) as T;
+    }
+    if (e instanceof ApiError && e.code === 'token_invalid') {
+      await clearTokens();
+      authLostHandler?.();
+    }
+    throw e;
+  }
+}
+
 export async function login(
   username: string,
   password: string,

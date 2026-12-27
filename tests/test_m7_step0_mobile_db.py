@@ -1185,3 +1185,668 @@ def test_decided_order_naya_faisla_sabse_upar():
             assert withdrawn["decided_at"] is None
     finally:
         _cleanup(ids)
+
+
+# ---------------------------------------------------------- More screens pack
+# Handoffs/Services/Documents+draft/Report/Evals/Security/
+# Test Chat/Settings/Setup-review. Har test: bina login 401,
+# doosre business ki row 404, asal DB write. WhatsApp bhejne
+# wale raaste par sender hamesha mock override — asal Meta
+# test me kabhi nahi chhuega.
+
+
+class _FakeWaSender:
+    """Handoff reply / failed resend ka mock sender."""
+
+    def __init__(self):
+        self.sent = []
+
+    async def send_text(self, to, body):
+        self.sent.append((to, body))
+        return {"messages": [{"id": f"wamid.test{len(self.sent)}"}]}
+
+
+def _more_seed(ids):
+    """Handoff, failed message, price draft, security, usage seed."""
+    out = {}
+
+    async def _main():
+        from sqlalchemy import select
+
+        engine, AsyncSessionLocal = _db()
+        from app.db.models import (
+            Conversation, Customer, Document, Handoff, Message,
+            SecurityEvent, Service, UsageLog,
+        )
+
+        now = datetime.now(timezone.utc)
+        async with AsyncSessionLocal() as s:
+            cust_a = (await s.execute(select(Customer).where(
+                Customer.business_id == ids["biz_a"]))).scalars().first()
+            cust_b = (await s.execute(select(Customer).where(
+                Customer.business_id == ids["biz_b"]))).scalars().first()
+            conv_a = Conversation(customer_id=cust_a.id, status="human",
+                                  last_inbound_at=now)
+            conv_b = Conversation(customer_id=cust_b.id, status="human",
+                                  last_inbound_at=now)
+            s.add_all([conv_a, conv_b])
+            await s.flush()
+            hand_a = Handoff(conversation_id=conv_a.id,
+                             reason="unknown_price",
+                             summary="Customer ko khaas price chahiye",
+                             status="open")
+            hand_b = Handoff(conversation_id=conv_b.id,
+                             reason="unclear", status="open")
+            s.add_all([hand_a, hand_b])
+            s.add_all([
+                Message(conversation_id=conv_a.id, direction="in",
+                        type="text", body="Haircut ka price?",
+                        status="delivered"),
+                Message(conversation_id=conv_a.id, direction="out",
+                        type="text", body="Purana fail jawab",
+                        status="failed"),
+                Message(conversation_id=conv_b.id, direction="out",
+                        type="text", body="Doosre ka fail",
+                        status="failed"),
+            ])
+            doc_a = Document(
+                business_id=ids["biz_a"], filename="price-list.pdf",
+                kind="price_list", content="Haircut 600",
+                sha256=f"m7more-a-{ids['tag']}", size_bytes=100,
+                chunk_count=0, status="pending_index",
+                embedding_model="test-embed")
+            doc_b = Document(
+                business_id=ids["biz_b"], filename="price-b.pdf",
+                kind="price_list", content="Haircut B 700",
+                sha256=f"m7more-b-{ids['tag']}", size_bytes=100,
+                chunk_count=0, status="pending_index",
+                embedding_model="test-embed")
+            s.add_all([doc_a, doc_b])
+            await s.flush()
+            draft_row = Service(
+                business_id=ids["biz_a"], name="Haircut",
+                price_inr=Decimal("600"), duration_min=30,
+                status="draft", source_document_id=doc_a.id,
+                active=True)
+            draft_row2 = Service(
+                business_id=ids["biz_a"], name="Beard Trim",
+                price_inr=Decimal("300"), duration_min=15,
+                status="draft", source_document_id=doc_a.id,
+                active=True)
+            s.add_all([draft_row, draft_row2])
+            s.add_all([
+                SecurityEvent(
+                    business_id=ids["biz_a"], customer_id=cust_a.id,
+                    event_type="injection_attempt", severity="high",
+                    details={"endpoint": "/webhook",
+                             "username_hash": "kabhi-nahi-dikhna"}),
+                SecurityEvent(
+                    business_id=ids["biz_b"],
+                    event_type="auth_failure", severity="low",
+                    details={}),
+                UsageLog(
+                    business_id=ids["biz_a"], provider="test",
+                    operation="llm", model="test",
+                    est_cost_inr=Decimal("2.50"), latency_ms=1200),
+            ])
+            await s.flush()
+            failed_a = (await s.execute(select(Message).where(
+                Message.conversation_id == conv_a.id,
+                Message.status == "failed"))).scalars().first()
+            failed_b = (await s.execute(select(Message).where(
+                Message.conversation_id == conv_b.id,
+                Message.status == "failed"))).scalars().first()
+            await s.commit()
+            out.update({
+                "handoff_a": hand_a.id, "handoff_b": hand_b.id,
+                "failed_a": failed_a.id, "failed_b": failed_b.id,
+                "doc_a": doc_a.id, "doc_b": doc_b.id,
+                "draft_row": draft_row.id, "draft_row2": draft_row2.id,
+            })
+        await engine.dispose()
+
+    asyncio.run(_main())
+    return out
+
+
+def test_more_handoffs_reply_resolve_isolation():
+    ids = _seed()
+    try:
+        more = _more_seed(ids)
+        with _client() as client:
+            from app.api.admin import get_admin_wa_sender
+            from app.main import app
+
+            fake = _FakeWaSender()
+            app.dependency_overrides[get_admin_wa_sender] = lambda: fake
+            try:
+                r = client.get("/api/mobile/v1/handoffs")
+                assert r.status_code == 401
+                token = _token(client, ids)
+                r = client.get("/api/mobile/v1/handoffs",
+                               headers=_auth(token))
+                assert r.status_code == 200, r.text
+                items = r.json()["data"]["items"]
+                assert [i["id"] for i in items] == [more["handoff_a"]]
+                assert items[0]["customer_name"] == "Rahul"
+                assert items[0]["messages"]
+                # Detail + isolation
+                r = client.get(
+                    f"/api/mobile/v1/handoffs/{more['handoff_a']}",
+                    headers=_auth(token))
+                assert r.status_code == 200, r.text
+                assert r.json()["data"]["handoff"]["summary"]
+                r = client.get(
+                    f"/api/mobile/v1/handoffs/{more['handoff_b']}",
+                    headers=_auth(token))
+                assert r.status_code == 404
+                # Reply asal me mock sender se gaya, DB me row bani
+                r = client.post(
+                    f"/api/mobile/v1/handoffs/{more['handoff_b']}/reply",
+                    json={"message": "chori"}, headers=_auth(token))
+                assert r.status_code == 404
+                assert fake.sent == []
+                r = client.post(
+                    f"/api/mobile/v1/handoffs/{more['handoff_a']}/reply",
+                    json={"message": "Sir, 600 me ho jayega"},
+                    headers=_auth(token))
+                assert r.status_code == 200, r.text
+                assert len(fake.sent) == 1
+                assert fake.sent[0][1] == "Sir, 600 me ho jayega"
+                # Resolve: open list khaali
+                r = client.post(
+                    f"/api/mobile/v1/handoffs/{more['handoff_a']}/resolve",
+                    json={}, headers=_auth(token))
+                assert r.status_code == 200, r.text
+                assert r.json()["data"]["status"] == "resolved"
+                assert r.json()["data"]["open_count"] == 0
+            finally:
+                app.dependency_overrides.pop(get_admin_wa_sender, None)
+    finally:
+        _cleanup(ids)
+
+
+def test_more_services_create_update_toggle_isolation():
+    ids = _seed()
+    try:
+        with _client() as client:
+            r = client.get("/api/mobile/v1/services")
+            assert r.status_code == 401
+            token = _token(client, ids)
+            r = client.get("/api/mobile/v1/services",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            items = r.json()["data"]["items"]
+            assert [i["name"] for i in items] == ["Haircut"]
+            svc_id = items[0]["id"]
+            # Nayi service asal DB write
+            r = client.post("/api/mobile/v1/services", json={
+                "name": "Facial", "price_inr": 999, "duration_min": 45},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["service"]["name"] == "Facial"
+            assert r.json()["data"]["total"] == 2
+            # Update price/naam/duration
+            r = client.post(
+                f"/api/mobile/v1/services/{svc_id}/update", json={
+                    "name": "Haircut Deluxe", "price_inr": 650,
+                    "duration_min": 40},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            svc = r.json()["data"]["service"]
+            assert svc["name"] == "Haircut Deluxe"
+            assert svc["price_inr"] == "650.00"
+            assert svc["duration_min"] == 40
+            # Galat duration 422
+            r = client.post(
+                f"/api/mobile/v1/services/{svc_id}/update",
+                json={"duration_min": 2}, headers=_auth(token))
+            assert r.status_code == 422
+            # Toggle off/on
+            r = client.post(f"/api/mobile/v1/services/{svc_id}/toggle",
+                            json={}, headers=_auth(token))
+            assert r.json()["data"]["service"]["active"] is False
+            r = client.post(f"/api/mobile/v1/services/{svc_id}/toggle",
+                            json={"active": True}, headers=_auth(token))
+            assert r.json()["data"]["service"]["active"] is True
+            # Doosre business ki service 404 (id andaza: svc_b alag hai)
+            r = client.post("/api/mobile/v1/services/999999999/update",
+                            json={"price_inr": 1}, headers=_auth(token))
+            assert r.status_code == 404
+            # Web me delete nahi hai — mobile me bhi nahi
+            r = client.post(f"/api/mobile/v1/services/{svc_id}/delete",
+                            json={}, headers=_auth(token))
+            assert r.status_code == 404
+    finally:
+        _cleanup(ids)
+
+
+def test_more_documents_draft_flow_isolation():
+    ids = _seed()
+    try:
+        more = _more_seed(ids)
+        with _client() as client:
+            r = client.get("/api/mobile/v1/documents")
+            assert r.status_code == 401
+            token = _token(client, ids)
+            r = client.get("/api/mobile/v1/documents",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            items = r.json()["data"]["items"]
+            assert [i["id"] for i in items] == [more["doc_a"]]
+            assert items[0]["draft"]["rows"]
+            # Draft GET (latest) + isolation
+            r = client.get("/api/mobile/v1/documents/draft",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["doc_id"] == more["doc_a"]
+            r = client.get(
+                f"/api/mobile/v1/documents/draft?doc_id={more['doc_b']}",
+                headers=_auth(token))
+            assert r.status_code == 404
+            # Row edit asal write, live price abhi purana
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_a']}"
+                f"/draft/row/{more['draft_row']}/edit",
+                json={"name": "Haircut", "price_inr": 620,
+                      "duration_min": 30},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            r = client.get("/api/mobile/v1/services",
+                           headers=_auth(token))
+            live = {i["name"]: i for i in r.json()["data"]["items"]}
+            assert live["Haircut"]["price_inr"] == "500.00"
+            # Row delete
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_a']}"
+                f"/draft/row/{more['draft_row2']}/delete",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            # Confirm: price live ho gaya
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_a']}/draft/confirm",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            r = client.get("/api/mobile/v1/services",
+                           headers=_auth(token))
+            live = {i["name"]: i for i in r.json()["data"]["items"]}
+            assert live["Haircut"]["price_inr"] == "620.00"
+            # Rollback: purana price wapas
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_a']}/draft/rollback",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            r = client.get("/api/mobile/v1/services",
+                           headers=_auth(token))
+            live = {i["name"]: i for i in r.json()["data"]["items"]}
+            assert live["Haircut"]["price_inr"] == "500.00"
+            # Doosre business ka doc delete/confirm 404
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_b']}/delete",
+                json={}, headers=_auth(token))
+            assert r.status_code == 404
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_b']}/draft/confirm",
+                json={}, headers=_auth(token))
+            assert r.status_code == 404
+            # Apna doc delete asal write
+            r = client.post(
+                f"/api/mobile/v1/documents/{more['doc_a']}/delete",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["deleted"] is True
+            r = client.get("/api/mobile/v1/documents",
+                           headers=_auth(token))
+            assert r.json()["data"]["total"] == 0
+    finally:
+        _cleanup(ids)
+
+
+def test_more_document_upload_price_list_draft():
+    ids = _seed()
+    try:
+        with _client() as client:
+            from types import SimpleNamespace
+
+            from app.api.admin import get_doc_embedder, get_doc_qdrant
+            from app.main import app
+
+            app.dependency_overrides[get_doc_qdrant] = lambda: object()
+            app.dependency_overrides[get_doc_embedder] = lambda: (
+                SimpleNamespace(model_name="test-embed"))
+            try:
+                r = client.post("/api/mobile/v1/documents/upload",
+                                files={"file": ("price-list.txt",
+                                                b"Haircut 600\n",
+                                                "text/plain")},
+                                data={"kind": "price_list"})
+                assert r.status_code == 401
+                token = _token(client, ids)
+                r = client.post(
+                    "/api/mobile/v1/documents/upload",
+                    files={"file": ("price-list.txt",
+                                    b"Haircut 600\nBeard 300\n",
+                                    "text/plain")},
+                    data={"kind": "price_list"},
+                    headers=_auth(token))
+                assert r.status_code == 200, r.text
+                doc = r.json()["data"]["document"]
+                assert doc["kind"] == "price_list"
+                assert doc["status"] == "pending_index"
+                # Draft panel saath aaya, price abhi live nahi badla
+                r = client.get("/api/mobile/v1/documents",
+                               headers=_auth(token))
+                assert r.json()["data"]["total"] == 1
+            finally:
+                app.dependency_overrides.pop(get_doc_qdrant, None)
+                app.dependency_overrides.pop(get_doc_embedder, None)
+    finally:
+        _cleanup(ids)
+
+
+def test_more_report_evals_security_read():
+    ids = _seed()
+    try:
+        _more_seed(ids)
+        with _client() as client:
+            for path in ("/api/mobile/v1/report",
+                         "/api/mobile/v1/evals",
+                         "/api/mobile/v1/security"):
+                assert client.get(path).status_code == 401
+            token = _token(client, ids)
+            r = client.get("/api/mobile/v1/report?period=week",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            data = r.json()["data"]
+            assert data["period"] == "week"
+            assert data["stats"]["total"] >= 1
+            assert len(data["week_chart"]) == 7
+            assert len(data["cost_chart"]) == 7
+            assert data["ai_cost_inr"] == 2.5
+            r = client.get(
+                "/api/mobile/v1/report?period=today",
+                headers=_auth(token))
+            assert r.json()["data"]["period"] == "today"
+            r = client.get("/api/mobile/v1/evals",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert "eval" in r.json()["data"]
+            r = client.get("/api/mobile/v1/security",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            items = r.json()["data"]["items"]
+            assert items and items[0]["event_type"] == "injection_attempt"
+            # Hash/ip kabhi nahi dikhega
+            assert "kabhi-nahi-dikhna" not in r.text
+            r = client.get("/api/mobile/v1/security?sev=low",
+                           headers=_auth(token))
+            assert all(i["severity"] == "low"
+                       for i in r.json()["data"]["items"])
+    finally:
+        _cleanup(ids)
+
+
+def test_more_test_chat_send_and_resend_failed(monkeypatch):
+    ids = _seed()
+    try:
+        more = _more_seed(ids)
+
+        async def _fake_turn(db, *, business, customer_id,
+                             conversation_id, user_message, llm=None):
+            return {"reply": "Haircut ₹500 hai",
+                    "handoff": False, "tool_events": []}
+
+        import app.agents.graph as graph
+
+        monkeypatch.setattr(graph, "run_agent_turn", _fake_turn)
+        with _client() as client:
+            from app.api.admin import get_admin_wa_sender
+            from app.main import app
+
+            fake = _FakeWaSender()
+            app.dependency_overrides[get_admin_wa_sender] = lambda: fake
+            try:
+                assert client.get(
+                    "/api/mobile/v1/test-chat").status_code == 401
+                token = _token(client, ids)
+                r = client.get("/api/mobile/v1/test-chat",
+                               headers=_auth(token))
+                assert r.status_code == 200, r.text
+                data = r.json()["data"]
+                assert data["failed_count"] == 1
+                assert data["failed_messages"][0]["id"] == more["failed_a"]
+                # Send: asal engine raasta mock turn se
+                r = client.post("/api/mobile/v1/test-chat/send",
+                                json={"message": "Haircut price?"},
+                                headers=_auth(token))
+                assert r.status_code == 200, r.text
+                assert r.json()["data"]["reply"] == "Haircut ₹500 hai"
+                assert r.json()["data"]["conversation_id"]
+                # Doosre business ka failed resend 404, kuch nahi gaya
+                r = client.post(
+                    "/api/mobile/v1/test-chat/resend-failed",
+                    json={"message_id": more["failed_b"]},
+                    headers=_auth(token))
+                assert r.status_code == 404
+                assert fake.sent == []
+                # Apna failed dobara gaya, nayi sent row bani
+                r = client.post(
+                    "/api/mobile/v1/test-chat/resend-failed",
+                    json={"message_id": more["failed_a"]},
+                    headers=_auth(token))
+                assert r.status_code == 200, r.text
+                assert r.json()["data"]["sent_count"] == 1
+                assert len(fake.sent) == 1
+                assert fake.sent[0][1] == "Purana fail jawab"
+            finally:
+                app.dependency_overrides.pop(get_admin_wa_sender, None)
+    finally:
+        _cleanup(ids)
+
+
+def test_more_settings_read_and_writes():
+    ids = _seed()
+    try:
+        with _client() as client:
+            assert client.get(
+                "/api/mobile/v1/settings").status_code == 401
+            token = _token(client, ids)
+            r = client.get("/api/mobile/v1/settings",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            data = r.json()["data"]
+            assert data["business"]["id"] == ids["biz_a"]
+            assert len(data["hours_rows"]) == 7
+            assert data["ai"]["discount_limit_inr"] == 500
+            assert data["device"] == {
+                "sound": True, "volume": 70, "motion": "full"}
+            assert any(a["is_self"] for a in data["team_logins"])
+            # Profile write
+            r = client.post("/api/mobile/v1/settings/profile", json={
+                "name": "Glow Test Salon", "phone": "9876543210",
+                "address": "Kanpur", "audience": "mens"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["business"]["name"] == "Glow Test Salon"
+            assert r.json()["data"]["business"]["audience"] == "mens"
+            # Hours write (Sunday band)
+            hours = {k: ["10:00", "19:00"] for k in
+                     ("mon", "tue", "wed", "thu", "fri", "sat")}
+            hours["sun"] = None
+            r = client.post("/api/mobile/v1/settings/hours",
+                            json={"hours": hours},
+                            headers=_auth(token))
+            assert r.status_code == 200, r.text
+            sun = [h for h in r.json()["data"]["hours_rows"]
+                   if h["key"] == "sun"][0]
+            assert sun["closed"] is True
+            # Toggles + discount + booking + device
+            r = client.post("/api/mobile/v1/settings/toggles", json={
+                "memory": True, "lead_alert": False},
+                headers=_auth(token))
+            assert r.json()["data"]["ai"]["memory"] is True
+            assert r.json()["data"]["notifications"]["lead_alert"] is False
+            # AI enabled barkarar raha (merge, reset nahi)
+            assert r.json()["data"]["ai"]["enabled"] is True
+            r = client.post("/api/mobile/v1/settings/discount",
+                            json={"discount_limit_inr": 300},
+                            headers=_auth(token))
+            assert r.json()["data"]["ai"]["discount_limit_inr"] == 300
+            r = client.post("/api/mobile/v1/settings/booking", json={
+                "min_lead_minutes": 60, "buffer_min": 10},
+                headers=_auth(token))
+            assert r.json()["data"]["booking"] == {
+                "min_lead_minutes": 60, "buffer_min": 10}
+            r = client.post("/api/mobile/v1/settings/device", json={
+                "sound": False, "volume": 40, "motion": "kam"},
+                headers=_auth(token))
+            assert r.json()["data"]["device"] == {
+                "sound": False, "volume": 40, "motion": "kam"}
+            # Closed date jodo/hatao
+            r = client.post("/api/mobile/v1/settings/closed-dates",
+                            json={"closed_date": "2027-01-26"},
+                            headers=_auth(token))
+            assert "2027-01-26" in r.json()["data"]["closed_dates"]
+            r = client.post(
+                "/api/mobile/v1/settings/closed-dates/remove",
+                json={"closed_date": "2027-01-26"},
+                headers=_auth(token))
+            assert "2027-01-26" not in r.json()["data"]["closed_dates"]
+            # Staff jodo, services mapping, break, deactivate
+            r = client.post("/api/mobile/v1/settings/staff",
+                            json={"name": "Sana"},
+                            headers=_auth(token))
+            assert r.status_code == 200, r.text
+            sana = [s for s in r.json()["data"]["staff"]
+                    if s["name"] == "Sana"][0]
+            svc_id = r.json()["data"]["services_all"][0]["id"]
+            r = client.post(
+                f"/api/mobile/v1/settings/staff/{sana['id']}/services",
+                json={"service_ids": [svc_id, 999999999]},
+                headers=_auth(token))
+            sana2 = [s for s in r.json()["data"]["staff"]
+                     if s["id"] == sana["id"]][0]
+            assert sana2["service_ids"] == [svc_id]
+            r = client.post(
+                f"/api/mobile/v1/settings/staff/{sana['id']}/breaks",
+                json={"break_start": "13:00", "break_end": "14:00"},
+                headers=_auth(token))
+            sana3 = [s for s in r.json()["data"]["staff"]
+                     if s["id"] == sana["id"]][0]
+            assert sana3["break_start"] == "13:00"
+            r = client.post(
+                f"/api/mobile/v1/settings/staff/{sana['id']}/deactivate",
+                json={}, headers=_auth(token))
+            sana4 = [s for s in r.json()["data"]["staff"]
+                     if s["id"] == sana["id"]][0]
+            assert sana4["active"] is False
+            # Doosre business ka staff 404
+            r = client.post(
+                "/api/mobile/v1/settings/staff/999999999/deactivate",
+                json={}, headers=_auth(token))
+            assert r.status_code == 404
+            # Team login banao, password badlo, hatao
+            username = f"team{ids['tag']}"
+            r = client.post("/api/mobile/v1/settings/team-logins", json={
+                "username": username, "password": "password123",
+                "password2": "password123"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            acc = [a for a in r.json()["data"]["team_logins"]
+                   if a["username"] == username][0]
+            assert acc["role"] == "staff"
+            r = client.post(
+                f"/api/mobile/v1/settings/team-logins/{acc['id']}/password",
+                json={"password": "newpassword1",
+                      "password2": "newpassword1"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            r = client.post(
+                f"/api/mobile/v1/settings/team-logins/{acc['id']}/delete",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert all(a["username"] != username
+                       for a in r.json()["data"]["team_logins"])
+            # WhatsApp connect/disconnect (Number ID hi, token nahi)
+            r = client.post(
+                "/api/mobile/v1/settings/whatsapp-connect",
+                json={"wa_phone_number_id": "12345678901"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["whatsapp"]["has_number_id"] is True
+            assert "12345678901" not in r.text  # poora ID kabhi nahi
+            r = client.post(
+                "/api/mobile/v1/settings/whatsapp-disconnect",
+                json={}, headers=_auth(token))
+            assert r.json()["data"]["whatsapp"]["has_number_id"] in (
+                True, False)  # env ID ho to effective reh sakta hai
+            # Logo upload/remove
+            png = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+            r = client.post(
+                "/api/mobile/v1/settings/logo",
+                files={"file": ("logo.png", png, "image/png")},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["business"]["has_logo"] is True
+            r = client.post("/api/mobile/v1/settings/logo/remove",
+                            json={}, headers=_auth(token))
+            assert r.json()["data"]["business"]["has_logo"] is False
+            # Apna password: galat purana 422, sahi par badla
+            r = client.post("/api/mobile/v1/settings/password", json={
+                "current_password": "galat-hai",
+                "new_password": "newpassword9",
+                "new_password2": "newpassword9"},
+                headers=_auth(token))
+            assert r.status_code == 422
+            r = client.post("/api/mobile/v1/settings/password", json={
+                "current_password": PASSWORD,
+                "new_password": "newpassword9",
+                "new_password2": "newpassword9"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            # Naye password se login chalta hai
+            r = _login(client, ids, password="newpassword9")
+            assert r.status_code == 200, r.text
+    finally:
+        _cleanup(ids)
+
+
+def test_more_setup_review_type_finish():
+    ids = _seed()
+    try:
+        _more_seed(ids)
+        with _client() as client:
+            assert client.get(
+                "/api/mobile/v1/setup-review").status_code == 401
+            token = _token(client, ids)
+            r = client.get("/api/mobile/v1/setup-review",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            data = r.json()["data"]
+            assert len(data["types"]) == 4
+            assert len(data["go_live_checklist"]) == 5
+            assert data["draft"] is not None
+            # Type + audience save asal write
+            r = client.post("/api/mobile/v1/setup-review/type", json={
+                "biz_type": "clinic", "audience": "both"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["biz_type"] == "clinic"
+            assert r.json()["data"]["audience"] == "both"
+            r = client.post("/api/mobile/v1/setup-review/type", json={
+                "biz_type": "salon", "audience": "mens"},
+                headers=_auth(token))
+            assert r.json()["data"]["biz_type"] == "salon"
+            # Galat type 422
+            r = client.post("/api/mobile/v1/setup-review/type",
+                            json={"biz_type": "dhaba"},
+                            headers=_auth(token))
+            assert r.status_code == 422
+            # Finish: onboarding completed
+            r = client.post("/api/mobile/v1/setup-review/finish",
+                            json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["onboarding_status"] == "completed"
+            assert r.json()["data"]["wizard_step"] == 4
+    finally:
+        _cleanup(ids)

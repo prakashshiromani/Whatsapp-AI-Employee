@@ -41,6 +41,7 @@ const SOURCES: Record<SoundName, number> = {
 
 const KEY = 'm7.sound_on';
 let soundOn = true;
+let volume = 0.7;
 let loaded = false;
 let loading: Promise<void> | null = null;
 
@@ -52,6 +53,10 @@ async function ensureLoaded(): Promise<void> {
       const saved = await AsyncStorage.getItem(KEY);
       if (saved === 'off') soundOn = false;
       if (saved === 'on') soundOn = true;
+      const savedVol = await AsyncStorage.getItem('m7.sound_volume');
+      if (savedVol && Number.isFinite(Number(savedVol))) {
+        volume = Math.min(100, Math.max(0, Number(savedVol))) / 100;
+      }
     } catch (e) {
       console.warn('[sound] choice padhna fail, default ON', e);
     }
@@ -89,13 +94,22 @@ export async function setSoundOn(on: boolean): Promise<void> {
   if (on) void playSound('success', true);
 }
 
+export async function setSoundVolume(v: number): Promise<void> {
+  volume = Math.min(100, Math.max(0, v)) / 100;
+  try {
+    await AsyncStorage.setItem('m7.sound_volume', String(Math.round(volume * 100)));
+  } catch (e) {
+    console.warn('[sound] volume save fail', e);
+  }
+}
+
 export async function playSound(name: SoundName, force = false): Promise<void> {
   try {
     await ensureLoaded();
     if (!soundOn && !force) return;
     // Har baar naya player — yahi replay bug ka ilaaj hai.
     const player = createAudioPlayer(SOURCES[name]);
-    player.volume = 1;
+    player.volume = volume;
     let removed = false;
     const cleanup = () => {
       if (removed) return;

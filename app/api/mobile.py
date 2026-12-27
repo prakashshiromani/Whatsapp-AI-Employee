@@ -1,4 +1,4 @@
-"""M7 Mobile API (/api/mobile/v1) — Step 0 read + Step 4 write + Step 5 push.
+"""M7 Mobile API (/api/mobile/v1) — Step 0/4/5 + More screens pack.
 
 Niyam (spec step0-mobile-api-spec-v1.md, Prakash 27 Dec 2026):
 - Website cookie login bilkul nahi chhuega: alag router, alag token.
@@ -17,20 +17,32 @@ Niyam (spec step0-mobile-api-spec-v1.md, Prakash 27 Dec 2026):
 from __future__ import annotations
 
 import hashlib
+import math
+import re
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.admin import get_admin_wa_sender
+from app.api.admin import get_admin_wa_sender, get_doc_embedder, get_doc_qdrant
 from app.api.auth import (
     LOGIN_LIMIT,
     _client_ip,
@@ -62,6 +74,7 @@ from app.db.models import (
     SecurityEvent,
     Service,
     Staff,
+    StaffService,
     UsageLog,
 )
 from app.security.mobile_tokens import (
@@ -1652,3 +1665,3030 @@ async def mobile_notifications_clear_all(
     )
     await db.commit()
     return ok_body({"cleared": result.rowcount or 0, "unread_count": 0})
+
+
+# ---------------------------------------------------------------- More screens
+# Web More menu ke saare screens ka asal data/action (dashboard.py +
+# templates se hu-bahu): Handoffs, Services & Price, Documents +
+# price draft, Report, Evals, Security, Test Chat, Settings,
+# Setup review (onboarding wizard).
+#
+# Gate web jaisa: Handoffs + Test Chat har login wale admin ke liye
+# (require_mobile_admin), baaki sab owner-only
+# (require_mobile_owner). Demo me staff login abhi band hai
+# (require_mobile_admin owner-only hai, Step 0 faisla) — staff
+# login khulne par ye gate apne aap web jaisa chalega, API shape
+# nahi badlega. Test Chat ka failed-resend web me owner-gated hai
+# (dashboard chat_retry_message _owner_gate), isliye wahi rakha.
+# business_id hamesha token se; doosre business ki row 404.
+# Schema badlav nahi — koi nayi table/column nahi.
+
+
+def _dash():
+    """Dashboard ke web-match helpers (labels/format ka ek hi sach).
+
+    Lazy import: mobile.py dashboard.py ko top par nahi kheenchta,
+    taaki router load order kabhi cycle na bane.
+    """
+    from app.api import dashboard as _dashboard
+
+    return _dashboard
+
+
+def _http_to_mobile(exc: HTTPException, fallback: str) -> MobileError:
+    """Admin logic ke HTTPException ko mobile error shape me badlo."""
+    detail = exc.detail
+    code = {
+        400: "validation_error",
+        401: "token_invalid",
+        403: "forbidden",
+        404: "not_found",
+        409: "conflict",
+        422: "validation_error",
+        429: "rate_limited",
+    }.get(exc.status_code, "server_error")
+    if isinstance(detail, dict):
+        err = detail.get("error") or {}
+        if err.get("code") == "WINDOW_CLOSED":
+            code = "window_closed"
+        message = str(err.get("message") or fallback)
+    elif isinstance(detail, str) and detail:
+        message = detail
+    else:
+        message = fallback
+    return MobileError(exc.status_code, code, message)
+
+
+def _jsonable(value: Any) -> Any:
+    """Decimal/datetime wale web dict ko JSON-safe banao (value wahi)."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, datetime):
+        return _iso(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+# ---------------------------------------------------------------- Handoffs
+
+class HandoffReplyBody(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+
+
+class HandoffResolveBody(BaseModel):
+    resolution_note: str | None = Field(default=None, max_length=500)
+
+
+async def _handoff_rows(db: AsyncSession, business_id: int):
+    return (
+        await db.execute(
+            select(Handoff, Conversation, Customer)
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == business_id,
+                Handoff.status == "open",
+                Conversation.is_test.is_not(True),  # F-5: test chat bahar
+            )
+            .order_by(Handoff.created_at.desc(), Handoff.id.desc())
+        )
+    ).all()
+
+
+async def _handoff_shape(
+    db: AsyncSession, ctx: MobileContext, h: Handoff,
+    conv: Conversation, cust: Customer, *, message_limit: int = 5,
+) -> dict[str, Any]:
+    dash = _dash()
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    msg_rows = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conv.id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(message_limit)
+        )
+    ).scalars().all()
+    messages = [
+        {
+            "id": m.id,
+            "direction": m.direction,
+            "tone": "in" if m.direction == "in" else "out",
+            "body": (m.body or f"[{m.type}]")[:300],
+            "when": dash._fmt_dt(m.created_at, tz, ctx.admin),
+            "created_at": _iso(m.created_at),
+            "status": m.status,
+            "failed": m.direction == "out" and m.status == "failed",
+        }
+        for m in reversed(msg_rows)
+    ]
+    created = h.created_at
+    if created is not None and created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    ini, ini_class = dash._ini(cust.name or cust.wa_id)
+    return {
+        "id": h.id,
+        "conversation_id": conv.id,
+        "customer_id": cust.id,
+        "ini": ini,
+        "ini_class": ini_class,
+        "customer_name": dash._title_name(cust.name or cust.wa_id),
+        # Poora number app me dikhega (Prakash, 27 Dec faisla);
+        # query business_id se bandhi hai, leak nahi hoga.
+        "customer_phone": cust.wa_id,
+        "customer_wa_id": cust.wa_id,
+        "reason": h.reason,
+        "summary": h.summary or "",
+        "status": h.status,
+        "wait_minutes": max(
+            0,
+            int((_now() - created).total_seconds() // 60)
+            if created is not None else 0,
+        ),
+        "when": dash._fmt_dt(h.created_at, tz, ctx.admin),
+        "when_rel": dash._rel_time(h.created_at, tz, ctx.admin),
+        "created_at": _iso(h.created_at),
+        "messages": messages,
+    }
+
+
+@router.get("/handoffs")
+async def mobile_handoffs(
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Handoffs page: sirf open, naya pehle, har card ke saath
+    aakhri 5 message (dashboard handoffs_page wala hi data)."""
+    rows = await _handoff_rows(db, ctx.biz.id)
+    items = [
+        await _handoff_shape(db, ctx, h, conv, cust)
+        for h, conv, cust in rows
+    ]
+    return ok_body({"items": items, "total": len(items),
+                    "open_count": len(items)})
+
+
+@router.get("/handoffs/{handoff_id}")
+async def mobile_handoff_detail(
+    handoff_id: int,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Ek handoff ki customer chat (aakhri 50 message). Doosre
+    business / test-chat ka handoff 404 — existence leak nahi."""
+    row = (
+        await db.execute(
+            select(Handoff, Conversation, Customer)
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Handoff.id == handoff_id,
+                Customer.business_id == ctx.biz.id,
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).first()
+    if row is None:
+        raise MobileError(404, "not_found", "Handoff nahi mila.")
+    h, conv, cust = row
+    item = await _handoff_shape(db, ctx, h, conv, cust, message_limit=50)
+    item["resolution_note"] = h.resolution_note
+    item["resolved_at"] = _iso(h.resolved_at)
+    return ok_body({"handoff": item})
+
+
+@router.post("/handoffs/{handoff_id}/reply")
+async def mobile_handoff_reply(
+    handoff_id: int,
+    body: HandoffReplyBody,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+    sender: Any = Depends(get_admin_wa_sender),
+) -> Any:
+    """Customer ko asal WhatsApp jawab — web wala hi raasta
+    (admin.reply_handoff: 24h window check + send + Message save).
+    Sender dependency se aata hai; test me mock override hoga,
+    asal Meta test me kabhi nahi chhuega."""
+    from app.api.admin import HandoffReplyRequest, reply_handoff
+
+    message = body.message.strip()
+    if not message:
+        raise MobileError(422, "validation_error", "Message likho.")
+    try:
+        result = await reply_handoff(
+            handoff_id,
+            payload=HandoffReplyRequest(message=message),
+            idempotency_key=None,
+            admin=ctx.admin,
+            db=db,
+            sender=sender,
+        )
+    except HTTPException as exc:
+        raise _http_to_mobile(exc, "Jawab nahi gaya.") from None
+    return ok_body({
+        "status": result.get("status", "sent"),
+        "body": message,
+        "wa_message_id": result.get("wa_message_id"),
+        "sent_at": result.get("sent_at"),
+    })
+
+
+@router.post("/handoffs/{handoff_id}/resolve")
+async def mobile_handoff_resolve(
+    handoff_id: int,
+    body: HandoffResolveBody | None = None,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Resolve — web wala hi logic (admin.resolve_handoff: status
+    resolved, bot wapas, ruke hue message requeue)."""
+    from app.api.admin import HandoffResolveRequest, resolve_handoff
+
+    note = ((body.resolution_note if body else None) or "").strip() \
+        or "Resolved from dashboard"
+    try:
+        result = await resolve_handoff(
+            handoff_id,
+            payload=HandoffResolveRequest(resolution_note=note),
+            admin=ctx.admin,
+            db=db,
+        )
+    except HTTPException as exc:
+        raise _http_to_mobile(exc, "Handoff nahi mila.") from None
+    rows = await _handoff_rows(db, ctx.biz.id)
+    return ok_body({
+        "id": result.get("id", handoff_id),
+        "status": result.get("status", "resolved"),
+        "resolved_at": result.get("resolved_at"),
+        "resolution_note": result.get("resolution_note", note),
+        "requeued_jobs": int(result.get("requeued_jobs") or 0),
+        "open_count": len(rows),
+    })
+
+
+# ---------------------------------------------------------------- Services
+
+class ServiceCreateBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    price_inr: Decimal = Field(ge=0)
+    duration_min: int | None = None
+    unit_label: str | None = Field(default=None, max_length=40)
+
+
+class ServiceUpdateBody(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    price_inr: Decimal | None = Field(default=None, ge=0)
+    duration_min: int | None = None
+    unit_label: str | None = Field(default=None, max_length=40)
+
+
+class ServiceToggleBody(BaseModel):
+    active: bool | None = None
+
+
+async def _services_payload(
+    db: AsyncSession, ctx: MobileContext
+) -> dict[str, Any]:
+    """Web Services page wala hi data (dashboard services_page)."""
+    dash = _dash()
+    from app.api.dashboard_q60 import mapping_state
+
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+
+    rows = (
+        await db.execute(
+            select(Service)
+            .where(Service.business_id == ctx.biz.id,
+                   Service.status == "live")
+            .order_by(Service.id)
+        )
+    ).scalars().all()
+    staff_rows = (
+        await db.execute(
+            select(Staff).where(Staff.business_id == ctx.biz.id)
+            .order_by(Staff.id)
+        )
+    ).scalars().all()
+    staff = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "ini": dash._ini(s.name)[0],
+            "ini_class": dash._ini(s.name)[1],
+            "state_label": dash._msg(ctx.admin, "settings.staff_active")
+            if s.active else dash._msg(ctx.admin, "settings.staff_inactive"),
+            "active": s.active,
+            "working_hours": s.working_hours or {},
+        }
+        for s in staff_rows
+    ]
+    staff_by_id = {s.id: s for s in staff_rows if s.active}
+    mapping_rows = (
+        await db.execute(
+            select(StaffService).where(
+                StaffService.staff_id.in_([s.id for s in staff_rows] or [0])
+            )
+        )
+    ).scalars().all()
+    chips_by_service: dict[int, list[dict[str, Any]]] = {}
+    for m in mapping_rows:
+        member = staff_by_id.get(m.staff_id)
+        if member is not None:
+            chips_by_service.setdefault(m.service_id, []).append(
+                {"id": member.id, "name": member.name})
+    items = []
+    for idx, s in enumerate(rows):
+        _icon, sic = dash._service_icon(s.name, idx)
+        price = Decimal(str(s.price_inr))
+        offer = (Decimal(str(s.offer_price_inr))
+                 if s.offer_price_inr is not None else None)
+        effective = offer if offer is not None else price
+        chips = sorted(chips_by_service.get(s.id, []),
+                       key=lambda c: c["id"])
+        items.append({
+            "id": s.id,
+            "name": s.name,
+            "sic_class": sic,
+            "duration_min": s.duration_min,
+            "duration_label": (
+                s.unit_label
+                or (f"{s.duration_min} min" if s.duration_min else "—")),
+            "unit_label": s.unit_label,
+            "price_inr": f"{price:.2f}",
+            "price_value": (
+                str(int(price)) if price == price.to_integral_value()
+                else f"{price:.2f}"),
+            "price_display": dash._money(price),
+            "offer_price_inr": f"{offer:.2f}" if offer is not None else None,
+            "offer_display": dash._money(offer) if offer is not None else None,
+            "effective_price_inr": f"{effective:.2f}",
+            "effective_display": dash._money(effective),
+            "price_is_free": price == 0,
+            "offer_is_free": offer is not None and offer == 0,
+            "effective_is_free": effective == 0,
+            "offer_savings": (
+                dash._money(price - effective)
+                if offer is not None and price > effective else None),
+            "active": s.active,
+            "status": s.status,
+            "staff_chips": chips,
+            "staff_all": mapping_state([c["id"] for c in chips]) == "all",
+        })
+    return {
+        "items": items,
+        "total": len(items),
+        "staff": staff,
+        "biz_type": ctx.biz.type or "salon",
+        "tpl": dash._tpl(ctx.biz),
+        "is_owner": True,
+    }
+
+
+async def _own_service(
+    db: AsyncSession, business_id: int, service_id: int
+) -> Service:
+    svc = (
+        await db.execute(
+            select(Service).where(
+                Service.id == service_id,
+                Service.business_id == business_id,
+                Service.status == "live",
+            )
+        )
+    ).scalar_one_or_none()
+    if svc is None:
+        raise MobileError(404, "not_found", "Service nahi mili.")
+    return svc
+
+
+@router.get("/services")
+async def mobile_services(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Services & Price page (owner-only, web gate jaisa).
+    Price truth services table hi hai."""
+    return ok_body(await _services_payload(db, ctx))
+
+
+@router.post("/services")
+async def mobile_service_create(
+    body: ServiceCreateBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Nayi service/item — web create form wala hi niyam
+    (dashboard service_create_ui)."""
+    name = body.name.strip()
+    if not name or body.price_inr < 0:
+        raise MobileError(422, "validation_error",
+                          "Naam aur price sahi bharo.")
+    is_kirana = (ctx.biz.type or "salon") == "kirana"
+    duration = body.duration_min
+    if not is_kirana:
+        if duration is None:
+            duration = 30
+        if duration <= 0:
+            raise MobileError(422, "validation_error",
+                              "Duration 0 se bada rakho.")
+    svc = Service(
+        business_id=ctx.biz.id,
+        name=name[:80],
+        duration_min=None if is_kirana else duration,
+        unit_label=((body.unit_label or "").strip()[:40] or None)
+        if is_kirana else None,
+        price_inr=body.price_inr,
+        status="live",
+        active=True,
+    )
+    db.add(svc)
+    await db.commit()
+    await db.refresh(svc)
+    payload = await _services_payload(db, ctx)
+    created = next((i for i in payload["items"] if i["id"] == svc.id), None)
+    return ok_body({"service": created, "items": payload["items"],
+                    "total": payload["total"]})
+
+
+@router.post("/services/{service_id}/update")
+async def mobile_service_update(
+    service_id: int,
+    body: ServiceUpdateBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Naam/price/duration (kirana: unit) badlo — web pencil
+    editor wala hi niyam (dashboard service_update_price).
+    Offer naye price se bada/barabar ho jaye to offer saaf."""
+    svc = await _own_service(db, ctx.biz.id, service_id)
+    if body.name is not None and body.name.strip():
+        svc.name = body.name.strip()[:80]
+    is_kirana = (ctx.biz.type or "salon") == "kirana"
+    if is_kirana:
+        if body.unit_label is not None:
+            svc.unit_label = body.unit_label.strip()[:40] or None
+    elif body.duration_min is not None:
+        if body.duration_min < 5 or body.duration_min > 600:
+            raise MobileError(
+                422, "validation_error",
+                "Time 5 se 600 minute ke beech rakho.")
+        svc.duration_min = body.duration_min
+    if body.price_inr is not None:
+        if body.price_inr < 0:
+            raise MobileError(422, "validation_error",
+                              "Price 0 se kam nahi hoga.")
+        svc.price_inr = body.price_inr
+        if (svc.offer_price_inr is not None
+                and Decimal(str(svc.offer_price_inr)) >= body.price_inr):
+            svc.offer_price_inr = None
+    await db.commit()
+    payload = await _services_payload(db, ctx)
+    updated = next((i for i in payload["items"] if i["id"] == service_id), None)
+    return ok_body({"service": updated, "items": payload["items"],
+                    "total": payload["total"]})
+
+
+@router.post("/services/{service_id}/toggle")
+async def mobile_service_toggle(
+    service_id: int,
+    body: ServiceToggleBody | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """On/off switch — web toggle jaisa (body me active aaye to
+    wahi set, warna ulta). Web me service delete nahi hai,
+    isliye mobile me bhi delete endpoint nahi bana."""
+    svc = await _own_service(db, ctx.biz.id, service_id)
+    if body is not None and body.active is not None:
+        svc.active = bool(body.active)
+    else:
+        svc.active = not svc.active
+    await db.commit()
+    payload = await _services_payload(db, ctx)
+    updated = next((i for i in payload["items"] if i["id"] == service_id), None)
+    return ok_body({"service": updated, "items": payload["items"],
+                    "total": payload["total"]})
+
+
+# ---------------------------------------------------------------- Documents
+
+_DOC_SIC = {"price_list": "teal", "policy": "amber",
+            "faq": "sky", "menu": "azure"}
+
+
+async def _document_shape(
+    db: AsyncSession, ctx: MobileContext, d: Document
+) -> dict[str, Any]:
+    """Web Documents row wala hi shape (dashboard documents_page)."""
+    dash = _dash()
+    from app.services.price_draft import draft_panel_data
+
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    await db.refresh(d)
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+
+    def _status_line() -> str:
+        if d.kind == "price_list" and d.status == "pending_index":
+            return dash._msg(ctx.admin, "documents.draft_pending_line")
+        if d.kind == "price_list" and d.status == "indexed":
+            return dash._msg(ctx.admin, "documents.draft_confirmed_msg")
+        if d.status == "indexed":
+            days = (datetime.now(tz).date()
+                    - d.created_at.astimezone(tz).date()).days
+            when = (
+                dash._msg(ctx.admin, "rel.today") if days <= 0
+                else dash._msg(ctx.admin, "rel.yesterday") if days == 1
+                else dash._msg(ctx.admin, "rel.days_ago", n=days)
+            )
+            return dash._msg(ctx.admin, "documents.ready_line", when=when)
+        if d.status == "pending_index":
+            return dash._msg(ctx.admin, "documents.reading_line")
+        if d.status == "superseded":
+            return dash._msg(ctx.admin, "documents.off_line")
+        if d.status == "failed":
+            return dash._msg(ctx.admin, "documents.failed_line")
+        return dash.DOC_KIND_LABELS.get(d.kind, d.kind)
+
+    panel = (
+        await draft_panel_data(db, ctx.biz, d)
+        if d.kind == "price_list" else None
+    )
+    return {
+        "id": d.id,
+        "filename": d.filename,
+        "kind": d.kind,
+        "kind_label": dash.DOC_KIND_LABELS.get(d.kind, d.kind),
+        "sic_class": _DOC_SIC.get(d.kind, "azure"),
+        "processing": d.status == "pending_index" and d.kind != "price_list",
+        "badge_variant": dash._badge(d.status)[0],
+        "status": d.status,
+        "status_label": dash.DOC_STATUS_LABELS.get(d.status, d.status),
+        "status_line": _status_line(),
+        "chunk_count": d.chunk_count,
+        "size_bytes": d.size_bytes,
+        "version": d.version,
+        "draft": _jsonable(panel),
+        "show_draft": panel is not None,
+        "when": dash._fmt_dt(d.created_at, tz, ctx.admin),
+        "created_at": _iso(d.created_at),
+    }
+
+
+async def _documents_payload(
+    db: AsyncSession, ctx: MobileContext
+) -> dict[str, Any]:
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    docs = (
+        await db.execute(
+            select(Document)
+            .where(Document.business_id == ctx.biz.id,
+                   Document.status != "deleted")
+            .order_by(Document.id.desc())
+        )
+    ).scalars().all()
+    items = [await _document_shape(db, ctx, d) for d in docs]
+    rollback_doc = next(
+        (i["id"] for i in items
+         if i["draft"] and i["draft"].get("can_rollback")),
+        None,
+    )
+    return {
+        "items": items,
+        "total": len(items),
+        "live_count": sum(1 for i in items if i["status"] != "superseded"),
+        "old_count": sum(1 for i in items if i["status"] == "superseded"),
+        "can_rollback": rollback_doc is not None,
+        "rollback_doc_id": rollback_doc,
+        "tpl": _dash()._tpl(ctx.biz),
+        "is_owner": True,
+    }
+
+
+async def _own_document(
+    db: AsyncSession, business_id: int, doc_id: int,
+    *, price_list_only: bool = False,
+) -> Document:
+    query = select(Document).where(
+        Document.id == doc_id,
+        Document.business_id == business_id,
+        Document.status != "deleted",
+    )
+    if price_list_only:
+        query = query.where(Document.kind == "price_list")
+    doc = (await db.execute(query)).scalar_one_or_none()
+    if doc is None:
+        raise MobileError(404, "not_found", "Document nahi mila.")
+    return doc
+
+
+async def _latest_price_doc(
+    db: AsyncSession, business_id: int
+) -> Document | None:
+    return (
+        await db.execute(
+            select(Document)
+            .where(
+                Document.business_id == business_id,
+                Document.kind == "price_list",
+                Document.status != "deleted",
+            )
+            .order_by(Document.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+
+
+@router.get("/documents")
+async def mobile_documents(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Documents page: live + purane version, price-list ke
+    neeche draft panel ka asal data saath me."""
+    return ok_body(await _documents_payload(db, ctx))
+
+
+@router.post("/documents/upload")
+async def mobile_document_upload(
+    file: UploadFile = File(...),
+    kind: str = Form(default=""),
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+    qdrant: Any = Depends(get_doc_qdrant),
+    embedder: Any = Depends(get_doc_embedder),
+) -> Any:
+    """PDF upload — web wala hi flow/validation
+    (dashboard documents_upload_ui + admin.upload_document:
+    10 MB cap, kind guess, price-list par draft banta hai,
+    price Confirm se pehle live nahi hota)."""
+    dash = _dash()
+    from app.api.admin import upload_document
+
+    if kind not in dash.DOC_KIND_LABELS:
+        kind = dash._guess_doc_kind(file.filename or "")
+    if file.size is not None and file.size > 10 * 1024 * 1024:
+        raise MobileError(422, "validation_error",
+                          "File 10 MB se badi hai, chhoti file dalo.")
+    try:
+        result = await upload_document(
+            file=file,
+            kind=kind,  # type: ignore[arg-type]
+            admin=ctx.admin,
+            db=db,
+            qdrant=qdrant,
+            embedder=embedder,
+        )
+    except HTTPException as exc:
+        raise _http_to_mobile(exc, "Upload nahi hua.") from None
+    # Onboarding Step 2 ka DB saboot — web wala hi niyam.
+    if result.get("status") in ("pending_index", "indexed") and (
+        ctx.biz.onboarding_status or "pending"
+    ) in ("pending", "type_chosen"):
+        ctx.biz.onboarding_status = "price_list_uploaded"
+        await db.commit()
+    doc = await db.get(Document, int(result["id"]))
+    shape = await _document_shape(db, ctx, doc) if doc is not None else None
+    return ok_body({
+        "document": shape,
+        "result": _jsonable(result),
+        "draft": shape["draft"] if shape else None,
+    })
+
+
+@router.post("/documents/{doc_id}/delete")
+async def mobile_document_delete(
+    doc_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+    qdrant: Any = Depends(get_doc_qdrant),
+) -> Any:
+    """Asal delete — web trash button wala hi logic
+    (dashboard documents_delete_ui: draft rows band, rollback
+    saaf, status deleted, vectors saaf). Doosre business ka
+    doc 404."""
+    from app.services.price_draft import (
+        clear_rollback_if_doc,
+        delete_draft_rows_for_document,
+    )
+
+    doc = await _own_document(db, ctx.biz.id, doc_id)
+    await delete_draft_rows_for_document(db, doc)
+    clear_rollback_if_doc(ctx.biz, doc.id)
+    had_chunks = bool(doc.chunk_count)
+    embedding_model = doc.embedding_model
+    doc.status = "deleted"
+    await db.commit()
+    vectors_cleared = True
+    if had_chunks:
+        try:
+            from app.rag.ingest import collection_name, delete_document_vectors
+
+            col = collection_name(embedding_model, get_settings().embed_dim)
+            delete_document_vectors(
+                qdrant, col_name=col, business_id=ctx.biz.id, doc_id=doc_id)
+        except Exception:
+            # Status deleted hai — list/jawab se bahar; vector saaf
+            # fail ho to sach bolenge, aadha daava nahi (web jaisa).
+            vectors_cleared = False
+    return ok_body({
+        "deleted": True,
+        "id": doc_id,
+        "vectors_cleared": vectors_cleared,
+        "message": (
+            _dash()._msg(ctx.admin, "documents.deleted_msg")
+            if vectors_cleared
+            else "Document hat to gaya par AI ki yaad saaf nahi hui, "
+                 "dobara try karo"
+        ),
+    })
+
+
+# ------------------------------------------------------- Price-list draft
+# Web draft panel ke action: Confirm / Rollback / Discard /
+# row edit / row delete. Do raaste hain: doc_id wala
+# (/documents/{id}/draft/...) aur sabse naye price-list doc wala
+# (/documents/draft/...) — dono ek hi asal logic chalate hain.
+
+class DraftRowEditBody(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    price_inr: Decimal = Field(ge=0)
+    duration_min: int | None = None
+
+
+async def _draft_payload(
+    db: AsyncSession, ctx: MobileContext, doc: Document | None
+) -> dict[str, Any]:
+    from app.services.price_draft import draft_panel_data
+
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    if doc is not None:
+        await db.refresh(doc)
+    if doc is None:
+        return {"doc_id": None, "draft": None, "document": None}
+    panel = await draft_panel_data(db, ctx.biz, doc)
+    return {
+        "doc_id": doc.id,
+        "draft": _jsonable(panel),
+        "document": await _document_shape(db, ctx, doc),
+    }
+
+
+@router.get("/documents/draft")
+async def mobile_document_draft(
+    doc_id: int | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Price draft panel ka asal data. doc_id na aaye to sabse
+    naya price-list doc (onboarding Step 3 wala hi sach)."""
+    if doc_id is not None:
+        doc = await _own_document(db, ctx.biz.id, doc_id,
+                                  price_list_only=True)
+    else:
+        doc = await _latest_price_doc(db, ctx.biz.id)
+    return ok_body(await _draft_payload(db, ctx, doc))
+
+
+async def _draft_confirm(
+    db: AsyncSession, ctx: MobileContext, doc: Document
+) -> dict[str, Any]:
+    from app.services.price_draft import confirm_draft
+
+    try:
+        await confirm_draft(db, ctx.biz, doc, ctx.admin.id)
+        await db.commit()
+    except ValueError as exc:
+        await db.rollback()
+        raise MobileError(422, "draft_blocked", str(exc)) from None
+    except SQLAlchemyError:
+        await db.rollback()
+        raise MobileError(
+            500, "server_error",
+            "Draft confirm nahi hua, dobara try karo.") from None
+    payload = await _draft_payload(db, ctx, doc)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "documents.draft_confirmed_msg")
+    return payload
+
+
+async def _draft_rollback(
+    db: AsyncSession, ctx: MobileContext, doc_id: int
+) -> dict[str, Any]:
+    from app.services.price_draft import rollback_draft
+
+    info = (ctx.biz.settings or {}).get("price_rollback")
+    if not isinstance(info, dict) or info.get("doc_id") != doc_id:
+        raise MobileError(422, "draft_blocked",
+                          "Is document ka rollback nahi hai.")
+    try:
+        await rollback_draft(db, ctx.biz, admin_id=ctx.admin.id)
+        await db.commit()
+    except ValueError as exc:
+        await db.rollback()
+        raise MobileError(422, "draft_blocked", str(exc)) from None
+    except SQLAlchemyError:
+        await db.rollback()
+        raise MobileError(
+            500, "server_error",
+            "Rollback nahi hua, dobara try karo.") from None
+    doc = await db.get(Document, doc_id)
+    payload = await _draft_payload(db, ctx, doc)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "documents.draft_rollback_msg")
+    return payload
+
+
+async def _draft_discard(
+    db: AsyncSession, ctx: MobileContext, doc: Document
+) -> dict[str, Any]:
+    from app.services.price_draft import discard_draft
+
+    if doc.status != "pending_index":
+        raise MobileError(422, "draft_blocked",
+                          "Ye draft ab discard nahi ho sakta.")
+    doc_id = doc.id
+    await discard_draft(db, ctx.biz, doc)
+    doc.status = "superseded"
+    await db.commit()
+    return {
+        "doc_id": doc_id,
+        "draft": None,
+        "message": _dash()._msg(ctx.admin, "documents.draft_discarded_msg"),
+    }
+
+
+async def _draft_row_edit(
+    db: AsyncSession, ctx: MobileContext, doc_id: int,
+    service_id: int, body: DraftRowEditBody,
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(Service).where(
+                Service.id == service_id,
+                Service.business_id == ctx.biz.id,
+                Service.source_document_id == doc_id,
+                Service.status == "draft",
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise MobileError(404, "not_found", "Draft row nahi mili.")
+    clean_name = " ".join(body.name.split())
+    price = body.price_inr
+    duration = body.duration_min
+    if (not clean_name or len(clean_name) > 100
+            or not price.is_finite() or price < 0
+            or price > Decimal("99999999.99")
+            or (duration is not None and not 0 < duration <= 100000)):
+        raise MobileError(422, "validation_error",
+                          "Row ki jaankari sahi nahi hai.")
+    row.name = clean_name
+    row.price_inr = price
+    row.duration_min = duration
+    await db.commit()
+    doc = await db.get(Document, doc_id)
+    payload = await _draft_payload(db, ctx, doc)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "documents.draft_row_saved_msg")
+    return payload
+
+
+async def _draft_row_delete(
+    db: AsyncSession, ctx: MobileContext, doc_id: int, service_id: int
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            select(Service).where(
+                Service.id == service_id,
+                Service.business_id == ctx.biz.id,
+                Service.source_document_id == doc_id,
+                Service.status == "draft",
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        raise MobileError(404, "not_found", "Draft row nahi mili.")
+    await db.delete(row)
+    await db.commit()
+    doc = await db.get(Document, doc_id)
+    payload = await _draft_payload(db, ctx, doc)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "documents.draft_row_deleted_msg")
+    return payload
+
+
+@router.post("/documents/{doc_id}/draft/confirm")
+async def mobile_draft_confirm_by_doc(
+    doc_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _own_document(db, ctx.biz.id, doc_id, price_list_only=True)
+    return ok_body(await _draft_confirm(db, ctx, doc))
+
+
+@router.post("/documents/draft/confirm")
+async def mobile_draft_confirm_latest(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _latest_price_doc(db, ctx.biz.id)
+    if doc is None:
+        raise MobileError(404, "not_found", "Document nahi mila.")
+    return ok_body(await _draft_confirm(db, ctx, doc))
+
+
+@router.post("/documents/{doc_id}/draft/rollback")
+async def mobile_draft_rollback_by_doc(
+    doc_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    await _own_document(db, ctx.biz.id, doc_id, price_list_only=True)
+    return ok_body(await _draft_rollback(db, ctx, doc_id))
+
+
+@router.post("/documents/draft/rollback")
+async def mobile_draft_rollback_latest(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _latest_price_doc(db, ctx.biz.id)
+    if doc is None:
+        raise MobileError(404, "not_found", "Document nahi mila.")
+    return ok_body(await _draft_rollback(db, ctx, doc.id))
+
+
+@router.post("/documents/{doc_id}/draft/discard")
+async def mobile_draft_discard_by_doc(
+    doc_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _own_document(db, ctx.biz.id, doc_id, price_list_only=True)
+    return ok_body(await _draft_discard(db, ctx, doc))
+
+
+@router.post("/documents/draft/discard")
+async def mobile_draft_discard_latest(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _latest_price_doc(db, ctx.biz.id)
+    if doc is None:
+        raise MobileError(404, "not_found", "Document nahi mila.")
+    return ok_body(await _draft_discard(db, ctx, doc))
+
+
+@router.post("/documents/{doc_id}/draft/row/{service_id}/edit")
+async def mobile_draft_row_edit_by_doc(
+    doc_id: int,
+    service_id: int,
+    body: DraftRowEditBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    await _own_document(db, ctx.biz.id, doc_id, price_list_only=True)
+    return ok_body(await _draft_row_edit(db, ctx, doc_id, service_id, body))
+
+
+@router.post("/documents/draft/row/{service_id}/edit")
+async def mobile_draft_row_edit_latest(
+    service_id: int,
+    body: DraftRowEditBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _latest_price_doc(db, ctx.biz.id)
+    if doc is None:
+        raise MobileError(404, "not_found", "Document nahi mila.")
+    return ok_body(await _draft_row_edit(db, ctx, doc.id, service_id, body))
+
+
+@router.post("/documents/{doc_id}/draft/row/{service_id}/delete")
+async def mobile_draft_row_delete_by_doc(
+    doc_id: int,
+    service_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    await _own_document(db, ctx.biz.id, doc_id, price_list_only=True)
+    return ok_body(await _draft_row_delete(db, ctx, doc_id, service_id))
+
+
+@router.post("/documents/draft/row/{service_id}/delete")
+async def mobile_draft_row_delete_latest(
+    service_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    doc = await _latest_price_doc(db, ctx.biz.id)
+    if doc is None:
+        raise MobileError(404, "not_found", "Document nahi mila.")
+    return ok_body(await _draft_row_delete(db, ctx, doc.id, service_id))
+
+
+# ---------------------------------------------------------------- Report
+
+@router.get("/report")
+async def mobile_report(
+    period: str | None = None,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Report page ka asal data (dashboard report_page wala
+    hi hisaab: period tabs today/week/month/custom, 4 card,
+    week collection chart, AI cost, top services, daily chart).
+    Har number DB se, test customer bahar (F-5)."""
+    dash = _dash()
+    from app.api.dashboard_q60 import (
+        build_cost_chart,
+        delta_class,
+        upcoming_expected_total,
+    )
+    from app.services.testchat import real_customer
+
+    admin, biz = ctx.admin, ctx.biz
+    tz = ZoneInfo(biz.timezone or "Asia/Kolkata")
+    today = datetime.now(tz).date()
+    if period == "today":
+        d_from, d_to, period = today, today, "today"
+    elif period == "month":
+        d_from, d_to, period = today - timedelta(days=29), today, "month"
+    elif date_from or date_to:
+        period = "custom"
+        try:
+            d_from = (date.fromisoformat(date_from) if date_from
+                      else today - timedelta(days=6))
+            d_to = date.fromisoformat(date_to) if date_to else today
+        except ValueError:
+            d_from, d_to = today - timedelta(days=6), today
+    else:
+        d_from, d_to, period = today - timedelta(days=6), today, "week"
+    if d_to < d_from:
+        d_from, d_to = d_to, d_from
+
+    range_start, _ = _day_bounds(d_from, tz)
+    _, range_end = _day_bounds(d_to, tz)
+    status_rows = (
+        await db.execute(
+            select(Appointment.status, func.count(Appointment.id))
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= range_start,
+                Appointment.starts_at < range_end,
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+            .group_by(Appointment.status)
+        )
+    ).all()
+    by_status = {str(st): int(cnt) for st, cnt in status_rows}
+    total_completed = by_status.get("completed", 0)
+    total_confirmed = by_status.get("confirmed", 0)
+    total_cancelled = by_status.get("cancelled", 0) + by_status.get("no_show", 0)
+    total_bookings = total_completed + total_confirmed + total_cancelled
+
+    span_days = (d_to - d_from).days + 1
+    prev_end_d = d_from - timedelta(days=1)
+    prev_start_d = prev_end_d - timedelta(days=span_days - 1)
+    prev_start, _ = _day_bounds(prev_start_d, tz)
+    _, prev_end = _day_bounds(prev_end_d, tz)
+    prev_bookings = (
+        await db.execute(
+            select(func.count(Appointment.id)).where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= prev_start,
+                Appointment.starts_at < prev_end,
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).scalar_one()
+    delta_n = total_bookings - int(prev_bookings or 0)
+    if delta_n == 0:
+        delta_label = dash._msg(admin, "report.delta_same")
+    else:
+        delta_key = {
+            "today": "report.delta_yesterday",
+            "week": "report.delta_prev_week",
+            "month": "report.delta_prev_month",
+        }.get(period, "report.delta_prev_range")
+        delta_label = dash._msg(admin, delta_key, delta=f"{delta_n:+d}")
+
+    total_revenue = Decimal(str((
+        await db.execute(
+            select(func.coalesce(func.sum(func.coalesce(
+                Appointment.price_inr, Service.offer_price_inr,
+                Service.price_inr)), 0))
+            .select_from(Appointment)
+            .join(Service, Appointment.service_id == Service.id)
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= range_start,
+                Appointment.starts_at < range_end,
+                Appointment.status.in_(["confirmed", "completed"]),
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).scalar_one() or 0))
+
+    total_leads = (
+        await db.execute(
+            select(func.count(Lead.id))
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(
+                Customer.business_id == biz.id,
+                Lead.created_at >= range_start,
+                Lead.created_at < range_end,
+                real_customer(),
+            )
+        )
+    ).scalar_one()
+    total_hot = (
+        await db.execute(
+            select(func.count(Lead.id))
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(
+                Customer.business_id == biz.id,
+                Lead.score == "hot",
+                Lead.created_at >= range_start,
+                Lead.created_at < range_end,
+                real_customer(),
+            )
+        )
+    ).scalar_one()
+
+    day_rows = (
+        await db.execute(
+            select(Appointment.starts_at)
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= range_start,
+                Appointment.starts_at < range_end,
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).scalars().all()
+    per_day: dict[date, int] = {}
+    for starts in day_rows:
+        key = starts.astimezone(tz).date()
+        per_day[key] = per_day.get(key, 0) + 1
+    daily: list[dict[str, Any]] = []
+    d = d_from
+    while d <= d_to and (d - d_from).days < 62:
+        daily.append({
+            "date": d.isoformat(),
+            "date_label": dash._date_label(admin, d, style="monthshort"),
+            "day_num": d.strftime("%d"),
+            "mon": dash._month_name(admin, d.month, short=True),
+            "count": per_day.get(d, 0),
+            "is_today": d == today,
+        })
+        d += timedelta(days=1)
+    label_step = 1 if len(daily) <= 10 else (5 if len(daily) <= 31 else 7)
+    for i, x in enumerate(daily):
+        x["show_label"] = (
+            i % label_step == 0 or i == len(daily) - 1 or x["is_today"])
+    requested_days = (d_to - d_from).days + 1
+    report_range_note = (
+        "Report ka roz wala chart max 62 din ka hai — pehle 62 din "
+        "dikh rahe hain. Upar wale total poore chune hue range ke hain."
+        if requested_days > 62 else None
+    )
+    max_daily = max((x["count"] for x in daily), default=0)
+    for x in daily:
+        x["pct"] = round((x["count"] / max_daily) * 100) if max_daily else 0
+    if max_daily <= 0:
+        daily_grid = [0]
+    elif max_daily == 1:
+        daily_grid = [1, 0]
+    else:
+        daily_grid = [max_daily, math.ceil(max_daily / 2), 0]
+
+    top_rows = (
+        await db.execute(
+            select(
+                Service.name,
+                func.count(Appointment.id),
+                func.coalesce(func.sum(func.coalesce(
+                    Appointment.price_inr, Service.offer_price_inr,
+                    Service.price_inr)), 0),
+            )
+            .join(Appointment, Appointment.service_id == Service.id)
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= range_start,
+                Appointment.starts_at < range_end,
+                Appointment.status.in_(["confirmed", "completed"]),
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+            .group_by(Service.name)
+            .order_by(func.count(Appointment.id).desc())
+            .limit(5)
+        )
+    ).all()
+    top_peak = max((cnt for _n, cnt, _r in top_rows), default=0) or 1
+    top_services = [
+        {
+            "name": name,
+            "count": int(cnt),
+            "revenue": dash._money(Decimal(str(rev or 0))),
+            "revenue_inr": float(Decimal(str(rev or 0))),
+            "pct": max(4, round(cnt * 100 / top_peak)),
+        }
+        for name, cnt, rev in top_rows
+    ]
+
+    week_chart, week_total = await dash._week_collection_chart(
+        db, biz.id, tz, admin)
+    up_rows = (
+        await db.execute(
+            select(Appointment.price_inr, Service.offer_price_inr,
+                   Service.price_inr)
+            .join(Service, Service.id == Appointment.service_id)
+            .where(
+                Appointment.business_id == biz.id,
+                Appointment.starts_at >= range_end,
+                Appointment.status == "confirmed",
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).all()
+    up_count, up_amount = upcoming_expected_total(up_rows)
+
+    best = max(week_chart, key=lambda c: c["amount"], default=None)
+    today_amt = next(
+        (c["amount"] for c in week_chart if c["is_today"]), Decimal("0"))
+    if best is not None and today_amt > 0 and today_amt >= best["amount"]:
+        best_day_label = dash._msg(admin, "report.best_day")
+    elif best is not None and best["amount"] > 0:
+        best_day_label = dash._msg(
+            admin, "report.best_day_named", day=best["day_label"])
+    else:
+        best_day_label = dash._msg(admin, "report.in_range")
+
+    today_start, today_end = _day_bounds(today, tz)
+    cost_start, _ = _day_bounds(today - timedelta(days=6), tz)
+    cost_rows = (
+        await db.execute(
+            select(UsageLog.created_at, UsageLog.est_cost_inr).where(
+                UsageLog.business_id == biz.id,
+                UsageLog.created_at >= cost_start,
+                UsageLog.created_at < today_end,
+            )
+        )
+    ).all()
+    cost_by_day = [Decimal("0")] * 7
+    for created, cost in cost_rows:
+        idx = (created.astimezone(tz).date()
+               - (today - timedelta(days=6))).days
+        if 0 <= idx < 7:
+            cost_by_day[idx] += Decimal(str(cost or 0))
+    cost_labels = [
+        dash._msg(admin, "report.today_short") if i == 6
+        else dash._msg(admin, dash._DAY_KEYS_I18N[
+            (today - timedelta(days=6 - i)).weekday()])
+        for i in range(7)
+    ]
+    cost_chart = build_cost_chart(cost_by_day, cost_labels)
+    for i, row in enumerate(cost_chart):
+        row["cost_inr"] = float(cost_by_day[i])
+        row["date"] = (today - timedelta(days=6 - i)).isoformat()
+    cost_week = sum(cost_by_day, Decimal("0"))
+
+    usage_rows = (
+        await db.execute(
+            select(UsageLog).where(
+                UsageLog.business_id == biz.id,
+                UsageLog.created_at >= today_start,
+                UsageLog.created_at < today_end,
+            )
+        )
+    ).scalars().all()
+    cost_total = sum(
+        (Decimal(str(u.est_cost_inr or 0)) for u in usage_rows),
+        Decimal("0"))
+    conv_ids = {u.conversation_id for u in usage_rows if u.conversation_id}
+    latencies = sorted(u.latency_ms for u in usage_rows if u.latency_ms)
+    avg_ms = round(sum(latencies) / len(latencies)) if latencies else None
+    p95_ms = None
+    if latencies:
+        p95_ms = latencies[max(0, math.ceil(0.95 * len(latencies)) - 1)]
+
+    return ok_body({
+        "period": period,
+        "date_from": d_from.isoformat(),
+        "date_to": d_to.isoformat(),
+        "range_label": (
+            f"{dash._date_label(admin, d_from)} – "
+            f"{dash._date_label(admin, d_to)}"),
+        "report_range_note": report_range_note,
+        "closed_dates": dash._booking_settings(biz)["closed_dates"],
+        "closed_weekdays": dash._closed_weekdays(biz),
+        "tpl": dash._tpl(biz),
+        "stats": {
+            "total": total_bookings,
+            "completed": total_completed,
+            "remaining": total_confirmed,
+            "cancelled": total_cancelled,
+            "collection": f"₹{dash._money(total_revenue)}",
+            "collection_inr": float(total_revenue),
+            "leads": int(total_leads),
+            "hot": int(total_hot),
+            "delta": delta_n,
+            "delta_label": delta_label,
+            "delta_class": delta_class(delta_n),
+            "best_day_label": best_day_label,
+        },
+        "upcoming_expected_count": up_count,
+        "upcoming_expected_amount": f"₹{dash._money(up_amount)}",
+        "upcoming_expected_amount_inr": float(up_amount),
+        "week_chart": _jsonable(week_chart),
+        "week_total": f"₹{dash._money(week_total)}",
+        "week_total_inr": float(week_total),
+        "cost_chart": cost_chart,
+        "cost_week": dash._money(cost_week),
+        "cost_week_inr": float(cost_week),
+        "daily": daily,
+        "daily_grid": daily_grid,
+        "top_services": top_services,
+        "ai_cost": dash._money(cost_total),
+        "ai_cost_inr": float(cost_total),
+        "ai_conversations": len(conv_ids),
+        "per_conversation": (
+            dash._money(cost_total / len(conv_ids)) if conv_ids else "—"),
+        "avg_ms": f"{avg_ms} ms" if avg_ms is not None else "—",
+        "p95_ms": f"{p95_ms} ms" if p95_ms is not None else "—",
+        "avg_s": (
+            f"{avg_ms / 1000:.1f}s"
+            if avg_ms is not None and avg_ms >= 1000
+            else (f"{avg_ms} ms" if avg_ms is not None else "—")),
+        "p95_s": (
+            f"{p95_ms / 1000:.1f}s"
+            if p95_ms is not None and p95_ms >= 1000
+            else (f"{p95_ms} ms" if p95_ms is not None else "—")),
+    })
+
+
+# ---------------------------------------------------------------- Evals
+
+@router.get("/evals")
+async def mobile_evals(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Evals page ka asal data (dashboard evals_page:
+    aakhri eval run file se, pass/fail, failed cases)."""
+    dash = _dash()
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    eval_data = dash._load_latest_eval()
+    if eval_data and eval_data.get("total"):
+        eval_data["pct"] = round(
+            int(eval_data.get("passed") or 0) * 100
+            / int(eval_data["total"]))
+        eval_data["last_run_label"] = dash._msg(
+            ctx.admin, "evals.last_run",
+            when=dash._eval_when_label(ctx.admin, tz))
+        shown = []
+        for f in (eval_data.get("failed") or [])[:10]:
+            reason = str(f.get("reason") or "").strip()
+            inp = str(f.get("input") or "").strip()
+            shown.append({
+                "id": f.get("id") or "—",
+                "title": reason[:70] or inp[:70] or "—",
+                "line": dash._msg(
+                    ctx.admin, "evals.case_line",
+                    id=f.get("id") or "—",
+                    reason=(inp[:60] if reason else "") or reason[:60]
+                    or "—"),
+            })
+        eval_data["failed_shown"] = shown
+    return ok_body({
+        "eval": _jsonable(eval_data),
+        "eval_running": dash._eval_run_state["running"],
+        "eval_run_error": dash._eval_run_state.get("error"),
+    })
+
+
+# ---------------------------------------------------------------- Security
+
+@router.get("/security")
+async def mobile_security(
+    sev: str | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Security jaanch page (dashboard security_page:
+    security_events, severity filter, masked customer, detail
+    sirf whitelist keys — hash/ip/token kabhi nahi)."""
+    dash = _dash()
+    from app.api.dashboard_step7 import (
+        customer_label,
+        normalize_severity_filter,
+        security_detail_line,
+        security_event_label_key,
+        security_event_meaning_key,
+        severity_badge_class,
+        severity_label_key,
+    )
+
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    sev_filter = normalize_severity_filter(sev)
+    query = (
+        select(SecurityEvent, Customer)
+        .outerjoin(
+            Customer,
+            (Customer.id == SecurityEvent.customer_id)
+            & (Customer.business_id == ctx.biz.id),
+        )
+        .where(SecurityEvent.business_id == ctx.biz.id)
+    )
+    if sev_filter != "all":
+        query = query.where(SecurityEvent.severity == sev_filter)
+    rows = (
+        await db.execute(
+            query.order_by(
+                SecurityEvent.created_at.desc(), SecurityEvent.id.desc()
+            ).limit(50)
+        )
+    ).all()
+    lang = dash._admin_lang(ctx.admin)
+    events = [
+        {
+            "id": ev.id,
+            "event_type": ev.event_type,
+            "label": dash._msg(ctx.admin, security_event_label_key(
+                ev.event_type)),
+            "meaning": dash._msg(ctx.admin, security_event_meaning_key(
+                ev.event_type)),
+            "severity": (ev.severity or "").strip().lower(),
+            "severity_label": dash._msg(
+                ctx.admin, severity_label_key(ev.severity)),
+            "badge_class": severity_badge_class(ev.severity),
+            "when": dash._fmt_dt(ev.created_at, tz, ctx.admin),
+            "when_rel": dash._rel_time(ev.created_at, tz, ctx.admin),
+            "created_at": _iso(ev.created_at),
+            "customer": (
+                customer_label(cust.name, cust.wa_id)
+                if cust is not None else ""
+            ),
+            "detail": security_detail_line(ev.details, lang),
+        }
+        for ev, cust in rows
+    ]
+    return ok_body({
+        "items": events,
+        "total": len(events),
+        "sev_filter": sev_filter,
+    })
+
+
+# ---------------------------------------------------------------- Test Chat
+
+class TestChatSendBody(BaseModel):
+    message: str = Field(min_length=1, max_length=2000)
+    conversation_id: int | None = Field(default=None, gt=0)
+
+
+class TestChatResendBody(BaseModel):
+    message_id: int | None = Field(default=None, gt=0)
+
+
+async def _failed_messages_payload(
+    db: AsyncSession, ctx: MobileContext
+) -> list[dict[str, Any]]:
+    """Web chat page ke failed outbound messages (asal customer,
+    test chat bahar — dashboard chat_page wala hi data)."""
+    dash = _dash()
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    rows = (
+        await db.execute(
+            select(Message, Customer)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Message.direction == "out",
+                Message.status == "failed",
+                Conversation.is_test.is_not(True),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(20)
+        )
+    ).all()
+    return [
+        {
+            "id": m.id,
+            "customer_name": dash._title_name(c.name or c.wa_id),
+            "customer_phone": c.wa_id,
+            "body": (m.body or f"[{m.type}]")[:300],
+            "when": dash._fmt_dt(m.created_at, tz),
+            "created_at": _iso(m.created_at),
+            "status": m.status,
+        }
+        for m, c in rows
+    ]
+
+
+async def _delivery_messages_payload(
+    db: AsyncSession, ctx: MobileContext
+) -> list[dict[str, Any]]:
+    """Web chat page ke delivery tick (dashboard chat_page:
+    aakhri 20 outgoing, naam na ho to masked phone)."""
+    dash = _dash()
+    from app.api.dashboard_step7 import customer_label, delivery_status_view
+
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    rows = (
+        await db.execute(
+            select(Message, Customer)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Message.direction == "out",
+                Conversation.is_test.is_not(True),
+            )
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(20)
+        )
+    ).all()
+    items = []
+    for m, c in rows:
+        label_key, badge, ticks = delivery_status_view(m.status)
+        items.append({
+            "id": m.id,
+            "customer_name": (
+                dash._title_name(c.name) if c.name
+                else customer_label(None, c.wa_id)),
+            "body": (m.body or f"[{m.type}]")[:300],
+            "when": dash._fmt_dt(m.created_at, tz),
+            "created_at": _iso(m.created_at),
+            "status": (m.status or "").strip().lower(),
+            "status_label": dash._msg(ctx.admin, label_key),
+            "badge_class": badge,
+            "ticks": ticks,
+        })
+    return items
+
+
+async def _test_chat_history(
+    db: AsyncSession, ctx: MobileContext
+) -> dict[str, Any]:
+    """Is admin ki test chat history DB se (web par ye
+    sessionStorage me rehti thi; mobile ko asal history chahiye,
+    isliye wahi test conversation ke messages)."""
+    from app.services.testchat import test_wa_id
+
+    cust = (
+        await db.execute(
+            select(Customer).where(
+                Customer.business_id == ctx.biz.id,
+                Customer.wa_id == test_wa_id(ctx.admin.id),
+            )
+        )
+    ).scalar_one_or_none()
+    if cust is None:
+        return {"conversation_id": None, "messages": []}
+    conv = (
+        await db.execute(
+            select(Conversation)
+            .where(Conversation.customer_id == cust.id,
+                   Conversation.is_test.is_(True))
+            .order_by(Conversation.id.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if conv is None:
+        return {"conversation_id": None, "messages": []}
+    rows = (
+        await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conv.id)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+            .limit(50)
+        )
+    ).scalars().all()
+    messages = [
+        {
+            "id": m.id,
+            "direction": m.direction,
+            "role": "user" if m.direction == "in" else "bot",
+            "body": m.body or f"[{m.type}]",
+            "status": m.status,
+            "created_at": _iso(m.created_at),
+        }
+        for m in reversed(rows)
+    ]
+    return {"conversation_id": conv.id, "messages": messages}
+
+
+@router.get("/test-chat")
+async def mobile_test_chat(
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Test Chat page: history + failed messages (retry ke
+    saath) + delivery tick list."""
+    history = await _test_chat_history(db, ctx)
+    failed = await _failed_messages_payload(db, ctx)
+    delivery = await _delivery_messages_payload(db, ctx)
+    return ok_body({
+        "conversation_id": history["conversation_id"],
+        "messages": history["messages"],
+        "failed_messages": failed,
+        "failed_count": len(failed),
+        "delivery_messages": delivery,
+        "delivery_count": len(delivery),
+    })
+
+
+def get_mobile_chat_llm() -> Any:
+    """Test hook: chat.py get_chat_llm wala hi pattern — test me
+    FakeLLM override hoga, asal LLM test me nahi chalega."""
+    from app.api.chat import get_chat_llm
+
+    return get_chat_llm()
+
+
+@router.post("/test-chat/send")
+async def mobile_test_chat_send(
+    body: TestChatSendBody,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+    llm: Any = Depends(get_mobile_chat_llm),
+) -> Any:
+    """Test message bhejo — web wala hi engine raasta
+    (chat.py chat_stream: rate limit, test customer/conversation,
+    run_agent_turn). Jawab JSON me (SSE nahi, mobile ke liye)."""
+    from app.agents.graph import run_agent_turn
+    from app.api.chat import _check_chat_rate_limit
+    from app.services.testchat import test_wa_id
+
+    message = body.message.strip()
+    if not message:
+        raise MobileError(422, "validation_error", "Message likho.")
+    if not await _check_chat_rate_limit(db, ctx.admin.id):
+        raise MobileError(
+            429, "rate_limited",
+            "Test chat rate limit exceeded (30/hour)")
+    if body.conversation_id is not None:
+        conv = await db.get(Conversation, body.conversation_id)
+        if conv is None or not conv.is_test:
+            raise MobileError(404, "not_found",
+                              "Test conversation nahi mili.")
+        cust = await db.get(Customer, conv.customer_id)
+        if cust is None or cust.business_id != ctx.biz.id:
+            raise MobileError(404, "not_found",
+                              "Test conversation nahi mili.")
+    else:
+        tw = test_wa_id(ctx.admin.id)
+        cust = (
+            await db.execute(
+                select(Customer).where(
+                    Customer.business_id == ctx.biz.id,
+                    Customer.wa_id == tw,
+                )
+            )
+        ).scalar_one_or_none()
+        if cust is None:
+            cust = Customer(
+                business_id=ctx.biz.id, wa_id=tw, name="Admin Test Chat")
+            db.add(cust)
+            await db.flush()
+        conv = Conversation(customer_id=cust.id, status="bot", is_test=True)
+        db.add(conv)
+        await db.commit()
+        await db.refresh(conv)
+    result = await run_agent_turn(
+        db,
+        business=ctx.biz,
+        customer_id=cust.id,
+        conversation_id=conv.id,
+        user_message=message,
+        llm=llm,
+    )
+    return ok_body({
+        "conversation_id": conv.id,
+        "reply": result.get("reply", ""),
+        "handoff": bool(result.get("handoff", False)),
+        "tool_events": _jsonable(result.get("tool_events", [])),
+    })
+
+
+async def _resend_one_failed(
+    db: AsyncSession, ctx: MobileContext, message_id: int, sender: Any
+) -> dict[str, Any]:
+    """Ek failed message dobara bhejo — web chat_retry_message
+    wala hi niyam (opt-out rok, 24h window rok + security event,
+    purani row audit ke liye barkarar, nayi row sent/failed)."""
+    from app.channels.whatsapp import MetaWhatsAppClient, extract_wa_message_id
+    from app.channels.window import is_window_open
+
+    row = (
+        await db.execute(
+            select(Message, Conversation, Customer)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Message.id == message_id,
+                Customer.business_id == ctx.biz.id,
+                Message.direction == "out",
+                Message.status == "failed",
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).first()
+    if row is None:
+        raise MobileError(404, "not_found",
+                          "Fail hua message nahi mila.")
+    old_msg, conv, cust = row
+    conv_id, cust_id, cust_wa_id = conv.id, cust.id, cust.wa_id
+    cust_opted_out = bool(cust.opted_out)
+    conv_last_inbound_at = conv.last_inbound_at
+    body_text = (old_msg.body or "").strip()
+    biz_wa_phone_number_id = ctx.biz.wa_phone_number_id
+    if not body_text:
+        raise MobileError(422, "validation_error",
+                          "Message khali hai, dobara nahi bhej sakte.")
+    if cust_opted_out:
+        raise MobileError(
+            422, "opted_out",
+            "Customer ne opt-out kiya hai — message nahi bheja.")
+    if not is_window_open(conv_last_inbound_at, _now()):
+        db.add(SecurityEvent(
+            business_id=ctx.biz.id,
+            customer_id=cust_id,
+            event_type="window_violation",
+            severity="medium",
+            details={"message_id": message_id, "stage": "chat_retry"},
+        ))
+        await db.commit()
+        raise MobileError(
+            422, "window_closed",
+            "Customer ka 24h window band hai, message nahi gaya — "
+            "customer ko WhatsApp par alag se bata dein.")
+    wa_sender = (
+        sender if (sender is not None and hasattr(sender, "send_text"))
+        else None
+    )
+    if wa_sender is None:
+        settings = get_settings()
+        wa_sender = MetaWhatsAppClient(
+            (settings.wa_phone_number_id
+             if biz_wa_phone_number_id == "demo_salon_phone_id"
+             and settings.wa_phone_number_id
+             else biz_wa_phone_number_id)
+            or settings.wa_phone_number_id,
+            settings.wa_access_token,
+        )
+    try:
+        retry_result = await wa_sender.send_text(cust_wa_id, body_text)
+    except Exception:
+        db.add(Message(
+            conversation_id=conv_id, direction="out", type="text",
+            body=body_text, status="failed"))
+        db.add(SecurityEvent(
+            business_id=ctx.biz.id,
+            customer_id=cust_id,
+            event_type="provider_fail",
+            severity="medium",
+            details={"message_id": message_id, "stage": "chat_retry"},
+        ))
+        await db.commit()
+        raise MobileError(
+            502, "send_failed",
+            "Dobara bhejne par bhi message fail ho gaya.") from None
+    new_msg = Message(
+        conversation_id=conv_id,
+        wa_message_id=extract_wa_message_id(retry_result),
+        direction="out",
+        type="text",
+        body=body_text,
+        status="sent",
+    )
+    db.add(new_msg)
+    await db.commit()
+    await db.refresh(new_msg)
+    return {
+        "message_id": message_id,
+        "new_message_id": new_msg.id,
+        "status": "sent",
+        "body": body_text,
+    }
+
+
+@router.post("/test-chat/resend-failed")
+async def mobile_test_chat_resend_failed(
+    body: TestChatResendBody | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+    sender: Any = Depends(get_admin_wa_sender),
+) -> Any:
+    """Failed message dobara bhejo (web me owner-gated hai,
+    wahi gate). message_id aaye to sirf wahi; na aaye to saare
+    failed (web list wale 20 tak) ek-ek karke, asal result har
+    ek ka alag — ek fail ho to baaki nahi rukte."""
+    if body is not None and body.message_id is not None:
+        result = await _resend_one_failed(db, ctx, body.message_id, sender)
+        failed = await _failed_messages_payload(db, ctx)
+        return ok_body({
+            "results": [result],
+            "sent_count": 1,
+            "failed_count": len(failed),
+            "failed_messages": failed,
+        })
+    failed_before = await _failed_messages_payload(db, ctx)
+    results: list[dict[str, Any]] = []
+    for item in failed_before:
+        try:
+            results.append(
+                await _resend_one_failed(db, ctx, item["id"], sender))
+        except MobileError as exc:
+            results.append({
+                "message_id": item["id"],
+                "status": "failed",
+                "error": {"code": exc.code, "message": exc.message},
+            })
+    failed_after = await _failed_messages_payload(db, ctx)
+    return ok_body({
+        "results": results,
+        "sent_count": sum(1 for r in results if r["status"] == "sent"),
+        "failed_count": len(failed_after),
+        "failed_messages": failed_after,
+    })
+
+
+# ---------------------------------------------------------------- Settings
+# Web Settings page ka poora data + har write ka alag saaf
+# endpoint. Save wala bada form (dashboard settings_save) yahan
+# tukdon me hai, par asal DB write wahi hai (admin.patch_business,
+# set_business_type, booking settings merge, staff mapping,
+# team login, password verify). Sound/volume/motion web par
+# device-local hain (koi DB write nahi, sirf browser JS) —
+# isliye GET me unke web default aate hain aur write endpoint
+# settings JSON me device pasand save karta hai taaki app me
+# wahi chale; koi schema badlav nahi.
+
+async def _settings_payload(
+    db: AsyncSession, ctx: MobileContext
+) -> dict[str, Any]:
+    """Web Settings page wala hi data (dashboard settings_page)."""
+    dash = _dash()
+    from app.api.dashboard_q60 import (
+        effective_wa_number_id,
+        mask_wa_number_id,
+        mapping_state,
+        wa_display_state,
+    )
+    from app.api.dashboard_step7 import memory_enabled_from_settings
+    from app.channels.window import is_window_open
+    from app.i18n import UI_LANGUAGES
+    from app.services.audience_core import audience_from_settings
+
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    admin, biz = ctx.admin, ctx.biz
+    settings = biz.settings or {}
+    ai = settings.get("ai") or {}
+    notif = settings.get("notifications") or {}
+    hours = biz.opening_hours or {}
+    hours_rows = []
+    for key in dash.DAY_KEYS:
+        val = hours.get(key)
+        if isinstance(val, (list, tuple)) and len(val) == 2:
+            half = False
+            try:
+                open_min = (int(str(val[0]).split(":")[0]) * 60
+                            + int(str(val[0]).split(":")[1]))
+                close_min = (int(str(val[1]).split(":")[0]) * 60
+                             + int(str(val[1]).split(":")[1]))
+                half = 0 < (close_min - open_min) <= 300
+            except (ValueError, IndexError):
+                half = False
+            hours_rows.append({
+                "key": key, "label": dash.DAY_LABELS[key],
+                "open": val[0], "close": val[1],
+                "closed": False, "half": half,
+            })
+        else:
+            hours_rows.append({
+                "key": key, "label": dash.DAY_LABELS[key],
+                "open": "10:00", "close": "19:00",
+                "closed": True, "half": False,
+            })
+
+    staff_rows = (
+        await db.execute(
+            select(Staff).where(Staff.business_id == biz.id)
+            .order_by(Staff.id)
+        )
+    ).scalars().all()
+    service_rows = (
+        await db.execute(
+            select(Service)
+            .where(Service.business_id == biz.id, Service.status == "live")
+            .order_by(Service.id)
+        )
+    ).scalars().all()
+    services_all = [{"id": s.id, "name": s.name} for s in service_rows]
+    mapping_rows = (
+        await db.execute(
+            select(StaffService).where(
+                StaffService.staff_id.in_([s.id for s in staff_rows] or [0])
+            )
+        )
+    ).scalars().all()
+    services_by_staff: dict[int, list[int]] = {}
+    for m in mapping_rows:
+        services_by_staff.setdefault(m.staff_id, []).append(m.service_id)
+    staff = []
+    for s in staff_rows:
+        wh = s.working_hours or {}
+        breaks = wh.get("breaks") if isinstance(wh, dict) else None
+        break_start = break_end = ""
+        if isinstance(breaks, (list, tuple)) and breaks:
+            first = breaks[0]
+            if isinstance(first, (list, tuple)) and len(first) == 2:
+                break_start, break_end = str(first[0]), str(first[1])
+        staff.append({
+            "id": s.id,
+            "name": s.name,
+            "ini": dash._ini(s.name)[0],
+            "ini_class": dash._ini(s.name)[1],
+            "state_label": dash._msg(admin, "settings.staff_active")
+            if s.active else dash._msg(admin, "settings.staff_inactive"),
+            "active": s.active,
+            "break_start": break_start,
+            "break_end": break_end,
+            "service_ids": sorted(services_by_staff.get(s.id, [])),
+            "timing_label": dash._timing_label(wh),
+            "working_hours": wh,
+        })
+
+    account_rows = (
+        await db.execute(
+            select(AdminUser)
+            .where(or_(AdminUser.business_id == biz.id,
+                       AdminUser.id == admin.id))
+            .order_by(AdminUser.created_at.asc(), AdminUser.id.asc())
+        )
+    ).scalars().all()
+    tz = ZoneInfo(biz.timezone or "Asia/Kolkata")
+    team_logins = [
+        {
+            "id": a.id,
+            "username": a.username,
+            "role": a.role or "owner",
+            "role_label": dash._msg(admin, "settings.role_admin")
+            if (a.role or "owner") == "owner"
+            else dash._msg(admin, "settings.role_dashboard_access"),
+            "created_label": (
+                dash._fmt_dt(a.created_at, tz, admin)
+                if a.created_at else "—"),
+            "created_at": _iso(a.created_at),
+            "last_login_label": (
+                dash._fmt_dt(a.last_login_at, tz, admin)
+                if a.last_login_at
+                else dash._msg(admin, "settings.never_logged_in")),
+            "last_login_at": _iso(a.last_login_at),
+            "is_self": a.id == admin.id,
+        }
+        for a in account_rows
+    ]
+
+    last_inbound_msg_at = await dash._last_inbound_message_at(db, biz.id)
+    wa_effective_id = effective_wa_number_id(
+        biz.wa_phone_number_id, get_settings().wa_phone_number_id)
+    wa_masked = mask_wa_number_id(wa_effective_id)
+    wa_connected = bool(wa_effective_id) and last_inbound_msg_at is not None
+    wa_setup_pending = bool(wa_effective_id) and last_inbound_msg_at is None
+    last_inbound = (
+        await db.execute(
+            select(func.max(Conversation.last_inbound_at))
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == biz.id,
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).scalar_one()
+    if last_inbound_msg_at is not None and (
+        last_inbound is None or last_inbound_msg_at > last_inbound
+    ):
+        last_inbound = last_inbound_msg_at
+    wa_window_open = is_window_open(last_inbound, _now())
+    booking_cfg = dash._booking_settings(biz)
+    closed_dates_rows = [
+        {
+            "date": d_iso,
+            "label": dash._date_label(
+                admin, date.fromisoformat(d_iso), year=True),
+        }
+        for d_iso in booking_cfg["closed_dates"]
+    ]
+    device = settings.get("device") or {}
+    return {
+        "business": {
+            **_business_shape(biz),
+            "phone": settings.get("phone") or "",
+            "address": settings.get("address") or "",
+            "audience": audience_from_settings(settings) or "",
+            "has_logo": bool(getattr(biz, "logo_data", None)),
+            "avatar": dash._tpl(biz)["avatar"],
+        },
+        "biz_type": biz.type or "salon",
+        "tpl": dash._tpl(biz),
+        "is_owner": True,
+        "ui_language": admin.ui_language,
+        "ui_languages": UI_LANGUAGES,
+        "hours_rows": hours_rows,
+        "opening_hours": hours,
+        "weekly_closed_label": dash._weekly_closed_label(biz),
+        "closed_weekdays": dash._closed_weekdays(biz),
+        "closed_dates": booking_cfg["closed_dates"],
+        "closed_dates_rows": closed_dates_rows,
+        "booking": {
+            "min_lead_minutes": booking_cfg["min_lead_minutes"],
+            "buffer_min": booking_cfg["buffer_min"],
+        },
+        "ai": {
+            "enabled": bool(ai.get("enabled", True)),
+            "voice": bool(ai.get("voice", True)),
+            "photo": bool(ai.get("photo", True)),
+            "reminder": bool(ai.get("reminder", True)),
+            "memory": memory_enabled_from_settings(settings),
+            "discount_limit_inr": ai.get("discount_limit_inr", 500),
+        },
+        "notifications": {
+            "approval_alert": bool(notif.get("approval_alert", True)),
+            "lead_alert": bool(notif.get("lead_alert", True)),
+            "handoff_alert": bool(notif.get("handoff_alert", True)),
+            "morning_report": bool(notif.get("morning_report", True)),
+        },
+        # Web par sound/volume/motion device-local hain
+        # (default: sound on, volume 70, motion full).
+        "device": {
+            "sound": bool(device.get("sound", True)),
+            "volume": int(device.get("volume", 70)),
+            "motion": device.get("motion") or "full",
+        },
+        "whatsapp": {
+            "connected": wa_connected,
+            "setup_pending": wa_setup_pending,
+            "state": wa_display_state(
+                bool(wa_effective_id),
+                last_inbound_msg_at is not None,
+                wa_masked,
+            ),
+            "has_number_id": bool(wa_effective_id),
+            "number_masked": wa_masked,
+            "window_open": wa_window_open,
+            "last_message_label": (
+                dash._fmt_dt(last_inbound, tz, admin) if last_inbound
+                else dash._msg(admin, "settings.wa_no_message")),
+            "window_closes_label": (
+                dash._fmt_dt(last_inbound + timedelta(hours=24), tz, admin)
+                if last_inbound and wa_window_open else ""),
+            "template_needed": not wa_window_open,
+            "failed_jobs": await dash._failed_jobs_count(db, biz.id),
+        },
+        "staff": staff,
+        "services_all": services_all,
+        "unmapped_services": [
+            s["name"] for s in services_all
+            if mapping_state(
+                [sid for sid, ids in services_by_staff.items()
+                 if s["id"] in ids]
+            ) == "all"
+        ],
+        "team_logins": team_logins,
+    }
+
+
+@router.get("/settings")
+async def mobile_settings(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web Settings page ka poora data (owner-only, web gate)."""
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsProfileBody(BaseModel):
+    name: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=30)
+    address: str | None = Field(default=None, max_length=300)
+    biz_type: str | None = None
+    audience: str | None = Field(default=None, max_length=10)
+
+
+@router.post("/settings/profile")
+async def mobile_settings_profile(
+    body: SettingsProfileBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Business profile (naam/phone/address/type/audience) —
+    web settings_save ke profile hisse wala hi DB write."""
+    from app.api.admin import BusinessPatch, BusinessTypeRequest, patch_business, set_business_type
+
+    dash = _dash()
+    if body.biz_type is not None:
+        if body.biz_type not in dash.TYPE_TEMPLATES:
+            raise MobileError(422, "validation_error",
+                              "Business type sahi nahi hai.")
+        if body.biz_type != (ctx.biz.type or "salon"):
+            await set_business_type(
+                payload=BusinessTypeRequest(type=body.biz_type),  # type: ignore[arg-type]
+                admin=ctx.admin, db=db)
+    await patch_business(
+        payload=BusinessPatch(
+            name=(body.name.strip() or ctx.biz.name)
+            if body.name is not None else None,
+            phone=body.phone.strip() if body.phone is not None else None,
+            address=(body.address.strip()
+                     if body.address is not None else None),
+            audience=body.audience,
+        ),
+        admin=ctx.admin,
+        db=db,
+    )
+    await db.refresh(ctx.biz)
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsHoursBody(BaseModel):
+    hours: dict[str, Any]
+
+
+@router.post("/settings/hours")
+async def mobile_settings_hours(
+    body: SettingsHoursBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Working hours — {mon:["10:00","19:00"]|null, ...}.
+    patch_business staff hours bhi sync karta hai (C-10),
+    web save wala hi raasta."""
+    from app.api.admin import BusinessPatch, patch_business
+
+    dash = _dash()
+    hours: dict[str, Any] = {}
+    for key in dash.DAY_KEYS:
+        val = body.hours.get(key)
+        if val is None:
+            hours[key] = None
+            continue
+        if isinstance(val, dict):
+            open_t = val.get("open") or val.get("start")
+            close_t = val.get("close") or val.get("end")
+            val = [open_t, close_t] if open_t and close_t else None
+            if val is None:
+                hours[key] = None
+                continue
+        if not (isinstance(val, (list, tuple)) and len(val) == 2):
+            raise MobileError(422, "validation_error",
+                              "Hours sahi nahi hain.")
+        try:
+            open_h, open_m = str(val[0]).split(":")[:2]
+            close_h, close_m = str(val[1]).split(":")[:2]
+            open_t = time(int(open_h), int(open_m))
+            close_t = time(int(close_h), int(close_m))
+        except (ValueError, TypeError):
+            raise MobileError(422, "validation_error",
+                              "Hours ka time sahi chuno.") from None
+        if close_t <= open_t:
+            raise MobileError(
+                422, "validation_error",
+                "Band hone ka time khulne ke baad rakho.")
+        hours[key] = [open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]
+    await patch_business(
+        payload=BusinessPatch(opening_hours=hours),
+        admin=ctx.admin, db=db)
+    await db.refresh(ctx.biz)
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsTogglesBody(BaseModel):
+    ai_enabled: bool | None = None
+    voice: bool | None = None
+    photo: bool | None = None
+    reminder: bool | None = None
+    memory: bool | None = None
+    approval_alert: bool | None = None
+    lead_alert: bool | None = None
+    handoff_alert: bool | None = None
+    morning_report: bool | None = None
+
+
+@router.post("/settings/toggles")
+async def mobile_settings_toggles(
+    body: SettingsTogglesBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """AI + notification toggles — jo field aaye wahi badle,
+    baaki barkarar (patch_business merge). AI band se chalu ho
+    to ruke message requeue bhi wahi karta hai."""
+    from app.api.admin import BusinessPatch, patch_business
+
+    ai_updates: dict[str, Any] = {}
+    if body.ai_enabled is not None:
+        ai_updates["enabled"] = bool(body.ai_enabled)
+    for field in ("voice", "photo", "reminder", "memory"):
+        val = getattr(body, field)
+        if val is not None:
+            ai_updates[field] = bool(val)
+    notif_updates: dict[str, Any] = {}
+    for field in ("approval_alert", "lead_alert",
+                  "handoff_alert", "morning_report"):
+        val = getattr(body, field)
+        if val is not None:
+            notif_updates[field] = bool(val)
+    if not ai_updates and not notif_updates:
+        raise MobileError(422, "validation_error",
+                          "Koi toggle nahi aaya.")
+    await patch_business(
+        payload=BusinessPatch(
+            ai=ai_updates or None,
+            notifications=notif_updates or None,
+        ),
+        admin=ctx.admin, db=db)
+    await db.refresh(ctx.biz)
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsDiscountBody(BaseModel):
+    discount_limit_inr: int = Field(ge=0)
+
+
+@router.post("/settings/discount")
+async def mobile_settings_discount(
+    body: SettingsDiscountBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Discount limit (₹) — web stepper wala hi DB write."""
+    from app.api.admin import BusinessPatch, patch_business
+
+    await patch_business(
+        payload=BusinessPatch(
+            ai={"discount_limit_inr": int(body.discount_limit_inr)}),
+        admin=ctx.admin, db=db)
+    await db.refresh(ctx.biz)
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsBookingBody(BaseModel):
+    min_lead_minutes: int | None = None
+    buffer_min: int | None = None
+
+
+@router.post("/settings/booking")
+async def mobile_settings_booking(
+    body: SettingsBookingBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Booking settings (min lead / buffer) — web wala hi
+    merge-save, closed_dates barkarar rehte hain."""
+    dash = _dash()
+    updates: dict[str, Any] = {}
+    if body.min_lead_minutes is not None:
+        if not 0 <= body.min_lead_minutes <= 10080:
+            raise MobileError(
+                422, "validation_error",
+                "Booking ka pehle samay 0 se 10080 minute ke beech rakho.")
+        updates["min_lead_minutes"] = int(body.min_lead_minutes)
+    if body.buffer_min is not None:
+        if not 0 <= body.buffer_min <= 480:
+            raise MobileError(
+                422, "validation_error",
+                "Do booking ke beech ka samay 0 se 480 minute ke "
+                "beech rakho.")
+        updates["buffer_min"] = int(body.buffer_min)
+    if not updates:
+        raise MobileError(422, "validation_error",
+                          "Koi booking setting nahi aayi.")
+    await dash._save_booking_settings(db, ctx.biz, **updates)
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsDeviceBody(BaseModel):
+    sound: bool | None = None
+    volume: int | None = Field(default=None, ge=0, le=100)
+    motion: str | None = None
+
+
+@router.post("/settings/device")
+async def mobile_settings_device(
+    body: SettingsDeviceBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Sound/volume/motion pasand. Web par ye device-local hain;
+    mobile ke liye settings JSON me save hoti hai (schema
+    badlav nahi) taaki app dobara khulne par wahi chale."""
+    if body.motion is not None and body.motion not in ("full", "kam"):
+        raise MobileError(422, "validation_error",
+                          "Motion sahi nahi hai.")
+    settings = dict(ctx.biz.settings or {})
+    device = dict(settings.get("device") or {})
+    if body.sound is not None:
+        device["sound"] = bool(body.sound)
+    if body.volume is not None:
+        device["volume"] = int(body.volume)
+    if body.motion is not None:
+        device["motion"] = body.motion
+    settings["device"] = device
+    ctx.biz.settings = settings
+    await db.commit()
+    return ok_body(await _settings_payload(db, ctx))
+
+
+class SettingsUiLanguageBody(BaseModel):
+    ui_language: str
+
+
+@router.post("/settings/ui-language")
+async def mobile_settings_ui_language(
+    body: SettingsUiLanguageBody,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dashboard/app bhasha — web me owner-gate nahi hai, har
+    admin apni pasand badal sakta hai; wahi yahan."""
+    lang = (body.ui_language or "").strip().lower()
+    if lang not in ("hinglish", "english", "hindi"):
+        raise MobileError(422, "validation_error",
+                          "Bhasha sahi nahi hai.")
+    ctx.admin.ui_language = lang
+    await db.commit()
+    return ok_body({"ui_language": lang})
+
+
+# ------------------------------------------------------- Settings: WhatsApp
+
+class WhatsAppConnectBody(BaseModel):
+    wa_phone_number_id: str
+
+
+@router.post("/settings/whatsapp-connect")
+async def mobile_settings_whatsapp_connect(
+    body: WhatsAppConnectBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Meta Phone Number ID jodo — web wala hi niyam
+    (dashboard settings_whatsapp_connect). Token kabhi nahi
+    aata-jata, sirf Number ID."""
+    number_id = body.wa_phone_number_id.strip()
+    if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
+        raise MobileError(422, "validation_error",
+                          "Number ID sahi daalo (sirf ank).")
+    clash = (
+        await db.execute(
+            select(Business.id).where(
+                Business.wa_phone_number_id == number_id,
+                Business.id != ctx.biz.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if clash is not None:
+        raise MobileError(
+            409, "conflict",
+            "Ye Number ID pehle se kisi aur business se judi hai.")
+    ctx.biz.wa_phone_number_id = number_id
+    await db.commit()
+    return ok_body(await _settings_payload(db, ctx))
+
+
+@router.post("/settings/whatsapp-disconnect")
+async def mobile_settings_whatsapp_disconnect(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    ctx.biz.wa_phone_number_id = None
+    await db.commit()
+    return ok_body(await _settings_payload(db, ctx))
+
+
+# ------------------------------------------------------- Settings: logo
+
+@router.post("/settings/logo")
+async def mobile_settings_logo_upload(
+    file: UploadFile = File(...),
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Business logo — web wala hi niyam (1 MB cap, magic bytes
+    se asal image type, DB me save)."""
+    dash = _dash()
+    data = await file.read(dash._LOGO_MAX_BYTES + 1)
+    if len(data) > dash._LOGO_MAX_BYTES:
+        raise MobileError(422, "validation_error",
+                          "Logo 1 MB se bada hai, chhoti image dalo.")
+    mime = dash._logo_mime(data)
+    if mime is None:
+        raise MobileError(422, "validation_error",
+                          "Sirf PNG, JPG ya WebP image chalegi.")
+    ctx.biz.logo_data = data
+    ctx.biz.logo_mime = mime
+    await db.commit()
+    return ok_body(await _settings_payload(db, ctx))
+
+
+@router.post("/settings/logo/remove")
+async def mobile_settings_logo_remove(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    ctx.biz.logo_data = None
+    ctx.biz.logo_mime = None
+    await db.commit()
+    return ok_body(await _settings_payload(db, ctx))
+
+
+# ------------------------------------------------------- Settings: staff
+
+class StaffAddBody(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+
+
+class StaffBreaksBody(BaseModel):
+    break_start: str | None = None
+    break_end: str | None = None
+
+
+class StaffServicesBody(BaseModel):
+    service_ids: list[int] = Field(default_factory=list)
+
+
+async def _own_staff(
+    db: AsyncSession, business_id: int, staff_id: int
+) -> Staff:
+    member = (
+        await db.execute(
+            select(Staff).where(
+                Staff.id == staff_id, Staff.business_id == business_id)
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        raise MobileError(404, "not_found", "Staff nahi mila.")
+    return member
+
+
+@router.post("/settings/staff")
+async def mobile_settings_staff_add(
+    body: StaffAddBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Staff (stylist) jodo — web wala hi logic
+    (admin.create_staff: trim + duplicate rok)."""
+    from app.api.admin import StaffCreate, create_staff
+
+    name_clean = " ".join(body.name.split())
+    if not name_clean:
+        raise MobileError(
+            422, "validation_error",
+            _dash()._msg(ctx.admin, "err.staff_name"))
+    try:
+        result = await create_staff(
+            payload=StaffCreate(name=name_clean),
+            admin=ctx.admin, db=db)
+    except HTTPException as exc:
+        raise _http_to_mobile(exc, "Staff nahi juda.") from None
+    payload = await _settings_payload(db, ctx)
+    payload["staff_member"] = _jsonable(result)
+    payload["message"] = _dash()._msg(ctx.admin, "msg.staff_added")
+    return ok_body(payload)
+
+
+@router.post("/settings/staff/{staff_id}/breaks")
+async def mobile_settings_staff_breaks(
+    staff_id: int,
+    body: StaffBreaksBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Staff ka roz ka break — web wala hi niyam (dono khali =
+    break hatao, working_hours ke baaki hisse barkarar)."""
+    member = await _own_staff(db, ctx.biz.id, staff_id)
+    start_raw = (body.break_start or "").strip()
+    end_raw = (body.break_end or "").strip()
+    hours = dict(member.working_hours or {})
+    if not start_raw and not end_raw:
+        hours.pop("breaks", None)
+        member.working_hours = hours
+        await db.commit()
+        payload = await _settings_payload(db, ctx)
+        payload["message"] = "Break hat gaya"
+        return ok_body(payload)
+    try:
+        s_hh, s_mm = start_raw.split(":")[:2]
+        e_hh, e_mm = end_raw.split(":")[:2]
+        start_t = time(int(s_hh), int(s_mm))
+        end_t = time(int(e_hh), int(e_mm))
+    except (ValueError, TypeError):
+        raise MobileError(422, "validation_error",
+                          "Break ka time sahi chuno.") from None
+    if end_t <= start_t:
+        raise MobileError(422, "validation_error",
+                          "Break ka ant shuruaat se baad rakho.")
+    hours["breaks"] = [[start_t.strftime("%H:%M"),
+                        end_t.strftime("%H:%M")]]
+    member.working_hours = hours
+    await db.commit()
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = "Break save ho gaya"
+    return ok_body(payload)
+
+
+@router.post("/settings/staff/{staff_id}/services")
+async def mobile_settings_staff_services(
+    staff_id: int,
+    body: StaffServicesBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Staff ki services mapping — web wala hi niyam (sirf is
+    business ki live services; khaali list = sab eligible)."""
+    member = await _own_staff(db, ctx.biz.id, staff_id)
+    valid_ids = set(
+        (
+            await db.execute(
+                select(Service.id).where(
+                    Service.business_id == ctx.biz.id,
+                    Service.status == "live",
+                )
+            )
+        ).scalars().all()
+    )
+    wanted = {int(i) for i in body.service_ids} & valid_ids
+    await db.execute(
+        delete(StaffService).where(StaffService.staff_id == member.id))
+    await db.flush()
+    for service_id in sorted(wanted):
+        db.add(StaffService(staff_id=member.id, service_id=service_id))
+    await db.commit()
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "msg.staff_services_saved")
+    return ok_body(payload)
+
+
+@router.post("/settings/staff/{staff_id}/deactivate")
+async def mobile_settings_staff_deactivate(
+    staff_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Staff band karo — asal DB UPDATE active=false (web jaisa).
+    Naam dobara istemal ho sakta hai."""
+    member = await _own_staff(db, ctx.biz.id, staff_id)
+    member_name = member.name
+    member.active = False
+    await db.commit()
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "msg.staff_deactivated", name=member_name)
+    return ok_body(payload)
+
+
+# ------------------------------------------------------- Settings: closed days
+
+class ClosedDateBody(BaseModel):
+    closed_date: str
+
+
+def _parse_closed_date(raw: str) -> date:
+    try:
+        return date.fromisoformat((raw or "").strip())
+    except ValueError:
+        raise MobileError(422, "validation_error",
+                          "Band din ki date sahi chuno.") from None
+
+
+@router.post("/settings/closed-dates")
+async def mobile_settings_closed_date_add(
+    body: ClosedDateBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    dash = _dash()
+    parsed = _parse_closed_date(body.closed_date)
+    cfg = dash._booking_settings(ctx.biz)
+    closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
+    await dash._save_booking_settings(db, ctx.biz, closed_dates=closed)
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = "Band din jud gaya"
+    return ok_body(payload)
+
+
+@router.post("/settings/closed-dates/remove")
+async def mobile_settings_closed_date_remove(
+    body: ClosedDateBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    dash = _dash()
+    parsed = _parse_closed_date(body.closed_date)
+    cfg = dash._booking_settings(ctx.biz)
+    closed = [d for d in cfg["closed_dates"] if d != parsed.isoformat()]
+    await dash._save_booking_settings(db, ctx.biz, closed_dates=closed)
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = "Band din hat gaya"
+    return ok_body(payload)
+
+
+# ------------------------------------------------------- Settings: team logins
+
+class TeamLoginCreateBody(BaseModel):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(min_length=8)
+    password2: str
+
+
+class TeamLoginPasswordBody(BaseModel):
+    password: str = Field(min_length=8)
+    password2: str
+
+
+async def _log_team_login(
+    db: AsyncSession, request: Request, ctx: MobileContext,
+    action: str, target_username: str,
+) -> None:
+    """Team-login security log — web wala hi pattern
+    (dashboard _log_team_login_event)."""
+    db.add(SecurityEvent(
+        business_id=ctx.biz.id,
+        event_type="owner_alert",
+        severity="low",
+        details={
+            "endpoint": "/api/mobile/v1/settings/team-logins",
+            "action": action,
+            "username_hash": hashlib.sha256(
+                target_username.encode("utf-8")).hexdigest()[:16],
+            "actor_hash": hashlib.sha256(
+                (ctx.admin.username or "").encode("utf-8")
+            ).hexdigest()[:16],
+            "ip": _client_ip(request),
+        },
+    ))
+    await db.commit()
+
+
+@router.post("/settings/team-logins")
+async def mobile_settings_team_login_create(
+    body: TeamLoginCreateBody,
+    request: Request,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dashboard access (team login) banao — web wala hi niyam
+    (role='staff', password hash, security log)."""
+    username = body.username.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]{3,32}", username):
+        raise MobileError(
+            422, "validation_error",
+            "Username 3-32 akshar ka rakho "
+            "(sirf angrezi akshar, number, _ . -).")
+    if len(body.password) < 8:
+        raise MobileError(422, "validation_error",
+                          "Password kam se kam 8 akshar ka rakho.")
+    if body.password != body.password2:
+        raise MobileError(422, "validation_error",
+                          "Dono password ek jaise nahi hain.")
+    existing = (
+        await db.execute(
+            select(AdminUser).where(AdminUser.username == username))
+    ).scalar_one_or_none()
+    if existing is not None:
+        raise MobileError(409, "conflict",
+                          "Ye username pehle se hai, doosra chuno.")
+    db.add(AdminUser(
+        business_id=ctx.biz.id,
+        username=username,
+        password_hash=_password_hash.hash(body.password),
+        role="staff",
+    ))
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise MobileError(
+            409, "conflict",
+            "Ye username pehle se hai, doosra chuno.") from None
+    await _log_team_login(db, request, ctx, "team_login_created", username)
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = "Team login ban gaya"
+    return ok_body(payload)
+
+
+async def _own_team_login(
+    db: AsyncSession, business_id: int, account_id: int
+) -> AdminUser:
+    target = (
+        await db.execute(
+            select(AdminUser).where(
+                AdminUser.id == account_id,
+                AdminUser.business_id == business_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        raise MobileError(404, "not_found", "Team login nahi mila.")
+    return target
+
+
+@router.post("/settings/team-logins/{account_id}/password")
+async def mobile_settings_team_login_password(
+    account_id: int,
+    body: TeamLoginPasswordBody,
+    request: Request,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    if len(body.password) < 8:
+        raise MobileError(422, "validation_error",
+                          "Password kam se kam 8 akshar ka rakho.")
+    if body.password != body.password2:
+        raise MobileError(422, "validation_error",
+                          "Dono password ek jaise nahi hain.")
+    target = await _own_team_login(db, ctx.biz.id, account_id)
+    target_username = target.username
+    target.password_hash = _password_hash.hash(body.password)
+    await db.commit()
+    await _log_team_login(
+        db, request, ctx, "team_login_password_reset", target_username)
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = f"{target_username} ka password badal gaya"
+    return ok_body(payload)
+
+
+@router.post("/settings/team-logins/{account_id}/delete")
+async def mobile_settings_team_login_delete(
+    account_id: int,
+    request: Request,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dashboard access hatao — web wala hi niyam (khud ko ya
+    owner ko delete nahi kar sakte)."""
+    target = await _own_team_login(db, ctx.biz.id, account_id)
+    if target.id == ctx.admin.id:
+        raise MobileError(422, "validation_error",
+                          "Apna hi access delete nahi kar sakte.")
+    if (target.role or "owner") == "owner":
+        raise MobileError(422, "validation_error",
+                          "Owner ka access delete nahi hota.")
+    target_username = target.username
+    await db.delete(target)
+    await db.commit()
+    await _log_team_login(
+        db, request, ctx, "team_login_deleted", target_username)
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = "Dashboard access hata diya gaya"
+    return ok_body(payload)
+
+
+# ------------------------------------------------------- Settings: own password
+
+class OwnPasswordBody(BaseModel):
+    current_password: str
+    new_password: str
+    new_password2: str
+
+
+@router.post("/settings/password")
+async def mobile_settings_password(
+    body: OwnPasswordBody,
+    request: Request,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Apna password badlo — purana verify karke DB UPDATE
+    (web settings_change_own_password jaisa; galat purana
+    security_events me log hota hai)."""
+    if not _password_hash.verify(
+            body.current_password, ctx.admin.password_hash):
+        db.add(_security_event(
+            ctx.biz.id, "auth_failure",
+            endpoint="/api/mobile/v1/settings/password",
+            action="password_change_failed",
+            username=ctx.admin.username,
+            ip=_client_ip(request),
+        ))
+        await db.commit()
+        raise MobileError(422, "validation_error",
+                          "Purana password galat hai.")
+    if len(body.new_password) < 8:
+        raise MobileError(422, "validation_error",
+                          "Naya password kam se kam 8 akshar ka rakho.")
+    if body.new_password != body.new_password2:
+        raise MobileError(422, "validation_error",
+                          "Dono naye password ek jaise nahi hain.")
+    ctx.admin.password_hash = _password_hash.hash(body.new_password)
+    await db.commit()
+    return ok_body({"password_changed": True,
+                    "message": "Password badal gaya"})
+
+
+# ---------------------------------------------------------------- Setup review
+# Web onboarding wizard (dashboard onboarding_page): 4 step —
+# type+audience, price list upload, draft review, WhatsApp.
+# Mobile naam setup-review hai; data/action web wala hi hai.
+
+class SetupTypeBody(BaseModel):
+    biz_type: str
+    audience: str | None = Field(default=None, max_length=10)
+
+
+async def _setup_payload(
+    db: AsyncSession, ctx: MobileContext
+) -> dict[str, Any]:
+    dash = _dash()
+    from app.services.audience_core import audience_from_settings
+    from app.services.price_draft import draft_panel_data
+
+    await db.refresh(ctx.biz)
+    await db.refresh(ctx.admin)
+    admin, biz = ctx.admin, ctx.biz
+    types = [
+        {
+            "key": k,
+            "label": k.capitalize(),
+            "demo_name": v["demo_name"],
+            "item_label": v["item_label"],
+            "action_label": v["action_label"],
+            "detail": dash._TYPE_DETAILS.get(k, ""),
+        }
+        for k, v in dash.TYPE_TEMPLATES.items()
+    ]
+    has_docs = (
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == biz.id,
+                Document.status != "deleted",
+            )
+        )
+    ).scalar_one()
+    status = biz.onboarding_status or "pending"
+    if status == "completed" or biz.wa_phone_number_id:
+        wizard_step = 4
+    elif status in ("price_list_uploaded", "draft_confirmed") or has_docs:
+        wizard_step = 3
+    elif status == "type_chosen":
+        wizard_step = 2
+    else:
+        wizard_step = 1
+    first_inbound_at = await dash._last_inbound_message_at(db, biz.id)
+    wa_connected = bool(biz.wa_phone_number_id) and first_inbound_at is not None
+    # A-OB1: WhatsApp asal me jud gaya to wizard completed —
+    # web page wala hi DB write yahan bhi hota hai.
+    if wa_connected and status != "completed":
+        biz.onboarding_status = "completed"
+        await db.commit()
+        await db.refresh(biz)
+        status = "completed"
+    go_live_checklist = [
+        {
+            "label": dash._msg(admin, "onboarding.check_wa_label"),
+            "link": "/dashboard/settings#wa-connect",
+            "link_label": dash._msg(admin, "onboarding.check_wa_link"),
+            "done": bool(biz.wa_phone_number_id),
+            "note": dash._msg(admin, "onboarding.check_wa_done")
+            if biz.wa_phone_number_id
+            else dash._msg(admin, "onboarding.check_wa_pending"),
+        },
+        {
+            "label": dash._msg(admin, "onboarding.check_first_label"),
+            "done": first_inbound_at is not None,
+            "note": (
+                dash._msg(
+                    admin, "onboarding.check_first_done",
+                    when=dash._fmt_dt(
+                        first_inbound_at,
+                        ZoneInfo(biz.timezone or "Asia/Kolkata"), admin))
+                if first_inbound_at
+                else dash._msg(admin, "onboarding.check_first_pending")
+            ),
+        },
+        {
+            "label": dash._msg(admin, "onboarding.check_price_label"),
+            "link": "/dashboard/documents",
+            "link_label": dash._msg(admin, "onboarding.check_price_link"),
+            "done": status in (
+                "price_list_uploaded", "draft_confirmed", "completed"),
+            "note": (
+                dash._msg(admin, "onboarding.check_price_done")
+                if status in (
+                    "price_list_uploaded", "draft_confirmed", "completed")
+                else dash._msg(admin, "onboarding.check_price_pending")
+            ),
+        },
+        {
+            "label": dash._msg(admin, "onboarding.check_template_label"),
+            "done": None,
+            "note": dash._msg(admin, "onboarding.check_template_note"),
+        },
+        {
+            "label": dash._msg(admin, "onboarding.check_prod_label"),
+            "done": None,
+            "note": dash._msg(admin, "onboarding.check_prod_note"),
+        },
+    ]
+    latest_price_doc = await _latest_price_doc(db, biz.id)
+    draft_panel = (
+        await draft_panel_data(db, biz, latest_price_doc)
+        if latest_price_doc is not None else None
+    )
+    return {
+        "types": types,
+        "biz_type": biz.type or "salon",
+        "audience": audience_from_settings(biz.settings) or "",
+        "onboarding_status": biz.onboarding_status,
+        "wizard_step": wizard_step,
+        "draft": _jsonable(draft_panel),
+        "draft_doc_id": latest_price_doc.id if latest_price_doc else None,
+        "wa_number_masked": (
+            "••••" + str(biz.wa_phone_number_id)[-4:]
+            if str(biz.wa_phone_number_id or "").isdigit()
+            and len(str(biz.wa_phone_number_id)) >= 4
+            else ""
+        ),
+        "wa_connected": wa_connected,
+        "wa_setup_pending": (
+            bool(biz.wa_phone_number_id) and first_inbound_at is None),
+        "go_live_checklist": go_live_checklist,
+        "tpl": dash._tpl(biz),
+    }
+
+
+@router.get("/setup-review")
+async def mobile_setup_review(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web wizard review data (owner-only, web gate jaisa)."""
+    return ok_body(await _setup_payload(db, ctx))
+
+
+@router.post("/setup-review/type")
+async def mobile_setup_review_type(
+    body: SetupTypeBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 1: business type + audience save — web
+    onboarding_type wala hi DB write."""
+    from app.api.admin import (
+        BusinessPatch,
+        BusinessTypeRequest,
+        patch_business,
+        set_business_type,
+    )
+
+    dash = _dash()
+    if body.biz_type not in dash.TYPE_TEMPLATES:
+        raise MobileError(422, "validation_error",
+                          "Business type sahi nahi hai.")
+    await set_business_type(
+        payload=BusinessTypeRequest(type=body.biz_type),  # type: ignore[arg-type]
+        admin=ctx.admin, db=db)
+    if body.audience is not None:
+        await patch_business(
+            payload=BusinessPatch(audience=body.audience),
+            admin=ctx.admin, db=db)
+    await db.refresh(ctx.biz)
+    payload = await _setup_payload(db, ctx)
+    payload["message"] = "Type save ho gaya. Labels badal gaye hain"
+    return ok_body(payload)
+
+
+@router.post("/setup-review/finish")
+async def mobile_setup_review_finish(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Step 4 exit: onboarding completed — web
+    onboarding_finish wala hi DB write."""
+    ctx.biz.onboarding_status = "completed"
+    await db.commit()
+    return ok_body(await _setup_payload(db, ctx))

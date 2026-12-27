@@ -44,6 +44,7 @@ import {
   type GestureResponderEvent,
   type ViewStyle,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 
 export type FxButtonVariant =
   | 'tap'
@@ -92,6 +93,12 @@ function useReducedMotion(): boolean {
     const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', (v) =>
       setReduced(!!v),
     );
+    // Settings Motion = Kam chuna ho to bhi animation kam.
+    AsyncStorage.getItem('m7.motion')
+      .then((v) => {
+        if (alive && v === 'kam') setReduced(true);
+      })
+      .catch(() => undefined);
     return () => {
       alive = false;
       sub.remove();
