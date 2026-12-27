@@ -952,3 +952,163 @@ def test_step4_notifications_read_clear():
             assert r.json()["data"]["total"] == 0
     finally:
         _cleanup(ids)
+
+
+# ---------------------------------------------------------- Step 5 push
+# Tests kabhi asal Expo ko nahi chhuenge.
+os.environ["EXPO_PUSH_ENABLED"] = "0"
+
+PUSH_TOKEN_A = "ExponentPushToken[test-device-a-123456]"
+PUSH_TOKEN_B = "ExponentPushToken[test-device-b-123456]"
+
+
+def test_step5_push_token_register_isolation_unregister():
+    ids = _seed()
+    try:
+        with _client() as client:
+            # Bina login 401
+            r = client.post("/api/mobile/v1/push-token", json={
+                "expo_push_token": PUSH_TOKEN_A, "platform": "android"})
+            assert r.status_code == 401
+            r = client.delete("/api/mobile/v1/push-token")
+            assert r.status_code == 401
+
+            token_a = _login(client, ids).json()["data"]["access_token"]
+            # Galat format 422
+            r = client.post("/api/mobile/v1/push-token", json={
+                "expo_push_token": "ye-token-nahi-hai-123456"},
+                headers=_auth(token_a))
+            assert r.status_code == 422, r.text
+            # Register safal; client business_id bheje to ignore
+            r = client.post("/api/mobile/v1/push-token", json={
+                "expo_push_token": PUSH_TOKEN_A, "platform": "android",
+                "business_id": ids["biz_b"]},
+                headers=_auth(token_a))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["push_registered"] is True
+
+            # Doosra business wahi token register kare to pehle
+            # session se token saaf — ek device, ek account.
+            token_b = _login(
+                client, ids, username=f"m7ownerb{ids['tag']}"
+            ).json()["data"]["access_token"]
+            r = client.post("/api/mobile/v1/push-token", json={
+                "expo_push_token": PUSH_TOKEN_A, "platform": "android"},
+                headers=_auth(token_b))
+            assert r.status_code == 200, r.text
+
+            async def _check():
+                from sqlalchemy import select
+
+                engine, AsyncSessionLocal = _db()
+                from app.db.models import MobileSession
+
+                async with AsyncSessionLocal() as s:
+                    rows = (await s.execute(select(MobileSession).where(
+                        MobileSession.expo_push_token == PUSH_TOKEN_A
+                    ))).scalars().all()
+                    assert len(rows) == 1
+                    assert rows[0].business_id == ids["biz_b"]
+                    assert rows[0].push_platform == "android"
+                await engine.dispose()
+
+            asyncio.run(_check())
+
+            # Unregister sirf apna token saaf karta hai
+            r = client.delete("/api/mobile/v1/push-token",
+                              headers=_auth(token_b))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["push_registered"] is False
+
+            async def _check_gone():
+                from sqlalchemy import select
+
+                engine, AsyncSessionLocal = _db()
+                from app.db.models import MobileSession
+
+                async with AsyncSessionLocal() as s:
+                    rows = (await s.execute(select(MobileSession).where(
+                        MobileSession.expo_push_token == PUSH_TOKEN_A
+                    ))).scalars().all()
+                    assert rows == []
+                await engine.dispose()
+
+            asyncio.run(_check_gone())
+    finally:
+        _cleanup(ids)
+
+
+def test_step5_notification_commit_par_push_queue(monkeypatch):
+    """Notification bane + commit ho to push dispatch bulaaya jaye.
+
+    Asal Expo call mock hai — _dispatch_push_async pakda gaya hai.
+    Rollback par push nahi jana chahiye.
+    """
+    import app.db.models as models
+
+    captured = []
+    monkeypatch.setattr(
+        models, "_dispatch_push_async",
+        lambda engine, pending: captured.extend(pending),
+    )
+    ids = _seed()
+    try:
+        captured.clear()  # seed ke producers ka push ginna nahi hai
+
+        async def _notify(commit=True):
+            engine, AsyncSessionLocal = _db()
+            async with AsyncSessionLocal() as s:
+                await models.notify_owners(
+                    s, business_id=ids["biz_a"], type="booking",
+                    title="Nayi booking aayi hai", body="Test",
+                )
+                if commit:
+                    await s.commit()
+                else:
+                    await s.rollback()
+            await engine.dispose()
+
+        asyncio.run(_notify(commit=False))
+        assert captured == []
+        asyncio.run(_notify(commit=True))
+        assert len(captured) == 1
+        assert captured[0]["business_id"] == ids["biz_a"]
+        assert captured[0]["type"] == "booking"
+        assert captured[0]["link"] == "/dashboard/bookings"
+    finally:
+        _cleanup(ids)
+
+
+def test_step5_expo_send_invalid_token_safai():
+    """DeviceNotRegistered ticket par token invalid list me aaye."""
+    from app.services.push_notifications import build_messages, send_expo_push
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            return {"data": [
+                {"status": "ok", "id": "ticket-1"},
+                {"status": "error",
+                 "details": {"error": "DeviceNotRegistered"}},
+            ]}
+
+    class _Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            assert url.endswith("/push/send")
+            assert len(json) == 2
+            assert json[0]["channelId"] == "default"
+            return _Resp()
+
+    messages = build_messages(
+        [PUSH_TOKEN_A, PUSH_TOKEN_B], title="T", body="B",
+        data={"type": "booking"},
+    )
+    invalid = send_expo_push(messages, client_factory=lambda: _Client())
+    assert invalid == [PUSH_TOKEN_B]

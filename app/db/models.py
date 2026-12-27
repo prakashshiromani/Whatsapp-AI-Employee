@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import (
     BigInteger,
+    Engine,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -847,6 +848,53 @@ NOTIFICATION_LINKS = {
 }
 
 
+# M7 Step 5: notification bante hi push — lekin commit ke BAAD.
+# Producer pending list connection.info me rakhta hai; transaction
+# commit ho to thread me Expo push jata hai, rollback ho to list
+# saaf. Push fail ho to sirf log, asal kaam kabhi nahi rukta.
+_PENDING_PUSH_KEY = "pending_push_notifications"
+
+
+def _queue_push(connection: Any, business_id: int, ntype: str,
+                title: str, body: str, link: str) -> None:
+    try:
+        pending = connection.info.setdefault(_PENDING_PUSH_KEY, [])
+        pending.append({
+            "business_id": int(business_id),
+            "type": ntype,
+            "title": title,
+            "body": body or "",
+            "link": link,
+        })
+    except Exception:
+        pass  # push best-effort hai
+
+
+def _dispatch_push_async(engine: Any, pending: list) -> None:
+    """Thread me push bhejo; tests isey monkeypatch karte hain."""
+    import threading
+
+    def _run() -> None:
+        from app.services.push_notifications import (
+            dispatch_push_notifications,
+        )
+        dispatch_push_notifications(engine, pending)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+@event.listens_for(Engine, "commit")
+def _push_after_commit(connection: Any) -> None:
+    pending = connection.info.pop(_PENDING_PUSH_KEY, None)
+    if pending:
+        _dispatch_push_async(connection.engine, pending)
+
+
+@event.listens_for(Engine, "rollback")
+def _push_after_rollback(connection: Any) -> None:
+    connection.info.pop(_PENDING_PUSH_KEY, None)
+
+
 async def notify_owners(
     db: Any,
     *,
@@ -882,6 +930,12 @@ async def notify_owners(
             )
         )
     await db.flush()
+    if owner_ids:
+        conn = await db.connection()
+        _queue_push(
+            conn.sync_connection, business_id, type, title, body or "",
+            link or NOTIFICATION_LINKS.get(type, "/dashboard"),
+        )
     return len(owner_ids)
 
 
@@ -955,6 +1009,8 @@ def _notify_insert(
             f"type={ntype} error_class={type(exc).__name__}",
             flush=True,
         )
+        return
+    _queue_push(connection, business_id, ntype, title, body, link)
 
 
 def _conv_customer(connection: Any, conversation_id: int) -> Any:
@@ -1139,6 +1195,14 @@ class MobileSession(Base):
         DateTime(timezone=True)
     )
     device_name: Mapped[str | None] = mapped_column(Text)
+    # M7 Step 5: Expo push token isi session (device) se juda hai.
+    # Logout/session revoke par token saaf ho jata hai, isliye band
+    # session par push kabhi nahi jayega.
+    expo_push_token: Mapped[str | None] = mapped_column(Text)
+    push_platform: Mapped[str | None] = mapped_column(Text)
+    push_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
@@ -1155,4 +1219,5 @@ class MobileSession(Base):
     __table_args__ = (
         Index("idx_mobile_sessions_prev_hash", "prev_refresh_token_hash"),
         Index("idx_mobile_sessions_admin", "admin_user_id"),
+        Index("idx_mobile_sessions_push_token", "expo_push_token"),
     )

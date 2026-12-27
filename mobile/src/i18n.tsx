@@ -515,6 +515,8 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "app.actions_next_step": {"hinglish": "Complete, time badalna, cancel jaise action agle step me aayenge.", "english": "Actions like complete, change time and cancel will come in the next step.", "hindi": "पूरा करना, समय बदलना, रद्द करना जैसी कार्रवाइयाँ अगले चरण में आएँगी।"},
   "app.approve_next_step": {"hinglish": "Approve / Reject agle step me aayega.", "english": "Approve / Reject will come in the next step.", "hindi": "मंज़ूर / नामंज़ूर अगले चरण में आएगा।"},
   "app.clear_next_step": {"hinglish": "Clear all agle step me aayega.", "english": "Clear all will come in the next step.", "hindi": "साफ़ करें अगले चरण में आएगा।"},
+  "app.push_denied": {"hinglish": "Notification band hai. Phone settings se on karne par nayi booking ka alert milega.", "english": "Notifications are off. Turn them on in phone settings to get new booking alerts.", "hindi": "सूचनाएँ बंद हैं। फ़ोन सेटिंग्स से चालू करने पर नई बुकिंग का अलर्ट मिलेगा।"},
+  "app.push_on": {"hinglish": "Push notifications on hain", "english": "Push notifications are on", "hindi": "पुश सूचनाएँ चालू हैं"},
   "app.retry": {"hinglish": "Dobara try karo", "english": "Try again", "hindi": "फिर कोशिश करें"},
   "app.load_error": {"hinglish": "Data nahi aaya. Net check karke dobara try karo.", "english": "Data could not load. Check your connection and try again.", "hindi": "डेटा नहीं आया। कनेक्शन जाँचकर फिर कोशिश करें।"},
   "app.phone": {"hinglish": "Phone", "english": "Phone", "hindi": "फ़ोन"},

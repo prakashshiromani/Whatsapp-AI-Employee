@@ -42,7 +42,6 @@ import { SessionProvider, useSession } from './src/auth/session';
 import { api, type BookingItem } from './src/api/client';
 import { persister, queryClient, queryKeys } from './src/cache/queryClient';
 import { Gradient, GRADIENTS } from './src/components/Gradient';
-import { ToastProvider } from './src/components/Toast';
 import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
 import { I18nProvider, useI18n } from './src/i18n';
 import { LoginScreen } from './src/screens/LoginScreen';
@@ -54,6 +53,16 @@ import { LeadsScreen } from './src/screens/LeadsScreen';
 import { MoreScreen, type MoreItem } from './src/screens/MoreScreen';
 import { NotificationsScreen } from './src/screens/NotificationsScreen';
 import { playSound } from './src/sound';
+import {
+  initialNotificationTap,
+  registerPushToken,
+  setAppBadge,
+  watchNotificationReceived,
+  watchNotificationTap,
+  watchPushTokenRoll,
+  type PushTapData,
+} from './src/push';
+import { ToastProvider, useToast } from './src/components/Toast';
 import { colors, fonts } from './src/theme';
 
 const Tab = createBottomTabNavigator();
@@ -443,6 +452,7 @@ function initials(name: string): string {
 function Shell() {
   const { state, signOut } = useSession();
   const { t } = useI18n();
+  const { showToast } = useToast();
   const business = state.status === 'signedIn' ? state.business : null;
   const businessName = business?.name ?? 'WhatsApp AI OS';
   // Bell / More item / Home shortcut se khulne wali andar ki screen —
@@ -582,6 +592,55 @@ function Shell() {
     else if (link.includes('/settings')) openMore('nav.settings');
     else openTab('Home');
   };
+
+  // Step 5 push: login ke baad permission + token register (Expo
+  // Go me chup-chaap skip, crash nahi), tap par sambandhit
+  // screen, foreground me web jaisa toast + type ki awaaz.
+  useEffect(() => {
+    void registerPushToken().then((status) => {
+      if (status === 'denied') showToast(t('app.push_denied'), null);
+    });
+    const rollSub = watchPushTokenRoll();
+    const openFromPush = (data: PushTapData) => {
+      if (data.link) openNotifLink(data.link);
+      else if (data.type === 'approval') openTab('Approvals');
+      else if (data.type === 'booking') openTab('Bookings');
+      else if (data.type === 'lead') openTab('Leads');
+      else if (data.type === 'handoff') openMore('more.handoffs');
+      else pushDetail({ kind: 'notifications', titleKey: 'nav.notifications' });
+      void queryClient.invalidateQueries();
+    };
+    const tapSub = watchNotificationTap(openFromPush);
+    const recvSub = watchNotificationReceived((title, data) => {
+      const sound =
+        data.type === 'booking'
+          ? 'booking'
+          : data.type === 'approval'
+            ? 'approval'
+            : data.type === 'handoff'
+              ? 'handoff'
+              : data.type === 'lead'
+                ? 'order'
+                : 'report';
+      if (title) showToast(title, sound);
+      void queryClient.invalidateQueries();
+    });
+    void initialNotificationTap().then((data) => {
+      if (data && (data.link || data.type)) openFromPush(data);
+    });
+    return () => {
+      rollSub.remove();
+      tapSub.remove();
+      recvSub.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Phone ke app-icon badge par unread count sahi rakho.
+  useEffect(() => {
+    void setAppBadge(badgeQ.data?.unread_count ?? 0);
+  }, [badgeQ.data?.unread_count]);
+
   return (
         <NavigationContainer ref={navRef as never}>
           <StatusBar style="dark" />

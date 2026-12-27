@@ -18,7 +18,8 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.prakashshiromani.whatsappaiemployee"
+      "package": "com.prakashshiromani.whatsappaiemployee",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -36,7 +37,14 @@
           "backgroundColor": "#F5FAFF"
         }
       ],
-      "expo-audio"
+      "expo-audio",
+      [
+        "expo-notifications",
+        {
+          "color": "#1D7FE0",
+          "defaultChannel": "default"
+        }
+      ]
     ],
     "scheme": "whatsappaiemployee"
   }

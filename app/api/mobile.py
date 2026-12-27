@@ -1,4 +1,4 @@
-"""M7 Mobile API (/api/mobile/v1) — Step 0 read + Step 4 write.
+"""M7 Mobile API (/api/mobile/v1) — Step 0 read + Step 4 write + Step 5 push.
 
 Niyam (spec step0-mobile-api-spec-v1.md, Prakash 27 Dec 2026):
 - Website cookie login bilkul nahi chhuega: alag router, alag token.
@@ -27,7 +27,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.admin import get_admin_wa_sender
@@ -522,6 +522,10 @@ async def mobile_logout(
         ).scalar_one_or_none()
     if session is not None and session.revoked_at is None:
         session.revoked_at = _now()
+        # Step 5: logout ke baad is device par push nahi jayega.
+        session.expo_push_token = None
+        session.push_platform = None
+        session.push_updated_at = None
         await db.commit()
     return ok_body({"logged_out": True})
 
@@ -531,6 +535,69 @@ async def mobile_me(ctx: MobileContext = Depends(require_mobile_admin)) -> Any:
     return ok_body(
         {"user": _user_shape(ctx.admin), "business": _business_shape(ctx.biz)}
     )
+
+
+# ---------------------------------------------------------------- push (Step 5)
+
+class PushTokenRequest(BaseModel):
+    expo_push_token: str = Field(min_length=10, max_length=300)
+    platform: str | None = Field(default=None, max_length=20)
+
+
+def _valid_expo_push_token(token: str) -> bool:
+    token = token.strip()
+    return (
+        (token.startswith("ExponentPushToken[")
+         or token.startswith("ExpoPushToken["))
+        and token.endswith("]")
+        and len(token) > 20
+    )
+
+
+@router.post("/push-token")
+async def mobile_push_token_register(
+    body: PushTokenRequest,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Is device ka Expo push token current session se jodo.
+
+    business_id token se server-injected hai; client ka bheja
+    business id padha hi nahi jata. Wahi token kisi aur session
+    (doosra business bhi) par ho to wahan se saaf ho jayega —
+    ek device par ek hi account ka push jayega, leak nahi hoga.
+    """
+    token = body.expo_push_token.strip()
+    if not _valid_expo_push_token(token):
+        raise MobileError(422, "invalid_push_token",
+                          "Push token sahi nahi hai.")
+    await db.execute(
+        update(MobileSession)
+        .where(
+            MobileSession.expo_push_token == token,
+            MobileSession.id != ctx.session.id,
+        )
+        .values(expo_push_token=None, push_platform=None,
+                push_updated_at=None)
+    )
+    ctx.session.expo_push_token = token
+    ctx.session.push_platform = (body.platform or "").strip() or None
+    ctx.session.push_updated_at = _now()
+    await db.commit()
+    return ok_body({"push_registered": True})
+
+
+@router.delete("/push-token")
+async def mobile_push_token_unregister(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Is session ka push token saaf karo (logout se pehle app bulata hai)."""
+    ctx.session.expo_push_token = None
+    ctx.session.push_platform = None
+    ctx.session.push_updated_at = None
+    await db.commit()
+    return ok_body({"push_registered": False})
 
 
 # ---------------------------------------------------------------- read

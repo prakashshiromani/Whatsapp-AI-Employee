@@ -1,0 +1,165 @@
+// M7 Step 5 — push notifications (Expo).
+//
+// Asal sach (Expo official docs, SDK 53+): Android Expo Go me
+// remote push NAHI chalta, development build / APK chahiye.
+// Isliye yahan har kadam try/catch me hai: Expo Go me token nahi
+// milega to chup-chaap skip, app crash kabhi nahi hoga. Dev
+// build/APK me wahi code asal token dega aur backend me register
+// karega.
+import Constants from 'expo-constants';
+import * as Device from 'expo-device';
+import * as Notifications from 'expo-notifications';
+import { Platform } from 'react-native';
+
+import { api } from './api/client';
+
+// Foreground me system banner nahi — app khud web jaisa toast +
+// sound dikhayega (App.tsx listener). Badge system wala rakho.
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowBanner: false,
+    shouldShowList: false,
+    shouldPlaySound: false,
+    shouldSetBadge: true,
+  }),
+});
+
+export type PushStatus =
+  | 'registered'
+  | 'denied'
+  | 'unsupported' // Expo Go / emulator / projectId nahi
+  | 'error';
+
+async function ensureAndroidChannel(): Promise<void> {
+  if (Platform.OS !== 'android') return;
+  // Android 13+ par permission prompt channel bane bina nahi aata,
+  // isliye channel hamesha permission se pehle.
+  await Notifications.setNotificationChannelAsync('default', {
+    name: 'default',
+    importance: Notifications.AndroidImportance.MAX,
+    vibrationPattern: [0, 250, 250, 250],
+    lightColor: '#1D7FE0',
+    sound: 'default',
+  });
+}
+
+function easProjectId(): string | undefined {
+  const fromExtra = (
+    Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined
+  )?.eas?.projectId;
+  return fromExtra ?? Constants.easConfig?.projectId ?? undefined;
+}
+
+/**
+ * Login ke baad bulao. Permission zabardasti nahi: pehle se mili
+ * ho to seedha token, na mili ho to ek baar system prompt.
+ * Token backend ko bhejna fail ho to bhi app chalta rahega.
+ */
+export async function registerPushToken(): Promise<PushStatus> {
+  try {
+    if (!Device.isDevice) return 'unsupported';
+    await ensureAndroidChannel();
+    const existing = await Notifications.getPermissionsAsync();
+    let status = existing.status;
+    if (status !== 'granted') {
+      const asked = await Notifications.requestPermissionsAsync();
+      status = asked.status;
+    }
+    if (status !== 'granted') return 'denied';
+    const projectId = easProjectId();
+    if (!projectId) return 'unsupported';
+    const token = (
+      await Notifications.getExpoPushTokenAsync({ projectId })
+    ).data;
+    await api.pushTokenRegister(token, Platform.OS);
+    return 'registered';
+  } catch {
+    // Expo Go (Android SDK 53+) yahin aayega — saaf skip.
+    return 'unsupported';
+  }
+}
+
+/** Logout se pehle: backend se token saaf (best-effort). */
+export async function unregisterPushToken(): Promise<void> {
+  try {
+    await api.pushTokenUnregister();
+  } catch {
+    // Backend logout bhi token saaf karta hai, isliye fail chalega.
+  }
+}
+
+/** Token badal jaye (roll) to naya backend me register karo. */
+export function watchPushTokenRoll(): { remove: () => void } {
+  try {
+    const sub = Notifications.addPushTokenListener(() => {
+      void registerPushToken();
+    });
+    return sub;
+  } catch {
+    return { remove: () => undefined };
+  }
+}
+
+export interface PushTapData {
+  type?: string;
+  link?: string;
+}
+
+/** Notification tap (app band/background se khule tab bhi). */
+export function watchNotificationTap(
+  onTap: (data: PushTapData) => void,
+): { remove: () => void } {
+  try {
+    const sub = Notifications.addNotificationResponseReceivedListener(
+      (response) => {
+        const data = response.notification.request.content
+          .data as PushTapData;
+        onTap(data ?? {});
+      },
+    );
+    return sub;
+  } catch {
+    return { remove: () => undefined };
+  }
+}
+
+/** App foreground me ho aur push aaye — toast/sound ke liye. */
+export function watchNotificationReceived(
+  onReceived: (title: string, data: PushTapData) => void,
+): { remove: () => void } {
+  try {
+    const sub = Notifications.addNotificationReceivedListener(
+      (notification) => {
+        const content = notification.request.content;
+        onReceived(
+          content.title ?? '',
+          (content.data as PushTapData) ?? {},
+        );
+      },
+    );
+    return sub;
+  } catch {
+    return { remove: () => undefined };
+  }
+}
+
+/** App band haalat me tap karke khula ho to pehla tap pakdo. */
+export async function initialNotificationTap(): Promise<PushTapData | null> {
+  try {
+    const response =
+      await Notifications.getLastNotificationResponseAsync();
+    if (!response) return null;
+    return (response.notification.request.content.data as PushTapData) ?? {};
+  } catch {
+    return null;
+  }
+}
+
+/** Phone ke app-icon badge par unread count. */
+export async function setAppBadge(count: number): Promise<void> {
+  try {
+    await Notifications.setBadgeCountAsync(Math.max(0, count));
+  } catch {
+    // Expo Go / unsupported — badge bas nahi lagega.
+  }
+}

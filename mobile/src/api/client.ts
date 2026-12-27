@@ -434,4 +434,14 @@ export const api = {
       '/notifications/clear-all',
       { method: 'POST', body: {} },
     ),
+  // Step 5 push token — session (device) se juda, business server se.
+  pushTokenRegister: (expoPushToken: string, platform: string) =>
+    apiRequest<{ push_registered: boolean }>('/push-token', {
+      method: 'POST',
+      body: { expo_push_token: expoPushToken, platform },
+    }),
+  pushTokenUnregister: () =>
+    apiRequest<{ push_registered: boolean }>('/push-token', {
+      method: 'DELETE',
+    }),
 };

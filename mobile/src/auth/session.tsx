@@ -26,6 +26,7 @@ import {
   type UserInfo,
 } from '../api/client';
 import { queryClient } from '../cache/queryClient';
+import { unregisterPushToken } from '../push';
 
 export type SessionState =
   | { status: 'checking' }
@@ -114,6 +115,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    // Step 5: logout se pehle push token backend se saaf, taaki
+    // band account par is phone par push na aaye.
+    await unregisterPushToken();
     try {
       await apiLogout();
     } catch {
