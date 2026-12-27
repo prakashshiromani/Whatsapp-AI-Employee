@@ -1109,3 +1109,50 @@ def _notify_on_delivery_fail(mapper: Any, connection: Any, target: Message) -> N
         "WhatsApp par jawab nahi gaya — chat me dekho",
         NOTIFICATION_LINKS["delivery"],
     )
+
+
+class MobileSession(Base):
+    """M7 Step 0: ek row = ek mobile login = ek device session.
+
+    Refresh token DB me sirf sha256 hash me rehta hai, asal token
+    kabhi nahi. prev hash + grace window rotation/reuse detection
+    ke liye hai (spec hissa 2). Step 5 me push token isi session
+    se judega, isliye device_name pehle se hai.
+    """
+
+    __tablename__ = "mobile_sessions"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    refresh_token_hash: Mapped[str] = mapped_column(
+        Text, nullable=False, unique=True
+    )
+    prev_refresh_token_hash: Mapped[str | None] = mapped_column(Text)
+    prev_valid_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    device_name: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True)
+    )
+
+    __table_args__ = (
+        Index("idx_mobile_sessions_prev_hash", "prev_refresh_token_hash"),
+        Index("idx_mobile_sessions_admin", "admin_user_id"),
+    )

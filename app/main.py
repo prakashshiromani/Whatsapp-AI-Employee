@@ -18,6 +18,10 @@ from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
 from app.api.dashboard import router as dashboard_router
 from app.api.flows import router as flows_router
+from fastapi.exceptions import RequestValidationError
+
+from app.api.mobile import MobileError, mobile_error_handler, mobile_validation_handler
+from app.api.mobile import router as mobile_router
 from app.api.report_api import router as report_router
 from app.api.webhook import router as webhook_router
 
@@ -102,6 +106,13 @@ app.include_router(webhook_router)
 # Flows endpoint dormant hai (static Flow, endpoint wired nahi);
 # key na ho to 427 deta hai, jhootha active kabhi nahi.
 app.include_router(flows_router)
+# M7 Step 0: mobile API alag raasta hai, website login nahi chhuega.
+app.include_router(mobile_router)
+# Mobile error handler app par register hote hain (APIRouter par
+# exception_handler hota hi nahi). Validation handler ke andar path
+# check hai — /api/mobile/ ke bahar website ka default jawab hi jata hai.
+app.add_exception_handler(MobileError, mobile_error_handler)
+app.add_exception_handler(RequestValidationError, mobile_validation_handler)
 
 # M6 Step 2: dashboard CSS/JS (app/static) — sirf static files, koi data nahi
 app.mount(

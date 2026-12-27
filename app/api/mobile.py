@@ -1,0 +1,887 @@
+"""M7 Step 0 — Mobile API (/api/mobile/v1), demo read-only.
+
+Niyam (spec step0-mobile-api-spec-v1.md, Prakash 27 Dec 2026):
+- Website cookie login bilkul nahi chhuega: alag router, alag token.
+  Dashboard ke routes/cookie waise ke waise hain.
+- Demo sirf owner login par hai; staff login sabse last step me
+  add hoga. Tab tak staff ko saaf 403 milega, session nahi banega.
+- business_id hamesha token ke AdminUser row se server-injected hai.
+  Client bhej bhi de to ignore hoga (query me padha hi nahi jata).
+- App web APK jaisa hi hoga (same screens/words/symbols/sounds/
+  animations, language default English); jahan web se zyada achha
+  improve ho sakta hai wahan improvement frontend par hoga — ye API
+  web ke asal data se bandhi rahegi, naya number invent nahi hoga.
+- Har jawab ek hi shape me: {ok:true,data:{...}} ya
+  {ok:false,error:{code,message}}.
+"""
+from __future__ import annotations
+
+import hashlib
+from datetime import date, datetime, time, timedelta, timezone
+from decimal import Decimal
+from typing import Any
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pwdlib import PasswordHash
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.auth import (
+    LOGIN_LIMIT,
+    _client_ip,
+    _login_failures,
+    _record_login_failure,
+    _reset_login_failures,
+)
+from app.api.dashboard_q60 import approval_price_parts
+from app.config import get_settings
+from app.db.connection import get_db
+from app.db.models import (
+    AdminUser,
+    Appointment,
+    Approval,
+    Business,
+    Conversation,
+    Customer,
+    Handoff,
+    Lead,
+    MobileSession,
+    Notification,
+    RateLimitCounter,
+    SecurityEvent,
+    Service,
+    Staff,
+)
+from app.security.mobile_tokens import (
+    ACCESS_TTL_SECONDS,
+    REFRESH_GRACE_SECONDS,
+    REFRESH_TTL_DAYS,
+    MobileTokenError,
+    clamp_pagination,
+    classify_refresh,
+    create_access_token,
+    decode_access_token,
+    error_body,
+    hash_refresh_token,
+    mask_phone,
+    new_refresh_token,
+    ok_body,
+)
+from app.services.testchat import test_customer_ids
+
+router = APIRouter(prefix="/api/mobile/v1", tags=["mobile"])
+_password_hash = PasswordHash.recommended()
+# Unknown username par dummy verify — timing enumeration rokne ke liye,
+# website login wala hi pattern (dashboard.py _DUMMY_PASSWORD_HASH).
+_DUMMY_PASSWORD_HASH = _password_hash.hash("dummy-password-timing-equalizer")
+
+READ_RATE_LIMIT = 120  # request / minute / admin
+REFRESH_RATE_LIMIT = 30  # koshish / 15 minute / IP
+BOOKING_STATUSES = ("confirmed", "cancelled", "completed", "no_show")
+APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
+
+
+class MobileError(Exception):
+    def __init__(self, status_code: int, code: str, message: str,
+                 retry_after: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+        self.retry_after = retry_after
+
+
+# APIRouter ke paas exception_handler nahi hota, sirf FastAPI app ke
+# paas hota hai — isliye ye handler main.py me app par register hote
+# hain (app.add_exception_handler). Yahan sirf function bane hain.
+async def mobile_error_handler(_request: Request, exc: MobileError) -> JSONResponse:
+    headers = {}
+    if exc.retry_after:
+        headers["Retry-After"] = str(exc.retry_after)
+    return JSONResponse(
+        error_body(exc.code, exc.message),
+        status_code=exc.status_code,
+        headers=headers,
+    )
+
+
+async def mobile_validation_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    # Ye handler app par global register hota hai, isliye path check
+    # lazmi hai: sirf /api/mobile/ wale path par mobile wala error
+    # shape milega, website ke baaki saare path par FastAPI ka
+    # default validation jawab hi jayega — website nahi badlegi.
+    if not request.url.path.startswith("/api/mobile/"):
+        from fastapi.exception_handlers import (
+            request_validation_exception_handler,
+        )
+
+        return await request_validation_exception_handler(request, exc)
+    return JSONResponse(
+        error_body("validation_error", "Request sahi nahi hai."),
+        status_code=422,
+    )
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt: datetime | None) -> str | None:
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _user_shape(admin: AdminUser) -> dict[str, Any]:
+    return {
+        "id": admin.id,
+        "username": admin.username,
+        "role": admin.role,
+        # App ki language default English hai (Prakash, 27 Dec) —
+        # ye field web wali pasand hai, app apna default rakhega.
+        "ui_language": admin.ui_language,
+    }
+
+
+def _business_shape(biz: Business) -> dict[str, Any]:
+    return {
+        "id": biz.id,
+        "name": biz.name,
+        "type": biz.type,
+        "timezone": biz.timezone,
+        "onboarding_status": biz.onboarding_status,
+    }
+
+
+def _security_event(
+    business_id: int | None,
+    event_type: str,
+    *,
+    endpoint: str,
+    action: str,
+    username: str = "",
+    ip: str = "",
+) -> SecurityEvent:
+    # _login_event / _owner_gate wala pattern: payload/token kabhi
+    # nahi, sirf username hash + ip reference.
+    details: dict[str, Any] = {"endpoint": endpoint, "action": action}
+    if username:
+        details["username_hash"] = hashlib.sha256(
+            username.strip().lower().encode("utf-8")
+        ).hexdigest()
+    if ip:
+        details["ip"] = ip
+    return SecurityEvent(
+        business_id=business_id,
+        event_type=event_type,
+        severity="medium",
+        details=details,
+    )
+
+
+async def _counter_hit(
+    db: AsyncSession, key: str, *, limit: int, window_seconds: int
+) -> int | None:
+    """Fixed-window counter (rate_limit_counters table, maujooda).
+
+    Limit paar ho to bache seconds, warna None. Login wala counter
+    isse nahi chalta — wo auth.py ka shared helper hi hai.
+    """
+    now = _now()
+    row = await db.get(RateLimitCounter, key)
+    if row is None:
+        row = RateLimitCounter(key=key, window_start=now, count=0, updated_at=now)
+        db.add(row)
+        await db.flush()
+    if now - row.window_start >= timedelta(seconds=window_seconds):
+        row.window_start = now
+        row.count = 0
+    row.count += 1
+    row.updated_at = now
+    await db.commit()
+    if row.count > limit:
+        elapsed = (now - row.window_start).total_seconds()
+        return max(1, int(window_seconds - elapsed))
+    return None
+
+
+def _token_pair(
+    admin: AdminUser, biz: Business, session: MobileSession, refresh_token: str
+) -> dict[str, Any]:
+    return ok_body(
+        {
+            "access_token": create_access_token(
+                admin.id, session.id, get_settings().jwt_secret
+            ),
+            "refresh_token": refresh_token,
+            "access_expires_in": ACCESS_TTL_SECONDS,
+            "refresh_expires_at": _iso(session.expires_at),
+            "user": _user_shape(admin),
+            "business": _business_shape(biz),
+        }
+    )
+
+
+async def _session_admin_business(
+    db: AsyncSession, session: MobileSession
+) -> tuple[AdminUser, Business] | None:
+    """Ek join query me session ke admin + business (latency sabak)."""
+    row = (
+        await db.execute(
+            select(AdminUser, Business)
+            .join(Business, Business.id == AdminUser.business_id)
+            .where(AdminUser.id == session.admin_user_id)
+        )
+    ).first()
+    if row is None:
+        return None
+    admin, biz = row
+    if session.business_id != admin.business_id:
+        # Aisa hona nahi chahiye; sach AdminUser row hai, session band.
+        session.revoked_at = _now()
+        await db.commit()
+        return None
+    return admin, biz
+
+
+# ---------------------------------------------------------------- auth
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=1, max_length=512)
+    device_name: str | None = Field(default=None, max_length=80)
+
+
+class RefreshRequest(BaseModel):
+    refresh_token: str = Field(min_length=1, max_length=512)
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str | None = Field(default=None, max_length=512)
+
+
+@router.post("/auth/login")
+async def mobile_login(
+    body: LoginRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    ip = _client_ip(request)
+    username_clean = body.username.strip()
+    admin = (
+        await db.execute(
+            select(AdminUser).where(
+                func.lower(AdminUser.username) == username_clean.lower()
+            )
+        )
+    ).scalar_one_or_none()
+    business_id = admin.business_id if admin is not None else None
+    # Rate limit pehle, wahi shared counter jo website ka hai — app
+    # alag darwaza bana kar limit bypass nahi hogi.
+    failures, remaining_minutes = await _login_failures(db, ip)
+    if failures >= LOGIN_LIMIT:
+        db.add(_security_event(business_id, "rate_limit",
+                               endpoint="/api/mobile/v1/auth/login",
+                               action="mobile_login_rate_limit",
+                               username=username_clean, ip=ip))
+        await db.commit()
+        raise MobileError(
+            429, "rate_limited",
+            "Bahut zyada koshish ho gayi. 15 minute baad dobara try karo.",
+            retry_after=(remaining_minutes or 15) * 60,
+        )
+    if admin is None:
+        _password_hash.verify(body.password, _DUMMY_PASSWORD_HASH)
+        password_ok = False
+    else:
+        password_ok = _password_hash.verify(body.password, admin.password_hash)
+    if not password_ok:
+        await _record_login_failure(db, ip)
+        db.add(_security_event(business_id, "auth_failure",
+                               endpoint="/api/mobile/v1/auth/login",
+                               action="mobile_login_failed",
+                               username=username_clean, ip=ip))
+        await db.commit()
+        raise MobileError(401, "invalid_credentials",
+                          "Username ya password galat hai.")
+    await _reset_login_failures(db, ip)
+    if (admin.role or "owner") != "owner":
+        # Demo sirf owner login (Prakash, 27 Dec); staff last step me.
+        db.add(_security_event(business_id, "auth_failure",
+                               endpoint="/api/mobile/v1/auth/login",
+                               action="role_reject",
+                               username=username_clean, ip=ip))
+        await db.commit()
+        raise MobileError(
+            403, "forbidden",
+            "Demo app abhi sirf owner ke liye hai. Staff login baad me aayega.",
+        )
+    biz = await db.get(Business, admin.business_id)
+    if biz is None:
+        raise MobileError(401, "invalid_credentials",
+                          "Username ya password galat hai.")
+    refresh_token = new_refresh_token()
+    session = MobileSession(
+        admin_user_id=admin.id,
+        business_id=admin.business_id,
+        refresh_token_hash=hash_refresh_token(refresh_token),
+        device_name=(body.device_name or "").strip()[:80] or None,
+        expires_at=_now() + timedelta(days=REFRESH_TTL_DAYS),
+        last_used_at=_now(),
+    )
+    admin.last_login_at = _now()
+    db.add(session)
+    await db.commit()
+    await db.refresh(session)
+    return _token_pair(admin, biz, session, refresh_token)
+
+
+@router.post("/auth/refresh")
+async def mobile_refresh(
+    body: RefreshRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    ip = _client_ip(request)
+    ip_hash = hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
+    retry_after = await _counter_hit(
+        db, f"mobile_refresh:{ip_hash}",
+        limit=REFRESH_RATE_LIMIT, window_seconds=15 * 60,
+    )
+    if retry_after:
+        raise MobileError(429, "rate_limited",
+                          "Bahut zyada koshish ho gayi. Thodi der baad try karo.",
+                          retry_after=retry_after)
+    presented = hash_refresh_token(body.refresh_token)
+    session = (
+        await db.execute(
+            select(MobileSession).where(
+                (MobileSession.refresh_token_hash == presented)
+                | (MobileSession.prev_refresh_token_hash == presented)
+            )
+        )
+    ).scalar_one_or_none()
+    now = _now()
+    if session is None or session.revoked_at is not None or now >= session.expires_at:
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    kind = classify_refresh(
+        presented_hash=presented,
+        current_hash=session.refresh_token_hash,
+        prev_hash=session.prev_refresh_token_hash,
+        prev_valid_until=session.prev_valid_until,
+        now=now,
+    )
+    if kind == "prev_reuse":
+        # Grace ke baad purana token = copy/chori ka sanket.
+        session.revoked_at = now
+        db.add(_security_event(session.business_id, "auth_failure",
+                               endpoint="/api/mobile/v1/auth/refresh",
+                               action="mobile_refresh_reuse", ip=ip))
+        await db.commit()
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    if kind == "unknown":
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    pair = await _session_admin_business(db, session)
+    if pair is None:
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    admin, biz = pair
+    if (admin.role or "owner") != "owner":
+        session.revoked_at = now
+        await db.commit()
+        raise MobileError(403, "forbidden",
+                          "Demo app abhi sirf owner ke liye hai.")
+    # Rotation: naya refresh token, purana prev me grace ke saath.
+    # prev_grace retry par bhi naya valid pair milta hai — hash-only
+    # DB se wahi purana pair dobara dena mumkin nahi, aur zaroori
+    # bhi nahi; app ko chalne wala pair mil gaya, yahi maksad hai.
+    refresh_token = new_refresh_token()
+    session.prev_refresh_token_hash = session.refresh_token_hash
+    session.prev_valid_until = now + timedelta(seconds=REFRESH_GRACE_SECONDS)
+    session.refresh_token_hash = hash_refresh_token(refresh_token)
+    session.last_used_at = now
+    await db.commit()
+    return _token_pair(admin, biz, session, refresh_token)
+
+
+class MobileContext:
+    def __init__(self, admin: AdminUser, biz: Business, session: MobileSession):
+        self.admin = admin
+        self.biz = biz
+        self.session = session
+
+
+async def require_mobile_admin(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> MobileContext:
+    """Bearer access token + sid session check, har request par.
+
+    Demo gate: sirf owner. Staff last step me add hoga, tab ye gate
+    khulega — API shape nahi badlega.
+    """
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if not token:
+        raise MobileError(401, "token_invalid", "Login zaroori hai.")
+    try:
+        claims = decode_access_token(token, get_settings().jwt_secret)
+    except MobileTokenError as exc:
+        if exc.kind == "expired":
+            raise MobileError(401, "token_expired",
+                              "Session refresh karna hai.") from None
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.") from None
+    session = await db.get(MobileSession, int(claims["sid"]))
+    now = _now()
+    if (
+        session is None
+        or session.revoked_at is not None
+        or now >= session.expires_at
+        or session.admin_user_id != int(claims["sub"])
+    ):
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    pair = await _session_admin_business(db, session)
+    if pair is None:
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    admin, biz = pair
+    if (admin.role or "owner") != "owner":
+        db.add(_security_event(biz.id, "auth_failure",
+                               endpoint=request.url.path,
+                               action="role_reject",
+                               username=admin.username,
+                               ip=_client_ip(request)))
+        await db.commit()
+        raise MobileError(403, "forbidden",
+                          "Demo app abhi sirf owner ke liye hai.")
+    retry_after = await _counter_hit(
+        db, f"mobile_api:{admin.id}",
+        limit=READ_RATE_LIMIT, window_seconds=60,
+    )
+    if retry_after:
+        raise MobileError(429, "rate_limited",
+                          "Bahut zyada request ho gayi. Thodi der baad try karo.",
+                          retry_after=retry_after)
+    return MobileContext(admin, biz, session)
+
+
+async def require_mobile_owner(
+    ctx: MobileContext = Depends(require_mobile_admin),
+) -> MobileContext:
+    """Step 4 write endpoints ke liye gate, Step 0 me hi taiyaar.
+
+    Demo me require_mobile_admin hi owner-only hai, isliye ye usi
+    par tika hai; staff aane par owner check yahan alag se lagega.
+    """
+    return ctx
+
+
+@router.post("/auth/logout")
+async def mobile_logout(
+    request: Request,
+    body: LogoutRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Idempotent logout: access expired ho to refresh se bhi chalega."""
+    session: MobileSession | None = None
+    auth = request.headers.get("authorization") or ""
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+    if token:
+        try:
+            claims = decode_access_token(token, get_settings().jwt_secret)
+            session = await db.get(MobileSession, int(claims["sid"]))
+        except MobileTokenError:
+            session = None
+    if session is None and body is not None and body.refresh_token:
+        presented = hash_refresh_token(body.refresh_token)
+        session = (
+            await db.execute(
+                select(MobileSession).where(
+                    (MobileSession.refresh_token_hash == presented)
+                    | (MobileSession.prev_refresh_token_hash == presented)
+                )
+            )
+        ).scalar_one_or_none()
+    if session is not None and session.revoked_at is None:
+        session.revoked_at = _now()
+        await db.commit()
+    return ok_body({"logged_out": True})
+
+
+@router.get("/me")
+async def mobile_me(ctx: MobileContext = Depends(require_mobile_admin)) -> Any:
+    return ok_body(
+        {"user": _user_shape(ctx.admin), "business": _business_shape(ctx.biz)}
+    )
+
+
+# ---------------------------------------------------------------- read
+
+def _day_bounds(d: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
+    # dashboard.py _day_bounds wala hi hisaab.
+    start = datetime.combine(d, time.min, tzinfo=tz)
+    return start, start + timedelta(days=1)
+
+
+def _appt_price_inr(appt: Appointment, service: Service) -> int:
+    # Q49: snapshot pehle, warna live price (dashboard _appt_price).
+    if appt.price_inr is not None:
+        return int(appt.price_inr)
+    live = service.offer_price_inr if service.offer_price_inr is not None \
+        else service.price_inr
+    return int(Decimal(str(live)))
+
+
+def _booking_shape(
+    appt: Appointment, customer: Customer, service: Service,
+    staff: Staff | None,
+) -> dict[str, Any]:
+    return {
+        "id": appt.id,
+        "customer_name": customer.name or customer.wa_id,
+        "customer_phone_masked": mask_phone(customer.wa_id),
+        "service_name": service.name,
+        "staff_name": staff.name if staff is not None else None,
+        "starts_at": _iso(appt.starts_at),
+        "ends_at": _iso(appt.ends_at),
+        "status": appt.status,
+        "price_inr": _appt_price_inr(appt, service),
+        "discount_inr": int(appt.discount_inr or 0),
+    }
+
+
+def _booking_query(business_id: int):
+    # Web Home/Bookings wala join; business_id server se hi aata hai.
+    # Booking-join sabak (27 Dec): select_from lazmi hai, warna
+    # SQLAlchemy join ka FROM tay nahi kar pata.
+    return (
+        select(Appointment, Customer, Service, Staff)
+        .select_from(Appointment)
+        .join(Customer, Customer.id == Appointment.customer_id)
+        .join(Service, Service.id == Appointment.service_id)
+        .outerjoin(Staff, Staff.id == Appointment.staff_id)
+        .where(
+            Appointment.business_id == business_id,
+            Appointment.customer_id.notin_(test_customer_ids()),
+        )
+    )
+
+
+async def _pending_approvals_count(db: AsyncSession, business_id: int) -> int:
+    # dashboard _pending_approvals_count wala hi sach: stale pehle
+    # expire, test-chat bahar.
+    from app.services.approval import expire_stale_approvals
+
+    await expire_stale_approvals(db, business_id=business_id)
+    return (
+        await db.execute(
+            select(func.count(Approval.id))
+            .join(Conversation, Conversation.id == Approval.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == business_id,
+                Approval.status == "pending",
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).scalar_one()
+
+
+async def _unread_count(db: AsyncSession, admin_id: int) -> int:
+    # Q65: bell badge = read_at IS NULL (dashboard _notif_unseen_count).
+    return (
+        await db.execute(
+            select(func.count(Notification.id)).where(
+                Notification.admin_user_id == admin_id,
+                Notification.read_at.is_(None),
+            )
+        )
+    ).scalar_one()
+
+
+@router.get("/home")
+async def mobile_home(
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    today = datetime.now(tz).date()
+    day_start, day_end = _day_bounds(today, tz)
+    rows = (
+        await db.execute(
+            _booking_query(ctx.biz.id)
+            .where(
+                Appointment.starts_at >= day_start,
+                Appointment.starts_at < day_end,
+            )
+            .order_by(Appointment.starts_at.asc(), Appointment.id.asc())
+        )
+    ).all()
+    bookings = [_booking_shape(a, c, s, st) for a, c, s, st in rows]
+    # Web Home order: aane wali confirmed pehle, phir ho chuki
+    # confirmed, phir baaki (dashboard A-HM2 wala niyam).
+    now = _now()
+
+    def _order(item: dict[str, Any]) -> tuple[int, str]:
+        starts = item["starts_at"] or ""
+        if item["status"] == "confirmed" and starts >= _iso(now):
+            return (0, starts)
+        if item["status"] == "confirmed":
+            return (1, starts)
+        return (2, starts)
+
+    bookings.sort(key=_order)
+    active = [b for b in bookings if b["status"] in ("confirmed", "completed")]
+    open_handoffs = (
+        await db.execute(
+            select(func.count(Handoff.id))
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Handoff.status == "open",
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).scalar_one()
+    hot_leads = (
+        await db.execute(
+            select(func.count(Lead.id))
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Lead.score == "hot",
+                Lead.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).scalar_one()
+    return ok_body(
+        {
+            "date": today.isoformat(),
+            "timezone": ctx.biz.timezone,
+            "today": {
+                "bookings_count": len(active),
+                "cancelled_today": sum(
+                    1 for b in bookings if b["status"] == "cancelled"
+                ),
+                # Aaj ki active bookings ka snapshot jod — web week
+                # collection wala hi basis (Q49). PC par verify: web
+                # Home par ye number alag se dikhta hai ya week total.
+                "collection_inr": sum(b["price_inr"] for b in active),
+                "pending_approvals": await _pending_approvals_count(db, ctx.biz.id),
+                "open_handoffs": int(open_handoffs),
+                "hot_leads": int(hot_leads),
+            },
+            "today_bookings": bookings,
+        }
+    )
+
+
+@router.get("/bookings")
+async def mobile_bookings(
+    date_q: str | None = Query(default=None, alias="date"),
+    status: str | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    # Query param ka naam spec me `date` hai; Python me date type se
+    # takraav rokne ke liye andar date_q, bahar alias neeche hai.
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    if date_q:
+        try:
+            day = date.fromisoformat(date_q)
+        except ValueError:
+            raise MobileError(422, "validation_error",
+                              "Date sahi nahi hai (YYYY-MM-DD).") from None
+    else:
+        day = datetime.now(tz).date()
+    if status is not None and status not in BOOKING_STATUSES:
+        raise MobileError(422, "validation_error", "Status sahi nahi hai.")
+    lim, off = clamp_pagination(limit, offset, default_limit=50, max_limit=100)
+    day_start, day_end = _day_bounds(day, tz)
+    query = _booking_query(ctx.biz.id).where(
+        Appointment.starts_at >= day_start,
+        Appointment.starts_at < day_end,
+    )
+    if status:
+        query = query.where(Appointment.status == status)
+    total = (
+        await db.execute(
+            select(func.count()).select_from(query.subquery())
+        )
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            query.order_by(Appointment.starts_at.asc(), Appointment.id.asc())
+            .limit(lim)
+            .offset(off)
+        )
+    ).all()
+    items = [_booking_shape(a, c, s, st) for a, c, s, st in rows]
+    return ok_body(
+        {
+            "date": day.isoformat(),
+            "items": items,
+            "total": int(total),
+            "limit": lim,
+            "offset": off,
+            "has_more": off + len(items) < int(total),
+        }
+    )
+
+
+@router.get("/bookings/{booking_id}")
+async def mobile_booking_detail(
+    booking_id: int,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    row = (
+        await db.execute(
+            _booking_query(ctx.biz.id).where(Appointment.id == booking_id)
+        )
+    ).first()
+    if row is None:
+        # Doosre business ki booking bhi 404 — existence leak nahi.
+        raise MobileError(404, "not_found", "Booking nahi mili.")
+    appt, customer, service, staff = row
+    item = _booking_shape(appt, customer, service, staff)
+    item["created_at"] = _iso(appt.created_at)
+    item["updated_at"] = _iso(appt.updated_at)
+    return ok_body(item)
+
+
+@router.get("/approvals")
+async def mobile_approvals(
+    status: str = "pending",
+    limit: int | None = None,
+    offset: int | None = None,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    if status not in APPROVAL_STATUSES:
+        raise MobileError(422, "validation_error", "Status sahi nahi hai.")
+    if status == "pending":
+        from app.services.approval import expire_stale_approvals
+
+        await expire_stale_approvals(db, business_id=ctx.biz.id)
+    lim, off = clamp_pagination(limit, offset, default_limit=50, max_limit=100)
+    query = (
+        select(Approval, Customer)
+        .join(Conversation, Conversation.id == Approval.conversation_id)
+        .join(Customer, Customer.id == Conversation.customer_id)
+        .where(
+            Customer.business_id == ctx.biz.id,
+            Approval.status == status,
+            Conversation.is_test.is_not(True),
+        )
+    )
+    total = (
+        await db.execute(select(func.count()).select_from(query.subquery()))
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            query.order_by(Approval.created_at.desc(), Approval.id.desc())
+            .limit(lim)
+            .offset(off)
+        )
+    ).all()
+    items = []
+    for approval, customer in rows:
+        action = approval.action or {}
+        parts = approval_price_parts(action)  # Q67 wala hi sach
+        starts_at = action.get("starts_at")
+        items.append(
+            {
+                "id": approval.id,
+                "status": approval.status,
+                "type": action.get("type"),
+                "customer_name": customer.name or customer.wa_id,
+                "service_name": action.get("service_name"),
+                "discount_inr": parts["discount_inr"] if parts else None,
+                "list_price_inr": parts["list_inr"] if parts else None,
+                "final_price_inr": parts["final_inr"] if parts else None,
+                "customer_message": action.get("customer_message"),
+                "starts_at": starts_at if isinstance(starts_at, str) else None,
+                "expires_at": _iso(approval.expires_at),
+                "created_at": _iso(approval.created_at),
+            }
+        )
+    return ok_body(
+        {
+            "items": items,
+            "total": int(total),
+            "limit": lim,
+            "offset": off,
+            "has_more": off + len(items) < int(total),
+        }
+    )
+
+
+@router.get("/notifications")
+async def mobile_notifications(
+    limit: int | None = None,
+    offset: int | None = None,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    # Web ki sabse slow screen — pagination lazmi, poori list kabhi
+    # ek saath nahi (default 30, max 50).
+    lim, off = clamp_pagination(limit, offset, default_limit=30, max_limit=50)
+    base = select(Notification).where(
+        Notification.admin_user_id == ctx.admin.id,
+        Notification.business_id == ctx.biz.id,
+    )
+    total = (
+        await db.execute(select(func.count()).select_from(base.subquery()))
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            base.order_by(Notification.created_at.desc(), Notification.id.desc())
+            .limit(lim)
+            .offset(off)
+        )
+    ).scalars().all()
+    items = [
+        {
+            "id": n.id,
+            "type": n.type,
+            "title": n.title,
+            "body": n.body or "",
+            "link": n.link or "/dashboard",
+            "unread": n.read_at is None,
+            "created_at": _iso(n.created_at),
+        }
+        for n in rows
+    ]
+    return ok_body(
+        {
+            "items": items,
+            "total": int(total),
+            "limit": lim,
+            "offset": off,
+            "has_more": off + len(items) < int(total),
+            "unread_count": await _unread_count(db, ctx.admin.id),
+        }
+    )
+
+
+@router.get("/notifications/badge")
+async def mobile_notifications_badge(
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return ok_body({"unread_count": await _unread_count(db, ctx.admin.id)})
