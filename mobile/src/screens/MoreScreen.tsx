@@ -70,7 +70,7 @@ export function MoreScreen({
 
   let rowIndex = 0;
   return (
-    <ScrollView style={styles.root} contentContainerStyle={styles.sheet}>
+    <ScrollView style={styles.root} contentContainerStyle={styles.sheet} removeClippedSubviews>
       <Text style={styles.head}>{t('more.title')}</Text>
       {GROUPS.map((group) => (
         <View key={group.labelKey}>
@@ -189,8 +189,11 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     borderWidth: 1,
     borderColor: colors.line,
-    margin: 12,
+    marginVertical: 12,
     padding: 14,
+    width: '94%',
+    maxWidth: 560,
+    alignSelf: 'center',
   },
   head: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk, marginHorizontal: 4, marginBottom: 2 },
   groupLabel: {

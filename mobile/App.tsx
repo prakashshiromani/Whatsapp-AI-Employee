@@ -63,6 +63,8 @@ import {
   type PushTapData,
 } from './src/push';
 import { ToastProvider, useToast } from './src/components/Toast';
+import { ErrorBoundary } from './src/components/ErrorBoundary';
+import { installGlobalCrashLogger } from './src/crashLog';
 import { colors, fonts } from './src/theme';
 
 const Tab = createBottomTabNavigator();
@@ -330,6 +332,8 @@ type Detail =
   | { kind: 'notifications'; titleKey: string }
   | { kind: 'booking'; titleKey: string; bookingId: number };
 
+installGlobalCrashLogger();
+
 export default function App() {
   const [fontsLoaded] = useFonts({
     Inter_400Regular,
@@ -357,7 +361,9 @@ export default function App() {
         <I18nProvider>
           <SessionProvider>
             <ToastProvider>
-              <Gate />
+              <ErrorBoundary>
+                <Gate />
+              </ErrorBoundary>
             </ToastProvider>
           </SessionProvider>
         </I18nProvider>
@@ -489,11 +495,28 @@ function Shell() {
     refetchInterval: 30_000,
   });
   // Web bottom-nav: Approvals par pending badge, More par dot.
+  // Badge ka asal sach wahi hai jo Today card dikhata hai —
+  // home.today.pending_approvals (backend _pending_approvals_count,
+  // stale pehle expire). Pehle badge approvals.total se aata tha
+  // aur home query me refetchInterval nahi tha, isliye card purane
+  // cache par 0 aur badge fresh 1 dikh sakta tha (Prakash ka
+  // screenshot, 27 Dec 2026). Ab Shell home query ko 30 second
+  // me taaza rakhta hai — wahi cache HomeScreen bhi padhta hai,
+  // isliye card aur badge hamesha ek hi number dikhayenge.
+  // Home data na mile tabhi approvals.total fallback hai.
+  // Bell badge isse bilkul alag hai: unread notifications.
+  const homeQ = useQuery({
+    queryKey: queryKeys.home,
+    queryFn: api.home,
+    refetchInterval: 30_000,
+  });
   const approvalsQ = useQuery({
     queryKey: queryKeys.approvals,
     queryFn: api.approvals,
     refetchInterval: 30_000,
   });
+  const pendingApprovals =
+    homeQ.data?.today.pending_approvals ?? approvalsQ.data?.total ?? 0;
   // Login ke baad saare tabs ka data pehle se la lo — pehla tab
   // switch bhi turant, cache se. Notifications sabse pehle.
   useEffect(() => {
@@ -649,9 +672,9 @@ function Shell() {
               <LightningTabBar
                 {...props}
                 onTabPress={clearDetail}
-                approvalsBadge={approvalsQ.data?.total ?? 0}
+                approvalsBadge={pendingApprovals}
                 moreDot={
-                  (approvalsQ.data?.total ?? 0) > 0 ||
+                  pendingApprovals > 0 ||
                   (badgeQ.data?.unread_count ?? 0) > 0
                 }
               />
@@ -797,11 +820,14 @@ const styles = StyleSheet.create({
   },
   // Web dashboard.css .fresh-chip hu-bahu: safed pill, halki border,
   // hara dot, 12px bold muted shabd; stale par amber.
+  // Solid bg zaroori: warna scroll hoti content Live chip ke
+  // peeche se dikhti thi aur strip aadhi dhaki lagti thi.
   freshRow: {
     flexDirection: 'row',
     paddingHorizontal: 16,
     paddingTop: 8,
-    paddingBottom: 2,
+    paddingBottom: 8,
+    backgroundColor: colors.bg,
   },
   freshChip: {
     flexDirection: 'row',
@@ -863,7 +889,11 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     alignItems: 'center',
     justifyContent: 'center',
-    overflow: 'hidden',
+    // overflow hidden NAHI — web Q11 wala hi bug: badge dabbe ke
+    // bahar top:-6/right:-6 par hai, hidden use kaat deta tha
+    // (Prakash ka screenshot, 27 Dec 2026). Press wash ka apna
+    // borderRadius hai, isliye wash par koi asar nahi.
+    overflow: 'visible',
     // Web .gear-btn/.bell shadow: 0 2px 8px rgba(15,45,90,.06)
     shadowColor: '#0F2D5A',
     shadowOpacity: 0.06,
@@ -873,21 +903,25 @@ const styles = StyleSheet.create({
   },
   // Web hover/press background accent-soft #E0F2FE — tab wash wala rang.
   iconBtnPressed: { backgroundColor: colors.accentSoft },
+  // Web .bell-badge hu-bahu: top/right -6, min 20x20, gol,
+  // 11px bold, 2px safed border, zIndex 2.
   bellBadge: {
     position: 'absolute',
-    top: -5,
-    right: -5,
-    minWidth: 19,
-    height: 19,
-    borderRadius: 10,
+    top: -6,
+    right: -6,
+    minWidth: 20,
+    height: 20,
+    borderRadius: 999,
     backgroundColor: '#DC2626',
     borderWidth: 2,
     borderColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 4,
+    paddingHorizontal: 5,
+    zIndex: 2,
+    elevation: 2,
   },
-  bellBadgeText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 10.5 },
+  bellBadgeText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 11 },
   iconBtnWash: {
     position: 'absolute',
     top: 0,

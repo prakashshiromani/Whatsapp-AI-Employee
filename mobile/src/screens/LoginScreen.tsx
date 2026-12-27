@@ -268,7 +268,7 @@ export function LoginScreen({ notice }: { notice?: string }) {
                 #1D7FE0), shadow 0 4px 14px rgba(29,127,224,.30). */}
             <View style={styles.btnShadow}>
               <FxButton
-                variant="confirm"
+                variant="liquid"
                 state={loginDone ? 'success' : busy ? 'busy' : 'idle'}
                 onPress={submit}
                 disabled={busy}

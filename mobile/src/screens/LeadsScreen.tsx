@@ -78,7 +78,7 @@ export function LeadsScreen() {
                       <Badge kind={lead.score as BadgeKind} label={t(`leads.score_${lead.score}`)} />
                       {/* Tap ripple style (FAROS reel) */}
                       <FxButton
-                        variant="tap"
+                        variant="spotlight"
                         onPress={() =>
                           void Linking.openURL(`https://wa.me/${phone}?text=${prefill}`)
                         }

@@ -6,7 +6,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import {
   api,
@@ -15,7 +15,6 @@ import {
 } from '../api/client';
 import { queryKeys } from '../cache/queryClient';
 import {
-  ActionSheet,
   displayName,
   refreshAfterAction,
   useActionError,
@@ -35,6 +34,7 @@ import {
   SectionHead,
 } from '../components/DataUi';
 import { FxButton, type FxButtonState } from '../components/FxButton';
+import { Gradient } from '../components/Gradient';
 import { useToast } from '../components/Toast';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
@@ -138,8 +138,9 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
-  const [confirm, setConfirm] = useState<'approved' | 'rejected' | null>(null);
-  const [state, setState] = useState<FxButtonState>('idle');
+  const [approveState, setApproveState] = useState<FxButtonState>('idle');
+  const [rejectState, setRejectState] = useState<FxButtonState>('idle');
+  const busy = approveState !== 'idle' || rejectState !== 'idle';
   const [tick, setTick] = useState(false);
   const high = !!item.high_discount;
   const injection = !!item.is_injection;
@@ -203,7 +204,8 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
         : t('approvals.history_first');
 
   async function decide(decision: 'approved' | 'rejected') {
-    if (state !== 'idle') return;
+    if (busy) return;
+    const setState = decision === 'approved' ? setApproveState : setRejectState;
     setState('busy');
     try {
       const res = await api.approvalDecide(item.id, decision, tick);
@@ -328,74 +330,70 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
       </View>
       <View style={styles.actionRow}>
         <FxButton
-          variant="confirm"
-          state={state}
-          disabled={high && !tick}
-          onPress={() => setConfirm('approved')}
+          variant="morph"
+          state={approveState}
+          disabled={(high && !tick) || rejectState !== 'idle'}
+          onPress={() => void decide('approved')}
           accessibilityLabel={t('approvals.approve')}
           outerStyle={styles.approveOuter}
-          style={{
-            ...styles.approveBtn,
-            backgroundColor: high && !tick ? '#9DB8A6' : '#15803D',
-          }}
+          style={styles.approveBtn}
+          background={
+            <Gradient
+              colors={
+                high && !tick
+                  ? ['#B9CFC2', '#9DB8A6']
+                  : ['#3ECF8E', '#17A34A']
+              }
+              style={styles.btnGradient}
+            />
+          }
+          busyContent={
+            <>
+              <ActivityIndicator size="small" color="#fff" />
+              <Text style={styles.approveText}>{t('approvals.approve')}</Text>
+            </>
+          }
           successContent={
             <>
-              <Ionicons name="checkmark" size={19} color="#15803D" />
+              <Ionicons name="checkmark-circle" size={21} color="#15803D" />
               <Text style={styles.approveSuccessText}>
                 {t('approvals.approve')}
               </Text>
             </>
           }
         >
-          <Ionicons name="checkmark" size={19} color="#fff" />
+          <View style={styles.approveIcon}>
+            <Ionicons name="checkmark" size={17} color="#fff" />
+          </View>
           <Text style={styles.approveText}>{t('approvals.approve')}</Text>
         </FxButton>
-        <Pressable
-          onPress={() => setConfirm('rejected')}
-          disabled={state !== 'idle'}
-          accessibilityRole="button"
+        <FxButton
+          variant="reject"
+          rippleColor="rgba(220,38,38,0.16)"
+          successColor="#FDECEC"
+          state={rejectState}
+          disabled={approveState !== 'idle'}
+          onPress={() => void decide('rejected')}
           accessibilityLabel={t('approvals.reject')}
-          style={({ pressed }) => [
-            styles.rejectBtn,
-            pressed && styles.rejectPressed,
-          ]}
+          outerStyle={styles.rejectOuter}
+          style={styles.rejectBtn}
+          busyContent={
+            <>
+              <ActivityIndicator size="small" color="#DC2626" />
+              <Text style={styles.rejectText}>{t('approvals.reject')}</Text>
+            </>
+          }
+          successContent={
+            <>
+              <Ionicons name="close-circle" size={21} color="#DC2626" />
+              <Text style={styles.rejectText}>{t('approvals.reject')}</Text>
+            </>
+          }
         >
           <Ionicons name="close" size={19} color="#DC2626" />
           <Text style={styles.rejectText}>{t('approvals.reject')}</Text>
-        </Pressable>
+        </FxButton>
       </View>
-      <ActionSheet
-        visible={confirm !== null}
-        title={
-          confirm === 'approved'
-            ? t(
-                injection
-                  ? 'approvals.injection_confirm_approve'
-                  : 'approvals.confirm_approve',
-              )
-            : t(
-                injection
-                  ? 'approvals.injection_confirm_reject'
-                  : 'approvals.confirm_reject',
-              )
-        }
-        cancelLabel={t('common.confirm_no')}
-        onClose={() => setConfirm(null)}
-        options={
-          confirm
-            ? [
-                {
-                  label:
-                    confirm === 'approved'
-                      ? t('approvals.approve')
-                      : t('approvals.reject'),
-                  danger: confirm === 'rejected',
-                  onPress: () => void decide(confirm),
-                },
-              ]
-            : []
-        }
-      />
     </View>
   );
 }
@@ -572,30 +570,54 @@ const styles = StyleSheet.create({
   breakValue: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   expiry: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   expiryText: { fontFamily: fonts.bodySemi, fontSize: 13, color: '#B45309' },
-  actionRow: { flexDirection: 'row', gap: 10 },
-  approveOuter: { flex: 1.25 },
+  actionRow: { flexDirection: 'row', gap: 12, marginTop: 2 },
+  approveOuter: {
+    flex: 1.25,
+    borderRadius: 14,
+    shadowColor: '#17A34A',
+    shadowOpacity: 0.28,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 4,
+  },
   approveBtn: {
-    minHeight: 52,
+    minHeight: 54,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
-    gap: 7,
+    gap: 8,
     overflow: 'hidden',
   },
-  approveEnabled: { backgroundColor: '#15803D' },
-  approveDisabled: { backgroundColor: '#9DB8A6' },
+  btnGradient: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+  },
+  approveIcon: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    backgroundColor: 'rgba(255,255,255,0.24)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   approveText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#fff' },
   approveSuccessText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#15803D' },
+  rejectOuter: { flex: 1, borderRadius: 14 },
   rejectBtn: {
-    flex: 1,
-    minHeight: 52,
+    minHeight: 54,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     flexDirection: 'row',
     gap: 7,
+    backgroundColor: '#fff',
+    borderWidth: 1.5,
+    borderColor: '#F3C2C2',
+    overflow: 'hidden',
   },
-  rejectPressed: { backgroundColor: '#FDECEC' },
   rejectText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#DC2626' },
 });

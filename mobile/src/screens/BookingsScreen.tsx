@@ -12,7 +12,6 @@ import {
   Linking,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -35,7 +34,6 @@ import {
   Ini,
   LoadingCard,
   money,
-  NoteLine,
   PageTitle,
   ScreenScroll,
   SectionHead,
@@ -186,11 +184,7 @@ export function BookingsScreen({
             : dayLabel(sel, lang)
         }
       />
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.strip}
-      >
+      <View style={styles.strip}>
         {chips.map((offset) => {
           const day = isoDay(offset);
           const d = new Date(`${day}T12:00:00`);
@@ -210,6 +204,7 @@ export function BookingsScreen({
           return (
             <Pressable
               key={day}
+              style={styles.chipPress}
               onPress={() => setSel(day)}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
@@ -250,10 +245,10 @@ export function BookingsScreen({
           accessibilityLabel={t('bookings.pick_day')}
         >
           <View style={[styles.chip, styles.chipOff, styles.calChip]}>
-            <Ionicons name="calendar-outline" size={24} color={colors.brand} />
+            <Ionicons name="calendar-outline" size={22} color={colors.brand} />
           </View>
         </Pressable>
-      </ScrollView>
+      </View>
 
       {undoId !== null ? (
         <View style={styles.undoBanner}>
@@ -304,7 +299,7 @@ export function BookingsScreen({
           </View>
         </View>
       ))}
-      <NoteLine icon="information-circle-outline" text={t('bookings.cancel_note')} />
+      <CancelNote text={t('bookings.cancel_note')} />
 
       <CalendarModal
         visible={calendarOpen}
@@ -373,6 +368,19 @@ export function BookingsScreen({
         }
       />
     </ScreenScroll>
+  );
+}
+
+
+/** Cancel wali note — latki line nahi, halka sa card. */
+function CancelNote({ text }: { text: string }) {
+  return (
+    <View style={styles.noteCard}>
+      <View style={styles.noteIc}>
+        <Ionicons name="information-circle-outline" size={17} color={colors.brandDeep} />
+      </View>
+      <Text style={styles.noteText}>{text}</Text>
+    </View>
   );
 }
 
@@ -617,7 +625,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
           {phone ? (
           <View style={styles.contactRow}>
             <FxButton
-              variant="tap"
+              variant="spotlight"
               onPress={() => void Linking.openURL(`https://wa.me/${phone}`)}
               accessibilityLabel={t('bookings.whatsapp_open')}
               outerStyle={styles.contactOuter}
@@ -627,7 +635,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
               <Text style={styles.contactText}>{t('bookings.whatsapp_open')}</Text>
             </FxButton>
             <FxButton
-              variant="tap"
+              variant="press3d"
               onPress={() => void Linking.openURL(`tel:+${phone}`)}
               accessibilityLabel={t('bookings.call')}
               outerStyle={styles.contactOuter}
@@ -695,7 +703,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
                 </View>
                 <Text style={styles.rsHint}>{t('app.date_time_hint')}</Text>
                 <FxButton
-                  variant="confirm"
+                  variant="border"
                   state={rsState}
                   onPress={() => void doReschedule()}
                   accessibilityLabel={t('bookings.reschedule')}
@@ -736,10 +744,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
                   <Text style={styles.dangerText}>{t('bookings.no_show')}</Text>
                 </Pressable>
               </View>
-              <NoteLine
-                icon="information-circle-outline"
-                text={t('bookings.cancel_note')}
-              />
+              <CancelNote text={t('bookings.cancel_note')} />
             </>
           ) : b.status === 'completed' ? (
             <View style={styles.undoBanner}>
@@ -820,25 +825,32 @@ function DetailRow({
 }
 
 const styles = StyleSheet.create({
-  strip: { gap: 8, paddingTop: 8, paddingBottom: 4, paddingHorizontal: 4 },
+  // 7 din + calendar ek hi line me fit — kata hua strip nahi.
+  strip: { flexDirection: 'row', gap: 6, paddingTop: 10 },
+  chipPress: { flex: 1 },
   chipWrap: { position: 'relative' },
   chip: {
-    width: 56,
-    minHeight: 62,
-    borderRadius: 14,
+    height: 60,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 2,
-    paddingVertical: 8,
+    gap: 1,
+    paddingVertical: 7,
   },
   chipOff: {
     backgroundColor: '#fff',
-    borderWidth: 1.5,
-    borderColor: colors.lineStrong,
+    borderWidth: 1,
+    borderColor: colors.line,
   },
-  calChip: { width: 52 },
-  chipDow: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
-  chipNum: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk },
+  calChip: { width: 46, backgroundColor: colors.surface2 },
+  chipDow: {
+    fontFamily: fonts.bodySemi,
+    fontSize: 10.5,
+    letterSpacing: 0.4,
+    textTransform: 'uppercase',
+    color: '#45698C',
+  },
+  chipNum: { fontFamily: fonts.bodyBold, fontSize: 16.5, color: colors.brandInk },
   chipTextOn: { color: '#fff' },
   todayDot: {
     width: 5,
@@ -894,8 +906,39 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.line,
-    borderRadius: radius.card,
+    borderRadius: 18,
     overflow: 'hidden',
+    shadowColor: '#14509E',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 1,
+  },
+  noteCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 14,
+    paddingVertical: 11,
+    paddingHorizontal: 13,
+  },
+  noteIc: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.accentSoft,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  noteText: {
+    flex: 1,
+    fontFamily: fonts.body,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: '#45698C',
   },
   detailHead: { flexDirection: 'row', alignItems: 'center', gap: 13 },
   detailWho: { flex: 1 },

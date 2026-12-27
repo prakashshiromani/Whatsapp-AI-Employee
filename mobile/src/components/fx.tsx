@@ -43,14 +43,20 @@ export function FxSlide({
 }) {
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
-    Animated.timing(v, {
+    const anim = Animated.timing(v, {
       toValue: 1,
       duration: 300,
       delay: Math.min(index, 4) * 90,
       easing: EASE,
       useNativeDriver: true,
-    }).start();
+    });
+    anim.start();
+    return () => anim.stop();
   }, [v, index]);
+  // Step 6: lambi list me 8vi row ke baad animation nahi —
+  // har row par Animated.View scroll ko bhari karta tha.
+  // Pehli rows ka stagger waisa hi dikhta hai.
+  if (index > 7) return <View style={style}>{children}</View>;
   return (
     <Animated.View
       style={[

@@ -2,13 +2,14 @@
 // .rows safed card radius 14 border line; .ini rang web wale;
 // badge rang web wale (ok/bad/hot/warm/cold/info).
 import { Ionicons } from '@expo/vector-icons';
-import type { ReactNode } from 'react';
+import { memo, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
+  useWindowDimensions,
   Text,
   View,
 } from 'react-native';
@@ -26,10 +27,19 @@ export function ScreenScroll({
   refreshing: boolean;
   onRefresh: () => void;
 }) {
+  const { width } = useWindowDimensions();
   return (
     <ScrollView
       style={styles.root}
-      contentContainerStyle={styles.content}
+      // Lambi list me screen se bahar wali rows native side par
+      // chhup jati hain, scroll halka rehta hai (Step 6).
+      removeClippedSubviews
+      contentContainerStyle={[
+        styles.content,
+        // Chhota phone (360 se kam) par kinare ki jagah kam,
+        // bada phone/tablet par content beech me simta hua.
+        width < 360 && styles.contentSmall,
+      ]}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -141,7 +151,7 @@ const INI_COLORS: [string, string][] = [
   ['#DBEAFE', '#14509E'],
 ];
 
-export function Ini({ name, size = 40 }: { name: string; size?: number }) {
+export const Ini = memo(function Ini({ name, size = 40 }: { name: string; size?: number }) {
   const letter = (name.trim()[0] ?? '?').toUpperCase();
   const idx = /[A-Z]/.test(letter) ? (letter.charCodeAt(0) - 65) % 5 : 0;
   const [bg, fg] = INI_COLORS[idx];
@@ -155,7 +165,7 @@ export function Ini({ name, size = 40 }: { name: string; size?: number }) {
       <Text style={[styles.iniText, { color: fg }]}>{letter}</Text>
     </View>
   );
-}
+});
 
 export type BadgeKind = 'ok' | 'bad' | 'hot' | 'warm' | 'cold' | 'info' | 'noshow' | 'done';
 const BADGE_COLORS: Record<BadgeKind, [string, string]> = {
@@ -169,7 +179,7 @@ const BADGE_COLORS: Record<BadgeKind, [string, string]> = {
   done: ['#E0F2FE', '#45698C'],
 };
 
-export function Badge({ kind, label }: { kind: BadgeKind; label: string }) {
+export const Badge = memo(function Badge({ kind, label }: { kind: BadgeKind; label: string }) {
   const [bg, fg] = BADGE_COLORS[kind];
   return (
     <View style={[styles.badge, { backgroundColor: bg }]}>
@@ -177,7 +187,7 @@ export function Badge({ kind, label }: { kind: BadgeKind; label: string }) {
       <Text style={[styles.badgeText, { color: fg }]}>{label}</Text>
     </View>
   );
-}
+});
 
 export function bookingBadgeKind(status: string): BadgeKind {
   // Prakash ka rang faisla (27 Dec, sudhra hua): Confirmed neela,
@@ -217,7 +227,15 @@ export { FxSlide };
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
-  content: { padding: 16, paddingBottom: 28, gap: 12 },
+  content: {
+    padding: 16,
+    paddingBottom: 28,
+    gap: 12,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+  },
+  contentSmall: { padding: 12, paddingBottom: 24 },
   h1: { fontFamily: fonts.heading, fontSize: 26, color: colors.brandInk },
   date: { fontFamily: fonts.body, fontSize: 13, color: '#45698C', marginTop: 2 },
   rows: {

@@ -6,7 +6,7 @@
 // hai (web data-notif-read jaisa).
 import { Ionicons } from '@expo/vector-icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api, type NotificationItem } from '../api/client';
@@ -25,6 +25,7 @@ import {
   ScreenScroll,
   SectionHead,
 } from '../components/DataUi';
+import { FxButton } from '../components/FxButton';
 import { useToast } from '../components/Toast';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
@@ -64,14 +65,20 @@ export function NotificationsScreen({
     getNextPageParam: (last) =>
       last.has_more ? last.offset + last.items.length : undefined,
   });
-  const items = q.data?.pages.flatMap((p) => p.items) ?? [];
-  const action = items.filter(
-    (n) => n.unread && (n.type === 'approval' || n.type === 'handoff'),
-  );
-  const fresh = items.filter(
-    (n) => n.unread && n.type !== 'approval' && n.type !== 'handoff',
-  );
-  const old = items.filter((n) => !n.unread);
+  // Step 6: har render par poori list dobara na bante — sirf
+  // naya data aane par groups bante hain.
+  const { action, fresh, old } = useMemo(() => {
+    const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+    return {
+      action: items.filter(
+        (n) => n.unread && (n.type === 'approval' || n.type === 'handoff'),
+      ),
+      fresh: items.filter(
+        (n) => n.unread && n.type !== 'approval' && n.type !== 'handoff',
+      ),
+      old: items.filter((n) => !n.unread),
+    };
+  }, [q.data]);
 
   const group = (title: string, list: NotificationItem[]) =>
     list.length ? (
@@ -117,7 +124,7 @@ export function NotificationsScreen({
       </View>
     ) : null;
 
-  const total = q.data?.pages[0]?.total ?? items.length;
+  const total = q.data?.pages[0]?.total ?? action.length + fresh.length + old.length;
 
   async function openItem(n: NotificationItem) {
     if (n.unread) {
@@ -150,38 +157,39 @@ export function NotificationsScreen({
         <View style={styles.headMain}>
           <PageTitle title={t('notifications.title')} sub={t('notifications.sub')} />
         </View>
-        {items.length ? (
-          <Pressable
+        {total ? (
+          <FxButton
+            variant="tap"
+            rippleColor="rgba(220,38,38,0.14)"
             onPress={() => setClearConfirm(true)}
             disabled={clearing}
-            accessibilityRole="button"
             accessibilityLabel={t('notifications.clear_all')}
-            style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
+            style={styles.clearBtn}
           >
             <Text style={styles.clearText}>{t('notifications.clear_all')}</Text>
-          </Pressable>
+          </FxButton>
         ) : null}
       </View>
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
-      {q.data && items.length === 0 ? (
+      {q.data && total === 0 ? (
         <EmptyCard big={t('notifications.empty')} sub={t('notifications.empty_sub')} />
       ) : null}
       {group(t('notifications.action_group'), action)}
       {group(t('notifications.new_group'), fresh)}
       {group(t('notifications.old_group'), old)}
       {q.hasNextPage ? (
-        <Pressable
+        <FxButton
+          variant="roll"
           onPress={() => void q.fetchNextPage()}
           disabled={q.isFetchingNextPage}
-          accessibilityRole="button"
           accessibilityLabel={t('app.load_more')}
-          style={({ pressed }) => [styles.moreBtn, pressed && styles.pressed]}
+          style={styles.moreBtn}
         >
           <Text style={styles.moreText}>
             {q.isFetchingNextPage ? t('common.loading') : t('app.load_more')}
           </Text>
-        </Pressable>
+        </FxButton>
       ) : null}
       <ActionSheet
         visible={clearConfirm}

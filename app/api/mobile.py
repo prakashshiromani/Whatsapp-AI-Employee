@@ -1133,7 +1133,13 @@ async def mobile_approvals(
             }
         )
     # Web approvals.html ka "Decided" section: pichhle 10 faisle
-    # (approved/rejected/expired), decided_at naye se purane.
+    # (approved/rejected/expired), sabse naya faisla sabse upar.
+    # Expire/withdrawn par decided_at khaali rehta hai (admin.py
+    # expire raasta use set nahi karta) aur Postgres me DESC order
+    # me khaali value sabse upar aa jati hai — 27 Dec ko 22 ghante
+    # purani Withdrawn row "just now" Reject ke upar dikhi. Isliye
+    # sort coalesce(decided_at, created_at) par hai, wahi time jo
+    # app row me dikhata hai (decided_at ?? created_at).
     decided_rows = (
         await db.execute(
             select(Approval, Customer)
@@ -1144,7 +1150,12 @@ async def mobile_approvals(
                 Approval.status.in_(["approved", "rejected", "expired"]),
                 Conversation.is_test.is_not(True),
             )
-            .order_by(Approval.decided_at.desc(), Approval.id.desc())
+            .order_by(
+                func.coalesce(
+                    Approval.decided_at, Approval.created_at
+                ).desc(),
+                Approval.id.desc(),
+            )
             .limit(10)
         )
     ).all()

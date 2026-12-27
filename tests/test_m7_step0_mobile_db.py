@@ -1112,3 +1112,76 @@ def test_step5_expo_send_invalid_token_safai():
     )
     invalid = send_expo_push(messages, client_factory=lambda: _Client())
     assert invalid == [PUSH_TOKEN_B]
+
+
+def test_decided_order_naya_faisla_sabse_upar():
+    """Decided list: sabse naya faisla sabse upar (27 Dec bug).
+
+    Expire/withdrawn row ka decided_at khaali rehta hai; purana
+    order_by(decided_at.desc()) Postgres me khaali value ko sabse
+    upar le aata tha, isliye 22 ghante purani Withdrawn row
+    "just now" Reject ke upar dikhi. Sort ab
+    coalesce(decided_at, created_at) desc hai.
+    """
+    ids = _seed()
+    try:
+        now = datetime.now(timezone.utc)
+
+        async def _add_rows():
+            from app.db.models import Approval
+
+            engine, AsyncSessionLocal = _db()
+            async with AsyncSessionLocal() as s:
+                base = await s.get(Approval, ids["approval_a"])
+                conv_id = base.conversation_id
+                purani_withdrawn = Approval(
+                    conversation_id=conv_id,
+                    action={"type": "injection", "withdrawn": True},
+                    status="expired",
+                    expires_at=now - timedelta(hours=16),
+                    decided_at=None,
+                    created_at=now - timedelta(hours=22),
+                )
+                approve_16min = Approval(
+                    conversation_id=conv_id,
+                    action={"type": "discount", "discount_inr": 800,
+                            "service_name": "Keratin"},
+                    status="approved",
+                    expires_at=now + timedelta(hours=6),
+                    decided_at=now - timedelta(minutes=16),
+                    created_at=now - timedelta(minutes=20),
+                )
+                reject_just_now = Approval(
+                    conversation_id=conv_id,
+                    action={"type": "discount", "discount_inr": 800,
+                            "service_name": "Keratin"},
+                    status="rejected",
+                    expires_at=now + timedelta(hours=6),
+                    decided_at=now,
+                    created_at=now - timedelta(minutes=2),
+                )
+                s.add_all([purani_withdrawn, approve_16min,
+                           reject_just_now])
+                await s.commit()
+                row_ids = [reject_just_now.id, approve_16min.id,
+                           purani_withdrawn.id]
+            await engine.dispose()
+            return row_ids
+
+        expected_order = asyncio.run(_add_rows())
+        with _client() as client:
+            token = _login(client, ids).json()["data"]["access_token"]
+            r = client.get("/api/mobile/v1/approvals",
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text[:300]
+            decided = r.json()["data"]["decided"]
+            got = [d["id"] for d in decided
+                   if d["id"] in expected_order]
+            assert got == expected_order, decided
+            assert decided[0]["id"] == expected_order[0]
+            withdrawn = [d for d in decided
+                         if d["id"] == expected_order[2]][0]
+            assert withdrawn["status"] == "withdrawn"
+            assert withdrawn["decided_at"] is None
+    finally:
+        _cleanup(ids)

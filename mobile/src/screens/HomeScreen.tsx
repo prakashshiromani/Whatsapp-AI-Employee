@@ -108,35 +108,23 @@ export function HomeScreen({
               </Text>
             </Pressable>
           ) : null}
-          {/* Web home.html: failed wali orange alert-line, click par
-              /dashboard/chat (Test Chat) khulta hai. Count asal
-              failed_jobs hai, 0 ho to strip hi nahi (web jaisa). */}
+          {/* Failed wali ek hi orange alert-line (Prakash 2026-12-27:
+              web ki duplicate note line app me nahi). Tap par web
+              /dashboard/chat ki tarah Test Chat khulta hai, resend
+              button wahi hai. Count asal failed_jobs, 0 ho to nahi. */}
           {(today.failed_jobs ?? 0) > 0 ? (
-            <>
-              <Pressable
-                onPress={() => onOpenMore('more.test_chat')}
-                accessibilityRole="button"
-                accessibilityLabel={t('home.alert_failed', {
-                  n: String(today.failed_jobs),
-                })}
-                style={({ pressed }) => [styles.alert, pressed && styles.pressed]}
-              >
-                <Text style={styles.alertText}>
-                  {t('home.alert_failed', { n: String(today.failed_jobs) })} ›
-                </Text>
-              </Pressable>
-              {/* Web ki note line Settings le jati hai — wahi yahan. */}
-              <Pressable
-                onPress={() => onOpenMore('nav.settings')}
-                accessibilityRole="button"
-                hitSlop={6}
-              >
-                <NoteLine
-                  icon="alert-circle-outline"
-                  text={`${today.failed_jobs}${t('home.failed_note_post')}`}
-                />
-              </Pressable>
-            </>
+            <Pressable
+              onPress={() => onOpenMore('more.test_chat')}
+              accessibilityRole="button"
+              accessibilityLabel={t('home.alert_failed', {
+                n: String(today.failed_jobs),
+              })}
+              style={({ pressed }) => [styles.alert, pressed && styles.pressed]}
+            >
+              <Text style={styles.alertText}>
+                {t('home.alert_failed', { n: String(today.failed_jobs) })} ›
+              </Text>
+            </Pressable>
           ) : null}
 
           <FxSlide index={1}>
@@ -184,7 +172,7 @@ export function HomeScreen({
               </FxButton>
               {/* Elastic press style (FAROS reel) */}
               <FxButton
-                variant="elastic"
+                variant="magnetic"
                 onPress={() => onOpenMore('more.documents')}
                 accessibilityLabel={t('home.add_document')}
                 outerStyle={styles.shortcutOuter}
@@ -266,7 +254,7 @@ export function HomeScreen({
               ))}
               {moreCount > 0 ? (
                 <FxButton
-                  variant="tap"
+                  variant="roll"
                   onPress={() => onOpenTab('Bookings')}
                   accessibilityLabel={t('home.see_all')}
                   style={styles.moreRow}
@@ -378,6 +366,126 @@ export function BookingRow({
   const { hm, ampm } = timeParts(booking.starts_at);
   const name = displayName(booking.customer_name);
   const canAct = booking.status === 'confirmed' && !!onDone;
+  // Bookings page wali row (onMenu diya gaya) do-tier professional
+  // layout: upar time + avatar + naam, neeche ek saaf line me
+  // status + price + ID aur dahine Done pill. Har row ki unchai
+  // barabar, price/ID kabhi dusri line me nahi girta.
+  const rich = !!onMenu;
+  const mins = Math.max(
+    0,
+    Math.round(
+      (new Date(booking.ends_at).getTime() -
+        new Date(booking.starts_at).getTime()) /
+        60000,
+    ),
+  );
+  const meta = (
+    <>
+      <Badge
+        kind={bookingBadgeKind(booking.status)}
+        label={t(`bookings.status_${booking.status}`)}
+      />
+      <Text style={styles.price}>{money(booking.price_inr)}</Text>
+      <Text style={styles.idText}>ID {booking.id}</Text>
+      {booking.discount_inr ? (
+        <View style={styles.discChip}>
+          <Text style={styles.discText}>
+            {t('bookings.discount_chip', {
+              amt: String(booking.discount_inr),
+            })}
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+  const doneBtn = canAct ? (
+    <FxButton
+      variant="confirm"
+      ripple
+      state={doneState ?? 'idle'}
+      onPress={onDone}
+      accessibilityLabel={`${t('bookings.done')} — ${name}`}
+      style={styles.doneBtn}
+      background={<Gradient colors={GRADIENTS.primary} style={styles.doneBg} />}
+      successContent={
+        <>
+          <Ionicons name="checkmark" size={18} color="#15803D" />
+          <Text style={styles.doneSuccessText}>{t('bookings.done')}</Text>
+        </>
+      }
+    >
+      <Ionicons name="checkmark" size={16} color="#fff" />
+      <Text style={styles.doneText}>{t('bookings.done')}</Text>
+    </FxButton>
+  ) : null;
+  const menuBtn = onMenu ? (
+    <Pressable
+      onPress={onMenu}
+      accessibilityRole="button"
+      accessibilityLabel={t('bookings.more_actions')}
+      hitSlop={6}
+      style={({ pressed }) => [styles.menuBtn, pressed && styles.pressed]}
+    >
+      <Ionicons name="ellipsis-horizontal" size={20} color="#45698C" />
+    </Pressable>
+  ) : null;
+
+  if (rich) {
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={`${hm} ${ampm}, ${name}, ${booking.service_name}`}
+        style={({ pressed }) => [
+          styles.rowRich,
+          !last && styles.rowBorder,
+          booking.status === 'cancelled' && styles.cancelled,
+          pressed && styles.pressed,
+        ]}
+      >
+        <View style={styles.rowTop}>
+          <View style={styles.timeBox}>
+            <Text
+              style={[
+                styles.timeHm,
+                booking.status === 'cancelled' && styles.timeStrike,
+              ]}
+            >
+              {hm}
+            </Text>
+            <Text style={styles.timeAmpm}>{ampm}</Text>
+            {mins > 0 ? <Text style={styles.timeDur}>{mins}m</Text> : null}
+          </View>
+          <View style={styles.vline} />
+          <View style={styles.avatarRing}>
+            <Ini name={booking.customer_name} size={40} />
+          </View>
+          <View style={styles.who}>
+            <Text style={styles.whoName} numberOfLines={1}>
+              {name}
+            </Text>
+            <Text style={styles.whoSub} numberOfLines={1}>
+              {booking.service_name}
+              {booking.staff_name ? ` · ${booking.staff_name}` : ''}
+            </Text>
+          </View>
+          {menuBtn}
+        </View>
+        <View style={styles.rowBottom}>
+          <View style={styles.metaRowRich}>{meta}</View>
+          {doneBtn ??
+            (booking.status === 'completed' ? (
+              <View style={styles.doneCircle}>
+                <Ionicons name="checkmark" size={17} color="#15803D" />
+              </View>
+            ) : (
+              <View style={styles.doneSpacer} />
+            ))}
+        </View>
+      </Pressable>
+    );
+  }
+
   return (
     <Pressable
       onPress={onPress}
@@ -403,9 +511,6 @@ export function BookingRow({
       </View>
       <View style={styles.vline} />
       <Ini name={booking.customer_name} />
-      {/* Saaf padhne wala kram (Prakash ka sudhaar faisla): naam
-          sabse bada, service-staff uske neeche, phir ek hi line me
-          status pill + price + halka #ID — chipon ki bheed nahi. */}
       <View style={styles.who}>
         <Text style={styles.whoName} numberOfLines={1}>
           {name}
@@ -414,62 +519,10 @@ export function BookingRow({
           {booking.service_name}
           {booking.staff_name ? ` · ${booking.staff_name}` : ''}
         </Text>
-        <View style={styles.metaRow}>
-          <Badge
-            kind={bookingBadgeKind(booking.status)}
-            label={t(`bookings.status_${booking.status}`)}
-          />
-          <Text style={styles.price}>{money(booking.price_inr)}</Text>
-          <View style={styles.idChip}>
-            <Text style={styles.idText}>ID {booking.id}</Text>
-          </View>
-          {booking.discount_inr ? (
-            <View style={styles.discChip}>
-              <Text style={styles.discText}>
-                {t('bookings.discount_chip', {
-                  amt: String(booking.discount_inr),
-                })}
-              </Text>
-            </View>
-          ) : null}
-        </View>
+        <View style={styles.metaRow}>{meta}</View>
       </View>
-      {canAct ? (
-        <>
-          <FxButton
-            variant="confirm"
-            state={doneState ?? 'idle'}
-            onPress={onDone}
-            accessibilityLabel={`${t('bookings.done')} — ${name}`}
-            style={styles.doneBtn}
-            background={
-              <Gradient colors={GRADIENTS.primary} style={styles.doneBg} />
-            }
-            successContent={
-              <>
-                <Ionicons name="checkmark" size={17} color="#15803D" />
-                <Text style={styles.doneSuccessText}>
-                  {t('bookings.done')}
-                </Text>
-              </>
-            }
-          >
-            <Text style={styles.doneText}>{t('bookings.done')}</Text>
-          </FxButton>
-          <Pressable
-            onPress={onMenu}
-            accessibilityRole="button"
-            accessibilityLabel={t('bookings.more_actions')}
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.menuBtn,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Ionicons name="ellipsis-horizontal" size={20} color="#45698C" />
-          </Pressable>
-        </>
-      ) : null}
+      {doneBtn}
+      {menuBtn}
     </Pressable>
   );
 }
@@ -606,27 +659,62 @@ const styles = StyleSheet.create({
     flexWrap: 'wrap',
   },
   price: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: colors.brandInk },
-  idChip: {
-    borderWidth: 1,
-    borderColor: colors.line,
-    backgroundColor: colors.surface2,
-    borderRadius: 999,
-    paddingVertical: 2,
-    paddingHorizontal: 8,
-  },
-  idText: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
+  idText: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: colors.faint },
   timeStrike: { textDecorationLine: 'line-through', color: '#45698C' },
+  // Done: FAROS Confirm pill — bada chaukor dabba nahi, gol pill
+  // jo safalta par sikud kar tick me morph hota hai.
   doneBtn: {
-    minWidth: 68,
-    minHeight: 46,
-    borderRadius: 12,
+    width: 88,
+    height: 42,
+    borderRadius: 999,
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    gap: 5,
     overflow: 'hidden',
+    shadowColor: '#1D7FE0',
+    shadowOpacity: 0.28,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 3,
   },
+  doneCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    backgroundColor: '#E7F6EC',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 27,
+  },
+  doneSpacer: { width: 88 },
+  rowRich: { paddingHorizontal: 14, paddingVertical: 12, minHeight: 106, gap: 9 },
+  rowTop: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  rowBottom: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginLeft: 59,
+    minHeight: 42,
+  },
+  metaRowRich: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexWrap: 'nowrap',
+    flexShrink: 1,
+  },
+  avatarRing: {
+    borderRadius: 999,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+    padding: 2,
+    backgroundColor: '#fff',
+  },
+  timeDur: { fontFamily: fonts.bodySemi, fontSize: 10, color: colors.faint, marginTop: 1 },
   doneBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  doneText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
+  doneText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: '#fff' },
   doneSuccessText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
   discChip: {
     backgroundColor: '#E7F6EC',
@@ -636,9 +724,10 @@ const styles = StyleSheet.create({
   },
   discText: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#15803D' },
   menuBtn: {
-    width: 40,
-    height: 46,
+    width: 36,
+    height: 40,
     borderRadius: 12,
+    backgroundColor: colors.surface2,
     alignItems: 'center',
     justifyContent: 'center',
   },
