@@ -24,8 +24,9 @@ import {
   View,
 } from 'react-native';
 
-import { apiRequest, apiUpload, ApiError } from '../../api/client';
+import { apiRequest, apiUpload, appendFilePart, ApiError } from '../../api/client';
 import { useSession } from '../../auth/session';
+import { AudienceChips } from '../../components/AudienceChips';
 import { useActionError } from '../../components/ActionUi';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
@@ -1155,6 +1156,13 @@ export function SettingsScreen({
 
   const scrollRef = useRef<{ scrollTo: (o: { y: number; animated?: boolean }) => void } | null>(null);
   const sectionY = useRef<Record<string, number>>({});
+  // Upar wale jump chips ke section, isi kram me.
+  const NAV_IDS = ['sec-profile', 'wa-connect', 'sec-hours', 'sec-ai', 'staff'];
+  const [activeNav, setActiveNav] = useState('sec-profile');
+  // Anchor section ke BAHARI wrapper (FxSlide) par lagta hai.
+  // Pehle andar wale View par tha — uska layout.y parent ke
+  // hisaab se ~0 aata tha, isliye har chip top par bhej raha
+  // tha aur Prakash ko chips band lage (22:09 IST).
   const anchor = (id: string) => ({
     onLayout: (e: { nativeEvent: { layout: { y: number } } }) => {
       sectionY.current[id] = e.nativeEvent.layout.y;
@@ -1162,7 +1170,19 @@ export function SettingsScreen({
   });
   const jump = (id: string) => {
     const y = sectionY.current[id];
-    if (y !== undefined) scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
+    if (y === undefined) return;
+    setActiveNav(id);
+    scrollRef.current?.scrollTo({ y: Math.max(0, y - 8), animated: true });
+  };
+  // Haath se scroll karne par bhi sahi chip active dikhe.
+  const onScrollNav = (e: { nativeEvent: { contentOffset: { y: number } } }) => {
+    const y = e.nativeEvent.contentOffset.y + 90;
+    let current = NAV_IDS[0];
+    for (const id of NAV_IDS) {
+      const sy = sectionY.current[id];
+      if (sy !== undefined && sy <= y) current = id;
+    }
+    setActiveNav((prev) => (prev === current ? prev : current));
   };
 
   const waStateRaw = str(whatsapp, 'state', 'status').toLowerCase();
@@ -1188,8 +1208,8 @@ export function SettingsScreen({
       onPress={onPress}
       accessibilityLabel={label}
       outerStyle={styles.saveOuter}
-      style={{ ...styles.primaryBtn, ...(disabled ? styles.btnDisabled : null) }}
-      background={<Gradient colors={GRADIENTS.primary} style={styles.btnBg} />}
+      style={styles.primaryBtn}
+      background={<Gradient colors={disabled ? ['#B9CBDC', '#9FB6CC'] : GRADIENTS.primary} style={styles.btnBg} />} // disabled: grey gradient, opacity nahi
       busyContent={<Text style={styles.primaryText}>{t('common.loading')}</Text>}
       successContent={<Text style={styles.successText}>✓ {s('saved')}</Text>}
     >
@@ -1302,8 +1322,8 @@ export function SettingsScreen({
   );
 
   const section = (id: string, title: string, sub: string | undefined, index: number, children: ReactNode) => (
-    <FxSlide key={id} index={index}>
-      <View {...anchor(id)}>
+    <FxSlide key={id} index={index} {...anchor(id)}>
+      <View>
         <View style={styles.secHead}>
           <Text style={styles.secTitle}>{title}</Text>
           {sub ? <Text style={styles.secSub}>{sub}</Text> : null}
@@ -1319,6 +1339,8 @@ export function SettingsScreen({
       <ScrollView
         ref={(r) => { scrollRef.current = r as typeof scrollRef.current; }}
         contentContainerStyle={styles.content}
+        onScroll={onScrollNav}
+        scrollEventThrottle={64}
         removeClippedSubviews
         keyboardShouldPersistTaps="handled"
         refreshControl={
@@ -1348,11 +1370,21 @@ export function SettingsScreen({
                 ['sec-hours', s('settings.working_hours')],
                 ['sec-ai', s('settings.ai_section')],
                 ['staff', s('settings.staff_title')],
-              ].map(([id, label]) => (
-                <Pressable key={id} onPress={() => jump(id)} accessibilityRole="button" accessibilityLabel={label} style={styles.navChip}>
-                  <Text style={styles.navChipText}>{label}</Text>
-                </Pressable>
-              ))}
+              ].map(([id, label]) => {
+                const active = activeNav === id;
+                return (
+                  <Pressable
+                    key={id}
+                    onPress={() => jump(id)}
+                    accessibilityRole="button"
+                    accessibilityLabel={label}
+                    accessibilityState={{ selected: active }}
+                    style={({ pressed }) => [styles.navChip, active && styles.navChipActive, pressed && styles.chipPressed]}
+                  >
+                    <Text style={[styles.navChipText, active && styles.navChipTextActive]}>{label}</Text>
+                  </Pressable>
+                );
+              })}
             </ScrollView>
 
             {section('sec-profile', s('settings.business_profile'), undefined, idx++, (
@@ -1390,13 +1422,9 @@ export function SettingsScreen({
                             if (asset.size && asset.size > 1024 * 1024) {
                               throw new ApiError('validation_error', 'Logo 1 MB se bada hai, chhoti image dalo.', 422);
                             }
-                            await apiUpload('/settings/logo', () => {
+                            await apiUpload('/settings/logo', async () => {
                               const form = new FormData();
-                              form.append('file', {
-                                uri: asset.uri,
-                                name: asset.name,
-                                type: asset.mimeType ?? 'image/png',
-                              } as unknown as Blob);
+                              await appendFilePart(form, 'file', asset, 'image/png');
                               return form;
                             });
                           })
@@ -1443,22 +1471,7 @@ export function SettingsScreen({
                 <View style={styles.typeBlock}>
                   <Text style={styles.rowTitle}>{s('settings.audience')}</Text>
                   <Text style={styles.rowSub}>{s('settings.audience_sub')}</Text>
-                  {chips(
-                    [
-                      { value: 'mens', label: s('settings.audience_mens') },
-                      { value: 'womens', label: s('settings.audience_womens') },
-                      { value: 'both', label: s('settings.audience_both') },
-                      { value: '', label: s('settings.audience_unset') },
-                    ],
-                    audience,
-                    (v) => {
-                      const prev = audience;
-                      setAudience(v);
-                      if (v !== prev) saveChip({ audience: v }, () => setAudience(prev));
-                    },
-                    !isOwner,
-                    true,
-                  )}
+                  <AudienceChips labels={{ mens: s('settings.audience_mens'), womens: s('settings.audience_womens'), both: s('settings.audience_both'), unset: s('settings.audience_unset') }} value={audience} disabled={!isOwner} onPick={(v) => { const prev = audience; setAudience(v); if (v !== prev) saveChip({ audience: v }, () => setAudience(prev)); }} />
                 </View>
                 {errLine('profile')}
                 {isOwner && profileEdit
@@ -1592,50 +1605,64 @@ export function SettingsScreen({
             {section('sec-hours', s('settings.working_hours'), s('settings.working_hours_sub', { type: bizType.charAt(0).toUpperCase() + bizType.slice(1) }), idx++, (
               <>
                 {hours.map((h, i) => (
-                  <View key={h.key} style={[styles.hoursRow, i > 0 && styles.rowBorderTop, h.closed && styles.rowOff]}>
-                    <Text style={styles.dayLabel}>{h.label}</Text>
-                    {isOwner ? (
-                      <>
-                        <View style={styles.hoursInputs}>
-                          <View style={styles.hoursField}>
-                            <DateTimeField
-                              mode="time"
-                              value={parseTimeHHMM(h.open)}
-                              placeholder={s('choose_time')}
-                              disabled={h.closed}
-                              onChange={(d) =>
-                                setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, open: formatTimeHHMM(d) } : r)))
-                              }
-                            />
-                          </View>
-                          <Text style={styles.rowSub}>–</Text>
-                          <View style={styles.hoursField}>
-                            <DateTimeField
-                              mode="time"
-                              value={parseTimeHHMM(h.close)}
-                              placeholder={s('choose_time')}
-                              disabled={h.closed}
-                              onChange={(d) =>
-                                setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, close: formatTimeHHMM(d) } : r)))
-                              }
-                            />
-                          </View>
-                          {h.half ? <Text style={styles.halfChip}>{s('settings.half_day')}</Text> : null}
-                        </View>
-                        <Text style={styles.hoursState}>{s(h.closed ? 'settings.closed_day' : 'settings.open_day')}</Text>
+                  <View key={h.key} style={[styles.hoursRow, i > 0 && styles.rowBorderTop]}>
+                    {/* Do-line row (Prakash 27 Dec raat): pehle ek
+                        line me din + do time + Open + toggle ghusa
+                        tha, time kat raha tha aur Open clock icon
+                        par overlap tha. Ab upar din + state chip +
+                        toggle, neeche poori chaudaai me dono time. */}
+                    <View style={styles.hoursTop}>
+                      <Text style={[styles.dayLabel, h.closed && styles.dayLabelOff]} numberOfLines={1}>
+                        {h.label}
+                      </Text>
+                      {h.half && !h.closed ? <Text style={styles.halfChip}>{s('settings.half_day')}</Text> : null}
+                      <View style={[styles.stateChip, h.closed ? styles.stateChipClosed : styles.stateChipOpen]}>
+                        <View style={[styles.stateDot, h.closed ? styles.stateDotClosed : styles.stateDotOpen]} />
+                        <Text style={[styles.stateChipText, h.closed ? styles.stateTextClosed : styles.stateTextOpen]}>
+                          {s(h.closed ? 'settings.closed_day' : 'settings.open_day')}
+                        </Text>
+                      </View>
+                      {isOwner ? (
                         <Switch
                           value={!h.closed}
                           onValueChange={(v) => setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, closed: !v } : r)))}
-                          trackColor={{ false: '#D4D4D8', true: colors.brand }}
+                          trackColor={{ false: colors.switchOff, true: colors.brand }}
                           thumbColor="#fff"
-                          accessibilityLabel={h.label}
+                          accessibilityLabel={`${h.label} ${s(h.closed ? 'settings.closed_day' : 'settings.open_day')}`}
                         />
-                      </>
-                    ) : (
+                      ) : null}
+                    </View>
+                    {isOwner ? (
+                      <View style={styles.hoursInputs}>
+                        <View style={styles.hoursField}>
+                          <DateTimeField
+                            mode="time"
+                            value={parseTimeHHMM(h.open)}
+                            placeholder={s('choose_time')}
+                            disabled={h.closed}
+                            onChange={(d) =>
+                              setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, open: formatTimeHHMM(d) } : r)))
+                            }
+                          />
+                        </View>
+                        <Text style={styles.hoursDash}>–</Text>
+                        <View style={styles.hoursField}>
+                          <DateTimeField
+                            mode="time"
+                            value={parseTimeHHMM(h.close)}
+                            placeholder={s('choose_time')}
+                            disabled={h.closed}
+                            onChange={(d) =>
+                              setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, close: formatTimeHHMM(d) } : r)))
+                            }
+                          />
+                        </View>
+                      </View>
+                    ) : !h.closed ? (
                       <Text style={styles.rowSub}>
-                        {h.closed ? s('settings.closed_day') : `${h.open} – ${h.close}${h.half ? ` (${s('settings.half_day').toLowerCase()})` : ''}`}
+                        {`${h.open} – ${h.close}${h.half ? ` (${s('settings.half_day').toLowerCase()})` : ''}`}
                       </Text>
-                    )}
+                    ) : null}
                   </View>
                 ))}
                 {errLine('hours')}
@@ -1957,8 +1984,8 @@ export function SettingsScreen({
               </>
             ))}
 
-            <FxSlide index={idx++}>
-              <View {...anchor('staff')}>
+            <FxSlide index={idx++} {...anchor('staff')}>
+              <View>
                 <View style={styles.secHead}>
                   <Text style={styles.secTitle}>{s('settings.staff_section')}</Text>
                   <Text style={styles.secSub}>{staff.length} {s('settings.people_suffix')}</Text>
@@ -2331,6 +2358,8 @@ const styles = StyleSheet.create({
   navChips: { gap: 8, paddingVertical: 2 },
   navChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   navChipText: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.brandDeep },
+  navChipActive: { backgroundColor: colors.brand, borderColor: colors.brand },
+  navChipTextActive: { fontFamily: fonts.bodyBold, color: '#fff' },
   secHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginTop: 8, marginBottom: 6, paddingHorizontal: 2 },
   secTitle: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: colors.brandInk },
   secSub: { flexShrink: 1, textAlign: 'right', fontFamily: fonts.body, fontSize: 12, color: colors.muted },
@@ -2338,7 +2367,7 @@ const styles = StyleSheet.create({
   staffCard: { marginBottom: 10 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingHorizontal: 13, paddingVertical: 11, minHeight: 58 },
   rowBorderTop: { borderTopWidth: 1, borderTopColor: colors.line },
-  rowOff: { opacity: 0.55 },
+  rowOff: { backgroundColor: '#F8FAFC', borderStyle: 'dashed' }, // inactive: halka bg, opacity nahi (faded+chaukor box)
   iconBox: { width: 36, height: 36, borderRadius: 10, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   waIcon: { backgroundColor: '#E7F6EC' },
   main: { flex: 1, gap: 1 },
@@ -2352,7 +2381,7 @@ const styles = StyleSheet.create({
   typeBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 6, borderTopWidth: 1, borderTopColor: colors.line },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
-  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, shadowColor: colors.brand, shadowOpacity: 0.22, shadowRadius: 6, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 }, // elevation nahi: Android chaukor shadow-box,
   chipDisabled: { opacity: 0.55 },
   chipPressed: { transform: [{ scale: 0.96 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
@@ -2362,11 +2391,22 @@ const styles = StyleSheet.create({
   input: { minHeight: 48, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 13, fontFamily: fonts.body, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
   inputDisabled: { backgroundColor: colors.surface2, color: colors.muted },
   guideText: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C', paddingHorizontal: 13, paddingBottom: 11 },
-  hoursRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, paddingHorizontal: 13, paddingVertical: 8, minHeight: 58 },
-  dayLabel: { width: 82, fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
-  hoursInputs: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  hoursRow: { gap: 8, paddingHorizontal: 13, paddingVertical: 10 },
+  hoursTop: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32 },
+  dayLabel: { flex: 1, fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
+  dayLabelOff: { color: colors.muted },
+  stateChip: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 999, paddingHorizontal: 9, paddingVertical: 4 },
+  stateChipOpen: { backgroundColor: colors.okBg },
+  stateChipClosed: { backgroundColor: colors.badBg },
+  stateDot: { width: 7, height: 7, borderRadius: 4 },
+  stateDotOpen: { backgroundColor: '#16A34A' },
+  stateDotClosed: { backgroundColor: colors.badSolid },
+  stateChipText: { fontFamily: fonts.bodyBold, fontSize: 12 },
+  stateTextOpen: { color: colors.ok },
+  stateTextClosed: { color: colors.bad },
+  hoursInputs: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  hoursDash: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.muted },
   timeInput: { width: 64, minHeight: 44, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 10, paddingHorizontal: 8, textAlign: 'center', fontFamily: fonts.bodySemi, fontSize: 14, color: colors.ink2, backgroundColor: '#fff' },
-  hoursState: { fontFamily: fonts.bodySemi, fontSize: 12, color: colors.muted, width: 52, textAlign: 'right' },
   halfChip: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#B45309', backgroundColor: '#FEF3D8', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
   comingHead: { paddingHorizontal: 13, paddingTop: 12, paddingBottom: 2, borderTopWidth: 1, borderTopColor: colors.line, gap: 1 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
@@ -2378,14 +2418,13 @@ const styles = StyleSheet.create({
   volFill: { height: 6, borderRadius: 3, backgroundColor: colors.brand },
   emptyBig: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   twoCol: { flexDirection: 'row', gap: 10 },
-  col: { flex: 1 },
+  col: { flex: 1, minWidth: 0 },
   dangerBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
   dangerText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#DC2626' },
   errorText: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 19, color: '#DC2626', paddingHorizontal: 13, paddingVertical: 6 },
   saveOuter: { marginHorizontal: 13, marginVertical: 10 },
   primaryBtn: { minHeight: 50, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, overflow: 'hidden' },
   btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  btnDisabled: { opacity: 0.55 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
   chipRowOneLine: { flexDirection: 'row', flexWrap: 'nowrap', gap: 6 },
@@ -2400,7 +2439,7 @@ const styles = StyleSheet.create({
   waBtnRow: { flexDirection: 'row', gap: 10 },
   waBtn: { minHeight: 50, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   waBtnText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
-  hoursField: { flex: 1, minWidth: 104 },
+  hoursField: { flex: 1, minWidth: 0 },
   soundChip: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   holidayEmpty: { alignItems: 'center', paddingHorizontal: 13, paddingVertical: 22, gap: 4 },
   holidayEmptyTitle: { fontFamily: fonts.bodyBold, fontSize: 16.5, color: colors.brandInk, textAlign: 'center' },

@@ -25,6 +25,7 @@ import { API_BASE_URL } from '../../config';
 import { useSession } from '../../auth/session';
 import { useActionError } from '../../components/ActionUi';
 import { Badge, ErrorCard, FxSlide, LoadingCard, NoteLine, PageTitle, money } from '../../components/DataUi';
+import { AudienceChips } from '../../components/AudienceChips';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
   DateTimeField,
@@ -379,6 +380,9 @@ const DAYS: { key: string; label: string }[] = [
   { key: 'sun', label: 'Sunday' },
 ];
 
+let draftUidSeq = 0;
+const nextDraftUid = () => `row-${++draftUidSeq}`;
+
 function normalizeDraft(raw: unknown): SetupDraft {
   const d = obj(raw);
   const b = obj(d.business);
@@ -402,6 +406,7 @@ function normalizeDraft(raw: unknown): SetupDraft {
     services: arr(d.services).map((r) => {
       const o = obj(r);
       return {
+        _uid: nextDraftUid(),
         name: str(o, 'name'),
         price: num(o, 'price', 'price_inr') ?? 0,
         duration_min: num(o, 'duration_min') ?? 30,
@@ -410,6 +415,7 @@ function normalizeDraft(raw: unknown): SetupDraft {
     staff: arr(d.staff).map((r) => {
       const o = obj(r);
       return {
+        _uid: nextDraftUid(),
         name: str(o, 'name'),
         services: arr(o.services).map((x) =>
           typeof x === 'string' ? x : str(obj(x), 'name'),
@@ -427,11 +433,11 @@ function normalizeDraft(raw: unknown): SetupDraft {
     hours,
     closed_dates: arr(d.closed_dates).map((r) => {
       const o = obj(r);
-      return { date: str(o, 'date'), label: str(o, 'label') };
+      return { _uid: nextDraftUid(), date: str(o, 'date'), label: str(o, 'label') };
     }),
     faqs: arr(d.faqs).map((r) => {
       const o = obj(r);
-      return { q: str(o, 'q', 'question'), a: str(o, 'a', 'answer') };
+      return { _uid: nextDraftUid(), q: str(o, 'q', 'question'), a: str(o, 'a', 'answer') };
     }),
     warnings: arr(d.warnings).map((w) =>
       typeof w === 'string' ? w : str(obj(w), 'message', 'text'),
@@ -635,7 +641,13 @@ export function SetupReviewScreen({
     setError('');
     setBtnState((b) => ({ ...b, apply: 'busy' }));
     try {
-      await api.setupBusinessPdfApply(draft);
+      await api.setupBusinessPdfApply({
+        ...draft,
+        services: draft.services.map(({ _uid, ...rest }) => rest),
+        staff: draft.staff.map(({ _uid, ...rest }) => rest),
+        closed_dates: draft.closed_dates.map(({ _uid, ...rest }) => rest),
+        faqs: draft.faqs.map(({ _uid, ...rest }) => rest),
+      });
       setBtnState((b) => ({ ...b, apply: 'success' }));
       setApplied(true);
       showToast(s('draft_applied'), 'success');
@@ -731,8 +743,8 @@ export function SetupReviewScreen({
       onPress={onPress}
       accessibilityLabel={label}
       outerStyle={styles.primaryOuter}
-      style={{ ...styles.primaryBtn, ...(disabled ? styles.btnDisabled : null) }}
-      background={<Gradient colors={GRADIENTS.primary} style={styles.btnBg} />}
+      style={styles.primaryBtn}
+      background={<Gradient colors={disabled ? ['#B9CBDC', '#9FB6CC'] : GRADIENTS.primary} style={styles.btnBg} />} // disabled: grey gradient, opacity nahi
       busyContent={<Text style={styles.primaryText}>{t('common.loading')}</Text>}
       successContent={<Text style={styles.successText}>✓ {s('saved')}</Text>}
     >
@@ -924,35 +936,7 @@ export function SetupReviewScreen({
                   <View style={styles.formBlock}>
                     <Text style={styles.rowTitle}>{s('settings.audience')}</Text>
                     <Text style={styles.rowSub}>{s('settings.audience_sub')}</Text>
-                    <View style={styles.chipRow}>
-                      {[
-                        { value: 'mens', label: s('settings.audience_mens') },
-                        { value: 'womens', label: s('settings.audience_womens') },
-                        { value: 'both', label: s('settings.audience_both') },
-                        { value: '', label: s('settings.audience_unset') },
-                      ].map((o) => {
-                        const active = audience === o.value;
-                        return (
-                          <Pressable
-                            key={o.value || 'unset'}
-                            disabled={!isOwner}
-                            onPress={() => setAudience(o.value)}
-                            accessibilityRole="button"
-                            accessibilityLabel={o.label}
-                            accessibilityState={{ selected: active, disabled: !isOwner }}
-                            style={({ pressed }) => [pressed && isOwner && styles.chipPressed]}
-                          >
-                            {active ? (
-                              <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
-                                <Text style={styles.chipTextActive}>{o.label}</Text>
-                              </Gradient>
-                            ) : (
-                              <View style={styles.chip}><Text style={styles.chipText}>{o.label}</Text></View>
-                            )}
-                          </Pressable>
-                        );
-                      })}
-                    </View>
+                    <AudienceChips labels={{ mens: s('settings.audience_mens'), womens: s('settings.audience_womens'), both: s('settings.audience_both'), unset: s('settings.audience_unset') }} value={audience} disabled={!isOwner} onPick={(v) => setAudience(v)} />
                   </View>
                 </View>
                 {note(s('onboarding.step1_note'))}
@@ -1076,40 +1060,7 @@ export function SetupReviewScreen({
                           patchDraft((d) => ({ ...d, business: { ...d.business, address: v } })),
                         )}
                         <Text style={styles.editLabel}>{s('settings.audience')}</Text>
-                        <View style={styles.chipRow}>
-                          {[
-                            { value: 'mens', label: s('settings.audience_mens') },
-                            { value: 'womens', label: s('settings.audience_womens') },
-                            { value: 'both', label: s('settings.audience_both') },
-                            { value: '', label: s('settings.audience_unset') },
-                          ].map((o) => {
-                            const active = draft.business.audience === o.value;
-                            return (
-                              <Pressable
-                                key={o.value || 'unset'}
-                                disabled={!isOwner}
-                                onPress={() =>
-                                  patchDraft((d) => ({
-                                    ...d,
-                                    business: { ...d.business, audience: o.value },
-                                  }))
-                                }
-                                accessibilityRole="button"
-                                accessibilityLabel={o.label}
-                                accessibilityState={{ selected: active, disabled: !isOwner }}
-                                style={({ pressed }) => [pressed && isOwner && styles.chipPressed]}
-                              >
-                                {active ? (
-                                  <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
-                                    <Text style={styles.chipTextActive}>{o.label}</Text>
-                                  </Gradient>
-                                ) : (
-                                  <View style={styles.chip}><Text style={styles.chipText}>{o.label}</Text></View>
-                                )}
-                              </Pressable>
-                            );
-                          })}
-                        </View>
+                        <AudienceChips labels={{ mens: s('settings.audience_mens'), womens: s('settings.audience_womens'), both: s('settings.audience_both'), unset: s('settings.audience_unset') }} value={draft.business.audience} disabled={!isOwner} onPick={(v) => patchDraft((d) => ({ ...d, business: { ...d.business, audience: v } }))} />
                       </View>
                     </View>
 
@@ -1117,7 +1068,7 @@ export function SetupReviewScreen({
                     <View style={styles.card}>
                       <View style={styles.formBlock}>
                         {draft.services.map((sv, i) => (
-                          <View key={`svc-${i}`} style={styles.editBlock}>
+                          <View key={sv._uid ?? `svc-${i}`} style={styles.editBlock}>
                             <View style={styles.editRow}>
                               {field(s('f_service'), sv.name, (v) =>
                                 patchDraft((d) => ({
@@ -1158,7 +1109,7 @@ export function SetupReviewScreen({
                         {addBtn(s('add_service'), () =>
                           patchDraft((d) => ({
                             ...d,
-                            services: [...d.services, { name: '', price: 0, duration_min: 30 }],
+                            services: [...d.services, { _uid: nextDraftUid(), name: '', price: 0, duration_min: 30 }],
                           })),
                         )}
                       </View>
@@ -1168,7 +1119,7 @@ export function SetupReviewScreen({
                     <View style={styles.card}>
                       <View style={styles.formBlock}>
                         {draft.staff.map((st, i) => (
-                          <View key={`staff-${i}`} style={styles.editBlock}>
+                          <View key={st._uid ?? `staff-${i}`} style={styles.editBlock}>
                             <View style={styles.editRow}>
                               {field(s('f_name'), st.name, (v) =>
                                 patchDraft((d) => ({
@@ -1279,6 +1230,7 @@ export function SetupReviewScreen({
                             staff: [
                               ...d.staff,
                               {
+                                _uid: nextDraftUid(),
                                 name: '',
                                 services: [],
                                 start: '10:00',
@@ -1371,7 +1323,7 @@ export function SetupReviewScreen({
                     <View style={styles.card}>
                       <View style={styles.formBlock}>
                         {draft.closed_dates.map((cd, i) => (
-                          <View key={`hol-${i}`} style={styles.editBlock}>
+                          <View key={cd._uid ?? `hol-${i}`} style={styles.editBlock}>
                             <View style={styles.editRow}>
                               <View style={styles.editFieldFlex}>
                                 <DateTimeField
@@ -1408,7 +1360,7 @@ export function SetupReviewScreen({
                         {addBtn(s('add_holiday'), () =>
                           patchDraft((d) => ({
                             ...d,
-                            closed_dates: [...d.closed_dates, { date: '', label: '' }],
+                            closed_dates: [...d.closed_dates, { _uid: nextDraftUid(), date: '', label: '' }],
                           })),
                         )}
                       </View>
@@ -1418,7 +1370,7 @@ export function SetupReviewScreen({
                     <View style={styles.card}>
                       <View style={styles.formBlock}>
                         {draft.faqs.map((f, i) => (
-                          <View key={`faq-${i}`} style={styles.editBlock}>
+                          <View key={f._uid ?? `faq-${i}`} style={styles.editBlock}>
                             <View style={styles.editRow}>
                               {field(s('f_question'), f.q, (v) =>
                                 patchDraft((d) => ({
@@ -1446,7 +1398,7 @@ export function SetupReviewScreen({
                         {addBtn(s('add_faq'), () =>
                           patchDraft((d) => ({
                             ...d,
-                            faqs: [...d.faqs, { q: '', a: '' }],
+                            faqs: [...d.faqs, { _uid: nextDraftUid(), q: '', a: '' }],
                           })),
                         )}
                       </View>
@@ -1641,7 +1593,7 @@ const styles = StyleSheet.create({
   formBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 8 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
-  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16, shadowColor: colors.brand, shadowOpacity: 0.22, shadowRadius: 6, shadowOffset: { width: 0, height: 4 }, elevation: 3 },
+  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 }, // elevation nahi: Android chaukor shadow-box,
   chipPressed: { transform: [{ scale: 0.97 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
   chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
@@ -1663,7 +1615,6 @@ const styles = StyleSheet.create({
   ghostBtn: { minHeight: 52, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   ghostText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
-  btnDisabled: { opacity: 0.55 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
   bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },

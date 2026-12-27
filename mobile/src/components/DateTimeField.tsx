@@ -189,12 +189,17 @@ export function DateTimeField({
           pressed && !disabled && styles.fieldPressed,
         ]}
       >
-        <Text style={[styles.fieldText, !value && styles.fieldPlaceholder]} numberOfLines={1}>
+        <Text
+          style={[styles.fieldText, !value && styles.fieldPlaceholder]}
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          minimumFontScale={0.78}
+        >
           {display}
         </Text>
         <Ionicons
           name={mode === 'date' ? 'calendar-outline' : 'time-outline'}
-          size={20}
+          size={19}
           color={colors.brandDeep}
         />
       </Pressable>

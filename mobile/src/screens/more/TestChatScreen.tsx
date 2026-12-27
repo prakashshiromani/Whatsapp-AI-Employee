@@ -152,7 +152,7 @@ function parseServerMessages(rows: Obj[]): ChatMsg[] {
     if (!text) return [];
     const isUser =
       roleRaw === 'user' || roleRaw === 'customer' || roleRaw === 'inbound' || roleRaw === 'in';
-    return [{ key: str(m.id) ?? `srv-${i}`, role: isUser ? ('user' as const) : ('bot' as const), text }];
+    return [{ key: `${str(m.id) ?? 'srv'}-${i}`, role: isUser ? ('user' as const) : ('bot' as const), text }];
   });
 }
 
@@ -265,7 +265,7 @@ export function TestChatScreen({
     const failedList: FailedMsg[] = failedRows.map((fm, i) => {
       const created = str(pick(fm, ['created_at', 'at', 'timestamp']));
       return {
-        key: str(fm.id) ?? `fail-${i}`,
+        key: `${str(fm.id) ?? 'fail'}-${i}`,
         name:
           str(pick(fm, ['customer_name', 'name', 'to', 'customer', 'phone_masked'])) ?? '—',
         body: str(pick(fm, ['body', 'text', 'message'])) ?? '',
@@ -282,7 +282,7 @@ export function TestChatScreen({
       const status = str(pick(dm, ['status', 'state']))?.toLowerCase() ?? '';
       const created = str(pick(dm, ['created_at', 'at', 'timestamp']));
       return {
-        key: str(dm.id) ?? `del-${i}`,
+        key: `${str(dm.id) ?? 'del'}-${i}`,
         name: str(pick(dm, ['customer_name', 'name', 'to', 'customer'])) ?? '—',
         body: str(pick(dm, ['body', 'text', 'message'])) ?? '',
         when:

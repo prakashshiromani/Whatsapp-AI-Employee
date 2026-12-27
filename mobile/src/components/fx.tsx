@@ -13,6 +13,7 @@ import {
   Pressable,
   StyleSheet,
   View,
+  type LayoutChangeEvent,
   type ViewStyle,
 } from 'react-native';
 
@@ -76,10 +77,14 @@ export function FxSlide({
   children,
   index = 0,
   style,
+  onLayout,
 }: {
   children: ReactNode;
   index?: number;
   style?: ViewStyle;
+  // Bahari wrapper par lagta hai taaki layout.y ScrollView
+  // content ke hisaab se mile (section jump chips ke liye).
+  onLayout?: (e: LayoutChangeEvent) => void;
 }) {
   const v = useRef(new Animated.Value(0)).current;
   const reduced = useReducedMotion();
@@ -101,9 +106,10 @@ export function FxSlide({
   // Step 6: lambi list me 8vi row ke baad animation nahi —
   // har row par Animated.View scroll ko bhari karta tha.
   // Pehli rows ka stagger waisa hi dikhta hai.
-  if (index > 7) return <View style={style}>{children}</View>;
+  if (index > 7) return <View style={style} onLayout={onLayout}>{children}</View>;
   return (
     <Animated.View
+      onLayout={onLayout}
       style={[
         style,
         {

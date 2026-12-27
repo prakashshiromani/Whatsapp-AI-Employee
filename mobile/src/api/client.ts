@@ -125,9 +125,10 @@ async function rawRequest(
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
-  } catch {
+  } catch (err) {
     // Net band / server so raha hai — screen cache dikhayegi (Step 3).
-    throw new ApiError('network_error', 'No network. Please try again.', 0);
+    const why = err instanceof Error ? err.message : String(err);
+    throw new ApiError('network_error', `Network error: ${why}`, 0);
   }
   const body = await parseBody(res);
   if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
@@ -199,9 +200,24 @@ export async function apiRequest<T>(
 // Multipart upload (Documents PDF, Settings logo) — wahi token,
 // wahi token_expired par ek refresh + dobara try. FormData dobara
 // banana padta hai isliye factory milti hai.
+// Expo SDK 58 ka fetch purana RN {uri,name,type} FormData part nahi
+// leta ("Unsupported FormDataPart implementation") — request phone se
+// nikalti hi nahi thi. File ko Blob bana kar bhejo, naam saath me.
+export async function appendFilePart(
+  form: FormData,
+  field: string,
+  file: { uri: string; name: string; mimeType?: string | null },
+  fallbackType: string,
+): Promise<void> {
+  const res = await fetch(file.uri);
+  const blob = await res.blob();
+  const type = file.mimeType ?? (blob.type || fallbackType);
+  form.append(field, new Blob([blob], { type }), file.name);
+}
+
 export async function apiUpload<T>(
   path: string,
-  makeForm: () => FormData,
+  makeForm: () => FormData | Promise<FormData>,
 ): Promise<T> {
   const send = async (token: string | null): Promise<Json> => {
     let res: Response;
@@ -209,10 +225,11 @@ export async function apiUpload<T>(
       res = await fetch(`${MOBILE_API}${path}`, {
         method: 'POST',
         headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: makeForm(),
+        body: await makeForm(),
       });
-    } catch {
-      throw new ApiError('network_error', 'No network. Please try again.', 0);
+    } catch (err) {
+      const why = err instanceof Error ? err.message : String(err);
+      throw new ApiError('network_error', `Upload network error: ${why}`, 0);
     }
     const body = await parseBody(res);
     if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
@@ -409,8 +426,9 @@ export interface SetupDraft {
     phone: string;
     address: string;
   };
-  services: { name: string; price: number; duration_min: number }[];
+  services: { _uid?: string; name: string; price: number; duration_min: number }[];
   staff: {
+    _uid?: string;
     name: string;
     services: string[];
     start: string;
@@ -420,8 +438,8 @@ export interface SetupDraft {
     weekly_off: string | string[] | null;
   }[];
   hours: Record<string, [string, string] | null>;
-  closed_dates: { date: string; label: string }[];
-  faqs: { q: string; a: string }[];
+  closed_dates: { _uid?: string; date: string; label: string }[];
+  faqs: { _uid?: string; q: string; a: string }[];
   warnings: string[];
 }
 
@@ -499,13 +517,9 @@ export const api = {
   // Ek-PDF onboarding (point 16): PDF bhejo, draft wapas; confirm
   // par wahi draft apply. Contract backend agent ke saath pakka hai.
   setupBusinessPdf: (file: { uri: string; name: string; mimeType?: string | null }) =>
-    apiUpload<{ draft: SetupDraft }>('/setup/business-pdf', () => {
+    apiUpload<{ draft: SetupDraft }>('/setup/business-pdf', async () => {
       const form = new FormData();
-      form.append('file', {
-        uri: file.uri,
-        name: file.name,
-        type: file.mimeType ?? 'application/pdf',
-      } as unknown as Blob);
+      await appendFilePart(form, 'file', file, 'application/pdf');
       return form;
     }),
   setupBusinessPdfApply: (draft: SetupDraft) =>

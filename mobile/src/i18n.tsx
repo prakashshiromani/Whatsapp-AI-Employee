@@ -519,6 +519,8 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "app.push_on": {"hinglish": "Push notifications on hain", "english": "Push notifications are on", "hindi": "पुश सूचनाएँ चालू हैं"},
   "app.retry": {"hinglish": "Dobara try karo", "english": "Try again", "hindi": "फिर कोशिश करें"},
   "app.load_error": {"hinglish": "Data nahi aaya. Net check karke dobara try karo.", "english": "Data could not load. Check your connection and try again.", "hindi": "डेटा नहीं आया। कनेक्शन जाँचकर फिर कोशिश करें।"},
+  "app.err_network": {"hinglish": "Net/server tak baat nahi hui. Dobara try karo.", "english": "Could not reach the server. Please try again.", "hindi": "सर्वर तक बात नहीं हुई। फिर कोशिश करें।"},
+  "app.err_server": {"hinglish": "Server par dikkat aayi. Thodi der me dobara try karo.", "english": "The server hit a problem. Please try again in a bit.", "hindi": "सर्वर पर दिक्कत आई। थोड़ी देर में फिर कोशिश करें।"},
   "app.phone": {"hinglish": "Phone", "english": "Phone", "hindi": "फ़ोन"},
   "app.load_more": {"hinglish": "Aur dikhao", "english": "Show more", "hindi": "और दिखाएँ"},
   "app.booking_word": {"hinglish": "booking", "english": "booking", "hindi": "बुकिंग"},

@@ -300,7 +300,7 @@ export function ReportScreen({
       ),
       costWeek: pick(r, ['cost_week', 'ai_cost_week', 'ai_cost_7d_inr', 'cost_7d']),
       topServices: arr(pick(r, ['top_services', 'services', 'top'])).map((svc, i) => ({
-        key: str(pick(svc, ['id', 'name', 'service_name'])) ?? `svc-${i}`,
+        key: `${str(pick(svc, ['id', 'name', 'service_name'])) ?? 'svc'}-${i}`,
         name: str(pick(svc, ['name', 'service_name', 'label'])) ?? '—',
         count: num(pick(svc, ['count', 'bookings', 'total'])) ?? 0,
         revenue: pick(svc, ['revenue', 'revenue_inr', 'collection', 'collection_inr', 'amount']),

@@ -7,7 +7,7 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DocumentPicker from 'expo-document-picker';
-import { useRef, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -17,7 +17,7 @@ import {
   View,
 } from 'react-native';
 
-import { ApiError, apiRequest, apiUpload } from '../../api/client';
+import { ApiError, apiRequest, apiUpload, appendFilePart } from '../../api/client';
 import { useSession } from '../../auth/session';
 import { useActionError } from '../../components/ActionUi';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
@@ -257,14 +257,10 @@ async function uploadDocument(
   file: { uri: string; name: string; mimeType?: string | null },
   kind: DocKind,
 ): Promise<void> {
-  await apiUpload('/documents/upload', () => {
+  await apiUpload('/documents/upload', async () => {
     const form = new FormData();
     form.append('kind', kind);
-    form.append('file', {
-      uri: file.uri,
-      name: file.name,
-      type: file.mimeType ?? 'application/pdf',
-    } as unknown as Blob);
+    await appendFilePart(form, 'file', file, 'application/pdf');
     return form;
   });
 }
@@ -343,7 +339,10 @@ function UploadCard() {
     } catch (e) {
       setUploadState('idle');
       showToast(
-        e instanceof ApiError && e.code === 'validation_error'
+        e instanceof ApiError &&
+          (e.code === 'validation_error' ||
+            e.code === 'server_error' ||
+            e.code === 'network_error')
           ? e.message
           : actionError(e),
         'error',
@@ -626,7 +625,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
         <View style={styles.issuesBox}>
           <Text style={styles.issuesTitle}>Please note</Text>
           {issues.map((issue, i) => (
-            <View key={issue.code ?? i} style={styles.issueRow}>
+            <View key={`${issue.code ?? 'issue'}-${i}`} style={styles.issueRow}>
               <Ionicons
                 name="warning-outline"
                 size={16}
@@ -652,9 +651,8 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             const newPrice = row.price ?? row.price_inr ?? row.price_raw;
             const diffKind = row.diff_kind ?? 'same';
             return (
-              <>
+              <Fragment key={row.id ?? `${row.name ?? 'row'}-${i}`}>
               <View
-                key={row.id ?? i}
                 style={[styles.draftRow, i < rows.length - 1 && styles.rowBorder]}
               >
                 <View style={styles.who}>
@@ -761,7 +759,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                   </Pressable>
                 </View>
               ) : null}
-            </>
+            </Fragment>
             );
           })}
         </View>
@@ -1037,7 +1035,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
-  rowOff: { opacity: 0.55 },
+  rowOff: { backgroundColor: '#F8FAFC' }, // purana version: halka bg, opacity nahi
   who: { flex: 1 },
   name: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   sub: { fontFamily: fonts.body, fontSize: 12.5, color: '#45698C', marginTop: 1 },

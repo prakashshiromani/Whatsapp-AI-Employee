@@ -279,12 +279,7 @@ const styles = StyleSheet.create({
     minHeight: touch.min,
     justifyContent: 'center',
     paddingHorizontal: 18,
-    shadowColor: colors.brand,
-    shadowOpacity: 0.22,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 3,
-  },
+  }, // elevation nahi: Android chaukor shadow-box
   chipPressed: { transform: [{ scale: 0.96 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.ink2 },
   chipTextActive: { fontFamily: fonts.bodyBold, fontSize: type.small, color: '#fff' },

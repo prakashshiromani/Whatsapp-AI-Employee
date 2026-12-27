@@ -290,8 +290,8 @@ function ServiceRow({
             <Text style={styles.staffChipText}>All staff can do this</Text>
           </View>
         ) : (
-          staff.map((n) => (
-            <View key={n} style={styles.staffChip}>
+          staff.map((n, ci) => (
+            <View key={`${n}-${ci}`} style={styles.staffChip}>
               <Text style={styles.staffChipText}>{n}</Text>
             </View>
           ))
@@ -605,7 +605,7 @@ const styles = StyleSheet.create({
     elevation: 1,
   },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
-  rowOff: { opacity: 0.55 },
+  rowOff: { backgroundColor: '#F8FAFC' }, // band service: halka bg, opacity nahi
   row: {
     flexDirection: 'row',
     alignItems: 'center',

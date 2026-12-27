@@ -138,7 +138,7 @@ export function SecurityScreen() {
       const created = str(pick(ev, ['created_at', 'at', 'timestamp', 'time']));
       const whenText = str(pick(ev, ['when', 'when_label', 'date_label']));
       return {
-        key: str(pick(ev, ['id', 'event_id'])) ?? `ev-${i}`,
+        key: `${str(pick(ev, ['id', 'event_id'])) ?? 'ev'}-${i}`,
         label:
           str(pick(ev, ['label', 'title', 'name', 'event', 'check', 'type_label'])) ?? '—',
         meaning: str(pick(ev, ['meaning', 'subtitle', 'description', 'sub', 'message'])),

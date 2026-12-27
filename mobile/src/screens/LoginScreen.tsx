@@ -126,11 +126,24 @@ export function LoginScreen({ notice }: { notice?: string }) {
     }
   };
 
-  const openSignup = () => {
-    Linking.openURL(SIGNUP_URL).catch(() => {
-      setError(t('login.network'));
+  const [signupError, setSignupError] = useState<string | null>(null);
+
+  // Prakash 27 Dec raat: button dabane par kuch nahi hota tha aur
+  // error bhi nahi dikhta tha (error box card ke upar hai, nazar
+  // wahan jati hi nahi). Ab pehle canOpenURL se jaanch, phir
+  // openURL; fail ho to asal wajah button ke theek neeche dikhegi,
+  // URL ke saath — chup nahi rahega.
+  const openSignup = async () => {
+    setSignupError(null);
+    try {
+      const supported = await Linking.canOpenURL(SIGNUP_URL);
+      if (!supported) throw new Error('browser nahi khula');
+      await Linking.openURL(SIGNUP_URL);
+    } catch (e) {
+      console.warn('[login] signup open fail', SIGNUP_URL, e);
+      setSignupError(`${t('login.network')} (${SIGNUP_URL})`);
       void playSound('error');
-    });
+    }
   };
 
   return (
@@ -315,6 +328,11 @@ export function LoginScreen({ notice }: { notice?: string }) {
             >
               <Text style={styles.signupText}>{t('login.signup_link')}</Text>
             </Pressable>
+            {signupError ? (
+              <Text style={styles.signupError} accessibilityRole="alert">
+                {signupError}
+              </Text>
+            ) : null}
           </View>
         </FxSlide>
 
@@ -563,6 +581,14 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bodyBold,
     fontSize: 14.5,
     color: colors.brandDeep,
+  },
+  signupError: {
+    fontFamily: fonts.bodySemi,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: WEB.bad,
+    textAlign: 'center',
+    marginTop: 10,
   },
   // Web .login-foot: center, 12, weight 600, faint, margin-top 18
   foot: {

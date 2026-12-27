@@ -620,7 +620,7 @@ const styles = StyleSheet.create({
   },
   row: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13, minHeight: 76 },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
-  cancelled: { opacity: 0.55 },
+  cancelled: { backgroundColor: '#F8FAFC' }, // cancelled: halka bg, opacity nahi
   timeBox: { width: 46, alignItems: 'center' },
   timeHm: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   timeAmpm: { fontFamily: fonts.bodySemi, fontSize: 10.5, color: '#45698C' },

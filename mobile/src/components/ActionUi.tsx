@@ -98,9 +98,9 @@ export function ActionSheet({
           <Text style={styles.title}>{title}</Text>
           {message ? <Text style={styles.message}>{message}</Text> : null}
           <View style={styles.options}>
-            {options.map((opt) => (
+            {options.map((opt, oi) => (
               <Pressable
-                key={opt.label}
+                key={`${opt.label}-${oi}`}
                 onPress={() => {
                   onClose();
                   opt.onPress();
@@ -172,7 +172,11 @@ export function useActionError(): (e: unknown) => string {
         case 'high_discount_confirm_required':
           return t('app.err_high_discount');
         case 'network_error':
-          return t('app.load_error');
+          return `${t('app.err_network')} (${e.message})`;
+        case 'server_error':
+          return e.message && !e.message.startsWith('Something went wrong')
+            ? e.message
+            : `${t('app.err_server')} (${e.status})`;
         case 'validation_error':
           return t('app.date_time_hint');
         default:

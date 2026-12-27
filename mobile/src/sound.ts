@@ -123,10 +123,21 @@ export async function playSound(name: SoundName, force = false): Promise<void> {
   try {
     await ensureLoaded();
     if (!soundOn && !force) return;
-    // Har baar naya player — yahi replay bug ka ilaaj hai.
-    const player = createAudioPlayer(SOURCES[name]);
+    // 27 Dec 2026 raat fix — preview phir bhi chup tha. Trace:
+    // Expo Go me require() wala WAV Metro ke http URL se stream
+    // hota hai; player bante hi play() load se pehle padta tha aur
+    // chhota sound (0.2-1.1s) bina baje khatam/error ho jata tha,
+    // JS me koi error bhi nahi aata tha. Ilaaj: downloadFirst se
+    // file pehle local cache me aaye, isLoaded ke baad hi play ho,
+    // aur status.error console me saaf dikhe. Har baar naya player
+    // wala replay ilaaj waisa hi hai.
+    const player = createAudioPlayer(SOURCES[name], {
+      downloadFirst: true,
+      updateInterval: 100,
+    });
     player.volume = volume;
     let removed = false;
+    let started = false;
     const cleanup = () => {
       if (removed) return;
       removed = true;
@@ -136,16 +147,30 @@ export async function playSound(name: SoundName, force = false): Promise<void> {
         console.warn('[sound] player remove fail', name, e);
       }
     };
+    const start = () => {
+      if (started || removed) return;
+      started = true;
+      player.volume = volume;
+      player.play();
+    };
     try {
       player.addListener('playbackStatusUpdate', (status) => {
+        if (status.error) {
+          console.warn('[sound] playback error', name, status.error);
+          cleanup();
+          return;
+        }
+        if (status.isLoaded) start();
         if (status.didJustFinish) cleanup();
       });
     } catch (e) {
       console.warn('[sound] status listener fail', name, e);
+      start();
     }
-    // Safety: didJustFinish na aaye to bhi player atka na rahe.
-    setTimeout(cleanup, 4000);
-    player.play();
+    // Safety: isLoaded event miss ho jaye to bhi ek baar try ho,
+    // aur didJustFinish na aaye to player atka na rahe.
+    setTimeout(start, 1500);
+    setTimeout(cleanup, 6000);
   } catch (e) {
     // Sound fail ho to UI kabhi na ruke, par chupke se niglo mat.
     console.warn('[sound] play fail', name, e);

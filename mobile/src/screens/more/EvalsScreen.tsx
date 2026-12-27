@@ -177,7 +177,7 @@ export function EvalsScreen() {
       raw: str(pick(src, ['raw', 'proof', 'output'])),
       when: str(pick(src, ['when', 'ran_at', 'last_run', 'created_at', 'finished_at'])),
       failedItems: failedItems.map((f, i) => ({
-        key: str(pick(f, ['id', 'case_id', 'name'])) ?? `fail-${i}`,
+        key: `${str(pick(f, ['id', 'case_id', 'name'])) ?? 'fail'}-${i}`,
         id: str(pick(f, ['id', 'case_id', 'name', 'title'])),
         input: str(pick(f, ['input', 'question', 'prompt', 'message', 'case'])),
         reason: str(pick(f, ['reason', 'detail', 'error', 'expected', 'note'])),
