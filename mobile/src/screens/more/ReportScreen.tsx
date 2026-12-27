@@ -14,7 +14,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
@@ -29,6 +28,7 @@ import {
   PageTitle,
   ScreenScroll,
 } from '../../components/DataUi';
+import { DateTimeField } from '../../components/DateTimeField';
 import { FxButton } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useI18n, type Lang } from '../../i18n';
@@ -47,7 +47,6 @@ const L = {
   to: { hinglish: 'Ant', english: 'End', hindi: 'अंत' },
   view: { hinglish: 'Report dekho', english: 'View report', hindi: 'रिपोर्ट देखें' },
   rangeBad: { hinglish: 'Shuru ki tarikh aakhir se pehle rakho', english: 'The start date must be before the end date', hindi: 'शुरू की तारीख़ आख़िर से पहले रखें' },
-  dateHint: { hinglish: 'Tarikh YYYY-MM-DD me likho, jaise 2026-12-01', english: 'Write dates as YYYY-MM-DD, like 2026-12-01', hindi: 'तारीख़ YYYY-MM-DD में लिखें, जैसे 2026-12-01' },
   complete: { hinglish: 'Complete hui', english: 'Completed', hindi: 'पूरी हुई' },
   remaining: { hinglish: '{n} abhi baki', english: '{n} still pending', hindi: '{n} अभी बाकी' },
   cancelled: { hinglish: '{n} cancel', english: '{n} cancelled', hindi: '{n} रद्द' },
@@ -58,16 +57,17 @@ const L = {
   upcomingNote: { hinglish: 'Ye paisa Collection me nahi hai — booking ka din aane par judega.', english: 'This money is not in Collection — it joins when the booking day arrives.', hindi: 'यह पैसा Collection में नहीं है — बुकिंग का दिन आने पर जुड़ेगा।' },
   weekCollection: { hinglish: 'Is hafte ka collection', english: "This week's collection", hindi: 'इस हफ़्ते की कमाई' },
   aiCost: { hinglish: 'AI Cost', english: 'AI Cost', hindi: 'AI Cost' },
-  aiToday: { hinglish: 'Aaj ka AI kharcha ₹{cost} · {n} conversations · ₹{per}/conversation', english: "Today's AI cost ₹{cost} · {n} conversations · ₹{per}/conversation", hindi: 'आज का AI खर्च ₹{cost} · {n} conversations · ₹{per}/conversation' },
-  avgReply: { hinglish: 'Avg jawab time {avg} · p95 {p95}', english: 'Avg reply time {avg} · p95 {p95}', hindi: 'औसत जवाब समय {avg} · p95 {p95}' },
-  costMeasured: { hinglish: 'usage_log se measure kiya gaya · 7 din ka kharcha ₹{week}', english: 'Measured from the usage log · 7-day cost ₹{week}', hindi: 'usage_log से मापा गया · 7 दिन का खर्च ₹{week}' },
+  aiTodayPre: { hinglish: 'Aaj ka AI kharcha ', english: "Today's AI cost ", hindi: 'आज का AI खर्च ' },
+  avgReplyPre: { hinglish: 'Avg jawab time ', english: 'Avg reply time ', hindi: 'औसत जवाब समय ' },
+  costMeasuredPre: { hinglish: 'usage_log se measure kiya gaya · 7 din ka kharcha ', english: 'Measured from the usage log · 7-day cost ', hindi: 'usage_log से मापा गया · 7 दिन का खर्च ' },
   topServices: { hinglish: 'Sabse zyada chalne wali services', english: 'Top services', hindi: 'सबसे ज़्यादा चलने वाली सेवाएँ' },
   thisWeek: { hinglish: 'Is hafte', english: 'This week', hindi: 'इस हफ़्ते' },
-  svcCollection: { hinglish: '₹{amt} collection', english: '₹{amt} collection', hindi: '₹{amt} कलेक्शन' },
+  svcCollectionWord: { hinglish: 'collection', english: 'collection', hindi: 'कलेक्शन' },
   empty: { hinglish: 'Is samay me koi booking nahi hui', english: 'No bookings in this period', hindi: 'इस समय में कोई बुकिंग नहीं हुई' },
   daily: { hinglish: 'Roz ki {action}', english: 'Daily {action}', hindi: 'रोज़ की {action}' },
   chosenRange: { hinglish: 'chune hue range me', english: 'in the chosen range', hindi: 'चुनी हुई अवधि में' },
-  liveNote: { hinglish: 'Report live data se banti hai — {action} ya kharcha badalte hi nayi report me dikh jata hai.', english: 'This report is built from live data — any {action} or cost change shows up in the next report.', hindi: 'रिपोर्ट लाइव डेटा से बनती है — {action} या खर्च बदलते ही नई रिपोर्ट में दिख जाता है।' },
+  liveNotePre: { hinglish: 'Report live data se banti hai — ', english: 'This report is built from live data — any ', hindi: 'रिपोर्ट लाइव डेटा से बनती है — ' },
+  liveNotePost: { hinglish: ' ya kharcha badalte hi nayi report me dikh jata hai.', english: ' or cost change shows up in the next report.', hindi: ' या खर्च बदलते ही नई रिपोर्ट में दिख जाता है।' },
   totalBookings: { hinglish: 'Bookings', english: 'Bookings', hindi: 'बुकिंग' },
 } satisfies Record<string, Dict>;
 
@@ -114,17 +114,28 @@ interface ChartDay {
   showLabel: boolean;
 }
 
+function isoOf(d: Date): string {
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${d.getFullYear()}-${m}-${day}`;
+}
+
 function chartDays(rows: Obj[], valueKeys: string[], moneyVals: boolean): ChartDay[] {
   const values = rows.map((r) => num(pick(r, valueKeys)) ?? 0);
   const max = Math.max(1, ...values);
   return rows.map((r, i) => {
     const value = values[i];
     const pctRaw = num(pick(r, ['pct', 'percent', 'percentage']));
+    const dateStr = str(r.date);
+    const fromDate = dateStr
+      ? new Date(`${dateStr}T12:00:00`).toLocaleDateString('en-IN', {
+          day: 'numeric',
+          month: 'short',
+        })
+      : '';
     const label =
-      str(pick(r, ['label', 'day_label', 'day', 'name'])) ??
-      [str(r.day_num), str(r.mon)].filter(Boolean).join(' ') ??
-      str(r.date) ??
-      '';
+      str(pick(r, ['date_label', 'label', 'day_label', 'day', 'name'])) ??
+      ([str(r.day_num), str(r.mon)].filter(Boolean).join(' ') || fromDate);
     return {
       key: str(pick(r, ['date', 'id'])) ?? `${label}-${i}`,
       label,
@@ -171,26 +182,49 @@ function GrowBar({ pct, today, zero }: { pct: number; today: boolean; zero: bool
 }
 
 function BarChart({ days, showValues }: { days: ChartDay[]; showValues: boolean }) {
+  // Month/custom me bars ghane hote hain: backend show_label har
+  // 5th/7th date par deta hai. Label apne column se chauda rakha
+  // hai taaki asli date ("5 Dec") dikhe, "..." kabhi nahi.
+  const dense = days.length > 10;
   return (
     <View style={styles.chart}>
       {days.map((d) => (
         <View key={d.key} style={styles.chartCol}>
           {showValues ? (
-            <Text style={styles.chartVal} numberOfLines={1}>
-              {d.value ? d.display : ''}
+            <Text
+              style={[styles.chartVal, dense && styles.chartValDense]}
+              numberOfLines={1}
+            >
+              {d.value && (!dense || d.showLabel) ? d.display : ''}
             </Text>
           ) : null}
           <View style={styles.barWrap}>
             <GrowBar pct={d.pct} today={d.isToday} zero={!d.value} />
           </View>
           <Text
-            style={[styles.chartDay, d.isToday && styles.chartToday]}
+            style={[
+              styles.chartDay,
+              dense && styles.chartDayDense,
+              d.isToday && styles.chartToday,
+            ]}
             numberOfLines={1}
+            allowFontScaling={false}
           >
             {d.showLabel ? d.label : ''}
           </Text>
         </View>
       ))}
+    </View>
+  );
+}
+
+
+/** NoteLine jaisa, lekin important shabd bold (web <b> wala niyam). */
+function BoldNote({ icon = 'information-circle-outline', children }: { icon?: keyof typeof Ionicons.glyphMap; children: React.ReactNode }) {
+  return (
+    <View style={styles.boldNote}>
+      <Ionicons name={icon} size={18} color={colors.muted} />
+      <Text style={styles.boldNoteText}>{children}</Text>
     </View>
   );
 }
@@ -205,8 +239,8 @@ export function ReportScreen({
   const { lang, t } = useI18n();
   const [period, setPeriod] = useState<Period>('week');
   const [customOpen, setCustomOpen] = useState(false);
-  const [from, setFrom] = useState('');
-  const [to, setTo] = useState('');
+  const [fromDate, setFromDate] = useState<Date | null>(null);
+  const [toDate, setToDate] = useState<Date | null>(null);
   const [rangeError, setRangeError] = useState(false);
   const [applied, setApplied] = useState<{ from: string; to: string } | null>(null);
 
@@ -284,13 +318,12 @@ export function ReportScreen({
   const svcMax = Math.max(1, ...d.topServices.map((s) => s.count));
 
   function applyCustom() {
-    const okFmt = /^\d{4}-\d{2}-\d{2}$/;
-    if (!okFmt.test(from) || !okFmt.test(to) || from > to) {
+    if (!fromDate || !toDate || fromDate > toDate) {
       setRangeError(true);
       return;
     }
     setRangeError(false);
-    setApplied({ from, to });
+    setApplied({ from: isoOf(fromDate), to: isoOf(toDate) });
     setPeriod('custom');
   }
 
@@ -387,35 +420,25 @@ export function ReportScreen({
           <View style={styles.rangeForm}>
             <View style={styles.rangeFields}>
               <View style={styles.field}>
-                <Text style={styles.fieldLabel}>{tr(lang, L.from)}</Text>
-                <TextInput
-                  value={from}
-                  onChangeText={setFrom}
-                  placeholder="2026-12-01"
-                  placeholderTextColor={colors.faint}
-                  keyboardType="numbers-and-punctuation"
-                  autoCapitalize="none"
-                  accessibilityLabel={tr(lang, L.from)}
-                  style={styles.input}
+                <DateTimeField
+                  mode="date"
+                  value={fromDate}
+                  onChange={setFromDate}
+                  label={tr(lang, L.from)}
                 />
               </View>
               <View style={styles.field}>
-                <Text style={styles.fieldLabel}>{tr(lang, L.to)}</Text>
-                <TextInput
-                  value={to}
-                  onChangeText={setTo}
-                  placeholder="2026-12-27"
-                  placeholderTextColor={colors.faint}
-                  keyboardType="numbers-and-punctuation"
-                  autoCapitalize="none"
-                  accessibilityLabel={tr(lang, L.to)}
-                  style={styles.input}
+                <DateTimeField
+                  mode="date"
+                  value={toDate}
+                  onChange={setToDate}
+                  label={tr(lang, L.to)}
                 />
               </View>
             </View>
-            <Text style={rangeError ? styles.rangeError : styles.rangeHint}>
-              {rangeError ? tr(lang, L.rangeBad) : tr(lang, L.dateHint)}
-            </Text>
+            {rangeError ? (
+              <Text style={styles.rangeError}>{tr(lang, L.rangeBad)}</Text>
+            ) : null}
             <FxButton
               variant="liquid"
               state={q.isFetching && period === 'custom' ? 'busy' : 'idle'}
@@ -524,21 +547,27 @@ export function ReportScreen({
                 <Text style={styles.panelAmt}>{amtText(d.aiCost)}</Text>
               </View>
               <Text style={styles.costLine}>
-                {tr(lang, L.aiToday, {
-                  cost: plainAmt(d.aiCost),
-                  n: String(d.aiConversations),
-                  per: plainAmt(d.perConversation),
-                })}
+                {tr(lang, L.aiTodayPre)}
+                <Text style={styles.bold}>₹{plainAmt(d.aiCost)}</Text>
+                {' · '}
+                <Text style={styles.bold}>{d.aiConversations}</Text>
+                {' conversations · '}
+                <Text style={styles.bold}>₹{plainAmt(d.perConversation)}</Text>
+                /conversation
               </Text>
               {d.avgS || d.p95S ? (
                 <Text style={styles.costLine}>
-                  {tr(lang, L.avgReply, { avg: d.avgS ?? '—', p95: d.p95S ?? '—' })}
+                  {tr(lang, L.avgReplyPre)}
+                  <Text style={styles.bold}>{d.avgS ?? '—'}</Text>
+                  {' · p95 '}
+                  <Text style={styles.bold}>{d.p95S ?? '—'}</Text>
                 </Text>
               ) : null}
               {d.costChart.length ? <BarChart days={d.costChart} showValues={false} /> : null}
               {d.costWeek !== undefined ? (
                 <Text style={styles.costNote}>
-                  {tr(lang, L.costMeasured, { week: plainAmt(d.costWeek) })}
+                  {tr(lang, L.costMeasuredPre)}
+                  <Text style={styles.bold}>₹{plainAmt(d.costWeek)}</Text>
                 </Text>
               ) : null}
             </View>
@@ -561,7 +590,8 @@ export function ReportScreen({
                     <View style={styles.svcMain}>
                       <Text style={styles.svcName}>{svc.name}</Text>
                       <Text style={styles.svcSub}>
-                        {tr(lang, L.svcCollection, { amt: plainAmt(svc.revenue) })}
+                        <Text style={styles.bold}>₹{plainAmt(svc.revenue)}</Text>{' '}
+                        {tr(lang, L.svcCollectionWord)}
                       </Text>
                       <View style={styles.svcBarTrack}>
                         <Gradient
@@ -602,10 +632,11 @@ export function ReportScreen({
             <EmptyCard big={tr(lang, L.empty)} />
           ) : null}
 
-          <NoteLine
-            icon="bar-chart-outline"
-            text={tr(lang, L.liveNote, { action: d.actionSingular })}
-          />
+          <BoldNote icon="bar-chart-outline">
+            {tr(lang, L.liveNotePre)}
+            <Text style={styles.bold}>{d.actionSingular}</Text>
+            {tr(lang, L.liveNotePost)}
+          </BoldNote>
         </>
       ) : null}
     </ScreenScroll>
@@ -615,6 +646,8 @@ export function ReportScreen({
 export default ReportScreen;
 
 const styles = StyleSheet.create({
+  boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
+  boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
   periodTabs: {
     flexDirection: 'row',
     gap: 4,
@@ -780,7 +813,16 @@ const styles = StyleSheet.create({
   barNormal: { backgroundColor: '#7DD3FC' },
   barToday: { backgroundColor: colors.brand },
   barZero: { backgroundColor: colors.lineStrong, borderRadius: 2 },
-  chartDay: { fontFamily: fonts.bodySemi, fontSize: 11, color: colors.faint },
+  chartDay: {
+    fontFamily: fonts.bodySemi,
+    fontSize: 11,
+    color: colors.faint,
+    textAlign: 'center',
+  },
+  // Ghane chart me label column se chauda — asli date dikhegi,
+  // "..." nahi (sirf har 5th/7th label aata hai, jagah hai).
+  chartDayDense: { width: 46, fontSize: 10.5 },
+  chartValDense: { width: 46, textAlign: 'center', fontSize: 9.5 },
   chartToday: { color: colors.brandDeep, fontFamily: fonts.bodyBold },
   costLine: {
     fontFamily: fonts.bodyMedium,

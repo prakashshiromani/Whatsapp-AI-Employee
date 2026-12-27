@@ -613,10 +613,22 @@ def _booking_settings(biz: Business) -> dict[str, Any]:
             closed.append(date.fromisoformat(str(item)).isoformat())
         except ValueError:
             continue
+    closed_sorted = sorted(set(closed))
+    # Holiday label (morefix3): naam settings JSON me hi rehta hai
+    # (booking.closed_date_labels {date: label}) — schema/migration
+    # nahi. Sirf band dinon ke label bachte hain.
+    raw_labels = raw.get("closed_date_labels") or {}
+    labels: dict[str, str] = {}
+    if isinstance(raw_labels, dict):
+        for day_iso in closed_sorted:
+            label = str(raw_labels.get(day_iso) or "").strip()[:80]
+            if label:
+                labels[day_iso] = label
     return {
         "min_lead_minutes": max(0, min_lead),
         "buffer_min": max(0, buffer_min),
-        "closed_dates": sorted(set(closed)),
+        "closed_dates": closed_sorted,
+        "closed_date_labels": labels,
     }
 
 
@@ -4378,7 +4390,11 @@ async def settings_page(
     closed_dates_rows = [
         {
             "date": d_iso,
-            "label": _date_label(admin, date.fromisoformat(d_iso), year=True),
+            "label": booking_cfg["closed_date_labels"].get(d_iso)
+            or _date_label(admin, date.fromisoformat(d_iso), year=True),
+            "holiday_label": booking_cfg["closed_date_labels"].get(d_iso, ""),
+            "date_label": _date_label(
+                admin, date.fromisoformat(d_iso), year=True),
         }
         for d_iso in booking_cfg["closed_dates"]
     ]
@@ -4737,6 +4753,7 @@ async def settings_add_staff(
 async def settings_add_closed_date(
     request: Request,
     closed_date: str = Form(default=""),
+    label: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -4758,7 +4775,12 @@ async def settings_add_closed_date(
         )
     cfg = _booking_settings(biz)
     closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
-    await _save_booking_settings(db, biz, closed_dates=closed)
+    labels = dict(cfg["closed_date_labels"])
+    clean_label = " ".join((label or "").split())[:80]
+    if clean_label:
+        labels[parsed.isoformat()] = clean_label
+    await _save_booking_settings(
+        db, biz, closed_dates=closed, closed_date_labels=labels)
     return RedirectResponse(
         url="/dashboard/settings?msg=Band+din+jud+gaya", status_code=303
     )
@@ -4787,7 +4809,10 @@ async def settings_remove_closed_date(
         )
     cfg = _booking_settings(biz)
     closed = [d for d in cfg["closed_dates"] if d != parsed.isoformat()]
-    await _save_booking_settings(db, biz, closed_dates=closed)
+    labels = {d: v for d, v in cfg["closed_date_labels"].items()
+              if d != parsed.isoformat()}
+    await _save_booking_settings(
+        db, biz, closed_dates=closed, closed_date_labels=labels)
     return RedirectResponse(
         url="/dashboard/settings?msg=Band+din+hat+gaya", status_code=303
     )
@@ -4889,6 +4914,71 @@ async def settings_deactivate_staff(
     await db.commit()
     return RedirectResponse(
         url=f"/dashboard/settings?msg={quote_plus(_msg(admin, 'msg.staff_deactivated', name=member.name))}",
+        status_code=303,
+    )
+
+
+@router.post("/settings/staff/{staff_id}/activate")
+async def settings_activate_staff(
+    staff_id: int,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Band staff phir chalu karo (morefix3) — asal DB UPDATE
+    active=true. Web me ye option pehle tha hi nahi (Prakash ka
+    shaq sahi tha); app ke saath web me bhi joda gaya.
+    Doosre business ka staff nahi milega (business_id session se).
+    Usi naam ka doosra chalu staff ho to saaf err — unique index
+    (uq_staff_business_name_active) 500 nahi banega."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/settings/staff/activate"
+    )
+    if forbidden is not None:
+        return forbidden
+    member = (
+        await db.execute(
+            select(Staff).where(Staff.id == staff_id, Staff.business_id == biz.id)
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        return RedirectResponse(
+            url=f"/dashboard/settings?err={quote_plus(_msg(admin, 'err.staff_not_found'))}",
+            status_code=303,
+        )
+    if not member.active:
+        clash = (
+            await db.execute(
+                select(Staff).where(
+                    Staff.business_id == biz.id,
+                    Staff.active.is_(True),
+                    Staff.id != member.id,
+                    func.lower(Staff.name) == member.name.lower(),
+                )
+            )
+        ).scalar_one_or_none()
+        if clash is not None:
+            return RedirectResponse(
+                url="/dashboard/settings?err=" + quote_plus(
+                    f"{member.name} naam ka staff pehle se chalu hai"),
+                status_code=303,
+            )
+        member.active = True
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            return RedirectResponse(
+                url="/dashboard/settings?err=" + quote_plus(
+                    f"{member.name} naam ka staff pehle se chalu hai"),
+                status_code=303,
+            )
+    return RedirectResponse(
+        url="/dashboard/settings?msg=" + quote_plus(
+            f"{member.name} phir se chalu ho gaya"),
         status_code=303,
     )
 
@@ -5436,6 +5526,213 @@ async def onboarding_type(
     return RedirectResponse(
         url="/dashboard/onboarding?msg=Type+save+ho+gaya.+Labels+badal+gaye+hain", status_code=303
     )
+
+
+
+# ------------------------------------------------- Ek-PDF onboarding (morefix3)
+# Ek hi PDF: business details + services/price + staff/timing +
+# hours + holidays + common questions. Backend app/services/
+# business_pdf.py hai — native app bhi wahi use karta hai.
+# Purana sirf-price-list draft flow Documents par waisa hi hai;
+# wizard Step 2/3 ab isi poore flow se chalta hai.
+
+@router.get("/onboarding/template.pdf")
+async def onboarding_template_pdf(type: str = "salon") -> Any:
+    """Generic template PDF (public — koi business data nahi).
+
+    Admin ise bhar kar wapas upload karta hai. Galat type par
+    salon template (400 se admin ko rokna sahi nahi)."""
+    from app.services.business_pdf import build_template_pdf
+
+    biz_type = type if type in TYPE_TEMPLATES else "salon"
+    return Response(
+        content=build_template_pdf(biz_type),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition":
+                f'attachment; filename="business-setup-{biz_type}.pdf"',
+        },
+    )
+
+
+async def _business_pdf_draft_page(
+    request: Request, db: AsyncSession, admin: Any, biz: Business,
+    draft: dict[str, Any], err: str | None = None,
+) -> Any:
+    ctx = await _ctx(
+        db, admin, biz,
+        title="PDF check karo",
+        nav="more",
+        extra={
+            "draft": draft,
+            "err": err,
+            "day_keys": DAY_KEYS,
+            "day_labels": DAY_LABELS,
+            "types": list(TYPE_TEMPLATES.keys()),
+            "item_label": _tpl(biz)["item_label"],
+        },
+    )
+    return _templates.TemplateResponse(
+        request, "business_pdf_draft.html", ctx)
+
+
+@router.post("/onboarding/business-pdf")
+async def onboarding_business_pdf_upload(
+    request: Request,
+    file: UploadFile = File(...),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Ek PDF upload -> draft confirm page (SAB editable)."""
+    from app.services.business_pdf import (
+        BusinessPdfError, extract_business_draft,
+    )
+
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/onboarding/business-pdf")
+    if forbidden is not None:
+        return forbidden
+    if file.size is not None and file.size > 10 * 1024 * 1024:
+        return RedirectResponse(
+            url="/dashboard/onboarding?err=File+10+MB+se+badi+hai,+chhoti+file+dalo",
+            status_code=303)
+    raw = await file.read()
+    try:
+        draft = await extract_business_draft(
+            file.filename or "business.pdf", raw,
+            biz_type=biz.type or "salon")
+    except BusinessPdfError as exc:
+        return RedirectResponse(
+            url="/dashboard/onboarding?err=" + quote_plus(str(exc)),
+            status_code=303)
+    return await _business_pdf_draft_page(request, db, admin, biz, draft)
+
+
+def _draft_from_form(form: Any) -> dict[str, Any]:
+    """Confirm page ke editable fields -> draft dict (validate
+    business_pdf.normalize_draft strict karega)."""
+    def values(name: str) -> list[str]:
+        return [str(v) for v in form.getlist(name)]
+
+    services = []
+    names, prices = values("svc_name"), values("svc_price")
+    durations, units = values("svc_duration"), values("svc_unit")
+    for i, name in enumerate(names):
+        if not name.strip():
+            continue
+        services.append({
+            "name": name,
+            "price": prices[i] if i < len(prices) else "",
+            "duration_min": (durations[i] or None)
+            if i < len(durations) else None,
+            "unit": units[i] if i < len(units) else "",
+        })
+    staff = []
+    s_names = values("staff_name")
+    s_services, s_start = values("staff_services"), values("staff_start")
+    s_end = values("staff_end")
+    s_bs, s_be = values("staff_break_start"), values("staff_break_end")
+    s_off = values("staff_weekly_off")
+    for i, name in enumerate(s_names):
+        if not name.strip():
+            continue
+        staff.append({
+            "name": name,
+            "services": s_services[i] if i < len(s_services) else "",
+            "start": (s_start[i] or None) if i < len(s_start) else None,
+            "end": (s_end[i] or None) if i < len(s_end) else None,
+            "break_start": (s_bs[i] or None) if i < len(s_bs) else None,
+            "break_end": (s_be[i] or None) if i < len(s_be) else None,
+            "weekly_off": s_off[i] if i < len(s_off) else "",
+        })
+    hours: dict[str, Any] = {}
+    for day in DAY_KEYS:
+        if form.get(f"hours_{day}_closed"):
+            hours[day] = None
+        else:
+            open_t = str(form.get(f"hours_{day}_open") or "").strip()
+            close_t = str(form.get(f"hours_{day}_close") or "").strip()
+            hours[day] = [open_t, close_t] if open_t and close_t else None
+    closed_dates = []
+    c_dates, c_labels = values("closed_date"), values("closed_label")
+    for i, day_iso in enumerate(c_dates):
+        if day_iso.strip():
+            closed_dates.append({
+                "date": day_iso.strip(),
+                "label": c_labels[i] if i < len(c_labels) else "",
+            })
+    faqs = []
+    questions, answers = values("faq_q"), values("faq_a")
+    for i, question in enumerate(questions):
+        answer = answers[i] if i < len(answers) else ""
+        if question.strip() or answer.strip():
+            faqs.append({"q": question, "a": answer})
+    return {
+        "business": {
+            "name": str(form.get("biz_name") or ""),
+            "type": str(form.get("biz_type") or ""),
+            "audience": str(form.get("audience") or ""),
+            "phone": str(form.get("biz_phone") or ""),
+            "address": str(form.get("biz_address") or ""),
+        },
+        "services": services, "staff": staff, "hours": hours,
+        "closed_dates": closed_dates, "faqs": faqs, "warnings": [],
+    }
+
+
+@router.post("/onboarding/business-pdf/apply")
+async def onboarding_business_pdf_apply(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Confirm: ek transaction me poora setup apply.
+
+    Galat data par wahi confirm page err ke saath wapas (owner ka
+    bhara hua data gayab nahi hota), kuch apply nahi hota."""
+    from app.services.business_pdf import (
+        BusinessPdfError, apply_business_draft, index_faq_document,
+        normalize_draft,
+    )
+
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz,
+        "/dashboard/onboarding/business-pdf/apply")
+    if forbidden is not None:
+        return forbidden
+    form = await request.form()
+    raw_draft = _draft_from_form(form)
+    try:
+        summary = await apply_business_draft(db, biz, admin.id, raw_draft)
+        await db.commit()
+    except BusinessPdfError as exc:
+        await db.rollback()
+        shown = normalize_draft(raw_draft, biz_type=biz.type or "salon")
+        return await _business_pdf_draft_page(
+            request, db, admin, biz, shown, err=str(exc))
+    except Exception:
+        await db.rollback()
+        logger.exception("business pdf apply DB error biz_id=%s", biz.id)
+        shown = normalize_draft(raw_draft, biz_type=biz.type or "salon")
+        return await _business_pdf_draft_page(
+            request, db, admin, biz, shown,
+            err="Save nahi hua, dobara try karo. Kuch aadha apply nahi hua hai.")
+    faq_warning = await index_faq_document(
+        db, biz, summary.get("faq_doc_id"))
+    msg = (
+        f"Setup ho gaya: {summary['services']} price, "
+        f"{summary['staff']} staff, {summary['faqs']} sawal-jawab save ho gaye.")
+    if faq_warning:
+        msg += " " + faq_warning
+    return RedirectResponse(
+        url="/dashboard/onboarding?msg=" + quote_plus(msg),
+        status_code=303)
 
 
 # ------------------------------------------------- Notifications (P10)

@@ -1,8 +1,12 @@
 // Settings — web settings.html hu-bahu section/order/shabd, light-blue.
 // Har save asal mobile API par jata hai; success tick/toast sirf asal
-// safalta par. WhatsApp connect web par hota hai — yahan sirf asal
-// status + saaf note, nakli connect button nahi. Password kabhi
-// log/cache/storage me nahi jata, sirf usi ek API call me rehta hai.
+// safalta par. 27 Dec 2026 fix pack (Prakash points 5-14, 18):
+// chips/toggles tap = auto-save (Save changes gaya), WhatsApp card
+// web jaisa Change number/Remove ke saath, date/time ke liye
+// calendar (Sunday red) + clock picker, sound preview hamesha baje,
+// holiday list upar, staff Activate, har confirm beech wala
+// ConfirmPopup (bottom sheet band). Password kabhi log/cache/
+// storage me nahi jata, sirf usi ek API call me rehta hai.
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,13 +26,21 @@ import {
 
 import { apiRequest, apiUpload, ApiError } from '../../api/client';
 import { useSession } from '../../auth/session';
-import { ActionSheet, useActionError } from '../../components/ActionUi';
+import { useActionError } from '../../components/ActionUi';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
+import {
+  DateTimeField,
+  formatTimeHHMM,
+  parseISODate,
+  parseTimeHHMM,
+  toISODate,
+} from '../../components/DateTimeField';
 import { Badge, ErrorCard, FxSlide, Ini, LoadingCard, NoteLine, PageTitle } from '../../components/DataUi';
 import { FxButton, type FxButtonVariant, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
 import { LANGS, useI18n, type Lang } from '../../i18n';
-import { isSoundOn, playSound, setSoundOn, setSoundVolume, type SoundName } from '../../sound';
+import { isSoundOn, playSound, previewSound, setSoundOn, setSoundVolume, type SoundName } from '../../sound';
 import { colors, fonts, radius } from '../../theme';
 
 // Web app/i18n.py ke settings shabd hu-bahu (mobile i18n me abhi ye
@@ -816,6 +828,30 @@ const EXTRA: Record<string, Record<Lang, string>> = {
   back: { hinglish: 'Peeche', english: 'Back', hindi: 'पीछे' },
   owner_only: { hinglish: 'Sirf owner badal sakta hai', english: 'Only the owner can change this', hindi: 'सिर्फ़ मालिक बदल सकता है' },
   test_chat_sub: { hinglish: 'AI employee ko khud parakho', english: 'Test the AI employee yourself', hindi: 'AI कर्मचारी को ख़ुद परखें' },
+  change_number: { hinglish: 'Number badlo', english: 'Change number', hindi: 'नंबर बदलें' },
+  connect_number: { hinglish: 'Number jodo', english: 'Connect number', hindi: 'नंबर जोड़ें' },
+  number_id_label: { hinglish: 'Meta Phone Number ID', english: 'Meta Phone Number ID', hindi: 'Meta Phone Number ID' },
+  number_id_ph: { hinglish: 'Sirf ank, jaise 123456789012345', english: 'Digits only, e.g. 123456789012345', hindi: 'सिर्फ़ अंक, जैसे 123456789012345' },
+  wa_remove_confirm: {
+    hinglish: 'WhatsApp number hata dein? Iske baad bot is number par jawab nahi de payega.',
+    english: 'Remove the WhatsApp number? The bot will not be able to reply on this number after this.',
+    hindi: 'WhatsApp नंबर हटा दें? इसके बाद बॉट इस नंबर पर जवाब नहीं दे पाएगा।',
+  },
+  choose_date: { hinglish: 'Date chuno', english: 'Choose a date', hindi: 'तारीख़ चुनें' },
+  choose_time: { hinglish: 'Time chuno', english: 'Choose a time', hindi: 'समय चुनें' },
+  add: { hinglish: 'Jodo', english: 'Add', hindi: 'जोड़ें' },
+  activate_staff: { hinglish: 'Staff chalu karo', english: 'Activate staff', hindi: 'स्टाफ़ चालू करें' },
+  break_remove: { hinglish: 'Break hatao', english: 'Remove break', hindi: 'ब्रेक हटाएँ' },
+  voice_sub_live: {
+    hinglish: 'Customer voice bheje to AI voice me jawab de',
+    english: 'When a customer sends a voice note, the AI replies by voice',
+    hindi: 'ग्राहक आवाज़ भेजे तो AI आवाज़ में जवाब दे',
+  },
+  photo_sub_honest: {
+    hinglish: 'Customer photo bheje to AI photo ke saath likha text padhe — band karne par photo nahi liya jayega',
+    english: 'When a customer sends a photo, the AI reads the text written with it — turn off to stop taking photos',
+    hindi: 'ग्राहक फ़ोटो भेजे तो AI पहचाने — यह फ़ीचर अभी चालू नहीं है, इसलिए स्विच नहीं है',
+  },
 };
 
 // --- Defensive data reading: backend field naam thode alag ho sakte
@@ -885,7 +921,6 @@ interface TeamItem {
 }
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export function SettingsScreen({
   onBack,
@@ -947,8 +982,11 @@ export function SettingsScreen({
     return { id: str(o, 'id'), name: str(o, 'name') };
   }).filter((x) => x.id && x.name);
   const unmapped = arr(data.unmapped_services).map(String).filter(Boolean);
-  const closedDays = arr(data.closed_days ?? data.closed_dates).map((r) =>
-    typeof r === 'string' ? { date: r, label: r } : { date: str(obj(r), 'date', 'closed_date'), label: str(obj(r), 'label', 'date', 'closed_date') },
+  // Payload ka asal naam closed_dates_rows hai ({date,label}) —
+  // pehle closed_days padha ja raha tha, isliye added holiday
+  // list me kabhi dikhta hi nahi tha (27 Dec fix).
+  const closedDays = arr(data.closed_dates_rows ?? data.closed_dates).map((r) =>
+    typeof r === 'string' ? { date: r, label: r } : { date: str(obj(r), 'date', 'closed_date'), label: str(obj(r), 'holiday_label', 'label', 'date', 'closed_date') },
   ).filter((x) => x.date);
   const team: TeamItem[] = arr(data.team ?? data.team_logins).map((r) => {
     const o = obj(r);
@@ -980,7 +1018,10 @@ export function SettingsScreen({
   const [discount, setDiscount] = useState(0);
   const [minLead, setMinLead] = useState('0');
   const [bufferMin, setBufferMin] = useState('0');
-  const [newHoliday, setNewHoliday] = useState('');
+  const [newHoliday, setNewHoliday] = useState<Date | null>(null);
+  const [newHolidayLabel, setNewHolidayLabel] = useState('');
+  const [waChangeOpen, setWaChangeOpen] = useState(false);
+  const [waNumberId, setWaNumberId] = useState('');
   const [newStaff, setNewStaff] = useState('');
   const [staffEdits, setStaffEdits] = useState<Record<string, { breakStart: string; breakEnd: string; serviceIds: string[] }>>({});
   const [teamUser, setTeamUser] = useState('');
@@ -993,7 +1034,8 @@ export function SettingsScreen({
   const [sound, setSound] = useState(true);
   const [volume, setVolume] = useState(70);
   const [motion, setMotion] = useState<'full' | 'kam'>('full');
-  const [confirm, setConfirm] = useState<{ title: string; message: string; label: string; run: () => void } | null>(null);
+  const [confirm, setConfirm] = useState<{ message: string; danger?: boolean; run: () => Promise<void> } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const inited = useRef(false);
   useEffect(() => {
@@ -1004,7 +1046,7 @@ export function SettingsScreen({
     setPAddress(str(profile, 'address'));
     setPType(bizType);
     setAudience(str(profile, 'audience') || str(data, 'audience'));
-    setHours(parseHours(data.hours ?? data.working_hours));
+    setHours(parseHours(data.hours_rows ?? data.hours ?? data.working_hours));
     setTg({
       ai: bool(togglesSrc, 'ai_active', 'ai_enabled', 'enabled') ?? true,
       reminder: bool(togglesSrc, 'reminder', 'reminders') ?? true,
@@ -1043,8 +1085,8 @@ export function SettingsScreen({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const lock = useRef(new Set<string>());
   const run = useCallback(
-    async (key: string, fn: () => Promise<void>, successMsg?: string) => {
-      if (lock.current.has(key)) return;
+    async (key: string, fn: () => Promise<void>, successMsg?: string): Promise<boolean> => {
+      if (lock.current.has(key)) return false;
       lock.current.add(key);
       setErrors((e) => ({ ...e, [key]: '' }));
       setBtnState((b) => ({ ...b, [key]: 'busy' }));
@@ -1054,11 +1096,13 @@ export function SettingsScreen({
         showToast(successMsg ?? s('saved'), 'success');
         void qc.invalidateQueries({ queryKey: ['settings'] });
         setTimeout(() => setBtnState((b) => ({ ...b, [key]: 'idle' })), 1000);
+        return true;
       } catch (e) {
         setBtnState((b) => ({ ...b, [key]: 'idle' }));
         const msg = e instanceof ApiError && e.message && e.code === 'validation_error' ? e.message : actionError(e);
         setErrors((prev) => ({ ...prev, [key]: msg }));
         void playSound('error');
+        return false;
       } finally {
         lock.current.delete(key);
       }
@@ -1070,17 +1114,44 @@ export function SettingsScreen({
     void playSound('error');
   };
 
-  const togglesPayload = (next = tg) => ({
-    ai_enabled: next.ai,
-    ai_active: next.ai,
-    reminder: next.reminder,
-    memory: next.memory,
-    approval_alert: next.approval,
-    lead_alert: next.lead,
-    handoff_alert: next.handoff,
-    morning_report: next.morning,
-    notifications: next.approval || next.lead || next.handoff || next.morning,
-  });
+  // Auto-save (point 5/9): chip/toggle tap = turant POST, alag
+  // Save button nahi. Fail ho to purani value wapas dikhegi.
+  const saveToggle = (field: string, key: keyof typeof tg, value: boolean) => {
+    const prev = tg[key];
+    setTg((p) => ({ ...p, [key]: value }));
+    void run(`toggle-${field}`, async () => {
+      await apiRequest('/settings/toggles', { method: 'POST', body: { [field]: value } });
+    }).then((ok) => {
+      if (!ok) setTg((p) => ({ ...p, [key]: prev }));
+    });
+  };
+  const saveChip = (body: Record<string, string>, revert: () => void) => {
+    void run('profile', async () => {
+      await apiRequest('/settings/profile', { method: 'POST', body });
+    }).then((ok) => {
+      if (!ok) revert();
+    });
+  };
+  // Discount stepper / device prefs: har tap par POST na mare,
+  // 600ms ruk kar ek save (auto-save hi hai, Save button nahi).
+  const debounceRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const debounced = (key: string, fn: () => void) => {
+    clearTimeout(debounceRef.current[key]);
+    debounceRef.current[key] = setTimeout(fn, 600);
+  };
+  const saveDevice = (next: { sound?: boolean; volume?: number; motion?: 'full' | 'kam' }) => {
+    const payload = { sound, volume, motion, ...next };
+    void AsyncStorage.multiSet([
+      ['m7.sound_volume', String(payload.volume)],
+      ['m7.motion', payload.motion],
+    ]).catch(() => undefined);
+    if (!isOwner) return;
+    debounced('device', () => {
+      void run('sound', async () => {
+        await apiRequest('/settings/device', { method: 'POST', body: payload });
+      });
+    });
+  };
 
   const scrollRef = useRef<{ scrollTo: (o: { y: number; animated?: boolean }) => void } | null>(null);
   const sectionY = useRef<Record<string, number>>({});
@@ -1101,7 +1172,7 @@ export function SettingsScreen({
   const waWindowOpen = bool(whatsapp, 'window_open', 'is_window_open');
   const failedJobs = num(whatsapp, 'failed_jobs', 'failed_messages') ?? num(data, 'failed_jobs') ?? 0;
   const logoUrl = str(profile, 'logo_url');
-  const weeklyClosed = hours.filter((h) => h.closed).map((h) => h.label).join(', ');
+  const weeklyClosed = str(data, 'weekly_closed_label') || hours.filter((h) => h.closed).map((h) => h.label).join(', ');
 
   const saveBtn = (
     key: string,
@@ -1125,6 +1196,18 @@ export function SettingsScreen({
       <Text style={styles.primaryText}>{label}</Text>
     </FxButton>
   );
+  // Important shabd/number bold (point 4): template ke {x} hisse
+  // ko bold karke baaki text jaisa hai waisa.
+  const boldPart = (template: string, token: string, value: string) => {
+    const [before, after] = template.split(token);
+    return (
+      <>
+        {before}
+        <Text style={styles.boldInk}>{value}</Text>
+        {after ?? ''}
+      </>
+    );
+  };
   const errLine = (key: string) =>
     errors[key] ? (
       <Text style={styles.errorText} accessibilityLiveRegion="polite">{errors[key]}</Text>
@@ -1163,8 +1246,9 @@ export function SettingsScreen({
     value: T,
     onPick: (v: T) => void,
     disabled = false,
+    oneLine = false,
   ) => (
-    <View style={styles.chipRow}>
+    <View style={oneLine ? styles.chipRowOneLine : styles.chipRow}>
       {options.map((o) => {
         const active = o.value === value;
         return (
@@ -1175,15 +1259,15 @@ export function SettingsScreen({
             accessibilityRole="button"
             accessibilityLabel={o.label}
             accessibilityState={{ selected: active, disabled }}
-            style={({ pressed }) => [pressed && !disabled && styles.chipPressed]}
+            style={({ pressed }) => [oneLine && styles.chipFlex, pressed && !disabled && styles.chipPressed]}
           >
             {active ? (
-              <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
-                <Text style={styles.chipTextActive}>{o.label}</Text>
+              <Gradient colors={GRADIENTS.chip} style={[styles.chipActive, oneLine && styles.chipSmall]}>
+                <Text style={[styles.chipTextActive, oneLine && styles.chipTextSmall]} numberOfLines={1}>{o.label}</Text>
               </Gradient>
             ) : (
-              <View style={[styles.chip, disabled && styles.chipDisabled]}>
-                <Text style={styles.chipText}>{o.label}</Text>
+              <View style={[styles.chip, oneLine && styles.chipSmall, disabled && styles.chipDisabled]}>
+                <Text style={[styles.chipText, oneLine && styles.chipTextSmall]} numberOfLines={1}>{o.label}</Text>
               </View>
             )}
           </Pressable>
@@ -1348,7 +1432,11 @@ export function SettingsScreen({
                   {chips(
                     ['salon', 'kirana', 'clinic', 'coaching'].map((v) => ({ value: v, label: v.charAt(0).toUpperCase() + v.slice(1) })),
                     pType,
-                    setPType,
+                    (v) => {
+                      const prev = pType;
+                      setPType(v);
+                      if (v !== prev) saveChip({ biz_type: v }, () => setPType(prev));
+                    },
                     !isOwner,
                   )}
                 </View>
@@ -1363,22 +1451,28 @@ export function SettingsScreen({
                       { value: '', label: s('settings.audience_unset') },
                     ],
                     audience,
-                    setAudience,
+                    (v) => {
+                      const prev = audience;
+                      setAudience(v);
+                      if (v !== prev) saveChip({ audience: v }, () => setAudience(prev));
+                    },
                     !isOwner,
+                    true,
                   )}
                 </View>
                 {errLine('profile')}
-                {isOwner
+                {isOwner && profileEdit
                   ? saveBtn('profile', s('settings.save_changes'), 'confirm', () => {
                       if (!pName.trim()) return fail('profile', s('required'));
                       void run('profile', async () => {
                         await apiRequest('/settings/profile', {
                           method: 'POST',
-                          body: { name: pName.trim(), phone: pPhone.trim(), address: pAddress.trim(), biz_type: pType, audience },
+                          body: { name: pName.trim(), phone: pPhone.trim(), address: pAddress.trim() },
                         });
                       });
                     })
-                  : ownerNote}
+                  : null}
+                {!isOwner ? ownerNote : null}
               </>
             ))}
 
@@ -1387,28 +1481,32 @@ export function SettingsScreen({
                 <View style={styles.row}>
                   <View style={[styles.iconBox, styles.waIcon]}><Ionicons name="logo-whatsapp" size={20} color="#075E54" /></View>
                   <View style={styles.main}>
-                    <Text style={styles.rowTitle}>
-                      {waConnected ? s('settings.wa_connected_title') : waPartial ? s('settings.wa_partial_title') : s('settings.wa_not_connected')}
-                    </Text>
-                    {waConnected && waMasked ? (
+                    <View style={styles.waTitleRow}>
+                      <View style={[styles.waDot, { backgroundColor: waConnected ? '#16A34A' : waPartial ? '#D97706' : '#94A3B8' }]} />
+                      <Text style={styles.waTitle}>
+                        {waConnected ? s('settings.wa_connected_title') : waPartial ? s('settings.wa_partial_title') : s('settings.wa_not_connected')}
+                      </Text>
+                    </View>
+                    {waMasked ? (
                       <Text style={styles.rowSub}>
-                        {s('settings.wa_window_line', {
-                          number: s('settings.wa_number_id', { masked: waMasked }),
-                          state: s(waWindowOpen ? 'settings.wa_open' : 'settings.wa_closed'),
-                        })}
+                        Number ID <Text style={styles.boldInk}>{waMasked}</Text>
+                        {' · '}24h window:{' '}
+                        <Text style={styles.boldInk}>{s(waWindowOpen ? 'settings.wa_open' : 'settings.wa_closed')}</Text>
                       </Text>
                     ) : null}
-                    {waConnected && str(whatsapp, 'last_message_at', 'last_msg', 'last_customer_message') ? (
+                    {str(whatsapp, 'last_message_label') ? (
                       <Text style={styles.rowSub}>
-                        {s('settings.wa_last_msg_line', { when: str(whatsapp, 'last_message_at', 'last_msg', 'last_customer_message') })}
-                        {waWindowOpen && str(whatsapp, 'window_closes', 'window_closes_at')
-                          ? ` · ${s('settings.wa_window_until', { when: str(whatsapp, 'window_closes', 'window_closes_at') })}`
-                          : !waWindowOpen
-                            ? ` · ${s('settings.wa_template_needed')}`
-                            : ''}
+                        {boldPart(s('settings.wa_last_msg_line'), '{when}', str(whatsapp, 'last_message_label'))}
+                        {waWindowOpen && str(whatsapp, 'window_closes_label') ? (
+                          <>
+                            {' · '}
+                            {boldPart(s('settings.wa_window_until'), '{when}', str(whatsapp, 'window_closes_label'))}
+                          </>
+                        ) : !waWindowOpen ? (
+                          <>{' · '}{s('settings.wa_template_needed')}</>
+                        ) : null}
                       </Text>
                     ) : null}
-                    {waPartial && waMasked ? <Text style={styles.rowSub}>{s('settings.wa_number_id', { masked: waMasked })}</Text> : null}
                     {waPartial ? <Text style={styles.rowSub}>{s('settings.wa_partial_sub')}</Text> : null}
                   </View>
                   <Badge
@@ -1419,12 +1517,75 @@ export function SettingsScreen({
                 <View style={[styles.row, styles.rowBorderTop]}>
                   <View style={styles.main}>
                     <Text style={styles.rowTitle}>{s('settings.failed_msgs')}</Text>
-                    <Text style={styles.rowSub}>{failedJobs ? s('settings.failed_some', { n: String(failedJobs) }) : s('settings.failed_none')}</Text>
+                    <Text style={styles.rowSub}>
+                      {failedJobs
+                        ? boldPart(s('settings.failed_some'), '{n}', String(failedJobs))
+                        : s('settings.failed_none')}
+                    </Text>
                   </View>
                   <Badge kind={failedJobs ? 'bad' : 'ok'} label={`${failedJobs} fail`} />
                 </View>
-                <NoteLine icon="information-circle-outline" text={s('wa_web_note')} />
-                <Text style={styles.guideText}>{s('settings.wa_connect_guide')}</Text>
+                {isOwner ? (
+                  <View style={[styles.formBlock, styles.rowBorderTop]}>
+                    <View style={styles.waBtnRow}>
+                      <Pressable
+                        onPress={() => setWaChangeOpen((v) => !v)}
+                        accessibilityRole="button"
+                        accessibilityLabel={waMasked ? s('change_number') : s('connect_number')}
+                        accessibilityState={{ expanded: waChangeOpen }}
+                        style={styles.waBtn}
+                      >
+                        <Text style={styles.waBtnText}>{waMasked ? s('change_number') : s('connect_number')}</Text>
+                      </Pressable>
+                      {waMasked ? (
+                        <Pressable
+                          onPress={() =>
+                            setConfirm({
+                              message: s('wa_remove_confirm'),
+                              danger: true,
+                              run: async () => {
+                                await run('wa-remove', async () => {
+                                  await apiRequest('/settings/whatsapp-disconnect', { method: 'POST', body: {} });
+                                });
+                              },
+                            })
+                          }
+                          accessibilityRole="button"
+                          accessibilityLabel={s('settings.remove')}
+                          style={styles.waBtn}
+                        >
+                          <Text style={styles.waBtnText}>{s('settings.remove')}</Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
+                    {waChangeOpen ? (
+                      <>
+                        {field(s('number_id_label'), waNumberId, setWaNumberId, {
+                          placeholder: s('number_id_ph'),
+                          keyboard: 'numeric',
+                          maxLength: 20,
+                        })}
+                        <Text style={styles.rowSub}>{s('settings.wa_connect_guide')}</Text>
+                        {errLine('wa-connect')}
+                        {saveBtn('wa-connect', waMasked ? s('change_number') : s('connect_number'), 'confirm', () => {
+                          const id = waNumberId.trim();
+                          if (!/^\d{8,20}$/.test(id)) return fail('wa-connect', s('number_id_ph'));
+                          void run('wa-connect', async () => {
+                            await apiRequest('/settings/whatsapp-connect', {
+                              method: 'POST',
+                              body: { wa_phone_number_id: id },
+                            });
+                            setWaNumberId('');
+                            setWaChangeOpen(false);
+                          });
+                        })}
+                      </>
+                    ) : null}
+                    {errLine('wa-remove')}
+                  </View>
+                ) : (
+                  ownerNote
+                )}
               </>
             ))}
 
@@ -1436,25 +1597,29 @@ export function SettingsScreen({
                     {isOwner ? (
                       <>
                         <View style={styles.hoursInputs}>
-                          <TextInput
-                            value={h.open}
-                            editable={!h.closed}
-                            onChangeText={(v) => setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, open: v } : r)))}
-                            accessibilityLabel={`${h.label} open`}
-                            style={[styles.timeInput, h.closed && styles.inputDisabled]}
-                            maxLength={5}
-                            keyboardType="numbers-and-punctuation"
-                          />
+                          <View style={styles.hoursField}>
+                            <DateTimeField
+                              mode="time"
+                              value={parseTimeHHMM(h.open)}
+                              placeholder={s('choose_time')}
+                              disabled={h.closed}
+                              onChange={(d) =>
+                                setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, open: formatTimeHHMM(d) } : r)))
+                              }
+                            />
+                          </View>
                           <Text style={styles.rowSub}>–</Text>
-                          <TextInput
-                            value={h.close}
-                            editable={!h.closed}
-                            onChangeText={(v) => setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, close: v } : r)))}
-                            accessibilityLabel={`${h.label} close`}
-                            style={[styles.timeInput, h.closed && styles.inputDisabled]}
-                            maxLength={5}
-                            keyboardType="numbers-and-punctuation"
-                          />
+                          <View style={styles.hoursField}>
+                            <DateTimeField
+                              mode="time"
+                              value={parseTimeHHMM(h.close)}
+                              placeholder={s('choose_time')}
+                              disabled={h.closed}
+                              onChange={(d) =>
+                                setHours((rows) => rows.map((r) => (r.key === h.key ? { ...r, close: formatTimeHHMM(d) } : r)))
+                              }
+                            />
+                          </View>
                           {h.half ? <Text style={styles.halfChip}>{s('settings.half_day')}</Text> : null}
                         </View>
                         <Text style={styles.hoursState}>{s(h.closed ? 'settings.closed_day' : 'settings.open_day')}</Text>
@@ -1497,25 +1662,28 @@ export function SettingsScreen({
                 {toggleRow('flash-outline', s('settings.ai_on'), s('settings.ai_on_sub'), tg.ai, (v) => {
                   if (!v) {
                     setConfirm({
-                      title: t('common.confirm_title'),
                       message: s('settings.ai_off_confirm'),
-                      label: t('common.confirm_yes'),
-                      run: () => setTg((p) => ({ ...p, ai: false })),
+                      run: async () => saveToggle('ai_enabled', 'ai', false),
                     });
-                  } else setTg((p) => ({ ...p, ai: true }));
+                  } else saveToggle('ai_enabled', 'ai', true);
                 })}
                 <View style={styles.rowBorderTop}>
-                  {toggleRow('notifications-outline', s('settings.reminder_title'), s('settings.reminder_sub', { action: ({ salon: 'Booking', clinic: 'Appointment', coaching: 'Admission', kirana: 'Order' } as Record<string, string>)[bizType] ?? 'Booking' }), tg.reminder, (v) => setTg((p) => ({ ...p, reminder: v })))}
+                  {toggleRow('notifications-outline', s('settings.reminder_title'), s('settings.reminder_sub', { action: ({ salon: 'Booking', clinic: 'Appointment', coaching: 'Admission', kirana: 'Order' } as Record<string, string>)[bizType] ?? 'Booking' }), tg.reminder, (v) => saveToggle('reminder', 'reminder', v))}
                 </View>
                 <View style={styles.rowBorderTop}>
-                  {toggleRow('refresh-outline', s('settings.memory_title'), s('settings.memory_sub'), tg.memory, (v) => setTg((p) => ({ ...p, memory: v })))}
+                  {toggleRow('refresh-outline', s('settings.memory_title'), s('settings.memory_sub'), tg.memory, (v) => saveToggle('memory', 'memory', v))}
                 </View>
-                <View style={styles.comingHead}>
-                  <Text style={styles.rowTitle}>{s('settings.coming_soon')}</Text>
-                  <Text style={styles.rowSub}>{s('settings.coming_soon_sub')}</Text>
+                {/* Voice feature asal me live hai (STT+TTS, worker
+                    jobs.py) — asli toggle, auto-save. Photo
+                    samajhna abhi live nahi (sirf caption padhta
+                    hai, vision nahi) — fake switch nahi, saaf
+                    line hai. Backend truth report me. */}
+                <View style={styles.rowBorderTop}>
+                  {toggleRow('mic-outline', s('settings.voice_title'), s('voice_sub_live'), tg.voice, (v) => saveToggle('voice', 'voice', v))}
                 </View>
-                <View style={styles.rowOff}>{toggleRow('mic-outline', s('settings.voice_title'), s('settings.voice_sub'), tg.voice, null)}</View>
-                <View style={[styles.rowBorderTop, styles.rowOff]}>{toggleRow('image-outline', s('settings.photo_title'), s('settings.photo_sub'), tg.photo, null)}</View>
+                <View style={styles.rowBorderTop}>
+                  {toggleRow('image-outline', s('settings.photo_title'), s('photo_sub_honest'), tg.photo, (v) => saveToggle('photo', 'photo', v))}
+                </View>
                 <View style={[styles.row, styles.rowBorderTop]}>
                   <View style={styles.iconBox}><Ionicons name="pricetag-outline" size={19} color={colors.accentDeep} /></View>
                   <View style={styles.main}>
@@ -1524,11 +1692,11 @@ export function SettingsScreen({
                   </View>
                   {isOwner ? (
                     <View style={styles.stepper}>
-                      <Pressable onPress={() => setDiscount((d) => Math.max(0, d - 50))} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
+                      <Pressable onPress={() => { const v = Math.max(0, discount - 50); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
                         <Text style={styles.stepText}>−</Text>
                       </Pressable>
                       <Text style={styles.stepVal}>₹{discount}</Text>
-                      <Pressable onPress={() => setDiscount((d) => d + 50)} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
+                      <Pressable onPress={() => { const v = discount + 50; setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
                         <Text style={styles.stepText}>+</Text>
                       </Pressable>
                     </View>
@@ -1541,17 +1709,7 @@ export function SettingsScreen({
                   <Text style={[styles.rowSub, styles.main]}>{s('settings.reply_language_note')}</Text>
                 </View>
                 {errLine('ai')}
-                {isOwner
-                  ? saveBtn('ai', s('settings.save_changes'), 'liquid', () => {
-                      void run('ai', async () => {
-                        await apiRequest('/settings/toggles', { method: 'POST', body: togglesPayload() });
-                        await apiRequest('/settings/discount', {
-                          method: 'POST',
-                          body: { discount_limit_inr: discount, discount_limit: discount },
-                        });
-                      });
-                    })
-                  : ownerNote}
+                {!isOwner ? ownerNote : null}
               </>
             ))}
 
@@ -1600,18 +1758,12 @@ export function SettingsScreen({
 
             {section('sec-notif', t('notifications.title'), undefined, idx++, (
               <>
-                {toggleRow('checkmark-circle-outline', s('settings.approval_alert'), s('settings.approval_alert_sub'), tg.approval, (v) => setTg((p) => ({ ...p, approval: v })))}
-                <View style={styles.rowBorderTop}>{toggleRow('people-outline', s('settings.lead_alert'), s('settings.lead_alert_sub'), tg.lead, (v) => setTg((p) => ({ ...p, lead: v })))}</View>
-                <View style={styles.rowBorderTop}>{toggleRow('chatbubble-outline', s('settings.handoff_alert'), s('settings.handoff_alert_sub'), tg.handoff, (v) => setTg((p) => ({ ...p, handoff: v })))}</View>
-                <View style={styles.rowBorderTop}>{toggleRow('sunny-outline', s('settings.morning_report'), s('morning_sub'), tg.morning, (v) => setTg((p) => ({ ...p, morning: v })))}</View>
+                {toggleRow('checkmark-circle-outline', s('settings.approval_alert'), s('settings.approval_alert_sub'), tg.approval, (v) => saveToggle('approval_alert', 'approval', v))}
+                <View style={styles.rowBorderTop}>{toggleRow('people-outline', s('settings.lead_alert'), s('settings.lead_alert_sub'), tg.lead, (v) => saveToggle('lead_alert', 'lead', v))}</View>
+                <View style={styles.rowBorderTop}>{toggleRow('chatbubble-outline', s('settings.handoff_alert'), s('settings.handoff_alert_sub'), tg.handoff, (v) => saveToggle('handoff_alert', 'handoff', v))}</View>
+                <View style={styles.rowBorderTop}>{toggleRow('sunny-outline', s('settings.morning_report'), s('morning_sub'), tg.morning, (v) => saveToggle('morning_report', 'morning', v))}</View>
                 {errLine('notif')}
-                {isOwner
-                  ? saveBtn('notif', s('settings.save_changes'), 'tap', () => {
-                      void run('notif', async () => {
-                        await apiRequest('/settings/toggles', { method: 'POST', body: togglesPayload() });
-                      });
-                    })
-                  : ownerNote}
+                {!isOwner ? ownerNote : null}
               </>
             ))}
 
@@ -1628,6 +1780,7 @@ export function SettingsScreen({
                     onValueChange={(v) => {
                       setSound(v);
                       void setSoundOn(v);
+                      saveDevice({ sound: v });
                     }}
                     trackColor={{ false: '#D4D4D8', true: colors.brand }}
                     thumbColor="#fff"
@@ -1643,11 +1796,11 @@ export function SettingsScreen({
                     </View>
                   </View>
                   <View style={styles.stepper}>
-                    <Pressable onPress={() => setVolume((v) => Math.max(0, v - 10))} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
+                    <Pressable onPress={() => { const v = Math.max(0, volume - 10); setVolume(v); void setSoundVolume(v); saveDevice({ volume: v }); }} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
                       <Text style={styles.stepText}>−</Text>
                     </Pressable>
                     <Text style={styles.stepVal}>{volume}%</Text>
-                    <Pressable onPress={() => setVolume((v) => Math.min(100, v + 10))} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
+                    <Pressable onPress={() => { const v = Math.min(100, volume + 10); setVolume(v); void setSoundVolume(v); saveDevice({ volume: v }); }} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
                       <Text style={styles.stepText}>+</Text>
                     </Pressable>
                   </View>
@@ -1662,7 +1815,8 @@ export function SettingsScreen({
                       ['handoff', 'settings.snd_handoff'], ['error', 'settings.snd_error'],
                       ['order', 'settings.snd_order'], ['report', 'settings.snd_report'],
                     ] as [SoundName, string][]).map(([name, key]) => (
-                      <Pressable key={name} onPress={() => void playSound(name, true)} accessibilityRole="button" accessibilityLabel={s(key)} style={styles.chip}>
+                      <Pressable key={name} onPress={() => void previewSound(name, volume)} accessibilityRole="button" accessibilityLabel={s(key)} style={[styles.chip, styles.soundChip]}>
+                        <Ionicons name="play-circle-outline" size={17} color={colors.brandDeep} />
                         <Text style={styles.chipText}>{s(key)}</Text>
                       </Pressable>
                     ))}
@@ -1680,26 +1834,13 @@ export function SettingsScreen({
                       { value: 'kam' as const, label: s('settings.motion_less') },
                     ],
                     motion,
-                    setMotion,
+                    (v) => {
+                      setMotion(v);
+                      saveDevice({ motion: v });
+                    },
                   )}
                 </View>
                 {errLine('sound')}
-                {saveBtn('sound', s('settings.save_changes'), 'elastic', () => {
-                  void run('sound', async () => {
-                    await AsyncStorage.multiSet([
-                      ['m7.sound_volume', String(volume)],
-                      ['m7.motion', motion],
-                    ]);
-                    await setSoundOn(sound);
-                    await setSoundVolume(volume);
-                    if (isOwner) {
-                      await apiRequest('/settings/device', {
-                        method: 'POST',
-                        body: { sound, volume, motion },
-                      });
-                    }
-                  });
-                })}
               </>
             ))}
 
@@ -1735,49 +1876,78 @@ export function SettingsScreen({
             {section('sec-holiday', s('settings.special_holiday'), s('settings.weekly_closed_hint'), idx++, (
               <>
                 {closedDays.length ? (
-                  closedDays.map((cd, i) => (
-                    <View key={cd.date} style={[styles.row, i > 0 && styles.rowBorderTop]}>
-                      <View style={styles.main}>
-                        <Text style={styles.rowTitle}>{cd.label}</Text>
-                        <Text style={styles.rowSub}>{s('settings.special_holiday_row')}</Text>
+                  closedDays.map((cd, i) => {
+                    const d = parseISODate(cd.date);
+                    const dayName = d
+                      ? ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][d.getDay()]
+                      : '';
+                    return (
+                      <View key={cd.date} style={[styles.row, i > 0 && styles.rowBorderTop]}>
+                        <View style={[styles.iconBox, styles.waIcon]}>
+                          <Ionicons name="calendar-outline" size={19} color={colors.accentDeep} />
+                        </View>
+                        <View style={styles.main}>
+                          <Text style={styles.rowTitle}>
+                            {cd.label}
+                            {dayName ? (
+                              <Text style={dayName === 'Sunday' ? styles.sundayBold : styles.boldInk}>
+                                {' · '}{dayName}
+                              </Text>
+                            ) : null}
+                          </Text>
+                          <Text style={styles.rowSub}>{s('settings.special_holiday_row')}</Text>
+                        </View>
+                        {isOwner ? (
+                          <Pressable
+                            onPress={() =>
+                              void run(`holiday-${cd.date}`, async () => {
+                                await apiRequest('/settings/closed-dates/remove', {
+                                  method: 'POST',
+                                  body: { closed_date: cd.date },
+                                });
+                              })
+                            }
+                            accessibilityRole="button"
+                            accessibilityLabel={`${s('settings.remove')} ${cd.label}`}
+                            style={styles.editBtn}
+                          >
+                            <Text style={styles.editText}>{s('settings.remove')}</Text>
+                          </Pressable>
+                        ) : null}
                       </View>
-                      {isOwner ? (
-                        <Pressable
-                          onPress={() =>
-                            void run(`holiday-${cd.date}`, async () => {
-                              await apiRequest('/settings/closed-dates/remove', {
-                                method: 'POST',
-                                body: { closed_date: cd.date },
-                              });
-                            })
-                          }
-                          accessibilityRole="button"
-                          accessibilityLabel={`${s('settings.remove')} ${cd.label}`}
-                          style={styles.editBtn}
-                        >
-                          <Text style={styles.editText}>{s('settings.remove')}</Text>
-                        </Pressable>
-                      ) : null}
-                    </View>
-                  ))
+                    );
+                  })
                 ) : (
-                  <View style={styles.formBlock}>
-                    <Text style={styles.emptyBig}>{s('settings.no_special_holiday')}</Text>
-                    {weeklyClosed ? <Text style={styles.rowSub}>{s('settings.weekly_closed_prefix')} {weeklyClosed}</Text> : null}
+                  <View style={styles.holidayEmpty}>
+                    <Text style={styles.holidayEmptyTitle}>{s('settings.no_special_holiday')}</Text>
+                    {weeklyClosed ? (
+                      <Text style={styles.holidayEmptySub}>
+                        {s('settings.weekly_closed_prefix')}{' '}
+                        <Text style={styles.boldInk}>{weeklyClosed}</Text>
+                      </Text>
+                    ) : null}
                   </View>
                 )}
                 {isOwner ? (
-                  <View style={[styles.formBlock, styles.rowBorderTop]}>
-                    {field(s('settings.add_special_holiday'), newHoliday, setNewHoliday, { placeholder: 'YYYY-MM-DD' })}
+                  <View style={[styles.formBlock, styles.rowBorderTop, styles.holidayAdd]}>
+                    <Text style={styles.rowTitle}>{s('settings.add_special_holiday')}</Text>
+                    <DateTimeField
+                      mode="date"
+                      value={newHoliday}
+                      placeholder={s('choose_date')}
+                      onChange={setNewHoliday}
+                    />
+                    <TextInput value={newHolidayLabel} onChangeText={setNewHolidayLabel} placeholder="Holiday ka naam (jaise Christmas)" placeholderTextColor={colors.faint} style={styles.input} />
                     {errLine('holiday')}
                     {saveBtn('holiday', s('settings.add_special_holiday'), 'magnetic', () => {
-                      if (!DATE_RE.test(newHoliday.trim())) return fail('holiday', s('bad_date'));
+                      if (!newHoliday) return fail('holiday', s('choose_date'));
                       void run('holiday', async () => {
                         await apiRequest('/settings/closed-dates', {
                           method: 'POST',
-                          body: { closed_date: newHoliday.trim() },
+                          body: { closed_date: toISODate(newHoliday), label: newHolidayLabel.trim() || undefined },
                         });
-                        setNewHoliday('');
+                        setNewHoliday(null);
+                        setNewHolidayLabel('');
                       });
                     })}
                   </View>
@@ -1859,9 +2029,35 @@ export function SettingsScreen({
                           <View style={[styles.formBlock, styles.rowBorderTop]}>
                             <Text style={styles.rowTitle}>{s('settings.break_title', { name: st.name })}</Text>
                             <View style={styles.twoCol}>
-                              <View style={styles.col}>{field(s('settings.break_start_label'), edit.breakStart, (v) => setEdit({ breakStart: v }), { placeholder: 'HH:MM' })}</View>
-                              <View style={styles.col}>{field(s('settings.break_end'), edit.breakEnd, (v) => setEdit({ breakEnd: v }), { placeholder: 'HH:MM' })}</View>
+                              <View style={styles.col}>
+                                <DateTimeField
+                                  mode="time"
+                                  label={s('settings.break_start_label')}
+                                  value={parseTimeHHMM(edit.breakStart)}
+                                  placeholder={s('choose_time')}
+                                  onChange={(d) => setEdit({ breakStart: formatTimeHHMM(d) })}
+                                />
+                              </View>
+                              <View style={styles.col}>
+                                <DateTimeField
+                                  mode="time"
+                                  label={s('settings.break_end')}
+                                  value={parseTimeHHMM(edit.breakEnd)}
+                                  placeholder={s('choose_time')}
+                                  onChange={(d) => setEdit({ breakEnd: formatTimeHHMM(d) })}
+                                />
+                              </View>
                             </View>
+                            {edit.breakStart || edit.breakEnd ? (
+                              <Pressable
+                                onPress={() => setEdit({ breakStart: '', breakEnd: '' })}
+                                accessibilityRole="button"
+                                accessibilityLabel={s('break_remove')}
+                                style={styles.editBtn}
+                              >
+                                <Text style={styles.editText}>{s('break_remove')}</Text>
+                              </Pressable>
+                            ) : null}
                             <Text style={styles.rowSub}>{s('settings.break_note')}</Text>
                             {errLine(`staff-break-${st.id}`)}
                             {saveBtn(`staff-break-${st.id}`, s('settings.break_save'), 'border', () => {
@@ -1881,16 +2077,15 @@ export function SettingsScreen({
                               <Pressable
                                 onPress={() =>
                                   setConfirm({
-                                    title: t('common.confirm_title'),
                                     message: s('settings.staff_deactivate_confirm', { name: st.name }),
-                                    label: s('settings.staff_deactivate'),
-                                    run: () =>
-                                      void run(`staff-del-${st.id}`, async () => {
+                                    run: async () => {
+                                      await run(`staff-del-${st.id}`, async () => {
                                         await apiRequest(`/settings/staff/${st.id}/deactivate`, {
                                           method: 'POST',
-                                          body: { active: false },
+                                          body: {},
                                         });
-                                      }),
+                                      });
+                                    },
                                   })
                                 }
                                 accessibilityRole="button"
@@ -1899,7 +2094,24 @@ export function SettingsScreen({
                               >
                                 <Text style={styles.dangerText}>{s('settings.staff_deactivate')}</Text>
                               </Pressable>
-                            ) : null}
+                            ) : (
+                              <Pressable
+                                onPress={() =>
+                                  void run(`staff-act-${st.id}`, async () => {
+                                    await apiRequest(`/settings/staff/${st.id}/activate`, {
+                                      method: 'POST',
+                                      body: {},
+                                    });
+                                  })
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={`${s('activate_staff')} ${st.name}`}
+                                style={styles.activateBtn}
+                              >
+                                <Text style={styles.activateText}>{s('activate_staff')}</Text>
+                              </Pressable>
+                            )}
+                            {errLine(`staff-act-${st.id}`)}
                             {errLine(`staff-del-${st.id}`)}
                           </View>
                         ) : null}
@@ -1978,13 +2190,13 @@ export function SettingsScreen({
                           <Pressable
                             onPress={() =>
                               setConfirm({
-                                title: t('common.confirm_title'),
                                 message: s('team_remove_confirm', { username: acc.username }),
-                                label: s('settings.remove_access'),
-                                run: () =>
-                                  void run(`team-del-${acc.id}`, async () => {
+                                danger: true,
+                                run: async () => {
+                                  await run(`team-del-${acc.id}`, async () => {
                                     await apiRequest(`/settings/team-logins/${acc.id}/delete`, { method: 'POST', body: {} });
-                                  }),
+                                  });
+                                },
                               })
                             }
                             accessibilityRole="button"
@@ -2086,13 +2298,26 @@ export function SettingsScreen({
           </>
         ) : null}
       </ScrollView>
-      <ActionSheet
+      <ConfirmPopup
         visible={!!confirm}
-        title={confirm?.title ?? ''}
-        message={confirm?.message}
-        options={confirm ? [{ label: confirm.label, danger: true, onPress: confirm.run }] : []}
+        title={t('common.confirm_title')}
+        message={confirm?.message ?? ''}
+        confirmLabel={t('common.confirm_yes')}
         cancelLabel={t('common.confirm_no')}
-        onClose={() => setConfirm(null)}
+        danger={confirm?.danger}
+        busy={confirmBusy}
+        onConfirm={() => {
+          if (!confirm || confirmBusy) return;
+          setConfirmBusy(true);
+          void confirm
+            .run()
+            .catch(() => undefined)
+            .finally(() => {
+              setConfirmBusy(false);
+              setConfirm(null);
+            });
+        }}
+        onCancel={() => setConfirm(null)}
       />
     </View>
   );
@@ -2133,7 +2358,7 @@ const styles = StyleSheet.create({
   chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
   chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
   fieldWrap: { gap: 5 },
-  fieldLabel: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.ink2 },
+  fieldLabel: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.ink2 },
   input: { minHeight: 48, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 13, fontFamily: fonts.body, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
   inputDisabled: { backgroundColor: colors.surface2, color: colors.muted },
   guideText: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C', paddingHorizontal: 13, paddingBottom: 11 },
@@ -2163,6 +2388,26 @@ const styles = StyleSheet.create({
   btnDisabled: { opacity: 0.55 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
+  chipRowOneLine: { flexDirection: 'row', flexWrap: 'nowrap', gap: 6 },
+  chipFlex: { flex: 1 },
+  chipSmall: { paddingHorizontal: 4, minHeight: 44, alignItems: 'center' },
+  chipTextSmall: { fontSize: 12 },
+  boldInk: { fontFamily: fonts.bodyBold, color: colors.ink2 },
+  sundayBold: { fontFamily: fonts.bodyBold, color: '#DC2626' },
+  waTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  waDot: { width: 11, height: 11, borderRadius: 6 },
+  waTitle: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.ink2 },
+  waBtnRow: { flexDirection: 'row', gap: 10 },
+  waBtn: { minHeight: 50, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  waBtnText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
+  hoursField: { flex: 1, minWidth: 104 },
+  soundChip: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  holidayEmpty: { alignItems: 'center', paddingHorizontal: 13, paddingVertical: 22, gap: 4 },
+  holidayEmptyTitle: { fontFamily: fonts.bodyBold, fontSize: 16.5, color: colors.brandInk, textAlign: 'center' },
+  holidayEmptySub: { fontFamily: fonts.body, fontSize: 13.5, color: '#45698C', textAlign: 'center' },
+  holidayAdd: { backgroundColor: colors.surface2 },
+  activateBtn: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 18, borderRadius: 12, borderWidth: 1.5, borderColor: '#86EFAC', backgroundColor: '#F0FDF4' },
+  activateText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#15803D' },
   logoutBtn: { minHeight: 52, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   logoutText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
 });

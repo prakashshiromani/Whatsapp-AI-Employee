@@ -30,7 +30,7 @@
     <div class="type-block">
       <b>{{ t('settings.audience') }}</b>
       <span class="type-sub">{{ t('settings.audience_sub') }}</span>
-      <span class="type-chips">
+      <span class="type-chips audience-chips">
         <label class="chip{% if audience == 'mens' %} active{% endif %}"><input type="radio" name="audience" value="mens" {% if audience == 'mens' %}checked{% endif %}>{{ t('settings.audience_mens') }}</label>
         <label class="chip{% if audience == 'womens' %} active{% endif %}"><input type="radio" name="audience" value="womens" {% if audience == 'womens' %}checked{% endif %}>{{ t('settings.audience_womens') }}</label>
         <label class="chip{% if audience == 'both' %} active{% endif %}"><input type="radio" name="audience" value="both" {% if audience == 'both' %}checked{% endif %}>{{ t('settings.audience_both') }}</label>
@@ -44,14 +44,17 @@
 </section>
 
 <section class="wizard-step" data-step="2"{% if wizard_step|default(1) != 2 %} hidden{% endif %}>
-  <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step2_title') }}</h2>
+  <h2 class="ob-step-title" tabindex="-1">Ek PDF me poori business details</h2>
   <div class="ob-file-card">
     <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
-    <span class="set-main"><b>{{ t('onboarding.step2_card_title') }}</b><span>{{ t('onboarding.step2_card_sub') }}</span></span>
+    <span class="set-main"><b>Ek hi PDF upload karo — sab set ho jayega</b><span><b>{{ tpl.item_label }}</b>, <b>staff aur unka time</b>, <b>working hours</b>, <b>holidays</b> aur <b>common questions</b> — sab ek PDF me likh kar upload karo. Agli screen par sab check karke confirm karoge, phir app khud usi hisaab se set ho jayega.</span></span>
   </div>
-  <a class="btn-primary btn-block" href="/dashboard/documents">{{ t('onboarding.step2_choose_file') }}</a>
-  <p class="ob-return-line">{{ t('onboarding.step2_return_line') }} <a href="/dashboard/onboarding">{{ t('onboarding.step2_return_link') }}</a></p>
-  <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('onboarding.step2_note') }}</span></div>
+  <a class="btn-ghost btn-block" href="/dashboard/onboarding/template.pdf?type={{ biz_type }}">Template PDF download karo (bharne ke liye)</a>
+  <form method="post" action="/dashboard/onboarding/business-pdf" enctype="multipart/form-data" style="margin-top:12px;">
+    <label class="field"><span>Business details wali PDF chuno (zyada se zyada 10 MB)</span><input type="file" name="file" accept="application/pdf,.pdf" required></label>
+    <button class="btn-primary btn-block" type="submit">PDF padho aur check karo</button>
+  </form>
+  <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>Confirm kiye bina kuch live nahi hota. Sirf price list dalni hai to <a href="/dashboard/documents">Documents</a> se purana raasta bhi hai.</span></div>
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="1">← {{ t('onboarding.back') }}</button>
     <button type="button" class="btn-primary wizard-next" data-next="3">{{ t('onboarding.next') }}</button>
@@ -59,21 +62,23 @@
 </section>
 
 <section class="wizard-step" data-step="3"{% if wizard_step|default(1) != 3 %} hidden{% endif %}>
-  <h2 class="ob-step-title" tabindex="-1">{{ t('onboarding.step3_title') }}</h2>
+  <h2 class="ob-step-title" tabindex="-1">Draft check karo — sab kuch</h2>
   {% if draft_panel %}
-  <p class="small muted">{{ t('onboarding.step3_text') }}</p>
+  <p class="small muted">Price list ka draft taiyaar hai. Poori details (staff, timing, hours, sawal-jawab) ke liye Step 2 se ek PDF upload karo — wahan sab ek saath confirm hoga.</p>
   {% with draft=draft_panel, next_url='/dashboard/onboarding' %}
   {% include "_draft_panel.html" %}
   {% endwith %}
-  <div class="ob-note"><span>{{ t('onboarding.step3_note') }}</span></div>
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="2">← {{ t('onboarding.back') }}</button>
     <button type="button" class="btn-primary wizard-next" data-next="4">{{ t('onboarding.next') }}</button>
   </div>
   {% else %}
-  <p class="small muted">{{ t('onboarding.step3_no_price_line') }}</p>
-  <a class="btn-ghost btn-block" href="/dashboard/documents">{{ t('onboarding.step3_upload_link') }}</a>
-  <p class="ob-return-line">{{ t('onboarding.step2_return_line') }} <a href="/dashboard/onboarding">{{ t('onboarding.step2_return_link') }}</a></p>
+  <p class="small muted">PDF upload karte hi yahan <b>staff members</b>, <b>services aur price</b>, <b>hours</b> aur <b>sawal-jawab</b> — sab check karke badal sakte ho. Confirm par poora app ek saath set ho jayega.</p>
+  <form method="post" action="/dashboard/onboarding/business-pdf" enctype="multipart/form-data">
+    <label class="field"><span>Business details wali PDF chuno</span><input type="file" name="file" accept="application/pdf,.pdf" required></label>
+    <button class="btn-primary btn-block" type="submit">PDF padho aur check karo</button>
+  </form>
+  <a class="btn-ghost btn-block" href="/dashboard/onboarding/template.pdf?type={{ biz_type }}" style="margin-top:10px;">Template PDF download karo</a>
   <div class="ob-foot">
     <button type="button" class="ob-back wizard-back" data-back="2">← {{ t('onboarding.back') }}</button>
     <button type="button" class="btn-primary" data-goto="4">{{ t('onboarding.step3_skip') }}</button>

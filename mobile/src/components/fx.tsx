@@ -5,17 +5,57 @@
 // fxBadge  — badge 1.5x bounce, .45s
 // aiPulse  — AI dot ke aas-paas halki ring phailti hai, 2.2s loop
 // button:active — dabane par scale .96
-import { useEffect, useRef, type ReactNode } from 'react';
-import { Animated, Easing, Pressable, StyleSheet, View, type ViewStyle } from 'react-native';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  AccessibilityInfo,
+  Animated,
+  Easing,
+  Pressable,
+  StyleSheet,
+  View,
+  type ViewStyle,
+} from 'react-native';
+
+// Phone ki "reduce motion" setting on ho to animation band —
+// content seedha dikhe (UI/UX Pro Max pre-delivery checklist).
+function useReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    AccessibilityInfo.isReduceMotionEnabled()
+      .then((v) => {
+        if (alive) setReduced(v);
+      })
+      .catch(() => undefined);
+    const sub = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduced);
+    return () => {
+      alive = false;
+      sub.remove();
+    };
+  }, []);
+  return reduced;
+}
 
 const EASE = Easing.bezier(0.2, 0.8, 0.3, 1);
 
 export function FxScreen({ children, style }: { children: ReactNode; style?: ViewStyle }) {
   const v = useRef(new Animated.Value(0)).current;
+  const reduced = useReducedMotion();
   useEffect(() => {
+    if (reduced) {
+      v.setValue(1);
+      return;
+    }
     v.setValue(0);
-    Animated.timing(v, { toValue: 1, duration: 320, easing: EASE, useNativeDriver: true }).start();
-  }, [v]);
+    const anim = Animated.timing(v, {
+      toValue: 1,
+      duration: 320,
+      easing: EASE,
+      useNativeDriver: true,
+    });
+    anim.start();
+    return () => anim.stop();
+  }, [v, reduced]);
   return (
     <Animated.View
       style={[
@@ -42,7 +82,12 @@ export function FxSlide({
   style?: ViewStyle;
 }) {
   const v = useRef(new Animated.Value(0)).current;
+  const reduced = useReducedMotion();
   useEffect(() => {
+    if (reduced) {
+      v.setValue(1);
+      return;
+    }
     const anim = Animated.timing(v, {
       toValue: 1,
       duration: 300,
@@ -52,7 +97,7 @@ export function FxSlide({
     });
     anim.start();
     return () => anim.stop();
-  }, [v, index]);
+  }, [v, index, reduced]);
   // Step 6: lambi list me 8vi row ke baad animation nahi —
   // har row par Animated.View scroll ko bhari karta tha.
   // Pehli rows ka stagger waisa hi dikhta hai.
@@ -74,12 +119,19 @@ export function FxSlide({
 
 export function FxPop({ children, style }: { children: ReactNode; style?: ViewStyle }) {
   const v = useRef(new Animated.Value(0)).current;
+  const reduced = useReducedMotion();
   useEffect(() => {
-    Animated.sequence([
+    if (reduced) {
+      v.setValue(1);
+      return;
+    }
+    const anim = Animated.sequence([
       Animated.timing(v, { toValue: 1.03, duration: 200, easing: Easing.out(Easing.quad), useNativeDriver: true }),
       Animated.timing(v, { toValue: 1, duration: 120, easing: EASE, useNativeDriver: true }),
-    ]).start();
-  }, [v]);
+    ]);
+    anim.start();
+    return () => anim.stop();
+  }, [v, reduced]);
   return (
     <Animated.View
       style={[
@@ -100,13 +152,15 @@ export function FxPop({ children, style }: { children: ReactNode; style?: ViewSt
 
 export function AiPulseDot({ color = '#38BDF8', size = 7 }: { color?: string; size?: number }) {
   const v = useRef(new Animated.Value(0)).current;
+  const reduced = useReducedMotion();
   useEffect(() => {
+    if (reduced) return;
     const loop = Animated.loop(
       Animated.timing(v, { toValue: 1, duration: 2200, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
     );
     loop.start();
     return () => loop.stop();
-  }, [v]);
+  }, [v, reduced]);
   return (
     <View style={{ width: size, height: size }}>
       <Animated.View
@@ -134,12 +188,14 @@ export function PressScale({
   style,
   accessibilityLabel,
   disabled,
+  hitSlop,
 }: {
   children: ReactNode;
   onPress?: () => void;
   style?: ViewStyle;
   accessibilityLabel?: string;
   disabled?: boolean;
+  hitSlop?: number;
 }) {
   const v = useRef(new Animated.Value(1)).current;
   const to = (value: number) =>
@@ -150,13 +206,16 @@ export function PressScale({
       onPressIn={() => to(0.96)}
       onPressOut={() => to(1)}
       disabled={disabled}
+      hitSlop={hitSlop}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: !!disabled }}
     >
-      <Animated.View style={[style, { transform: [{ scale: v }] }]}>{children}</Animated.View>
+      <Animated.View style={[style, disabled && styles.disabled, { transform: [{ scale: v }] }]}>
+        {children}
+      </Animated.View>
     </Pressable>
   );
 }
 
-const styles = StyleSheet.create({ flex: { flex: 1 } });
+const styles = StyleSheet.create({ flex: { flex: 1 }, disabled: { opacity: 0.5 } });

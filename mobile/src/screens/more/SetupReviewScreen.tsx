@@ -1,17 +1,38 @@
-// Review setup — web onboarding.html ka 4-step wizard hu-bahu:
-// 1 Type, 2 Price list, 3 Draft check, 4 WhatsApp + go-live checklist.
+// Review setup — web onboarding.html ka 4-step wizard:
+// 1 Type, 2 ek Business PDF (sab details ek saath), 3 draft check
+// (sab sections editable, Confirm par apply), 4 WhatsApp connect
+// (asal Number ID flow) + go-live checklist.
 // Step 1 ka Continue aur aakhri Open dashboard asal API save par hi
 // aage badhta hai; nakli tick/success kabhi nahi. Documents/Settings
 // ke button tabhi dikhte hain jab coordinator handler de.
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import * as DocumentPicker from 'expo-document-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Linking,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
-import { apiRequest, ApiError } from '../../api/client';
+import { api, apiRequest, ApiError, type SetupDraft } from '../../api/client';
+import { API_BASE_URL } from '../../config';
 import { useSession } from '../../auth/session';
 import { useActionError } from '../../components/ActionUi';
 import { Badge, ErrorCard, FxSlide, LoadingCard, NoteLine, PageTitle, money } from '../../components/DataUi';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
+import {
+  DateTimeField,
+  formatTimeHHMM,
+  parseISODate,
+  parseTimeHHMM,
+  toISODate,
+} from '../../components/DateTimeField';
 import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { FxPop } from '../../components/fx';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
@@ -38,14 +59,14 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "प्रकार"
  },
  "onboarding.dot_price": {
-  "hinglish": "Price list",
-  "english": "Price list",
-  "hindi": "कीमत सूची"
+  "hinglish": "Business PDF",
+  "english": "Business PDF",
+  "hindi": "Business PDF"
  },
  "onboarding.dot_draft": {
-  "hinglish": "Draft check",
-  "english": "Draft check",
-  "hindi": "ड्राफ़्ट जाँच"
+  "hinglish": "Check",
+  "english": "Check",
+  "hindi": "जाँच"
  },
  "onboarding.dot_whatsapp": {
   "hinglish": "WhatsApp",
@@ -73,19 +94,19 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "आगे बढ़ें"
  },
  "onboarding.step2_title": {
-  "hinglish": "Step 2 · Price list dalo",
-  "english": "Step 2 · Add your price list",
-  "hindi": "चरण 2 · कीमत सूची डालें"
+  "hinglish": "Step 2 · Business ki ek PDF dalo",
+  "english": "Step 2 · Add one business PDF",
+  "hindi": "चरण 2 · Business की एक PDF डालें"
  },
  "onboarding.step2_card_title": {
-  "hinglish": "Price list ki PDF ya photo",
-  "english": "Price list PDF or photo",
-  "hindi": "कीमत सूची की PDF या फ़ोटो"
+  "hinglish": "Poori business details ki ek PDF",
+  "english": "One PDF with all business details",
+  "hindi": "पूरी business जानकारी की एक PDF"
  },
  "onboarding.step2_card_sub": {
-  "hinglish": "Documents me dalo — price draft banega, Confirm par live hoga",
-  "english": "Add it in Documents — a price draft is created, live only on Confirm",
-  "hindi": "दस्तावेज़ों में डालें — कीमत का ड्राफ़्ट बनेगा, Confirm पर चालू होगा"
+  "hinglish": "Services/price, staff, timing, holidays, FAQ — sab ek PDF me",
+  "english": "Services/prices, staff, timings, holidays, FAQs — all in one PDF",
+  "hindi": "Services/कीमत, staff, timing, holidays, FAQ — सब एक PDF में"
  },
  "onboarding.step2_choose_file": {
   "hinglish": "File chuno",
@@ -113,9 +134,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "पीछे"
  },
  "onboarding.step3_title": {
-  "hinglish": "Step 3 · Draft check karo",
-  "english": "Step 3 · Check the draft",
-  "hindi": "चरण 3 · ड्राफ़्ट देखें"
+  "hinglish": "Step 3 · Sab check karke Confirm karo",
+  "english": "Step 3 · Check everything and Confirm",
+  "hindi": "चरण 3 · सब देखकर Confirm करें"
  },
  "onboarding.step3_text": {
   "hinglish": "Price list se bana draft neeche hai. Har price check karo — Confirm karne par hi ye price live honge, tab tak bot purana price bolega.",
@@ -247,11 +268,72 @@ const EXTRA: Record<string, Record<Lang, string>> = {
     english: 'You are signed in with a staff login — you can view setup, only the owner can change it.',
     hindi: 'आप स्टाफ़ लॉगिन से आए हैं — सेटअप देख सकते हैं, बदलाव सिर्फ़ मालिक कर सकता है।',
   },
-  wa_web_note: {
-    hinglish: 'WhatsApp connect web dashboard ke Settings se hota hai — app me sirf asal status dikhta hai.',
-    english: 'WhatsApp connect happens in Settings on the web dashboard — the app only shows the real status.',
-    hindi: 'WhatsApp कनेक्ट वेब डैशबोर्ड की सेटिंग्स से होता है — ऐप में सिर्फ़ असली स्थिति दिखती है।',
-  },
+  pdf_what_pre: { hinglish: 'Ek hi PDF me ', english: 'In one PDF: ', hindi: 'एक ही PDF में ' },
+  pdf_what_bold: { hinglish: 'services aur price, staff aur unka time, khulne ke hours, holidays aur sawal-jawab (FAQ)', english: 'services and prices, staff and their timings, opening hours, holidays and FAQs', hindi: 'services और कीमत, staff और उनका time, खुलने के hours, holidays और सवाल-जवाब (FAQ)' },
+  pdf_what_post: { hinglish: ' likh do — app khud sab set kar dega. Template download karke usi me bharna sabse easy hai.', english: ' — the app sets everything up itself. Downloading the template and filling it in is easiest.', hindi: ' लिख दें — app खुद सब set कर देगा। Template download करके उसी में भरना सबसे आसान है।' },
+  template_download: { hinglish: 'Template PDF download karo', english: 'Download template PDF', hindi: 'Template PDF download करें' },
+  pdf_choose_again: { hinglish: 'Doosri PDF chuno', english: 'Choose another PDF', hindi: 'दूसरी PDF चुनें' },
+  pdf_chosen: { hinglish: 'Chuni hui file', english: 'Chosen file', hindi: 'चुनी हुई file' },
+  pdf_not_pdf: { hinglish: 'Ye PDF nahi hai — PDF file chuno', english: 'This is not a PDF — choose a PDF file', hindi: 'यह PDF नहीं है — PDF file चुनें' },
+  pdf_too_big: { hinglish: 'File 10 MB se badi hai — chhoti PDF dalo', english: 'File is over 10 MB — add a smaller PDF', hindi: 'File 10 MB से बड़ी है — छोटी PDF डालें' },
+  pdf_read_done: { hinglish: 'PDF padh li — ab sab check karo', english: 'PDF read — now check everything', hindi: 'PDF पढ़ ली — अब सब देखें' },
+  pdf_note_pre: { hinglish: 'PDF dalne se kuch live nahi hota — ', english: 'Adding the PDF changes nothing live — ', hindi: 'PDF डालने से कुछ live नहीं होता — ' },
+  pdf_note_bold: { hinglish: 'Step 3 me Confirm karne par hi', english: 'only when you Confirm in Step 3', hindi: 'चरण 3 में Confirm करने पर ही' },
+  pdf_note_post: { hinglish: ' poora setup lagega.', english: ' does the full setup apply.', hindi: ' पूरा setup लगेगा।' },
+  draft_none: { hinglish: 'Abhi koi draft nahi hai — pehle Step 2 me business PDF dalo, phir yahan sab check hoga.', english: 'No draft yet — first add the business PDF in Step 2, then check everything here.', hindi: 'अभी कोई draft नहीं है — पहले चरण 2 में business PDF डालें, फिर यहाँ सब दिखेगा।' },
+  draft_check_pre: { hinglish: 'PDF se nikla ', english: 'Everything read from the PDF is below — ', hindi: 'PDF से निकला ' },
+  draft_check_bold: { hinglish: 'sab kuch neeche hai', english: 'check and fix anything', hindi: 'सब कुछ नीचे है' },
+  draft_check_post: { hinglish: ' — galat ho to yahin theek kar do. Confirm karne par poora app isi hisaab se set ho jayega.', english: '. On Confirm the whole app is set up exactly like this.', hindi: ' — गलत हो तो यहीं ठीक कर दें। Confirm करने पर पूरा app इसी हिसाब से set हो जाएगा।' },
+  draft_warnings: { hinglish: 'Dhyaan do', english: 'Please note', hindi: 'ध्यान दें' },
+  draft_bad_service: { hinglish: 'Har service ka naam aur sahi price rakho', english: 'Every service needs a name and a valid price', hindi: 'हर service का नाम और सही कीमत रखें' },
+  draft_apply: { hinglish: 'Confirm — poora setup lagao', english: 'Confirm — apply full setup', hindi: 'Confirm — पूरा setup लगाएँ' },
+  draft_applied: { hinglish: 'Setup lag gaya — services, staff, hours, FAQ sab set hai', english: 'Setup applied — services, staff, hours and FAQs are set', hindi: 'Setup लग गया — services, staff, hours, FAQ सब set है' },
+  draft_apply_note_pre: { hinglish: 'Confirm par ', english: 'On Confirm, ', hindi: 'Confirm पर ' },
+  draft_apply_note_bold: { hinglish: 'services, staff, hours, holidays aur FAQ ek saath', english: 'services, staff, hours, holidays and FAQs together', hindi: 'services, staff, hours, holidays और FAQ एक साथ' },
+  draft_apply_note_post: { hinglish: ' lag jayenge — baad me Settings se kabhi bhi badal sakte ho.', english: ' are applied — you can change anything later in Settings.', hindi: ' लग जाएँगे — बाद में Settings से कभी भी बदल सकते हैं।' },
+  sec_business: { hinglish: 'Business', english: 'Business', hindi: 'Business' },
+  sec_services: { hinglish: 'Services aur price', english: 'Services and prices', hindi: 'Services और कीमत' },
+  sec_staff: { hinglish: 'Staff aur timing', english: 'Staff and timings', hindi: 'Staff और timing' },
+  sec_hours: { hinglish: 'Khulne ke hours', english: 'Opening hours', hindi: 'खुलने के hours' },
+  sec_holidays: { hinglish: 'Band din (holidays)', english: 'Closed days (holidays)', hindi: 'बंद दिन (holidays)' },
+  sec_faqs: { hinglish: 'Sawal-jawab (FAQ)', english: 'Questions and answers (FAQ)', hindi: 'सवाल-जवाब (FAQ)' },
+  f_name: { hinglish: 'Naam', english: 'Name', hindi: 'नाम' },
+  f_type: { hinglish: 'Type', english: 'Type', hindi: 'Type' },
+  f_phone: { hinglish: 'Phone', english: 'Phone', hindi: 'Phone' },
+  f_address: { hinglish: 'Address', english: 'Address', hindi: 'Address' },
+  f_service: { hinglish: 'Service', english: 'Service', hindi: 'Service' },
+  f_price: { hinglish: 'Price (₹)', english: 'Price (₹)', hindi: 'कीमत (₹)' },
+  f_duration: { hinglish: 'Time (minute)', english: 'Duration (minutes)', hindi: 'Time (minute)' },
+  f_staff_services: { hinglish: 'Kaunsi services (comma se alag)', english: 'Which services (comma separated)', hindi: 'कौनसी services (comma से अलग)' },
+  f_start: { hinglish: 'Shuru', english: 'Start', hindi: 'शुरू' },
+  f_end: { hinglish: 'Khatam', english: 'End', hindi: 'खत्म' },
+  f_break_start: { hinglish: 'Break shuru', english: 'Break start', hindi: 'Break शुरू' },
+  f_break_end: { hinglish: 'Break khatam', english: 'Break end', hindi: 'Break खत्म' },
+  f_weekly_off: { hinglish: 'Hafte ki chhutti (jaise Sunday)', english: 'Weekly off (like Sunday)', hindi: 'हफ़्ते की छुट्टी (जैसे Sunday)' },
+  f_open: { hinglish: 'Khula', english: 'Open', hindi: 'खुला' },
+  f_close: { hinglish: 'Band', english: 'Close', hindi: 'बंद' },
+  f_closed: { hinglish: 'Band din', english: 'Closed', hindi: 'बंद दिन' },
+  f_date: { hinglish: 'Tarikh', english: 'Date', hindi: 'तारीख़' },
+  f_label: { hinglish: 'Wajah (jaise Christmas)', english: 'Reason (like Christmas)', hindi: 'वजह (जैसे Christmas)' },
+  f_question: { hinglish: 'Sawal', english: 'Question', hindi: 'सवाल' },
+  f_answer: { hinglish: 'Jawab', english: 'Answer', hindi: 'जवाब' },
+  f_delete: { hinglish: 'Hatao', english: 'Remove', hindi: 'हटाएँ' },
+  add_service: { hinglish: 'Service jodo', english: 'Add service', hindi: 'Service जोड़ें' },
+  add_staff: { hinglish: 'Staff jodo', english: 'Add staff', hindi: 'Staff जोड़ें' },
+  add_holiday: { hinglish: 'Band din jodo', english: 'Add closed day', hindi: 'बंद दिन जोड़ें' },
+  add_faq: { hinglish: 'Sawal-jawab jodo', english: 'Add FAQ', hindi: 'सवाल-जवाब जोड़ें' },
+  wa_number_id: { hinglish: 'WhatsApp Number ID', english: 'WhatsApp Number ID', hindi: 'WhatsApp Number ID' },
+  wa_guide_pre: { hinglish: 'Meta dashboard me ', english: 'In the Meta dashboard go to ', hindi: 'Meta dashboard में ' },
+  wa_guide_bold: { hinglish: 'WhatsApp → API Setup', english: 'WhatsApp → API Setup', hindi: 'WhatsApp → API Setup' },
+  wa_guide_post: { hinglish: ' kholo — wahan Phone Number ID milega, wahi yahan dalo (sirf ank).', english: ' — you will find the Phone Number ID there; paste it here (digits only).', hindi: ' खोलें — वहाँ Phone Number ID मिलेगा, वही यहाँ डालें (सिर्फ़ अंक)।' },
+  wa_id_bad: { hinglish: 'Number ID sahi dalo (sirf ank, 8–20 ank)', english: 'Enter a valid Number ID (digits only, 8–20 digits)', hindi: 'Number ID सही डालें (सिर्फ़ अंक, 8–20 अंक)' },
+  wa_saved: { hinglish: 'Number ID save ho gaya', english: 'Number ID saved', hindi: 'Number ID save हो गया' },
+  wa_saved_title: { hinglish: 'Number jud gaya', english: 'Number connected', hindi: 'Number जुड़ गया' },
+  wa_change: { hinglish: 'Number badlo', english: 'Change number', hindi: 'Number बदलें' },
+  wa_remove: { hinglish: 'Remove', english: 'Remove', hindi: 'Remove' },
+  wa_keep: { hinglish: 'Purana number rakho', english: 'Keep current number', hindi: 'पुराना number रखें' },
+  wa_removed: { hinglish: 'WhatsApp number hata diya', english: 'WhatsApp number removed', hindi: 'WhatsApp number हटा दिया' },
+  wa_remove_msg: { hinglish: 'WhatsApp number hatayein? Bot customer ko jawab nahi de payega jab tak naya number na jude.', english: 'Remove the WhatsApp number? The bot will not reply to customers until a new number is connected.', hindi: 'WhatsApp number हटाएँ? Bot customer को जवाब नहीं दे पाएगा जब तक नया number न जुड़े।' },
   draft_row: { hinglish: 'Draft price', english: 'Draft price', hindi: 'ड्राफ़्ट कीमत' },
   step_of: { hinglish: 'Step {n} of 4', english: 'Step {n} of 4', hindi: 'चरण {n} / 4' },
 };
@@ -287,10 +369,78 @@ const TYPE_META: Record<string, { label: string; meta: string; icon: keyof typeo
   coaching: { label: 'Coaching', meta: 'Course · Batch time · Admission', icon: 'school-outline' },
 };
 
+const DAYS: { key: string; label: string }[] = [
+  { key: 'mon', label: 'Monday' },
+  { key: 'tue', label: 'Tuesday' },
+  { key: 'wed', label: 'Wednesday' },
+  { key: 'thu', label: 'Thursday' },
+  { key: 'fri', label: 'Friday' },
+  { key: 'sat', label: 'Saturday' },
+  { key: 'sun', label: 'Sunday' },
+];
+
+function normalizeDraft(raw: unknown): SetupDraft {
+  const d = obj(raw);
+  const b = obj(d.business);
+  const hoursRaw = obj(d.hours);
+  const hours: SetupDraft['hours'] = {};
+  for (const { key } of DAYS) {
+    const v = hoursRaw[key];
+    hours[key] =
+      Array.isArray(v) && v.length >= 2
+        ? [String(v[0] ?? ''), String(v[1] ?? '')]
+        : null;
+  }
+  return {
+    business: {
+      name: str(b, 'name'),
+      type: str(b, 'type'),
+      audience: str(b, 'audience'),
+      phone: str(b, 'phone'),
+      address: str(b, 'address'),
+    },
+    services: arr(d.services).map((r) => {
+      const o = obj(r);
+      return {
+        name: str(o, 'name'),
+        price: num(o, 'price', 'price_inr') ?? 0,
+        duration_min: num(o, 'duration_min') ?? 30,
+      };
+    }),
+    staff: arr(d.staff).map((r) => {
+      const o = obj(r);
+      return {
+        name: str(o, 'name'),
+        services: arr(o.services).map((x) =>
+          typeof x === 'string' ? x : str(obj(x), 'name'),
+        ).filter(Boolean),
+        start: str(o, 'start'),
+        end: str(o, 'end'),
+        break_start: str(o, 'break_start') || null,
+        break_end: str(o, 'break_end') || null,
+        weekly_off:
+          typeof o.weekly_off === 'string' || Array.isArray(o.weekly_off)
+            ? (o.weekly_off as string | string[])
+            : null,
+      };
+    }),
+    hours,
+    closed_dates: arr(d.closed_dates).map((r) => {
+      const o = obj(r);
+      return { date: str(o, 'date'), label: str(o, 'label') };
+    }),
+    faqs: arr(d.faqs).map((r) => {
+      const o = obj(r);
+      return { q: str(o, 'q', 'question'), a: str(o, 'a', 'answer') };
+    }),
+    warnings: arr(d.warnings).map((w) =>
+      typeof w === 'string' ? w : str(obj(w), 'message', 'text'),
+    ).filter(Boolean),
+  };
+}
+
 export function SetupReviewScreen({
   onBack,
-  onOpenDocuments,
-  onOpenSettings,
   onFinish,
 }: {
   onBack?: () => void;
@@ -323,17 +473,6 @@ export function SetupReviewScreen({
   const data = obj(q.data);
   const profile = obj(data.profile ?? data.business);
   const whatsapp = obj(data.whatsapp ?? data.wa);
-  const draft = obj(data.draft ?? data.draft_panel ?? data.price_draft);
-  const draftRows = arr(draft.rows ?? draft.items ?? data.draft_rows ?? data.services).map((r) => {
-    const o = obj(r);
-    return {
-      id: str(o, 'id') || str(o, 'name'),
-      name: str(o, 'name', 'service_name', 'item_name'),
-      price: num(o, 'price_inr', 'price', 'draft_price_inr', 'amount_inr'),
-      livePrice: num(o, 'live_price_inr', 'current_price_inr'),
-    };
-  }).filter((r) => r.name);
-  const hasDraft = bool(data, 'has_draft') ?? (draftRows.length > 0 || Object.keys(draft).length > 0);
   const typesFromApi = arr(data.types).map((r) => {
     const o = obj(r);
     const key = str(o, 'key', 'value', 'type');
@@ -361,6 +500,10 @@ export function SetupReviewScreen({
     bool(whatsapp, 'connected', 'is_connected') ??
     bool(data, 'wa_connected', 'whatsapp_connected') ??
     str(whatsapp, 'state', 'status').toLowerCase() === 'connected';
+  const waPending =
+    bool(data, 'wa_setup_pending') ??
+    bool(whatsapp, 'setup_pending', 'pending') ??
+    false;
   const waMasked =
     str(whatsapp, 'number_masked', 'masked_number', 'phone_number_id_masked', 'number') ||
     str(data, 'wa_number_masked');
@@ -372,6 +515,22 @@ export function SetupReviewScreen({
   const [error, setError] = useState('');
   const lock = useRef(new Set<string>());
   const inited = useRef(false);
+  // Ek-PDF draft (Step 2 upload -> Step 3 check/edit -> apply).
+  const [draft, setDraft] = useState<SetupDraft | null>(null);
+  const [draftFile, setDraftFile] = useState('');
+  const [applied, setApplied] = useState(false);
+  // Step 4 WhatsApp connect.
+  const [waId, setWaId] = useState('');
+  const [waChange, setWaChange] = useState(false);
+  const [waLocal, setWaLocal] = useState<'saved' | 'removed' | null>(null);
+  const [confirmRemoveWa, setConfirmRemoveWa] = useState(false);
+
+  const waSaved =
+    waLocal === 'saved'
+      ? true
+      : waLocal === 'removed'
+        ? false
+        : waConnected || waPending || !!waMasked;
 
   useEffect(() => {
     if (!q.data || inited.current) return;
@@ -379,7 +538,9 @@ export function SetupReviewScreen({
     setBizType(str(data, 'biz_type', 'type') || str(profile, 'biz_type', 'type', 'business_type'));
     setAudience(str(data, 'audience') || str(profile, 'audience'));
     const initial = num(data, 'wizard_step', 'step', 'current_step');
-    if (initial && initial >= 1 && initial <= 4) setStep(initial);
+    // Purana wizard Step 3 (price draft) ab ek-PDF check hai —
+    // draft session me hi banta hai, isliye wahan se Step 2 par lao.
+    if (initial && initial >= 1 && initial <= 4) setStep(initial === 3 ? 2 : initial);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q.data]);
 
@@ -409,6 +570,151 @@ export function SetupReviewScreen({
     },
     [actionError, qc, s, showToast],
   );
+
+  async function pickAndUploadPdf() {
+    if (!isOwner || lock.current.has('pdf')) return;
+    lock.current.add('pdf');
+    setError('');
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const asset = result.assets[0];
+      const isPdf =
+        asset.mimeType === 'application/pdf' ||
+        asset.name.toLowerCase().endsWith('.pdf');
+      if (!isPdf) {
+        setError(s('pdf_not_pdf'));
+        return;
+      }
+      if (asset.size && asset.size > 10 * 1024 * 1024) {
+        setError(s('pdf_too_big'));
+        return;
+      }
+      setBtnState((b) => ({ ...b, pdf: 'busy' }));
+      const res = await api.setupBusinessPdf({
+        uri: asset.uri,
+        name: asset.name,
+        mimeType: asset.mimeType,
+      });
+      setDraft(normalizeDraft(res.draft));
+      setDraftFile(asset.name);
+      setApplied(false);
+      setBtnState((b) => ({ ...b, pdf: 'success' }));
+      showToast(s('pdf_read_done'), 'success');
+      setTimeout(() => {
+        setBtnState((b) => ({ ...b, pdf: 'idle' }));
+        setStep(3);
+      }, 650);
+    } catch (e) {
+      setBtnState((b) => ({ ...b, pdf: 'idle' }));
+      setError(
+        e instanceof ApiError && e.code === 'validation_error' && e.message
+          ? e.message
+          : actionError(e),
+      );
+      void playSound('error');
+    } finally {
+      lock.current.delete('pdf');
+    }
+  }
+
+  async function applyDraft() {
+    if (!draft || !isOwner || lock.current.has('apply')) return;
+    const badService = draft.services.some(
+      (sv) => !sv.name.trim() || !Number.isFinite(sv.price) || sv.price < 0,
+    );
+    if (badService) {
+      setError(s('draft_bad_service'));
+      return;
+    }
+    lock.current.add('apply');
+    setError('');
+    setBtnState((b) => ({ ...b, apply: 'busy' }));
+    try {
+      await api.setupBusinessPdfApply(draft);
+      setBtnState((b) => ({ ...b, apply: 'success' }));
+      setApplied(true);
+      showToast(s('draft_applied'), 'success');
+      void qc.invalidateQueries({ queryKey: ['setup-review'] });
+      void qc.invalidateQueries({ queryKey: ['settings'] });
+      void qc.invalidateQueries({ queryKey: ['services'] });
+      void qc.invalidateQueries({ queryKey: ['documents'] });
+      void qc.invalidateQueries({ queryKey: ['home'] });
+      setTimeout(() => {
+        setBtnState((b) => ({ ...b, apply: 'idle' }));
+        setStep(4);
+      }, 800);
+    } catch (e) {
+      setBtnState((b) => ({ ...b, apply: 'idle' }));
+      setError(
+        e instanceof ApiError && e.code === 'validation_error' && e.message
+          ? e.message
+          : actionError(e),
+      );
+      void playSound('error');
+    } finally {
+      lock.current.delete('apply');
+    }
+  }
+
+  async function connectWhatsApp() {
+    const id = waId.trim();
+    if (!/^\d{8,20}$/.test(id)) {
+      setError(s('wa_id_bad'));
+      return;
+    }
+    if (lock.current.has('wa')) return;
+    lock.current.add('wa');
+    setError('');
+    setBtnState((b) => ({ ...b, wa: 'busy' }));
+    try {
+      await api.whatsappConnect(id);
+      setBtnState((b) => ({ ...b, wa: 'success' }));
+      setWaLocal('saved');
+      setWaChange(false);
+      setWaId('');
+      showToast(s('wa_saved'), 'success');
+      void qc.invalidateQueries({ queryKey: ['setup-review'] });
+      void qc.invalidateQueries({ queryKey: ['settings'] });
+      setTimeout(() => setBtnState((b) => ({ ...b, wa: 'idle' })), 900);
+    } catch (e) {
+      setBtnState((b) => ({ ...b, wa: 'idle' }));
+      setError(
+        e instanceof ApiError && e.message ? e.message : actionError(e),
+      );
+      void playSound('error');
+    } finally {
+      lock.current.delete('wa');
+    }
+  }
+
+  async function removeWhatsApp() {
+    setConfirmRemoveWa(false);
+    if (lock.current.has('waRemove')) return;
+    lock.current.add('waRemove');
+    setBtnState((b) => ({ ...b, waRemove: 'busy' }));
+    try {
+      await api.whatsappDisconnect();
+      setWaLocal('removed');
+      setWaChange(false);
+      showToast(s('wa_removed'));
+      void qc.invalidateQueries({ queryKey: ['setup-review'] });
+      void qc.invalidateQueries({ queryKey: ['settings'] });
+    } catch (e) {
+      setError(actionError(e));
+      void playSound('error');
+    } finally {
+      setBtnState((b) => ({ ...b, waRemove: 'idle' }));
+      lock.current.delete('waRemove');
+    }
+  }
+
+  const patchDraft = (fn: (d: SetupDraft) => SetupDraft) =>
+    setDraft((d) => (d ? fn(d) : d));
 
   const dots = [
     s('onboarding.dot_type'),
@@ -461,11 +767,60 @@ export function SetupReviewScreen({
       {next}
     </View>
   );
-  const note = (text: string) => (
+  const note = (text: React.ReactNode) => (
     <View style={styles.obNote}>
       <Ionicons name="information-circle-outline" size={18} color={colors.accentDeep} />
       <Text style={styles.obNoteText}>{text}</Text>
     </View>
+  );
+  const field = (
+    label: string,
+    value: string,
+    onChangeText: (v: string) => void,
+    opts?: { numeric?: boolean; multiline?: boolean; flex?: boolean },
+  ) => (
+    <View style={[styles.editField, opts?.flex && styles.editFieldFlex]}>
+      <Text style={styles.editLabel}>{label}</Text>
+      <TextInput
+        value={value}
+        onChangeText={onChangeText}
+        editable={isOwner}
+        keyboardType={opts?.numeric ? 'numeric' : 'default'}
+        multiline={opts?.multiline}
+        accessibilityLabel={label}
+        style={[styles.editInput, opts?.multiline && styles.editInputMulti]}
+      />
+    </View>
+  );
+  const deleteBtn = (label: string, onPress: () => void) =>
+    isOwner ? (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        hitSlop={8}
+        style={styles.deleteBtn}
+      >
+        <Ionicons name="trash-outline" size={19} color="#DC2626" />
+      </Pressable>
+    ) : null;
+  const addBtn = (label: string, onPress: () => void) =>
+    isOwner ? (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        style={({ pressed }) => [styles.addRowBtn, pressed && styles.chipPressed]}
+      >
+        <Ionicons name="add" size={17} color={colors.brandDeep} />
+        <Text style={styles.addRowText}>{label}</Text>
+      </Pressable>
+    ) : null;
+  const sectionHead = (title: string, count?: number) => (
+    <Text style={styles.sectionTitle}>
+      {title}
+      {count !== undefined ? ` (${count})` : ''}
+    </Text>
   );
 
   return (
@@ -473,6 +828,7 @@ export function SetupReviewScreen({
       <ScrollView
         contentContainerStyle={styles.content}
         removeClippedSubviews
+        keyboardShouldPersistTaps="handled"
         refreshControl={
           <RefreshControl refreshing={q.isRefetching} onRefresh={() => void q.refetch()} colors={[colors.brand]} tintColor={colors.brand} />
         }
@@ -484,7 +840,9 @@ export function SetupReviewScreen({
           </Pressable>
         ) : null}
         <PageTitle title={s('onboarding.title')} sub={s('onboarding.sub')} />
-        {!isOwner ? <NoteLine icon="lock-closed-outline" text={s('staff_note')} /> : null}
+        {!isOwner ? (
+          <NoteLine icon="lock-closed-outline" text={s('staff_note')} />
+        ) : null}
         {!q.data && q.isPending ? <LoadingCard /> : null}
         {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
 
@@ -612,7 +970,8 @@ export function SetupReviewScreen({
                   !bizType,
                 )}
               </FxSlide>
-            ) : null}
+            
+              ) : null}
 
             {step === 2 ? (
               <FxSlide index={0}>
@@ -625,50 +984,487 @@ export function SetupReviewScreen({
                       <Text style={styles.rowSub}>{s('onboarding.step2_card_sub')}</Text>
                     </View>
                   </View>
+                  <View style={styles.formBlock}>
+                    <Text style={styles.bodyText}>
+                      {s('pdf_what_pre')}
+                      <Text style={styles.bold}>{s('pdf_what_bold')}</Text>
+                      {s('pdf_what_post')}
+                    </Text>
+                    {draftFile ? (
+                      <Text style={styles.fileLine}>
+                        {s('pdf_chosen')}: <Text style={styles.bold}>{draftFile}</Text>
+                      </Text>
+                    ) : null}
+                  </View>
                 </View>
-                {onOpenDocuments ? primaryBtn('docs', s('onboarding.step2_choose_file'), onOpenDocuments) : null}
-                <Text style={styles.returnLine}>
-                  {s('onboarding.step2_return_line')} {s('onboarding.step2_return_link')}
-                </Text>
-                {note(s('onboarding.step2_note'))}
-                {foot(1, primaryBtn('step2', s('onboarding.next'), () => setStep(3)))}
+                {ghostBtn(s('template_download'), () => {
+                  void Linking.openURL(
+                    `${API_BASE_URL}/dashboard/onboarding/template.pdf?type=${encodeURIComponent(bizType || 'salon')}`,
+                  ).catch(() => setError(actionError(new Error('link'))));
+                })}
+                {isOwner
+                  ? primaryBtn('pdf', draft ? s('pdf_choose_again') : s('onboarding.step2_choose_file'), () => void pickAndUploadPdf())
+                  : null}
+                {note(
+                  <>
+                    {s('pdf_note_pre')}
+                    <Text style={styles.bold}>{s('pdf_note_bold')}</Text>
+                    {s('pdf_note_post')}
+                  </>,
+                )}
+                {foot(
+                  1,
+                  draft
+                    ? primaryBtn('step2', s('onboarding.next'), () => setStep(3))
+                    : primaryBtn('step2skip', s('onboarding.step3_skip'), () => setStep(4)),
+                )}
               </FxSlide>
             ) : null}
 
             {step === 3 ? (
               <FxSlide index={0}>
                 <Text style={styles.stepTitle}>{s('onboarding.step3_title')}</Text>
-                {hasDraft ? (
+                {!draft ? (
                   <>
-                    <Text style={styles.bodyText}>{s('onboarding.step3_text')}</Text>
-                    {draftRows.length ? (
-                      <View style={styles.card}>
-                        {draftRows.map((r, i) => (
-                          <View key={r.id || `${r.name}-${i}`} style={[styles.row, i > 0 && styles.rowBorderTop]}>
-                            <View style={styles.main}>
-                              <Text style={styles.rowTitle}>{r.name}</Text>
-                              {r.livePrice !== null ? (
-                                <Text style={styles.rowSub}>{money(r.livePrice)} → {r.price !== null ? money(r.price) : '—'}</Text>
-                              ) : (
-                                <Text style={styles.rowSub}>{s('draft_row')}</Text>
-                              )}
-                            </View>
-                            <Text style={styles.price}>{r.price !== null ? money(r.price) : '—'}</Text>
+                    <Text style={styles.bodyText}>{s('draft_none')}</Text>
+                    {foot(2, primaryBtn('step3skip', s('onboarding.step3_skip'), () => setStep(4)))}
+                  </>
+                ) : (
+                  <>
+                    <Text style={styles.bodyText}>
+                      {s('draft_check_pre')}
+                      <Text style={styles.bold}>{s('draft_check_bold')}</Text>
+                      {s('draft_check_post')}
+                    </Text>
+                    {applied ? (
+                      <View style={styles.successCard}>
+                        <View style={styles.tickCircle}>
+                          <Ionicons name="checkmark" size={18} color="#15803D" />
+                        </View>
+                        <Text style={styles.successCardText}>{s('draft_applied')}</Text>
+                      </View>
+                    ) : null}
+                    {draft.warnings.length ? (
+                      <View style={styles.warnBox}>
+                        <Text style={styles.warnTitle}>{s('draft_warnings')}</Text>
+                        {draft.warnings.map((w, i) => (
+                          <View key={`${w}-${i}`} style={styles.warnRow}>
+                            <Ionicons name="warning-outline" size={16} color="#B45309" />
+                            <Text style={styles.warnText}>{w}</Text>
                           </View>
                         ))}
                       </View>
                     ) : null}
-                    {note(s('onboarding.step3_note'))}
-                    {foot(2, primaryBtn('step3', s('onboarding.next'), () => setStep(4)))}
-                  </>
-                ) : (
-                  <>
-                    <Text style={styles.bodyText}>{s('onboarding.step3_no_price_line')}</Text>
-                    {onOpenDocuments ? ghostBtn(s('onboarding.step3_upload_link'), onOpenDocuments) : null}
-                    <Text style={styles.returnLine}>
-                      {s('onboarding.step2_return_line')} {s('onboarding.step2_return_link')}
-                    </Text>
-                    {foot(2, primaryBtn('step3skip', s('onboarding.step3_skip'), () => setStep(4)))}
+
+                    {sectionHead(s('sec_business'))}
+                    <View style={styles.card}>
+                      <View style={styles.formBlock}>
+                        {field(s('f_name'), draft.business.name, (v) =>
+                          patchDraft((d) => ({ ...d, business: { ...d.business, name: v } })),
+                        )}
+                        <View style={styles.editRow}>
+                          {field(s('f_type'), draft.business.type, (v) =>
+                            patchDraft((d) => ({ ...d, business: { ...d.business, type: v } })),
+                            { flex: true },
+                          )}
+                          {field(s('f_phone'), draft.business.phone, (v) =>
+                            patchDraft((d) => ({ ...d, business: { ...d.business, phone: v } })),
+                            { flex: true },
+                          )}
+                        </View>
+                        {field(s('f_address'), draft.business.address, (v) =>
+                          patchDraft((d) => ({ ...d, business: { ...d.business, address: v } })),
+                        )}
+                        <Text style={styles.editLabel}>{s('settings.audience')}</Text>
+                        <View style={styles.chipRow}>
+                          {[
+                            { value: 'mens', label: s('settings.audience_mens') },
+                            { value: 'womens', label: s('settings.audience_womens') },
+                            { value: 'both', label: s('settings.audience_both') },
+                            { value: '', label: s('settings.audience_unset') },
+                          ].map((o) => {
+                            const active = draft.business.audience === o.value;
+                            return (
+                              <Pressable
+                                key={o.value || 'unset'}
+                                disabled={!isOwner}
+                                onPress={() =>
+                                  patchDraft((d) => ({
+                                    ...d,
+                                    business: { ...d.business, audience: o.value },
+                                  }))
+                                }
+                                accessibilityRole="button"
+                                accessibilityLabel={o.label}
+                                accessibilityState={{ selected: active, disabled: !isOwner }}
+                                style={({ pressed }) => [pressed && isOwner && styles.chipPressed]}
+                              >
+                                {active ? (
+                                  <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
+                                    <Text style={styles.chipTextActive}>{o.label}</Text>
+                                  </Gradient>
+                                ) : (
+                                  <View style={styles.chip}><Text style={styles.chipText}>{o.label}</Text></View>
+                                )}
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      </View>
+                    </View>
+
+                    {sectionHead(s('sec_services'), draft.services.length)}
+                    <View style={styles.card}>
+                      <View style={styles.formBlock}>
+                        {draft.services.map((sv, i) => (
+                          <View key={`svc-${i}`} style={styles.editBlock}>
+                            <View style={styles.editRow}>
+                              {field(s('f_service'), sv.name, (v) =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  services: d.services.map((x, j) => (j === i ? { ...x, name: v } : x)),
+                                })),
+                                { flex: true },
+                              )}
+                              {deleteBtn(`${s('f_delete')} ${sv.name}`, () =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  services: d.services.filter((_, j) => j !== i),
+                                })),
+                              )}
+                            </View>
+                            <View style={styles.editRow}>
+                              {field(s('f_price'), String(sv.price || ''), (v) =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  services: d.services.map((x, j) =>
+                                    j === i ? { ...x, price: Number(v) || 0 } : x,
+                                  ),
+                                })),
+                                { numeric: true, flex: true },
+                              )}
+                              {field(s('f_duration'), String(sv.duration_min || ''), (v) =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  services: d.services.map((x, j) =>
+                                    j === i ? { ...x, duration_min: Number(v) || 0 } : x,
+                                  ),
+                                })),
+                                { numeric: true, flex: true },
+                              )}
+                            </View>
+                          </View>
+                        ))}
+                        {addBtn(s('add_service'), () =>
+                          patchDraft((d) => ({
+                            ...d,
+                            services: [...d.services, { name: '', price: 0, duration_min: 30 }],
+                          })),
+                        )}
+                      </View>
+                    </View>
+
+                    {sectionHead(s('sec_staff'), draft.staff.length)}
+                    <View style={styles.card}>
+                      <View style={styles.formBlock}>
+                        {draft.staff.map((st, i) => (
+                          <View key={`staff-${i}`} style={styles.editBlock}>
+                            <View style={styles.editRow}>
+                              {field(s('f_name'), st.name, (v) =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  staff: d.staff.map((x, j) => (j === i ? { ...x, name: v } : x)),
+                                })),
+                                { flex: true },
+                              )}
+                              {deleteBtn(`${s('f_delete')} ${st.name}`, () =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  staff: d.staff.filter((_, j) => j !== i),
+                                })),
+                              )}
+                            </View>
+                            {field(s('f_staff_services'), st.services.join(', '), (v) =>
+                              patchDraft((d) => ({
+                                ...d,
+                                staff: d.staff.map((x, j) =>
+                                  j === i
+                                    ? { ...x, services: v.split(',').map((y) => y.trim()).filter(Boolean) }
+                                    : x,
+                                ),
+                              })),
+                            )}
+                            <View style={styles.editRow}>
+                              <View style={styles.editFieldFlex}>
+                                <DateTimeField
+                                  mode="time"
+                                  value={parseTimeHHMM(st.start)}
+                                  onChange={(dt) =>
+                                    patchDraft((d) => ({
+                                      ...d,
+                                      staff: d.staff.map((x, j) =>
+                                        j === i ? { ...x, start: formatTimeHHMM(dt) } : x,
+                                      ),
+                                    }))
+                                  }
+                                  label={s('f_start')}
+                                />
+                              </View>
+                              <View style={styles.editFieldFlex}>
+                                <DateTimeField
+                                  mode="time"
+                                  value={parseTimeHHMM(st.end)}
+                                  onChange={(dt) =>
+                                    patchDraft((d) => ({
+                                      ...d,
+                                      staff: d.staff.map((x, j) =>
+                                        j === i ? { ...x, end: formatTimeHHMM(dt) } : x,
+                                      ),
+                                    }))
+                                  }
+                                  label={s('f_end')}
+                                />
+                              </View>
+                            </View>
+                            <View style={styles.editRow}>
+                              <View style={styles.editFieldFlex}>
+                                <DateTimeField
+                                  mode="time"
+                                  value={st.break_start ? parseTimeHHMM(st.break_start) : null}
+                                  onChange={(dt) =>
+                                    patchDraft((d) => ({
+                                      ...d,
+                                      staff: d.staff.map((x, j) =>
+                                        j === i ? { ...x, break_start: formatTimeHHMM(dt) } : x,
+                                      ),
+                                    }))
+                                  }
+                                  label={s('f_break_start')}
+                                />
+                              </View>
+                              <View style={styles.editFieldFlex}>
+                                <DateTimeField
+                                  mode="time"
+                                  value={st.break_end ? parseTimeHHMM(st.break_end) : null}
+                                  onChange={(dt) =>
+                                    patchDraft((d) => ({
+                                      ...d,
+                                      staff: d.staff.map((x, j) =>
+                                        j === i ? { ...x, break_end: formatTimeHHMM(dt) } : x,
+                                      ),
+                                    }))
+                                  }
+                                  label={s('f_break_end')}
+                                />
+                              </View>
+                            </View>
+                            {field(
+                              s('f_weekly_off'),
+                              Array.isArray(st.weekly_off)
+                                ? st.weekly_off.join(', ')
+                                : (st.weekly_off ?? ''),
+                              (v) =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  staff: d.staff.map((x, j) =>
+                                    j === i ? { ...x, weekly_off: v.trim() || null } : x,
+                                  ),
+                                })),
+                            )}
+                          </View>
+                        ))}
+                        {addBtn(s('add_staff'), () =>
+                          patchDraft((d) => ({
+                            ...d,
+                            staff: [
+                              ...d.staff,
+                              {
+                                name: '',
+                                services: [],
+                                start: '10:00',
+                                end: '19:00',
+                                break_start: null,
+                                break_end: null,
+                                weekly_off: null,
+                              },
+                            ],
+                          })),
+                        )}
+                      </View>
+                    </View>
+
+                    {sectionHead(s('sec_hours'))}
+                    <View style={styles.card}>
+                      <View style={styles.formBlock}>
+                        {DAYS.map(({ key, label }) => {
+                          const range = draft.hours[key];
+                          return (
+                            <View key={key} style={styles.editBlock}>
+                              <View style={styles.hoursHead}>
+                                <Text style={styles.rowTitle}>{label}</Text>
+                                {isOwner ? (
+                                  <Pressable
+                                    onPress={() =>
+                                      patchDraft((d) => ({
+                                        ...d,
+                                        hours: {
+                                          ...d.hours,
+                                          [key]: range ? null : ['10:00', '19:00'],
+                                        },
+                                      }))
+                                    }
+                                    accessibilityRole="button"
+                                    accessibilityLabel={`${label}: ${range ? s('f_closed') : s('f_open')}`}
+                                    style={({ pressed }) => [pressed && styles.chipPressed]}
+                                  >
+                                    <View style={range ? styles.chip : styles.chipClosed}>
+                                      <Text style={styles.chipText}>
+                                        {range ? s('f_open') : s('f_closed')}
+                                      </Text>
+                                    </View>
+                                  </Pressable>
+                                ) : null}
+                              </View>
+                              {range ? (
+                                <View style={styles.editRow}>
+                                  <View style={styles.editFieldFlex}>
+                                    <DateTimeField
+                                      mode="time"
+                                      value={parseTimeHHMM(range[0])}
+                                      onChange={(dt) =>
+                                        patchDraft((d) => ({
+                                          ...d,
+                                          hours: {
+                                            ...d.hours,
+                                            [key]: [formatTimeHHMM(dt), range[1]],
+                                          },
+                                        }))
+                                      }
+                                      label={s('f_open')}
+                                    />
+                                  </View>
+                                  <View style={styles.editFieldFlex}>
+                                    <DateTimeField
+                                      mode="time"
+                                      value={parseTimeHHMM(range[1])}
+                                      onChange={(dt) =>
+                                        patchDraft((d) => ({
+                                          ...d,
+                                          hours: {
+                                            ...d.hours,
+                                            [key]: [range[0], formatTimeHHMM(dt)],
+                                          },
+                                        }))
+                                      }
+                                      label={s('f_close')}
+                                    />
+                                  </View>
+                                </View>
+                              ) : null}
+                            </View>
+                          );
+                        })}
+                      </View>
+                    </View>
+
+                    {sectionHead(s('sec_holidays'), draft.closed_dates.length)}
+                    <View style={styles.card}>
+                      <View style={styles.formBlock}>
+                        {draft.closed_dates.map((cd, i) => (
+                          <View key={`hol-${i}`} style={styles.editBlock}>
+                            <View style={styles.editRow}>
+                              <View style={styles.editFieldFlex}>
+                                <DateTimeField
+                                  mode="date"
+                                  value={parseISODate(cd.date)}
+                                  onChange={(dt) =>
+                                    patchDraft((d) => ({
+                                      ...d,
+                                      closed_dates: d.closed_dates.map((x, j) =>
+                                        j === i ? { ...x, date: toISODate(dt) } : x,
+                                      ),
+                                    }))
+                                  }
+                                  label={s('f_date')}
+                                />
+                              </View>
+                              {deleteBtn(`${s('f_delete')} ${cd.label}`, () =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  closed_dates: d.closed_dates.filter((_, j) => j !== i),
+                                })),
+                              )}
+                            </View>
+                            {field(s('f_label'), cd.label, (v) =>
+                              patchDraft((d) => ({
+                                ...d,
+                                closed_dates: d.closed_dates.map((x, j) =>
+                                  j === i ? { ...x, label: v } : x,
+                                ),
+                              })),
+                            )}
+                          </View>
+                        ))}
+                        {addBtn(s('add_holiday'), () =>
+                          patchDraft((d) => ({
+                            ...d,
+                            closed_dates: [...d.closed_dates, { date: '', label: '' }],
+                          })),
+                        )}
+                      </View>
+                    </View>
+
+                    {sectionHead(s('sec_faqs'), draft.faqs.length)}
+                    <View style={styles.card}>
+                      <View style={styles.formBlock}>
+                        {draft.faqs.map((f, i) => (
+                          <View key={`faq-${i}`} style={styles.editBlock}>
+                            <View style={styles.editRow}>
+                              {field(s('f_question'), f.q, (v) =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  faqs: d.faqs.map((x, j) => (j === i ? { ...x, q: v } : x)),
+                                })),
+                                { flex: true },
+                              )}
+                              {deleteBtn(`${s('f_delete')} ${f.q}`, () =>
+                                patchDraft((d) => ({
+                                  ...d,
+                                  faqs: d.faqs.filter((_, j) => j !== i),
+                                })),
+                              )}
+                            </View>
+                            {field(s('f_answer'), f.a, (v) =>
+                              patchDraft((d) => ({
+                                ...d,
+                                faqs: d.faqs.map((x, j) => (j === i ? { ...x, a: v } : x)),
+                              })),
+                              { multiline: true },
+                            )}
+                          </View>
+                        ))}
+                        {addBtn(s('add_faq'), () =>
+                          patchDraft((d) => ({
+                            ...d,
+                            faqs: [...d.faqs, { q: '', a: '' }],
+                          })),
+                        )}
+                      </View>
+                    </View>
+
+                    {note(
+                      <>
+                        {s('draft_apply_note_pre')}
+                        <Text style={styles.bold}>{s('draft_apply_note_bold')}</Text>
+                        {s('draft_apply_note_post')}
+                      </>,
+                    )}
+                    {foot(
+                      2,
+                      isOwner
+                        ? primaryBtn('apply', s('draft_apply'), () => void applyDraft())
+                        : primaryBtn('step3next', s('onboarding.next'), () => setStep(4)),
+                    )}
                   </>
                 )}
               </FxSlide>
@@ -677,29 +1473,78 @@ export function SetupReviewScreen({
             {step === 4 ? (
               <FxSlide index={0}>
                 <Text style={styles.stepTitle}>{s('onboarding.step4_title')}</Text>
-                {waConnected ? (
-                  <View style={styles.successCard}>
-                    <View style={styles.tickCircle}>
-                      <Ionicons name="checkmark" size={18} color="#15803D" />
-                    </View>
-                    <Text style={styles.successCardText}>{s('onboarding.step4_done')}</Text>
-                  </View>
-                ) : (
+                {waSaved && !waChange ? (
                   <>
-                    <View style={styles.card}>
-                      <View style={styles.formBlock}>
-                        <Text style={styles.rowTitle}>{s('onboarding.step4_number_label')}</Text>
-                        <Text style={styles.rowSub}>{waMasked || s('onboarding.step4_number_missing')}</Text>
-                        <View style={styles.pendingRow}>
-                          <Badge kind="warm" label={s('onboarding.step4_pending_badge')} />
-                          <Text style={[styles.rowSub, styles.main]}>{s('onboarding.step4_pending_text')}</Text>
+                    <View style={waConnected || waLocal === 'saved' ? styles.successCard : styles.card}>
+                      {waConnected ? (
+                        <>
+                          <View style={styles.tickCircle}>
+                            <Ionicons name="checkmark" size={18} color="#15803D" />
+                          </View>
+                          <Text style={styles.successCardText}>{s('onboarding.step4_done')}</Text>
+                        </>
+                      ) : (
+                        <View style={styles.formBlock}>
+                          <View style={styles.pendingRow}>
+                            <View style={styles.greenDot} />
+                            <Text style={styles.rowTitle}>{s('wa_saved_title')}</Text>
+                            <Badge kind="warm" label={s('onboarding.step4_pending_badge')} />
+                          </View>
+                          <Text style={styles.rowSub}>
+                            {s('onboarding.step4_number_label')}:{' '}
+                            <Text style={styles.bold}>{waMasked || '••••'}</Text>
+                          </Text>
+                          <Text style={styles.rowSub}>{s('onboarding.step4_pending_text')}</Text>
+                        </View>
+                      )}
+                    </View>
+                    {isOwner ? (
+                      <View style={styles.waBtnRow}>
+                        <View style={styles.waBtnFlex}>
+                          {ghostBtn(s('wa_change'), () => setWaChange(true))}
+                        </View>
+                        <View style={styles.waBtnFlex}>
+                          <FxButton
+                            variant="reject"
+                            state={btnState.waRemove ?? 'idle'}
+                            onPress={() => setConfirmRemoveWa(true)}
+                            accessibilityLabel={s('wa_remove')}
+                            outerStyle={styles.primaryOuter}
+                            style={styles.removeBtn}
+                            busyContent={<Text style={styles.removeText}>{t('common.loading')}</Text>}
+                          >
+                            <Text style={styles.removeText}>{s('wa_remove')}</Text>
+                          </FxButton>
                         </View>
                       </View>
-                    </View>
-                    <NoteLine text={s('wa_web_note')} />
-                    {onOpenSettings ? ghostBtn(s('onboarding.step4_connect'), onOpenSettings) : null}
+                    ) : null}
                   </>
+                ) : (
+                  <View style={styles.card}>
+                    <View style={styles.formBlock}>
+                      <Text style={styles.rowTitle}>{s('wa_number_id')}</Text>
+                      <Text style={styles.rowSub}>
+                        {s('wa_guide_pre')}
+                        <Text style={styles.bold}>{s('wa_guide_bold')}</Text>
+                        {s('wa_guide_post')}
+                      </Text>
+                      <TextInput
+                        value={waId}
+                        onChangeText={(v) => setWaId(v.replace(/[^\d]/g, ''))}
+                        editable={isOwner}
+                        keyboardType="number-pad"
+                        placeholder="123456789012345"
+                        placeholderTextColor={colors.faint}
+                        accessibilityLabel={s('wa_number_id')}
+                        style={styles.editInput}
+                      />
+                    </View>
+                  </View>
                 )}
+                {(!waSaved || waChange) && isOwner
+                  ? primaryBtn('wa', s('onboarding.step4_connect'), () => void connectWhatsApp(), !waId.trim())
+                  : null}
+                {waChange ? ghostBtn(s('wa_keep'), () => setWaChange(false)) : null}
                 {foot(
                   3,
                   primaryBtn('finish', s('onboarding.step4_open_dashboard'), () => {
@@ -748,6 +1593,17 @@ export function SetupReviewScreen({
           </>
         ) : null}
       </ScrollView>
+      <ConfirmPopup
+        visible={confirmRemoveWa}
+        title="Sure?"
+        message={s('wa_remove_msg')}
+        confirmLabel="Yes, sure"
+        cancelLabel={t('common.confirm_no')}
+        danger
+        busy={btnState.waRemove === 'busy'}
+        onConfirm={() => void removeWhatsApp()}
+        onCancel={() => setConfirmRemoveWa(false)}
+      />
     </View>
   );
 }
@@ -810,4 +1666,99 @@ const styles = StyleSheet.create({
   btnDisabled: { opacity: 0.55 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
+  bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
+  fileLine: { fontFamily: fonts.body, fontSize: 13, color: '#45698C' },
+  sectionTitle: {
+    fontFamily: fonts.bodyBold,
+    fontSize: 15,
+    color: colors.brandInk,
+    marginTop: 6,
+    marginBottom: 8,
+  },
+  warnBox: {
+    backgroundColor: '#FEF3D8',
+    borderWidth: 1,
+    borderColor: '#F5D9A8',
+    borderRadius: radius.card,
+    padding: 12,
+    gap: 7,
+    marginBottom: 12,
+  },
+  warnTitle: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#92400E' },
+  warnRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-start' },
+  warnText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 18, color: '#92400E' },
+  editBlock: {
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 12,
+    padding: 11,
+    gap: 9,
+    backgroundColor: '#fff',
+  },
+  editRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-end' },
+  editField: { gap: 5 },
+  editFieldFlex: { flex: 1, minWidth: 0 },
+  editLabel: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brandInk },
+  editInput: {
+    minHeight: 48,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: fonts.body,
+    fontSize: 14.5,
+    color: colors.ink2,
+    backgroundColor: '#fff',
+  },
+  editInputMulti: { minHeight: 72, textAlignVertical: 'top' },
+  deleteBtn: {
+    width: 44,
+    height: 48,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  addRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 7,
+    minHeight: 46,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.surface2,
+  },
+  addRowText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
+  hoursHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  chipClosed: {
+    borderWidth: 1,
+    borderColor: '#F3C2C2',
+    backgroundColor: '#FDECEC',
+    borderRadius: 12,
+    minHeight: 40,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  greenDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#22C55E' },
+  waBtnRow: { flexDirection: 'row', gap: 10 },
+  waBtnFlex: { flex: 1 },
+  removeBtn: {
+    minHeight: 52,
+    borderRadius: 13,
+    borderWidth: 1.5,
+    borderColor: '#F3C2C2',
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    overflow: 'hidden',
+  },
+  removeText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#DC2626' },
 });

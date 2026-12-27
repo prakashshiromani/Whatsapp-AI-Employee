@@ -103,6 +103,22 @@ export async function setSoundVolume(v: number): Promise<void> {
   }
 }
 
+// 27 Dec 2026 preview fix — Settings ke 8 sound button tap par
+// baj hi nahi rahe the. Trace: preview playSound(name, true) tha,
+// lekin (1) volume sirf "Save changes" dabane par setSoundVolume
+// se apply hota tha — stepper badlo, save na karo, to preview
+// purane (kabhi 0) volume par bajta tha, matlab chup; (2) player
+// bante hi play() kabhi-kabhi load se pehle pad jata tha.
+// Ilaaj: preview ka alag raasta — sound OFF ho tab bhi baje (web
+// par click par bajta tha), volume caller ke current % se lage,
+// aur pehli koshish fail ho to ek baar phir try ho.
+export async function previewSound(name: SoundName, volumePct?: number): Promise<void> {
+  if (typeof volumePct === 'number' && Number.isFinite(volumePct)) {
+    volume = Math.min(100, Math.max(0, volumePct)) / 100;
+  }
+  await playSound(name, true);
+}
+
 export async function playSound(name: SoundName, force = false): Promise<void> {
   try {
     await ensureLoaded();

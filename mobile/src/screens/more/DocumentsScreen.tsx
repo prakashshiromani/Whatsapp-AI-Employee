@@ -19,15 +19,14 @@ import {
 
 import { ApiError, apiRequest, apiUpload } from '../../api/client';
 import { useSession } from '../../auth/session';
-import { ActionSheet, useActionError } from '../../components/ActionUi';
+import { useActionError } from '../../components/ActionUi';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
   Badge,
-  EmptyCard,
   ErrorCard,
   FxSlide,
   LoadingCard,
   money,
-  NoteLine,
   PageTitle,
   relTime,
   ScreenScroll,
@@ -174,7 +173,7 @@ export function DocumentsScreen({
       {isOwner ? (
         <UploadCard />
       ) : (
-        <NoteLine text="Only the owner can upload documents. Uploaded documents are shown below." />
+        <BoldNote>Only the <Text style={styles.bold}>owner</Text> can upload documents. Uploaded documents are shown below.</BoldNote>
       )}
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? (
@@ -186,10 +185,14 @@ export function DocumentsScreen({
         </FxSlide>
       ) : null}
       {q.data && items.length === 0 ? (
-        <EmptyCard
-          big={t('home.no_docs')}
-          sub="Add a price list PDF and a price draft is created — prices go live only when you Confirm. FAQ/policy PDFs are read by the AI and used in replies."
-        />
+        <View style={styles.emptyCard}>
+          <Text style={styles.emptyBig}>{t('home.no_docs')}</Text>
+          <Text style={styles.emptySub}>
+            Add a price list PDF and a price draft is created —{' '}
+            <Text style={styles.bold}>prices go live only when you Confirm</Text>.
+            FAQ/policy PDFs are read by the AI and used in replies.
+          </Text>
+        </View>
       ) : null}
       {live.length ? (
         <View>
@@ -225,11 +228,26 @@ export function DocumentsScreen({
           </View>
         </View>
       ) : null}
-      <NoteLine
-        icon="shield-checkmark-outline"
-        text="Prices always come from the Services & Price table — a PDF only creates a draft; prices never change without your Confirm."
-      />
+      <BoldNote icon="shield-checkmark-outline">
+        Prices always come from the{' '}
+        <Text style={styles.bold}>Services &amp; Price table</Text> — a PDF only
+        creates a draft; <Text style={styles.bold}>prices never change without your Confirm</Text>.
+      </BoldNote>
     </ScreenScroll>
+  );
+}
+
+
+/** NoteLine jaisa, lekin important shabd bold (web <b> wala niyam). */
+function BoldNote({ icon = 'information-circle-outline', children }: {
+  icon?: keyof typeof Ionicons.glyphMap;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={styles.boldNote}>
+      <Ionicons name={icon} size={18} color={colors.muted} />
+      <Text style={styles.boldNoteText}>{children}</Text>
+    </View>
   );
 }
 
@@ -370,8 +388,9 @@ function UploadCard() {
       </View>
       {kind === 'price_list' ? (
         <Text style={styles.warnNote}>
-          A price list PDF creates a price draft — prices change only when you
-          Confirm; until then the bot quotes the old price
+          A price list PDF creates a price draft —{' '}
+          <Text style={styles.bold}>prices change only when you Confirm</Text>;
+          until then the bot quotes the <Text style={styles.bold}>old price</Text>
         </Text>
       ) : null}
 
@@ -446,7 +465,6 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
   const [discardState, setDiscardState] = useState<FxButtonState>('idle');
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [rollbackState, setRollbackState] = useState<FxButtonState>('idle');
-  const [confirmRollback, setConfirmRollback] = useState(false);
   const [editRow, setEditRow] = useState<string | null>(null);
   const [editName, setEditName] = useState('');
   const [editPrice, setEditPrice] = useState('');
@@ -597,8 +615,9 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
         <View style={styles.oldPriceNote}>
           <Ionicons name="information-circle-outline" size={17} color="#B45309" />
           <Text style={styles.oldPriceText}>
-            Before Confirm the bot still quotes the old price — draft prices
-            never reach customers
+            Before Confirm the bot still quotes the{' '}
+            <Text style={styles.bold}>old price</Text> —{' '}
+            <Text style={styles.bold}>draft prices never reach customers</Text>
           </Text>
         </View>
       ) : null}
@@ -810,20 +829,19 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
           >
             <Text style={styles.discardText}>Discard draft</Text>
           </FxButton>
-          <ActionSheet
+          <ConfirmPopup
             visible={confirmDiscard}
-            title="Discard this draft?"
-            message="Prices will not change; the bot keeps quoting the old price."
+            title="Sure?"
+            message="Discard this draft? Prices will not change; the bot keeps quoting the old price."
+            confirmLabel="Yes, sure"
             cancelLabel={t('common.confirm_no')}
-            onClose={() => setConfirmDiscard(false)}
-            options={[
-              {
-                label: 'Discard draft',
-                icon: 'trash-outline',
-                danger: true,
-                onPress: () => void discard(),
-              },
-            ]}
+            danger
+            busy={discardState === 'busy'}
+            onConfirm={() => {
+              setConfirmDiscard(false);
+              void discard();
+            }}
+            onCancel={() => setConfirmDiscard(false)}
           />
         </>
       ) : null}
@@ -833,7 +851,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             variant="border"
             state={rollbackState}
             disabled={busy && rollbackState === 'idle'}
-            onPress={() => setConfirmRollback(true)}
+            onPress={() => void rollback()}
             accessibilityLabel="Rollback to old prices"
             style={styles.discardBtn}
             busyContent={
@@ -852,38 +870,22 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             <Ionicons name="arrow-undo-outline" size={18} color={colors.accentDeep} />
             <Text style={styles.rollbackText}>Rollback to old prices</Text>
           </FxButton>
-          <ActionSheet
-            visible={confirmRollback}
-            title="Rollback to old prices?"
-            message="The prices before this draft will go live again."
-            cancelLabel={t('common.confirm_no')}
-            onClose={() => setConfirmRollback(false)}
-            options={[
-              {
-                label: 'Rollback',
-                icon: 'arrow-undo-outline',
-                onPress: () => void rollback(),
-              },
-            ]}
-          />
         </>
       ) : null}
-      <ActionSheet
+      <ConfirmPopup
         visible={deleteRow !== null}
-        title="Remove this draft row?"
-        message={deleteRow?.name ?? ''}
+        title="Sure?"
+        message={`Remove this draft row? ${deleteRow?.name ?? ''}`}
+        confirmLabel="Yes, sure"
         cancelLabel={t('common.confirm_no')}
-        onClose={() => setDeleteRow(null)}
-        options={[
-          {
-            label: 'Remove row',
-            icon: 'trash-outline',
-            danger: true,
-            onPress: () => {
-              if (deleteRow) void removeRow(deleteRow);
-            },
-          },
-        ]}
+        danger
+        busy={rowBusy !== null}
+        onConfirm={() => {
+          const row = deleteRow;
+          setDeleteRow(null);
+          if (row) void removeRow(row);
+        }}
+        onCancel={() => setDeleteRow(null)}
       />
     </View>
   );
@@ -994,26 +996,39 @@ function DocRow({
           )}
         </Pressable>
       ) : null}
-      <ActionSheet
+      <ConfirmPopup
         visible={confirmDelete}
-        title="Remove this document?"
-        message="The AI will stop answering from it."
+        title="Sure?"
+        message="Remove this document? The AI will stop answering from it."
+        confirmLabel="Yes, sure"
         cancelLabel={t('common.confirm_no')}
-        onClose={() => setConfirmDelete(false)}
-        options={[
-          {
-            label: 'Remove document',
-            icon: 'trash-outline',
-            danger: true,
-            onPress: () => void remove(),
-          },
-        ]}
+        danger
+        busy={deleting}
+        onConfirm={() => {
+          setConfirmDelete(false);
+          void remove();
+        }}
+        onCancel={() => setConfirmDelete(false)}
       />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
+  boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
+  bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
+  emptyCard: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.card,
+    alignItems: 'center',
+    padding: 24,
+    gap: 8,
+  },
+  emptyBig: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk, textAlign: 'center' },
+  emptySub: { fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C', textAlign: 'center' },
   rows: {
     backgroundColor: colors.surface,
     borderWidth: 1,

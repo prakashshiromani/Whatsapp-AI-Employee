@@ -400,6 +400,31 @@ export interface NotificationsData extends Page<NotificationItem> {
   unread_count: number;
 }
 
+// Ek-PDF draft ka shape — POST /setup/business-pdf ka jawab.
+export interface SetupDraft {
+  business: {
+    name: string;
+    type: string;
+    audience: string;
+    phone: string;
+    address: string;
+  };
+  services: { name: string; price: number; duration_min: number }[];
+  staff: {
+    name: string;
+    services: string[];
+    start: string;
+    end: string;
+    break_start: string | null;
+    break_end: string | null;
+    weekly_off: string | string[] | null;
+  }[];
+  hours: Record<string, [string, string] | null>;
+  closed_dates: { date: string; label: string }[];
+  faqs: { q: string; a: string }[];
+  warnings: string[];
+}
+
 export const api = {
   me: () => apiRequest<{ user: UserInfo; business: BusinessInfo }>('/me'),
   home: () => apiRequest<HomeData>('/home'),
@@ -471,6 +496,35 @@ export const api = {
       '/notifications/clear-all',
       { method: 'POST', body: {} },
     ),
+  // Ek-PDF onboarding (point 16): PDF bhejo, draft wapas; confirm
+  // par wahi draft apply. Contract backend agent ke saath pakka hai.
+  setupBusinessPdf: (file: { uri: string; name: string; mimeType?: string | null }) =>
+    apiUpload<{ draft: SetupDraft }>('/setup/business-pdf', () => {
+      const form = new FormData();
+      form.append('file', {
+        uri: file.uri,
+        name: file.name,
+        type: file.mimeType ?? 'application/pdf',
+      } as unknown as Blob);
+      return form;
+    }),
+  setupBusinessPdfApply: (draft: SetupDraft) =>
+    apiRequest<Record<string, unknown>>('/setup/business-pdf/apply', {
+      method: 'POST',
+      body: { draft },
+    }),
+  // Step 4 Connect WhatsApp — mobile router ka asal endpoint
+  // (web settings wala hi niyam, sirf Number ID jata hai).
+  whatsappConnect: (waPhoneNumberId: string) =>
+    apiRequest<Record<string, unknown>>('/settings/whatsapp-connect', {
+      method: 'POST',
+      body: { wa_phone_number_id: waPhoneNumberId },
+    }),
+  whatsappDisconnect: () =>
+    apiRequest<Record<string, unknown>>('/settings/whatsapp-disconnect', {
+      method: 'POST',
+      body: {},
+    }),
   // Step 5 push token — session (device) se juda, business server se.
   pushTokenRegister: (expoPushToken: string, platform: string) =>
     apiRequest<{ push_registered: boolean }>('/push-token', {

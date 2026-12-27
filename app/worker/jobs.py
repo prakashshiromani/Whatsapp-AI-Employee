@@ -523,6 +523,23 @@ async def _ai_enabled_fresh(db: AsyncSession, business_id: int) -> bool:
     return bool(ai.get("enabled", True))
 
 
+def ai_flag_from_settings(settings: Any, key: str) -> bool:
+    """settings["ai"][key] ka sach (default ON).
+
+    morefix3 voice/photo truth: pehle engine sirf ai.enabled padhta
+    tha — ai.voice / ai.photo toggle sirf dashboard/app me dikhta
+    tha, band karne par bhi voice note sunai deta tha aur photo
+    caption padha jata tha (fake toggle). Ab dono yahin se padhe
+    jate hain: voice band = STT nahi + voice reply nahi; photo
+    band = caption nahi padha jayega, photo par text maanga jayega.
+    Photo par vision (tasveer samajhna) abhi bhi nahi hai — caption
+    hi padha jata hai, bina caption wali photo par team wala jawab
+    jata hai; toggle ka matlab wahi caption/media raasta hai."""
+    ai = dict((settings or {}).get("ai") or {}) \
+        if isinstance(settings, dict) else {}
+    return bool(ai.get(key, True))
+
+
 async def _resume_ai_disabled_conversations(
     db: AsyncSession, conversation_ids: list[int]
 ) -> list[int]:
@@ -3416,6 +3433,7 @@ async def _handle_media_message(
     msg: Message,
     now: datetime,
     job_id: int,
+    photo_enabled: bool = True,
 ) -> None:
     """Sticker/photo/location/document par contextual jawab (G9).
 
@@ -3473,6 +3491,14 @@ async def _handle_media_message(
             else "Dhanyavaad! Kuch book karna ho to service ka naam likh dijiye."
         )
         await _resend_or_text(reply)
+        return
+    if msg.type == "image" and not photo_enabled:
+        await _resend_or_text(
+            "Photo abhi band hai. Kripya apna message text me "
+            f"likh dijiye. {choose_line}"
+            if stored is not None
+            else "Photo abhi band hai. Kripya apna message text me "
+            "likh dijiye, main turant madad karunga.")
         return
     if msg.type == "image":
         reply = (
@@ -3917,6 +3943,8 @@ async def _process_claimed_job(
         # toggle ke liye wahi settings DB se dobara padhte the.
         # Toggle isi turn ke beech badle to agla turn lega.
         _biz_settings_plain = dict(biz.settings or {})
+        _voice_on = ai_flag_from_settings(_biz_settings_plain, "voice")
+        _photo_on = ai_flag_from_settings(_biz_settings_plain, "photo")
         _biz_type_plain = str(biz.type or "")
         # Latency pack 4: opted_out_at plain value yahin pakdo —
         # graph turn ke andar customer row dobara padhta tha sirf
@@ -4199,7 +4227,14 @@ async def _process_claimed_job(
                 if (m.body or "").strip():
                     parts.append((m.body or "").strip())
             elif m.type == "audio":
-                if (m.body or "").strip():
+                if not _voice_on:
+                    # Voice band hai: STT bhi nahi, voice reply bhi
+                    # nahi — text maango (toggle ka asal matlab).
+                    if stt_failure_reply is None:
+                        stt_failure_reply = (
+                            "Voice note abhi band hai. Kripya apna "
+                            "message text me likh dijiye.")
+                elif (m.body or "").strip():
                     parts.append((m.body or "").strip())
                     is_voice = True
                 else:
@@ -4218,7 +4253,7 @@ async def _process_claimed_job(
                         is_voice = True
                     elif stt_failure_reply is None:
                         stt_failure_reply = failure
-            elif m.type == "image" and (m.body or "").strip():
+            elif m.type == "image" and _photo_on and (m.body or "").strip():
                 parts.append((m.body or "").strip())
             elif m.type == "document":
                 if _is_doc_price_claim(m.body):
@@ -4245,6 +4280,7 @@ async def _process_claimed_job(
                 msg=doc_msg,
                 now=now,
                 job_id=job_id,
+                photo_enabled=_photo_on,
             )
             return await _done()
 
@@ -4274,6 +4310,7 @@ async def _process_claimed_job(
                 msg=media_msg,
                 now=now,
                 job_id=job_id,
+                photo_enabled=_photo_on,
             )
             return await _done()
 
@@ -4565,7 +4602,7 @@ async def _process_claimed_job(
             pending_action=result.get("pending_action"),
             now=now,
             voice_client=voice_client,
-            reply_with_voice=is_voice,
+            reply_with_voice=is_voice and _voice_on,
             job_id=job_id,
             pending_offer=result.get("pending_offer"),
             pending_order=result.get("pending_order"),

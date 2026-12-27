@@ -1903,3 +1903,23 @@ button[disabled] { opacity: .55; cursor: not-allowed; }
 .doc-delete-btn svg { stroke: currentColor; }
 .username-suggest { width: 100%; justify-content: space-between; text-align: left; border-radius: var(--r-ctrl); }
 .doc { align-items: flex-start; }
+
+
+/* morefix3 point 15: audience chips (Men only / Women only / Both /
+   Not set yet) hamesha EK line me — onboarding aur settings dono.
+   Purana max-width:380px par 2x2 wala rule yahan radd hai; chip
+   font screen ke hisaab se chhota hota hai, line nahi tootti. */
+.type-block .type-chips.audience-chips,
+.type-block .type-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.type-block .type-chips .chip { min-width: 0; padding: 9px 4px;
+  font-size: clamp(11px, 3.3vw, 13.5px); line-height: 1.25;
+  text-align: center; justify-content: center; overflow-wrap: anywhere; }
+@media (max-width: 380px) {
+  .type-block .type-chips { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+/* morefix3: ek-PDF draft confirm page */
+.bpdf-sec { margin-top: 18px; }
+.bpdf-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.bpdf-row .field { margin-bottom: 8px; }
+.bpdf-warn { background: var(--warn-bg); border-radius: 12px; padding: 12px 14px;
+  font-size: 13px; font-weight: 600; color: var(--warn); line-height: 1.55; margin-bottom: 12px; }

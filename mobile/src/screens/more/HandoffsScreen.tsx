@@ -17,11 +17,8 @@ import {
 } from 'react-native';
 
 import { apiRequest } from '../../api/client';
-import {
-  ActionSheet,
-  displayName,
-  useActionError,
-} from '../../components/ActionUi';
+import { displayName, useActionError } from '../../components/ActionUi';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
   Badge,
   EmptyCard,
@@ -29,7 +26,6 @@ import {
   FxSlide,
   Ini,
   LoadingCard,
-  NoteLine,
   PageTitle,
   relTime,
   ScreenScroll,
@@ -101,7 +97,9 @@ export function HandoffsScreen() {
         sub="The AI employee left a few things for you"
       />
       {q.data ? (
-        <Text style={styles.openLine}>{openCount} open</Text>
+        <Text style={styles.openLine}>
+          <Text style={styles.bold}>{openCount}</Text> open
+        </Text>
       ) : null}
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? (
@@ -118,8 +116,26 @@ export function HandoffsScreen() {
           <HandoffCard item={h} />
         </FxSlide>
       ))}
-      <NoteLine text="As soon as you resolve, the AI employee takes over the chat again — no need to message the customer again." />
+      <BoldNote>
+        As soon as you resolve, the{' '}
+        <Text style={styles.bold}>AI employee takes over the chat again</Text> —
+        no need to message the customer again.
+      </BoldNote>
     </ScreenScroll>
+  );
+}
+
+
+/** NoteLine jaisa, lekin important shabd bold (web <b> wala niyam). */
+function BoldNote({ icon = 'information-circle-outline', children }: {
+  icon?: keyof typeof Ionicons.glyphMap;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={styles.boldNote}>
+      <Ionicons name={icon} size={18} color={colors.muted} />
+      <Text style={styles.boldNoteText}>{children}</Text>
+    </View>
   );
 }
 
@@ -403,19 +419,18 @@ function HandoffCard({ item }: { item: HandoffItem }) {
         <Text style={styles.resolveText}>Resolve — AI takes over again</Text>
       </FxButton>
 
-      <ActionSheet
+      <ConfirmPopup
         visible={confirmResolve}
-        title="Resolve this?"
-        message="The AI employee will take over this chat again."
+        title="Sure?"
+        message="Resolve this? The AI employee will take over this chat again."
+        confirmLabel={t('common.confirm_yes')}
         cancelLabel={t('common.confirm_no')}
-        onClose={() => setConfirmResolve(false)}
-        options={[
-          {
-            label: t('common.confirm_yes'),
-            icon: 'checkmark-done-outline',
-            onPress: () => void resolve(),
-          },
-        ]}
+        busy={resolveState === 'busy'}
+        onConfirm={() => {
+          setConfirmResolve(false);
+          void resolve();
+        }}
+        onCancel={() => setConfirmResolve(false)}
       />
     </View>
   );
@@ -468,6 +483,9 @@ function Bubble({ msg }: { msg: HandoffMessage }) {
 }
 
 const styles = StyleSheet.create({
+  boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
+  boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
+  bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
   openLine: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: '#45698C' },
   card: {
     backgroundColor: colors.surface,

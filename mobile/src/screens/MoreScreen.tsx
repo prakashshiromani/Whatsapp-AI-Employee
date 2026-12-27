@@ -13,33 +13,35 @@ import { useToast } from '../components/Toast';
 import { useSession } from '../auth/session';
 import { LANGS, useI18n } from '../i18n';
 import { isSoundOn, setSoundOn } from '../sound';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, icon, radius, shadow, touch, type } from '../theme';
 
 export type MoreItem = { key: string; titleKey: string; icon: keyof typeof Ionicons.glyphMap };
 
-const GROUPS: { labelKey: string; items: (MoreItem & { subKey: string })[] }[] = [
+type MoreRow = MoreItem & { subKey: string; tint: string; tintInk: string };
+
+const GROUPS: { labelKey: string; items: MoreRow[] }[] = [
   {
     labelKey: 'more.group_daily',
     items: [
-      { key: 'handoffs', titleKey: 'more.handoffs', subKey: 'more.handoffs_sub', icon: 'people-outline' },
-      { key: 'services', titleKey: 'nav.services', subKey: 'more.services_sub', icon: 'pricetag-outline' },
-      { key: 'documents', titleKey: 'more.documents', subKey: 'more.documents_sub', icon: 'document-text-outline' },
+      { key: 'handoffs', titleKey: 'more.handoffs', subKey: 'more.handoffs_sub', icon: 'people-outline', tint: '#FCE7F3', tintInk: '#9D174D' },
+      { key: 'services', titleKey: 'nav.services', subKey: 'more.services_sub', icon: 'pricetag-outline', tint: '#FEF3C7', tintInk: '#92400E' },
+      { key: 'documents', titleKey: 'more.documents', subKey: 'more.documents_sub', icon: 'document-text-outline', tint: '#E0F2FE', tintInk: '#075985' },
     ],
   },
   {
     labelKey: 'more.group_check',
     items: [
-      { key: 'report', titleKey: 'more.report', subKey: 'more.report_sub', icon: 'bar-chart-outline' },
-      { key: 'evals', titleKey: 'more.evals', subKey: 'more.evals_sub', icon: 'clipboard-outline' },
-      { key: 'security', titleKey: 'more.security', subKey: 'more.security_sub', icon: 'shield-checkmark-outline' },
-      { key: 'testchat', titleKey: 'more.test_chat', subKey: 'more.test_chat_sub', icon: 'chatbubble-outline' },
+      { key: 'report', titleKey: 'more.report', subKey: 'more.report_sub', icon: 'bar-chart-outline', tint: '#DBEAFE', tintInk: '#14509E' },
+      { key: 'evals', titleKey: 'more.evals', subKey: 'more.evals_sub', icon: 'clipboard-outline', tint: '#EDE9FE', tintInk: '#5B21B6' },
+      { key: 'security', titleKey: 'more.security', subKey: 'more.security_sub', icon: 'shield-checkmark-outline', tint: '#CCFBF1', tintInk: '#115E59' },
+      { key: 'testchat', titleKey: 'more.test_chat', subKey: 'more.test_chat_sub', icon: 'chatbubble-outline', tint: '#E7F6EC', tintInk: '#166534' },
     ],
   },
   {
     labelKey: 'more.group_account',
     items: [
-      { key: 'settings', titleKey: 'more.settings', subKey: 'more.settings_sub', icon: 'settings-outline' },
-      { key: 'setup', titleKey: 'more.setup_again', subKey: 'more.setup_again_sub', icon: 'shield-outline' },
+      { key: 'settings', titleKey: 'more.settings', subKey: 'more.settings_sub', icon: 'settings-outline', tint: '#EFF6FF', tintInk: '#0369A1' },
+      { key: 'setup', titleKey: 'more.setup_again', subKey: 'more.setup_again_sub', icon: 'refresh-circle-outline', tint: '#FDEADD', tintInk: '#9A3412' },
     ],
   },
 ];
@@ -75,108 +77,119 @@ export function MoreScreen({
       {GROUPS.map((group) => (
         <View key={group.labelKey}>
           <Text style={styles.groupLabel}>{t(group.labelKey)}</Text>
-          {group.items.map((item) => (
-            <FxSlide key={item.key} index={rowIndex++}>
-              <Pressable
-                onPress={() => onOpen(item)}
-                accessibilityRole="button"
-                accessibilityLabel={t(item.titleKey)}
-                style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-              >
-                <View style={styles.iconBox}>
-                  <Ionicons name={item.icon} size={19} color={colors.accentDeep} />
-                </View>
-                <View style={styles.main}>
-                  <Text style={styles.title}>{t(item.titleKey)}</Text>
-                  <Text style={styles.sub}>{t(item.subKey)}</Text>
-                </View>
-                <Ionicons name="chevron-forward" size={18} color={colors.faint} />
-              </Pressable>
-            </FxSlide>
-          ))}
+          <View style={styles.groupCard}>
+            {group.items.map((item, i) => (
+              <FxSlide key={item.key} index={rowIndex++}>
+                {i > 0 ? <View style={styles.separator} /> : null}
+                <Pressable
+                  onPress={() => onOpen(item)}
+                  accessibilityRole="button"
+                  accessibilityLabel={t(item.titleKey)}
+                  style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+                >
+                  <View style={[styles.iconBox, { backgroundColor: item.tint }]}>
+                    <Ionicons name={item.icon} size={icon.md} color={item.tintInk} />
+                  </View>
+                  <View style={styles.main}>
+                    <Text style={styles.title}>{t(item.titleKey)}</Text>
+                    <Text style={styles.sub}>{t(item.subKey)}</Text>
+                  </View>
+                  <Ionicons name="chevron-forward" size={17} color={colors.faint} />
+                </Pressable>
+              </FxSlide>
+            ))}
+          </View>
         </View>
       ))}
 
       <Text style={styles.groupLabel}>{t('settings.ui_language')}</Text>
-      <View style={styles.chipRow}>
-        {LANGS.map((option) => {
-          const active = lang === option.value;
-          return (
-            <Pressable
-              key={option.value}
-              onPress={() => {
-                setLang(option.value);
-                // Toast nayi bhasha me — shabd seedha chune hue lang se.
-                showToast(
-                  option.value === 'hindi'
-                    ? 'भाषा बदल गई'
-                    : option.value === 'hinglish'
-                      ? 'Bhasha badal gayi'
-                      : 'Language changed',
-                );
-              }}
-              accessibilityRole="button"
-              accessibilityLabel={option.label}
-              accessibilityState={{ selected: active }}
-              style={({ pressed }) => [pressed && styles.chipPressed]}
-            >
-              {active ? (
-                <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
-                  <Text style={styles.chipTextActive}>{option.label}</Text>
-                </Gradient>
-              ) : (
-                <View style={styles.chip}>
-                  <Text style={styles.chipText}>{option.label}</Text>
-                </View>
-              )}
-            </Pressable>
-          );
-        })}
-      </View>
-      <Text style={styles.note}>{t('settings.ui_language_note')}</Text>
-
-      <View style={styles.row}>
-        <View style={styles.iconBox}>
-          <Ionicons name={sound ? 'volume-high-outline' : 'volume-mute-outline'} size={19} color={colors.accentDeep} />
+      <View style={styles.groupCard}>
+        <View style={styles.chipRow}>
+          {LANGS.map((option) => {
+            const active = lang === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                onPress={() => {
+                  setLang(option.value);
+                  // Toast nayi bhasha me — shabd seedha chune hue lang se.
+                  showToast(
+                    option.value === 'hindi'
+                      ? 'भाषा बदल गई'
+                      : option.value === 'hinglish'
+                        ? 'Bhasha badal gayi'
+                        : 'Language changed',
+                  );
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={option.label}
+                accessibilityState={{ selected: active }}
+                style={({ pressed }) => [pressed && styles.chipPressed]}
+              >
+                {active ? (
+                  <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
+                    <Text style={styles.chipTextActive}>{option.label}</Text>
+                  </Gradient>
+                ) : (
+                  <View style={styles.chip}>
+                    <Text style={styles.chipText}>{option.label}</Text>
+                  </View>
+                )}
+              </Pressable>
+            );
+          })}
         </View>
-        <View style={styles.main}>
-          <Text style={styles.title}>Sound</Text>
-          <Text style={styles.sub}>{sound ? 'On' : 'Off'}</Text>
+        <Text style={styles.note}>{t('settings.ui_language_note')}</Text>
+        <View style={styles.separator} />
+        <View style={styles.row}>
+          <View style={[styles.iconBox, styles.iconBoxBlue]}>
+            <Ionicons
+              name={sound ? 'volume-high-outline' : 'volume-mute-outline'}
+              size={icon.md}
+              color={colors.accentDeep}
+            />
+          </View>
+          <View style={styles.main}>
+            <Text style={styles.title}>Sound</Text>
+            <Text style={styles.sub}>{sound ? 'On' : 'Off'}</Text>
+          </View>
+          <Switch
+            value={sound}
+            onValueChange={(value) => {
+              setSound(value);
+              void setSoundOn(value);
+            }}
+            trackColor={{ false: colors.switchOff, true: colors.brand }}
+            thumbColor="#fff"
+            accessibilityLabel="Sound"
+          />
         </View>
-        <Switch
-          value={sound}
-          onValueChange={(value) => {
-            setSound(value);
-            void setSoundOn(value);
-          }}
-          trackColor={{ false: '#D4D4D8', true: colors.brand }}
-          thumbColor="#fff"
-          accessibilityLabel="Sound"
-        />
       </View>
 
-      {/* Web .more-logout-sec: upar account line, neeche Log out,
-          beech me divider — extra detail nahi. */}
+      {/* Account + Log out sabse neeche, alag group me — danger
+          action baaki rows me ghula nahi (grouped-list usool). */}
       <View style={styles.logoutSec}>
         {user ? (
           <Text style={styles.accountLine}>
             {user.username} · {user.role === 'owner' ? 'Owner' : 'Team'}
           </Text>
         ) : null}
-        <Pressable
-          onPress={confirmLogout}
-        accessibilityRole="button"
-          accessibilityLabel={t('more.logout')}
-          style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
-      >
-        <View style={styles.iconBox}>
-          <Ionicons name="log-out-outline" size={19} color={colors.accentDeep} />
+        <View style={styles.groupCard}>
+          <Pressable
+            onPress={confirmLogout}
+            accessibilityRole="button"
+            accessibilityLabel={t('more.logout')}
+            style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+          >
+            <View style={[styles.iconBox, styles.iconBoxDanger]}>
+              <Ionicons name="log-out-outline" size={icon.md} color={colors.bad} />
+            </View>
+            <View style={styles.main}>
+              <Text style={[styles.title, styles.titleDanger]}>{t('more.logout')}</Text>
+              <Text style={styles.sub}>{t('more.logout_sub')}</Text>
+            </View>
+          </Pressable>
         </View>
-          <View style={styles.main}>
-            <Text style={styles.title}>{t('more.logout')}</Text>
-            <Text style={styles.sub}>{t('more.logout_sub')}</Text>
-          </View>
-        </Pressable>
       </View>
     </ScrollView>
   );
@@ -184,55 +197,76 @@ export function MoreScreen({
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
+  // Baaki screens jaisa hi kinara (16) aur maxWidth — pehle 94%
+  // wali badi safed sheet thi, jo doosri screens se alag lagti thi.
   sheet: {
-    backgroundColor: colors.surface,
-    borderRadius: 20,
-    borderWidth: 1,
-    borderColor: colors.line,
-    marginVertical: 12,
-    padding: 14,
-    width: '94%',
+    padding: 16,
+    paddingBottom: 32,
+    width: '100%',
     maxWidth: 560,
     alignSelf: 'center',
   },
-  head: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk, marginHorizontal: 4, marginBottom: 2 },
+  // Baaki screens ka PageTitle (Playfair 26) — More ka title bhi wahi.
+  head: {
+    fontFamily: fonts.heading,
+    fontSize: type.h1,
+    color: colors.brandInk,
+    letterSpacing: -0.2,
+    marginBottom: 2,
+  },
   groupLabel: {
     fontFamily: fonts.bodyBold,
-    fontSize: 11.5,
-    letterSpacing: 0.8,
+    fontSize: 12,
+    letterSpacing: 1,
     textTransform: 'uppercase',
     color: colors.muted,
-    marginTop: 16,
-    marginHorizontal: 6,
-    marginBottom: 2,
+    marginTop: 20,
+    marginHorizontal: 4,
+    marginBottom: 8,
+  },
+  groupCard: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
+    ...shadow.card,
+  },
+  // Hairline icon ke baad se shuru — grouped list ki pehchan.
+  separator: {
+    height: 1,
+    backgroundColor: colors.line,
+    marginLeft: 14 + 38 + 12,
   },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
-    borderRadius: radius.card,
-    padding: 10,
-    minHeight: 58,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    minHeight: 62,
   },
-  rowPressed: { backgroundColor: colors.surface2, transform: [{ scale: 0.99 }] },
+  rowPressed: { backgroundColor: colors.surface2 },
   iconBox: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: colors.surface2,
+    width: 38,
+    height: 38,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
+  iconBoxBlue: { backgroundColor: colors.surface2 },
+  iconBoxDanger: { backgroundColor: colors.badBg },
   main: { flex: 1, gap: 1 },
-  title: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.ink2 },
-  sub: { fontFamily: fonts.bodyMedium, fontSize: 12.5, color: colors.muted },
-  chipRow: { flexDirection: 'row', gap: 8, marginHorizontal: 6, marginTop: 8 },
+  title: { fontFamily: fonts.bodyBold, fontSize: type.title, color: colors.ink2 },
+  titleDanger: { color: colors.bad },
+  sub: { fontFamily: fonts.bodyMedium, fontSize: type.caption, color: colors.muted },
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, padding: 14, paddingBottom: 4 },
   chip: {
     borderWidth: 1,
     borderColor: colors.lineStrong,
-    backgroundColor: '#fff',
-    borderRadius: 12,
-    minHeight: 44,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    minHeight: touch.min,
     justifyContent: 'center',
     paddingHorizontal: 18,
   },
@@ -241,8 +275,8 @@ const styles = StyleSheet.create({
   chipActive: {
     borderWidth: 1,
     borderColor: 'transparent',
-    borderRadius: 12,
-    minHeight: 44,
+    borderRadius: radius.md,
+    minHeight: touch.min,
     justifyContent: 'center',
     paddingHorizontal: 18,
     shadowColor: colors.brand,
@@ -252,28 +286,25 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   chipPressed: { transform: [{ scale: 0.96 }] },
-  chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
-  chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
-  logoutSec: {
-    borderTopWidth: 1,
-    borderTopColor: colors.line,
-    marginTop: 12,
-    paddingTop: 8,
-  },
+  chipText: { fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.ink2 },
+  chipTextActive: { fontFamily: fonts.bodyBold, fontSize: type.small, color: '#fff' },
+  logoutSec: { marginTop: 20 },
   accountLine: {
     fontFamily: fonts.bodyBold,
-    fontSize: 13,
+    fontSize: 12,
+    letterSpacing: 0.6,
+    textTransform: 'uppercase',
     color: colors.muted,
-    marginHorizontal: 6,
-    marginTop: 4,
-    marginBottom: 2,
+    marginHorizontal: 4,
+    marginBottom: 8,
   },
   note: {
     fontFamily: fonts.body,
-    fontSize: 12.5,
+    fontSize: type.caption,
     lineHeight: 18,
     color: colors.muted,
-    marginHorizontal: 6,
-    marginTop: 8,
+    paddingHorizontal: 14,
+    paddingBottom: 12,
+    marginTop: 6,
   },
 });

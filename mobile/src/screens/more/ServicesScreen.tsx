@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -18,7 +17,8 @@ import {
 
 import { apiRequest } from '../../api/client';
 import { useSession } from '../../auth/session';
-import { ActionSheet, useActionError } from '../../components/ActionUi';
+import { useActionError } from '../../components/ActionUi';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
   Badge,
   EmptyCard,
@@ -26,10 +26,8 @@ import {
   FxSlide,
   LoadingCard,
   money,
-  NoteLine,
   PageTitle,
   ScreenScroll,
-  SectionHead,
 } from '../../components/DataUi';
 import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
@@ -54,6 +52,7 @@ export interface ServiceItem {
   staff_names?: string[] | null;
   staff_chips?: { name: string }[] | null;
   staff?: { name: string }[] | null;
+  sic_class?: string | null;
 }
 
 interface ServicesData {
@@ -72,6 +71,38 @@ function offerOf(s: ServiceItem): number | null {
 function isActive(s: ServiceItem): boolean {
   return s.active ?? s.is_active ?? true;
 }
+// Web dashboard.py _SERVICE_ICON_KEYWORDS + _SIC_CLASSES hu-bahu:
+// icon service ke naam ke shabd se, rang list ke number se ghumta hai
+// (sky -> azure -> teal -> amber). Backend sic_class bhejta hai;
+// na aaye to wahi cycle yahan se.
+const SIC: Record<string, { bg: string; fg: string }> = {
+  sky: { bg: '#E0F2FE', fg: '#0369A1' },
+  azure: { bg: '#EFF6FF', fg: '#1D7FE0' },
+  teal: { bg: '#E6F4F1', fg: '#075E54' },
+  amber: { bg: '#FEF3D8', fg: '#B45309' },
+};
+const SIC_CYCLE = ['sky', 'azure', 'teal', 'amber'] as const;
+const ICON_KEYWORDS: [keyof typeof Ionicons.glyphMap, string[]][] = [
+  ['cut-outline', ['haircut', 'cutting', 'cut']],
+  ['sparkles-outline', ['keratin', 'facial', 'smooth', 'colour', 'color']],
+  ['color-wand-outline', ['beard', 'shave', 'trim']],
+  ['water-outline', ['spa', 'doodh', 'milk', 'sugar', 'blood']],
+  ['basket-outline', ['atta', 'tel', 'oil', 'chawal', 'rice', 'grocery', 'saman']],
+  ['heart-outline', ['consult', 'checkup', 'clinic', 'ilaaj']],
+  ['book-outline', ['course', 'class', 'maths', 'math', 'science', 'padhai']],
+];
+function serviceIcon(name: string): keyof typeof Ionicons.glyphMap {
+  const low = name.toLowerCase();
+  for (const [icon, words] of ICON_KEYWORDS) {
+    if (words.some((w) => low.includes(w))) return icon;
+  }
+  return 'pricetag-outline';
+}
+function sicOf(item: ServiceItem, index: number): { bg: string; fg: string } {
+  const key = item.sic_class ?? SIC_CYCLE[index % SIC_CYCLE.length];
+  return SIC[key] ?? SIC.sky;
+}
+
 function staffNames(s: ServiceItem): string[] {
   if (s.staff_names?.length) return s.staff_names;
   if (s.staff_chips?.length) return s.staff_chips.map((c) => c.name);
@@ -109,22 +140,33 @@ export function ServicesScreen() {
         <EmptyCard big="No services yet" sub="Add the first service below." />
       ) : null}
       {items.length ? (
-        <View>
-          <SectionHead title={t('app.services_word')} count={items.length} />
-          <View style={styles.rows}>
-            {items.map((s, i) => (
-              <FxSlide key={s.id} index={i}>
-                <ServiceRow item={s} isOwner={isOwner} last={i === items.length - 1} />
-              </FxSlide>
-            ))}
-          </View>
+        <View style={styles.rows}>
+          {items.map((s, i) => (
+            <FxSlide key={s.id} index={i}>
+              <ServiceRow
+                item={s}
+                index={i}
+                isOwner={isOwner}
+                last={i === items.length - 1}
+              />
+            </FxSlide>
+          ))}
         </View>
       ) : null}
       {isOwner && q.data ? <AddService /> : null}
-      <NoteLine
-        icon="pricetag-outline"
-        text="The AI will not accept bookings for a switched-off service. Old replies stop as soon as a price changes — no old price will ever be quoted."
-      />
+      <View style={styles.noteCard}>
+        <Ionicons
+          name="pricetag-outline"
+          size={17}
+          color={colors.accentDeep}
+          style={styles.noteIcon}
+        />
+        <Text style={styles.noteCardText}>
+          The AI will not accept booking for a switched-off service. Old
+          replies stop as soon as a price changes —{' '}
+          <Text style={styles.noteBold}>no old price will ever be quoted</Text>.
+        </Text>
+      </View>
     </ScreenScroll>
   );
 }
@@ -152,10 +194,12 @@ function PriceText({ item }: { item: ServiceItem }) {
 
 function ServiceRow({
   item,
+  index,
   isOwner,
   last,
 }: {
   item: ServiceItem;
+  index: number;
   isOwner: boolean;
   last?: boolean;
 }) {
@@ -189,8 +233,12 @@ function ServiceRow({
   return (
     <View style={[!last && styles.rowBorder, !active && styles.rowOff]}>
       <View style={styles.row}>
-        <View style={styles.iconBox}>
-          <Ionicons name="pricetag-outline" size={19} color={colors.accentDeep} />
+        <View style={[styles.iconBox, { backgroundColor: sicOf(item, index).bg }]}>
+          <Ionicons
+            name={serviceIcon(name)}
+            size={21}
+            color={sicOf(item, index).fg}
+          />
         </View>
         <View style={styles.who}>
           <Text style={styles.name}>{name}</Text>
@@ -210,19 +258,23 @@ function ServiceRow({
               style={styles.priceBtn}
             >
               <PriceText item={item} />
-              <Ionicons name="pencil" size={15} color={colors.brand} />
+              <Ionicons name="pencil-outline" size={14} color="#4D6F8F" />
             </FxButton>
-            {toggling ? (
-              <ActivityIndicator color={colors.brand} style={styles.switchSpin} />
-            ) : (
-              <Switch
-                value={active}
-                onValueChange={() => void toggle()}
-                trackColor={{ false: '#D4D4D8', true: colors.brand }}
-                thumbColor="#fff"
-                accessibilityLabel={`Switch ${name} on or off`}
-              />
-            )}
+            <Pressable
+              onPress={() => void toggle()}
+              disabled={toggling}
+              accessibilityRole="switch"
+              accessibilityState={{ checked: active, disabled: toggling }}
+              accessibilityLabel={`Switch ${name} on or off`}
+              hitSlop={6}
+              style={[
+                styles.bigSwitch,
+                active ? styles.bigSwitchOn : styles.bigSwitchOff,
+                toggling && styles.bigSwitchBusy,
+              ]}
+            >
+              <View style={styles.bigThumb} />
+            </Pressable>
           </>
         ) : (
           <View style={styles.staffPrice}>
@@ -402,32 +454,34 @@ function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => vo
         </Pressable>
       </View>
       <Text style={styles.noteText}>
-        Time: {form.duration || '—'} min · The AI uses the new price as soon as
+        Time: <Text style={styles.noteBold}>{form.duration || '—'} min</Text> ·
+        The AI uses the <Text style={styles.noteBold}>new price</Text> as soon as
         you save.
       </Text>
       <Text style={styles.noteText}>
-        Existing bookings keep their price — the new price applies to new
-        bookings
+        <Text style={styles.noteBold}>Existing bookings keep their price</Text> —
+        the new price applies to new bookings
       </Text>
       {form.valid ? (
         <Text style={styles.aiSay}>
-          AI will now say: {form.name.trim()} ₹{Math.round(form.priceNum)}
+          AI will now say:{' '}
+          <Text style={styles.noteBold}>
+            {form.name.trim()} ₹{Math.round(form.priceNum)}
+          </Text>
         </Text>
       ) : null}
 
-      <ActionSheet
+      <ConfirmPopup
         visible={confirmFree}
-        title="Make it free?"
-        message="The AI will tell customers “Free”."
+        title="Sure?"
+        message="Make it free? The AI will tell customers “Free”."
+        confirmLabel={t('common.confirm_yes')}
         cancelLabel={t('common.confirm_no')}
-        onClose={() => setConfirmFree(false)}
-        options={[
-          {
-            label: t('common.confirm_yes'),
-            icon: 'pricetag-outline',
-            onPress: () => void save(),
-          },
-        ]}
+        onConfirm={() => {
+          setConfirmFree(false);
+          void save();
+        }}
+        onCancel={() => setConfirmFree(false)}
       />
     </View>
   );
@@ -480,11 +534,11 @@ function AddService() {
       <FxButton
         variant="tap"
         onPress={() => setOpen(true)}
-        accessibilityLabel="Add service"
+        accessibilityLabel="Add Service"
         style={styles.addRow}
       >
-        <Ionicons name="add" size={20} color={colors.brandDeep} />
-        <Text style={styles.addText}>Add service</Text>
+        <Ionicons name="add" size={17} color={colors.brandDeep} />
+        <Text style={styles.addText}>Add Service</Text>
       </FxButton>
     );
   }
@@ -498,7 +552,7 @@ function AddService() {
           state={addState}
           disabled={!form.valid}
           onPress={() => void add()}
-          accessibilityLabel="Add service"
+          accessibilityLabel="Add Service"
           outerStyle={styles.saveOuter}
           style={styles.primaryBtn}
           background={
@@ -510,7 +564,7 @@ function AddService() {
           busyContent={
             <>
               <ActivityIndicator size="small" color="#fff" />
-              <Text style={styles.primaryText}>Add service</Text>
+              <Text style={styles.primaryText}>Add Service</Text>
             </>
           }
           successContent={
@@ -521,7 +575,7 @@ function AddService() {
           }
         >
           <Ionicons name="add" size={18} color="#fff" />
-          <Text style={styles.primaryText}>Add service</Text>
+          <Text style={styles.primaryText}>Add Service</Text>
         </FxButton>
         <Pressable
           onPress={() => setOpen(false)}
@@ -542,23 +596,34 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.line,
-    borderRadius: radius.card,
+    borderRadius: 16,
     overflow: 'hidden',
+    shadowColor: '#0F2D5A',
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
   },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
   rowOff: { opacity: 0.55 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 14, paddingBottom: 8 },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingTop: 14,
+    paddingBottom: 10,
+  },
   iconBox: {
-    width: 40,
-    height: 40,
+    width: 42,
+    height: 42,
     borderRadius: 12,
-    backgroundColor: colors.surface2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   who: { flex: 1 },
-  name: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: colors.brandInk },
-  sub: { fontFamily: fonts.body, fontSize: 12.5, color: '#45698C', marginTop: 1 },
+  name: { fontFamily: fonts.bodySemi, fontSize: 16, color: colors.ink2 },
+  sub: { fontFamily: fonts.bodyMedium, fontSize: 13, color: '#45698C', marginTop: 1 },
   priceBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -569,7 +634,7 @@ const styles = StyleSheet.create({
   },
   priceCol: { alignItems: 'flex-end', gap: 3 },
   priceLine: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  price: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk },
+  price: { fontFamily: fonts.bodyBold, fontSize: 16.5, color: colors.ink2 },
   oldPrice: {
     fontFamily: fonts.bodySemi,
     fontSize: 13.5,
@@ -583,7 +648,27 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   offerText: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#B45309' },
-  switchSpin: { width: 51 },
+  bigSwitch: {
+    width: 58,
+    height: 34,
+    borderRadius: 999,
+    padding: 3,
+    justifyContent: 'center',
+  },
+  bigSwitchOn: { backgroundColor: colors.brand, alignItems: 'flex-end' },
+  bigSwitchOff: { backgroundColor: '#D4D4D8', alignItems: 'flex-start' },
+  bigSwitchBusy: { opacity: 0.55 },
+  bigThumb: {
+    width: 28,
+    height: 28,
+    borderRadius: 999,
+    backgroundColor: '#fff',
+    shadowColor: '#000',
+    shadowOpacity: 0.22,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 2,
+  },
   staffPrice: { alignItems: 'flex-end', gap: 4 },
   staffRow: {
     flexDirection: 'row',
@@ -591,19 +676,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 14,
-    paddingBottom: 12,
-    paddingLeft: 65,
+    paddingBottom: 14,
   },
-  staffLabel: { fontFamily: fonts.bodySemi, fontSize: 12, color: colors.muted },
+  staffLabel: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: '#45698C' },
   staffChip: {
-    backgroundColor: colors.surface2,
+    backgroundColor: colors.surface3,
     borderWidth: 1,
     borderColor: colors.line,
     borderRadius: 999,
-    paddingVertical: 2,
-    paddingHorizontal: 9,
+    paddingVertical: 4,
+    paddingHorizontal: 10,
   },
-  staffChipText: { fontFamily: fonts.bodySemi, fontSize: 12, color: colors.brandInk },
+  staffChipText: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brandInk },
   editor: {
     borderTopWidth: 1,
     borderTopColor: colors.line,
@@ -678,17 +762,40 @@ const styles = StyleSheet.create({
   },
   deleteText: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#DC2626' },
   addRow: {
-    minHeight: 54,
-    borderRadius: radius.card,
-    borderWidth: 1.5,
-    borderStyle: 'dashed',
-    borderColor: colors.lineStrong,
+    minHeight: 52,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
     backgroundColor: colors.surface,
+    shadowColor: '#0F2D5A',
+    shadowOpacity: 0.05,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
     overflow: 'hidden',
   },
-  addText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
+  addText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
+  noteCard: {
+    flexDirection: 'row',
+    gap: 10,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 16,
+    paddingVertical: 13,
+    paddingHorizontal: 15,
+  },
+  noteIcon: { marginTop: 2 },
+  noteCardText: {
+    flex: 1,
+    fontFamily: fonts.bodyMedium,
+    fontSize: 13.5,
+    lineHeight: 21,
+    color: colors.ink2,
+  },
+  noteBold: { fontFamily: fonts.bodyBold },
 });

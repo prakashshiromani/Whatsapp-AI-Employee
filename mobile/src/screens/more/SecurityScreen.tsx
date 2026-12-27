@@ -19,7 +19,6 @@ import {
   ErrorCard,
   FxSlide,
   LoadingCard,
-  NoteLine,
   PageTitle,
   relTime,
   ScreenScroll,
@@ -43,7 +42,10 @@ const L = {
   emptySub: { hinglish: 'Login fail ya chaalaki ki koshish hogi to yahan apne aap aa jayegi.', english: 'A failed login or trick attempt will appear here on its own.', hindi: 'नाकाम लॉगिन या चालाकी की कोशिश होगी तो यहाँ अपने आप आ जाएगी।' },
   emptyFilter: { hinglish: 'Is gambheerta ka koi event nahi hai', english: 'No events at this severity', hindi: 'इस गंभीरता की कोई घटना नहीं है' },
   customer: { hinglish: 'Customer', english: 'Customer', hindi: 'ग्राहक' },
-  note: { hinglish: 'Customer ka number hamesha chhupa (masked) dikhta hai. Password ya token yahan kabhi nahi aata.', english: 'Customer numbers always show masked. Passwords and tokens never appear here.', hindi: 'ग्राहक का नंबर हमेशा छिपा (masked) दिखता है। पासवर्ड या टोकन यहाँ कभी नहीं आता।' },
+  notePre: { hinglish: 'Customer ka number hamesha ', english: 'Customer numbers always show ', hindi: 'ग्राहक का नंबर हमेशा ' },
+  noteBold1: { hinglish: 'chhupa (masked)', english: 'masked', hindi: 'छिपा (masked)' },
+  noteMid: { hinglish: ' dikhta hai. ', english: '. ', hindi: ' दिखता है। ' },
+  noteBold2: { hinglish: 'Password ya token yahan kabhi nahi aata.', english: 'Passwords and tokens never appear here.', hindi: 'पासवर्ड या टोकन यहाँ कभी नहीं आता।' },
   statusOk: { hinglish: 'Theek hai', english: 'OK', hindi: 'ठीक है' },
   statusWarn: { hinglish: 'Dhyaan do', english: 'Keep an eye', hindi: 'ध्यान दें' },
   statusBad: { hinglish: 'Gambheer', english: 'Serious', hindi: 'गंभीर' },
@@ -101,6 +103,20 @@ const SEV_STYLE: Record<Severity, { bg: string; fg: string; badge: BadgeKind }> 
   medium: { bg: '#FEF3D8', fg: '#B45309', badge: 'warm' },
   low: { bg: colors.accentSoft, fg: colors.accentDeep, badge: 'info' },
 };
+
+
+/** NoteLine jaisa, lekin important shabd bold (web <b> wala niyam). */
+function BoldNote({ icon = 'information-circle-outline', children }: {
+  icon?: keyof typeof Ionicons.glyphMap;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={styles.boldNote}>
+      <Ionicons name={icon} size={18} color={colors.muted} />
+      <Text style={styles.boldNoteText}>{children}</Text>
+    </View>
+  );
+}
 
 export function SecurityScreen() {
   const { lang, t } = useI18n();
@@ -263,7 +279,12 @@ export function SecurityScreen() {
               sub={tr(lang, L.emptySub)}
             />
           )}
-          <NoteLine icon="shield-checkmark-outline" text={tr(lang, L.note)} />
+          <BoldNote icon="shield-checkmark-outline">
+            {tr(lang, L.notePre)}
+            <Text style={styles.bold}>{tr(lang, L.noteBold1)}</Text>
+            {tr(lang, L.noteMid)}
+            <Text style={styles.bold}>{tr(lang, L.noteBold2)}</Text>
+          </BoldNote>
         </>
       ) : null}
     </ScreenScroll>
@@ -273,6 +294,9 @@ export function SecurityScreen() {
 export default SecurityScreen;
 
 const styles = StyleSheet.create({
+  boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
+  boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
+  bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: {
     minHeight: 44,

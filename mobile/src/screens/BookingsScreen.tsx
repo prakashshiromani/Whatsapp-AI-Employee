@@ -14,7 +14,6 @@ import {
   Pressable,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
 
@@ -39,6 +38,7 @@ import {
   SectionHead,
   timeParts,
 } from '../components/DataUi';
+import { DateTimeField } from '../components/DateTimeField';
 import { FxButton, type FxButtonState } from '../components/FxButton';
 import { Gradient, GRADIENTS } from '../components/Gradient';
 import { useToast } from '../components/Toast';
@@ -447,7 +447,10 @@ function CalendarModal({
           <View style={styles.calGrid}>
             {['day.mon', 'day.tue', 'day.wed', 'day.thu', 'day.fri', 'day.sat', 'day.sun'].map(
               (k) => (
-                <Text key={k} style={styles.calDow}>
+                <Text
+                  key={k}
+                  style={[styles.calDow, k === 'day.sun' && styles.calSunday]}
+                >
                   {t(k)}
                 </Text>
               ),
@@ -470,7 +473,16 @@ function CalendarModal({
                     </Gradient>
                   ) : (
                     <View style={[styles.calDay, iso === todayIso && styles.calToday]}>
-                      <Text style={styles.calDayText}>{Number(iso.slice(8))}</Text>
+                      <Text
+                        style={[
+                          styles.calDayText,
+                          // Web calendar jaisa: Sunday ki date laal.
+                          new Date(`${iso}T12:00:00`).getDay() === 0 &&
+                            styles.calSunday,
+                        ]}
+                      >
+                        {Number(iso.slice(8))}
+                      </Text>
                     </View>
                   )}
                 </Pressable>
@@ -498,8 +510,8 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
   const actionError = useActionError();
   const [completeState, setCompleteState] = useState<FxButtonState>('idle');
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
-  const [newDate, setNewDate] = useState('');
-  const [newTime, setNewTime] = useState('');
+  const [newDate, setNewDate] = useState<Date | null>(null);
+  const [newTime, setNewTime] = useState<Date | null>(null);
   const [rsState, setRsState] = useState<FxButtonState>('idle');
 
   const q = useQuery({
@@ -552,12 +564,12 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
 
   async function doReschedule() {
     if (!b || rsState !== 'idle') return;
-    const date = newDate.trim() || b.starts_at.slice(0, 10);
-    const time = newTime.trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time)) {
-      showToast(t('app.date_time_hint'), 'error');
-      return;
-    }
+    // Picker se chuna din/samaj; na chuna ho to booking wala hi
+    // din/samaj (noop backend khud bata dega).
+    const cur = new Date(b.starts_at);
+    const date = isoOf(newDate ?? cur);
+    const at = newTime ?? cur;
+    const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
     setRsState('busy');
     try {
       const res = await api.bookingReschedule(b.id, date, time);
@@ -673,35 +685,22 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
                 <Text style={styles.rsTitle}>{t('bookings.reschedule')}</Text>
                 <View style={styles.rsRow}>
                   <View style={styles.rsField}>
-                    <Text style={styles.rsLabel}>{t('bookings.new_day')}</Text>
-                    <TextInput
-                      value={newDate}
-                      onChangeText={setNewDate}
-                      placeholder={b.starts_at.slice(0, 10)}
-                      placeholderTextColor={colors.faint}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="numbers-and-punctuation"
-                      accessibilityLabel={t('bookings.new_day')}
-                      style={styles.rsInput}
+                    <DateTimeField
+                      mode="date"
+                      value={newDate ?? new Date(b.starts_at)}
+                      onChange={setNewDate}
+                      label={t('bookings.new_day')}
                     />
                   </View>
                   <View style={styles.rsField}>
-                    <Text style={styles.rsLabel}>{t('bookings.new_time')}</Text>
-                    <TextInput
-                      value={newTime}
-                      onChangeText={setNewTime}
-                      placeholder="17:00"
-                      placeholderTextColor={colors.faint}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                      keyboardType="numbers-and-punctuation"
-                      accessibilityLabel={t('bookings.new_time')}
-                      style={styles.rsInput}
+                    <DateTimeField
+                      mode="time"
+                      value={newTime ?? new Date(b.starts_at)}
+                      onChange={setNewTime}
+                      label={t('bookings.new_time')}
                     />
                   </View>
                 </View>
-                <Text style={styles.rsHint}>{t('app.date_time_hint')}</Text>
                 <FxButton
                   variant="border"
                   state={rsState}
@@ -1090,6 +1089,7 @@ const styles = StyleSheet.create({
   },
   calDayText: { fontFamily: fonts.bodySemi, fontSize: 15, color: colors.brandInk },
   calDayTextOn: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
+  calSunday: { color: '#DC2626' },
   calClose: {
     minHeight: 48,
     borderRadius: 14,

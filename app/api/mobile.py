@@ -3696,7 +3696,15 @@ async def _settings_payload(
     closed_dates_rows = [
         {
             "date": d_iso,
-            "label": dash._date_label(
+            # label = holiday ka naam ho to wahi (Christmas), warna
+            # date label. holiday_label/date_label alag bhi hain taaki
+            # app dono dikha sake (morefix3).
+            "label": booking_cfg["closed_date_labels"].get(d_iso)
+            or dash._date_label(
+                admin, date.fromisoformat(d_iso), year=True),
+            "holiday_label": booking_cfg["closed_date_labels"].get(
+                d_iso, ""),
+            "date_label": dash._date_label(
                 admin, date.fromisoformat(d_iso), year=True),
         }
         for d_iso in booking_cfg["closed_dates"]
@@ -4271,10 +4279,54 @@ async def mobile_settings_staff_deactivate(
     return ok_body(payload)
 
 
+@router.post("/settings/staff/{staff_id}/activate")
+async def mobile_settings_staff_activate(
+    staff_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Band staff phir chalu karo — asal DB UPDATE active=true
+    (web wala hi niyam). Doosre business ka staff 404
+    (business_id token se). Usi naam ka doosra chalu staff ho to
+    409 saaf err, unique index 500 nahi banega."""
+    member = await _own_staff(db, ctx.biz.id, staff_id)
+    member_name = member.name
+    if not member.active:
+        clash = (
+            await db.execute(
+                select(Staff).where(
+                    Staff.business_id == ctx.biz.id,
+                    Staff.active.is_(True),
+                    Staff.id != member.id,
+                    func.lower(Staff.name) == member.name.lower(),
+                )
+            )
+        ).scalar_one_or_none()
+        if clash is not None:
+            raise MobileError(
+                409, "staff_name_taken",
+                f"{member_name} naam ka staff pehle se chalu hai.")
+        member.active = True
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            raise MobileError(
+                409, "staff_name_taken",
+                f"{member_name} naam ka staff pehle se chalu hai.",
+            ) from None
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = f"{member_name} phir se chalu ho gaya"
+    return ok_body(payload)
+
+
 # ------------------------------------------------------- Settings: closed days
 
 class ClosedDateBody(BaseModel):
     closed_date: str
+    # Holiday ka naam (Christmas) — optional, settings JSON me
+    # booking.closed_date_labels me rehta hai (morefix3).
+    label: str | None = Field(default=None, max_length=80)
 
 
 def _parse_closed_date(raw: str) -> date:
@@ -4295,7 +4347,12 @@ async def mobile_settings_closed_date_add(
     parsed = _parse_closed_date(body.closed_date)
     cfg = dash._booking_settings(ctx.biz)
     closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
-    await dash._save_booking_settings(db, ctx.biz, closed_dates=closed)
+    labels = dict(cfg["closed_date_labels"])
+    clean_label = " ".join((body.label or "").split())[:80]
+    if clean_label:
+        labels[parsed.isoformat()] = clean_label
+    await dash._save_booking_settings(
+        db, ctx.biz, closed_dates=closed, closed_date_labels=labels)
     payload = await _settings_payload(db, ctx)
     payload["message"] = "Band din jud gaya"
     return ok_body(payload)
@@ -4311,7 +4368,10 @@ async def mobile_settings_closed_date_remove(
     parsed = _parse_closed_date(body.closed_date)
     cfg = dash._booking_settings(ctx.biz)
     closed = [d for d in cfg["closed_dates"] if d != parsed.isoformat()]
-    await dash._save_booking_settings(db, ctx.biz, closed_dates=closed)
+    labels = {d: v for d, v in cfg["closed_date_labels"].items()
+              if d != parsed.isoformat()}
+    await dash._save_booking_settings(
+        db, ctx.biz, closed_dates=closed, closed_date_labels=labels)
     payload = await _settings_payload(db, ctx)
     payload["message"] = "Band din hat gaya"
     return ok_body(payload)
@@ -4692,3 +4752,84 @@ async def mobile_setup_review_finish(
     ctx.biz.onboarding_status = "completed"
     await db.commit()
     return ok_body(await _setup_payload(db, ctx))
+
+
+# ------------------------------------------------------- Ek-PDF onboarding
+# Web onboarding wala hi backend (app/services/business_pdf.py):
+# ek PDF -> draft (sab editable) -> ek transaction me apply.
+# business_id token se server-injected hai, client se kabhi nahi.
+
+class BusinessPdfApplyBody(BaseModel):
+    draft: dict[str, Any]
+
+
+@router.post("/setup/business-pdf")
+async def mobile_setup_business_pdf(
+    file: UploadFile = File(...),
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Ek PDF upload -> {draft:{business,services,staff,hours,
+    closed_dates,faqs,warnings}} confirm screen ke liye."""
+    from app.services.business_pdf import (
+        BusinessPdfError, extract_business_draft,
+    )
+
+    if file.size is not None and file.size > 10 * 1024 * 1024:
+        raise MobileError(
+            422, "validation_error",
+            "File 10 MB se badi hai, chhoti file dalo.")
+    raw = await file.read()
+    try:
+        draft = await extract_business_draft(
+            file.filename or "business.pdf", raw,
+            biz_type=ctx.biz.type or "salon")
+    except BusinessPdfError as exc:
+        raise MobileError(422, "validation_error", str(exc)) from None
+    return ok_body({"draft": draft})
+
+
+@router.post("/setup/business-pdf/apply")
+async def mobile_setup_business_pdf_apply(
+    body: BusinessPdfApplyBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Confirm draft ek transaction me apply — services (price
+    truth), staff+timing+mapping, hours, closed dates, FAQ
+    knowledge base. Galat data par 422 aur kuch apply nahi."""
+    from app.services.business_pdf import (
+        BusinessPdfError, apply_business_draft, index_faq_document,
+    )
+
+    try:
+        summary = await apply_business_draft(
+            db, ctx.biz, ctx.admin.id, body.draft)
+        await db.commit()
+    except BusinessPdfError as exc:
+        await db.rollback()
+        raise MobileError(422, "validation_error", str(exc)) from None
+    except SQLAlchemyError:
+        await db.rollback()
+        raise MobileError(
+            500, "apply_failed",
+            "Save nahi hua, dobara try karo. Kuch aadha apply "
+            "nahi hua hai.") from None
+    faq_warning = await index_faq_document(
+        db, ctx.biz, summary.get("faq_doc_id"))
+    warnings = list(summary.get("warnings") or [])
+    if faq_warning:
+        warnings.append(faq_warning)
+    return ok_body({
+        "applied": True,
+        "services": summary["services"],
+        "staff": summary["staff"],
+        "faqs": summary["faqs"],
+        "closed_dates": summary["closed_dates"],
+        "hours_set": summary["hours_set"],
+        "warnings": warnings,
+        "message": (
+            f"Setup ho gaya: {summary['services']} price, "
+            f"{summary['staff']} staff, {summary['faqs']} "
+            "sawal-jawab save ho gaye."),
+    })

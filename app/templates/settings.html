@@ -286,7 +286,7 @@
   {% if closed_dates_rows %}
   {% for cd in closed_dates_rows %}
   <div class="set-row">
-    <div class="set-main"><b>{{ cd.label }}</b><span>{{ t('settings.special_holiday_row') }}</span></div>
+    <div class="set-main"><b>{{ cd.label }}</b><span>{% if cd.holiday_label %}{{ cd.date_label }} · {% endif %}{{ t('settings.special_holiday_row') }}</span></div>
     {% if is_owner %}<form method="post" action="/dashboard/settings/closed-dates/remove"><input type="hidden" name="closed_date" value="{{ cd.date }}"><button class="btn-ghost small" type="submit">{{ t('settings.remove') }}</button></form>{% endif %}
   </div>
   {% endfor %}
@@ -298,6 +298,7 @@
     {% set _wd_map = {'sun': 0, 'mon': 1, 'tue': 2, 'wed': 3, 'thu': 4, 'fri': 5, 'sat': 6} %}
     {% set _closed_wd = [] %}
     {% for row in hours_rows|default([]) %}{% if row.closed %}{% set _ = _closed_wd.append(_wd_map.get(row.key, '')) %}{% endif %}{% endfor %}
+    <label class="field"><span>Holiday ka naam (jaise Christmas)</span><input name="label" type="text" maxlength="80" placeholder="Christmas"></label>
     <label class="field"><span>{{ t('settings.add_special_holiday') }}</span><input name="closed_date" type="date" required aria-label="{{ t('settings.special_holiday_date') }}"{% if closed_dates_rows %} data-closed-dates="{{ closed_dates_rows|map(attribute='date')|join(',') }}"{% endif %}{% if _closed_wd %} data-closed-weekdays="{{ _closed_wd|join(',') }}"{% endif %}></label>
     <button class="btn-primary small btn-block" type="submit">{{ t('settings.add_special_holiday') }}</button>
   </form>
@@ -340,6 +341,10 @@
     {% if st.active %}
     <form method="post" action="/dashboard/settings/staff/{{ st.id }}/deactivate" class="staff-deact-form" data-confirm="{{ t('settings.staff_deactivate_confirm', name=st.name) }}">
       <button class="btn-text btn-text-danger" type="submit">{{ t('settings.staff_deactivate') }}</button>
+    </form>
+    {% else %}
+    <form method="post" action="/dashboard/settings/staff/{{ st.id }}/activate" class="staff-deact-form">
+      <button class="btn-text btn-text-ok" type="submit">Activate karo</button>
     </form>
     {% endif %}
     {% endif %}

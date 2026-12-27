@@ -9,7 +9,7 @@ import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '../api/client';
 import { useI18n } from '../i18n';
-import { colors, fonts } from '../theme';
+import { colors, fonts, icon, radius, shadow, touch, type } from '../theme';
 
 export interface SheetOption {
   label: string;
@@ -18,8 +18,11 @@ export interface SheetOption {
   onPress: () => void;
 }
 
-/** Web ke data-confirm dialog jaisi sheet: sawaal upar, haan/na
- *  neeche. Menu ke liye message khaali rakho, options de do. */
+/** Do roop, ek hi API:
+ *  - Confirm (sirf 1 option + cancel): web jaisa beech-me-aane-wala
+ *    popup — "Sure?" title, saaf line, [Yes] [No] side-by-side
+ *    (Prakash point 14, 27 Dec: neeche wala sheet ganda laga).
+ *  - Menu (2+ options): neeche wali sheet, grab handle ke saath. */
 export function ActionSheet({
   visible,
   title,
@@ -35,6 +38,49 @@ export function ActionSheet({
   cancelLabel: string;
   onClose: () => void;
 }) {
+  const isConfirm = options.length === 1;
+  if (isConfirm) {
+    const opt = options[0];
+    return (
+      <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+        <Pressable style={styles.centerBackdrop} onPress={onClose} accessibilityLabel={cancelLabel}>
+          <Pressable style={styles.dialog} onPress={() => undefined}>
+            <Text style={styles.title}>{title}</Text>
+            {message ? <Text style={styles.message}>{message}</Text> : null}
+            <View style={styles.dialogBtns}>
+              <Pressable
+                onPress={() => {
+                  onClose();
+                  opt.onPress();
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={opt.label}
+                style={({ pressed }) => [
+                  styles.dialogBtn,
+                  opt.danger ? styles.dialogBtnDanger : styles.dialogBtnPrimary,
+                  pressed && styles.dialogBtnPressed,
+                ]}
+              >
+                <Text style={styles.dialogBtnTextLight}>{opt.label}</Text>
+              </Pressable>
+              <Pressable
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel={cancelLabel}
+                style={({ pressed }) => [
+                  styles.dialogBtn,
+                  styles.dialogBtnCancel,
+                  pressed && styles.optionPressed,
+                ]}
+              >
+                <Text style={styles.cancelText}>{cancelLabel}</Text>
+              </Pressable>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+    );
+  }
   return (
     <Modal
       visible={visible}
@@ -48,6 +94,7 @@ export function ActionSheet({
         accessibilityLabel={cancelLabel}
       >
         <Pressable style={styles.sheet} onPress={() => undefined}>
+          <View style={styles.grab} />
           <Text style={styles.title}>{title}</Text>
           {message ? <Text style={styles.message}>{message}</Text> : null}
           <View style={styles.options}>
@@ -66,11 +113,13 @@ export function ActionSheet({
                 ]}
               >
                 {opt.icon ? (
-                  <Ionicons
-                    name={opt.icon}
-                    size={19}
-                    color={opt.danger ? '#DC2626' : colors.brandDeep}
-                  />
+                  <View style={[styles.optionIcon, opt.danger && styles.optionIconDanger]}>
+                    <Ionicons
+                      name={opt.icon}
+                      size={icon.md}
+                      color={opt.danger ? colors.bad : colors.brandDeep}
+                    />
+                  </View>
                 ) : null}
                 <Text
                   style={[styles.optionText, opt.danger && styles.dangerText]}
@@ -156,51 +205,105 @@ export function displayName(name: string): string {
 const styles = StyleSheet.create({
   backdrop: {
     flex: 1,
-    backgroundColor: 'rgba(15,42,80,0.45)',
+    backgroundColor: colors.scrim,
     justifyContent: 'flex-end',
     padding: 16,
   },
-  sheet: {
-    backgroundColor: '#fff',
-    borderRadius: 20,
-    padding: 20,
-    gap: 8,
-    shadowColor: '#0F2A50',
-    shadowOpacity: 0.18,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 8,
+  centerBackdrop: {
+    flex: 1,
+    backgroundColor: colors.scrim,
+    justifyContent: 'center',
+    padding: 24,
   },
-  title: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk },
+  sheet: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.sheet,
+    padding: 20,
+    paddingTop: 12,
+    gap: 8,
+    ...shadow.raised,
+  },
+  dialog: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.sheet,
+    padding: 22,
+    gap: 8,
+    width: '100%',
+    maxWidth: 400,
+    alignSelf: 'center',
+    ...shadow.raised,
+  },
+  grab: {
+    width: 40,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.lineStrong,
+    alignSelf: 'center',
+    marginBottom: 8,
+  },
+  title: { fontFamily: fonts.bodyBold, fontSize: type.dialogTitle, color: colors.brandInk },
   message: {
     fontFamily: fonts.body,
-    fontSize: 14.5,
+    fontSize: type.body,
     lineHeight: 21,
-    color: '#45698C',
+    color: colors.ink3,
+  },
+  dialogBtns: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  dialogBtn: {
+    flex: 1,
+    minHeight: 50,
+    borderRadius: radius.md,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  dialogBtnPrimary: { backgroundColor: colors.brand },
+  dialogBtnDanger: { backgroundColor: colors.badSolid },
+  dialogBtnCancel: {
+    backgroundColor: colors.surface,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+  },
+  dialogBtnPressed: { opacity: 0.85, transform: [{ scale: 0.98 }] },
+  dialogBtnTextLight: {
+    fontFamily: fonts.bodyBold,
+    fontSize: type.title,
+    color: '#fff',
+    textAlign: 'center',
   },
   options: { marginTop: 10, gap: 8 },
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    minHeight: 52,
-    borderRadius: 14,
-    paddingHorizontal: 16,
+    gap: 12,
+    minHeight: 56,
+    borderRadius: radius.card,
+    paddingHorizontal: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
-    backgroundColor: '#fff',
+    backgroundColor: colors.surface,
   },
+  optionIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: radius.sm,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionIconDanger: { backgroundColor: colors.badBg },
   optionPressed: { backgroundColor: colors.accentSoft },
   optionText: {
     fontFamily: fonts.bodyBold,
-    fontSize: 15,
+    fontSize: type.title,
     color: colors.brandInk,
   },
-  dangerText: { color: '#DC2626' },
-  cancelOption: { justifyContent: 'center', borderColor: colors.line },
+  dangerText: { color: colors.bad },
+  cancelOption: { justifyContent: 'center', borderColor: colors.line, minHeight: touch.min + 8 },
   cancelText: {
     fontFamily: fonts.bodyBold,
-    fontSize: 15,
-    color: '#45698C',
+    fontSize: type.title,
+    color: colors.ink3,
+    textAlign: 'center',
   },
 });

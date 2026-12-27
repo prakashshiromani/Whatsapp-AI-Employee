@@ -19,7 +19,6 @@ import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Animated,
   Easing,
   KeyboardAvoidingView,
@@ -35,12 +34,12 @@ import {
 
 import { apiRequest } from '../../api/client';
 import { useActionError } from '../../components/ActionUi';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
   Badge,
   ErrorCard,
   FxSlide,
   LoadingCard,
-  NoteLine,
   PageTitle,
   relTime,
   SectionHead,
@@ -74,7 +73,9 @@ const L = {
   retry: { hinglish: 'Dobara bhejo', english: 'Retry', hindi: 'फिर भेजें' },
   failedTitle: { hinglish: 'Fail hue message', english: 'Failed messages', hindi: 'नाकाम संदेश' },
   failedCount: { hinglish: '{n} fail', english: '{n} failed', hindi: '{n} नहीं गए' },
-  failedBanner: { hinglish: 'Neeche wale asal customer ke message hain — test nahi. Fail hue message dobara bhejo.', english: 'The messages below are from real customers — not tests. Resend the failed ones.', hindi: 'नीचे वाले असल ग्राहक के मैसेज हैं — टेस्ट नहीं। फेल हुए मैसेज दोबारा भेजें।' },
+  failedBannerPre: { hinglish: 'Neeche wale ', english: 'The messages below are from ', hindi: 'नीचे वाले ' },
+  failedBannerBold: { hinglish: 'asal customer ke message hain — test nahi', english: 'real customers — not tests', hindi: 'असल ग्राहक के मैसेज हैं — टेस्ट नहीं' },
+  failedBannerPost: { hinglish: '. Fail hue message dobara bhejo.', english: '. Resend the failed ones.', hindi: '। फेल हुए मैसेज दोबारा भेजें।' },
   failedBadge: { hinglish: 'Fail — customer ko nahi gaya', english: 'Failed — not sent to the customer', hindi: 'नाकाम — ग्राहक तक नहीं गया' },
   noFailed: { hinglish: 'Koi fail hua message nahi hai.', english: 'No failed messages.', hindi: 'कोई नाकाम मैसेज नहीं है।' },
   resendAll: { hinglish: 'Fail hue message dobara bhejo', english: 'Resend failed messages', hindi: 'नाकाम संदेश फिर भेजें' },
@@ -86,7 +87,11 @@ const L = {
   deliveryCount: { hinglish: 'aakhri {n}', english: 'latest {n}', hindi: 'आखिरी {n}' },
   deliverySub: { hinglish: 'Asal customer ko gaye aakhri message — bheja, pahuncha, padha ya fail.', english: 'The latest messages to real customers — sent, delivered, read or failed.', hindi: 'असल ग्राहक को गए आखिरी मैसेज — भेजा, पहुँचा, पढ़ा या नाकाम।' },
   deliveryEmpty: { hinglish: 'Abhi asal customer ko koi message nahi gaya hai.', english: 'No message has gone to a real customer yet.', hindi: 'अभी असल ग्राहक को कोई मैसेज नहीं गया है।' },
-  note: { hinglish: 'Yahan ke jawab asal AI employee ke hi hote hain — price table aur documents se. Ye test chat hai, asal customer ki chat nahi.', english: 'Replies here come from the real AI employee — from the price table and your documents. This is a test chat, not a real customer conversation.', hindi: 'यहाँ के जवाब असली AI कर्मचारी के ही होते हैं — कीमत टेबल और दस्तावेज़ों से। यह टेस्ट चैट है, असली ग्राहक की बातचीत नहीं।' },
+  notePre: { hinglish: 'Yahan ke jawab ', english: 'Replies here come from the ', hindi: 'यहाँ के जवाब ' },
+  noteBold1: { hinglish: 'asal AI employee', english: 'real AI employee', hindi: 'असली AI कर्मचारी' },
+  noteMid: { hinglish: ' ke hi hote hain — ', english: ' — from the ', hindi: ' के ही होते हैं — ' },
+  noteBold2: { hinglish: 'price table aur documents', english: 'price table and your documents', hindi: 'कीमत टेबल और दस्तावेज़ों' },
+  notePost: { hinglish: ' se. Ye test chat hai, asal customer ki chat nahi.', english: '. This is a test chat, not a real customer conversation.', hindi: ' से। यह टेस्ट चैट है, असली ग्राहक की बातचीत नहीं।' },
 } satisfies Record<string, Dict>;
 
 function tr(lang: Lang, d: Dict, vars?: Record<string, string>): string {
@@ -214,6 +219,17 @@ function TypingDots() {
   );
 }
 
+
+/** NoteLine jaisa, lekin important shabd bold (web <b> wala niyam). */
+function BoldNote({ children }: { children: React.ReactNode }) {
+  return (
+    <View style={styles.boldNote}>
+      <Ionicons name="information-circle-outline" size={18} color={colors.muted} />
+      <Text style={styles.boldNoteText}>{children}</Text>
+    </View>
+  );
+}
+
 export function TestChatScreen({
   onGoHome,
 }: {
@@ -229,6 +245,7 @@ export function TestChatScreen({
   const [sending, setSending] = useState(false);
   const [resendState, setResendState] = useState<FxButtonState>('idle');
   const [resendResult, setResendResult] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
   const convId = useRef<string | number | null>(null);
   const seeded = useRef(false);
   const sendingRef = useRef(false);
@@ -391,17 +408,13 @@ export function TestChatScreen({
   }
 
   function clearChat() {
-    Alert.alert(tr(lang, L.clear), tr(lang, L.clearConfirm), [
-      { text: t('common.confirm_no'), style: 'cancel' },
-      {
-        text: tr(lang, L.clear),
-        style: 'destructive',
-        onPress: () => {
-          convId.current = null;
-          setMsgs([{ key: `welcome-${Date.now()}`, role: 'bot', text: tr(lang, L.welcome) }]);
-        },
-      },
-    ]);
+    setConfirmClear(true);
+  }
+
+  function doClearChat() {
+    setConfirmClear(false);
+    convId.current = null;
+    setMsgs([{ key: `welcome-${Date.now()}`, role: 'bot', text: tr(lang, L.welcome) }]);
   }
 
   return (
@@ -452,7 +465,11 @@ export function TestChatScreen({
 
                 {failedCount > 0 ? (
                   <>
-                    <Text style={styles.failedBanner}>{tr(lang, L.failedBanner)}</Text>
+                    <Text style={styles.failedBanner}>
+                      {tr(lang, L.failedBannerPre)}
+                      <Text style={styles.bold}>{tr(lang, L.failedBannerBold)}</Text>
+                      {tr(lang, L.failedBannerPost)}
+                    </Text>
                     {failed.map((fm, i) => (
                       <View
                         key={fm.key}
@@ -664,10 +681,26 @@ export function TestChatScreen({
               </>
             ) : null}
 
-            <NoteLine text={tr(lang, L.note)} />
+            <BoldNote>
+              {tr(lang, L.notePre)}
+              <Text style={styles.bold}>{tr(lang, L.noteBold1)}</Text>
+              {tr(lang, L.noteMid)}
+              <Text style={styles.bold}>{tr(lang, L.noteBold2)}</Text>
+              {tr(lang, L.notePost)}
+            </BoldNote>
           </>
         ) : null}
       </ScrollView>
+      <ConfirmPopup
+        visible={confirmClear}
+        title="Sure?"
+        message={tr(lang, L.clearConfirm)}
+        confirmLabel={tr(lang, L.clear)}
+        cancelLabel={t('common.confirm_no')}
+        danger
+        onConfirm={doClearChat}
+        onCancel={() => setConfirmClear(false)}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -675,6 +708,8 @@ export function TestChatScreen({
 export default TestChatScreen;
 
 const styles = StyleSheet.create({
+  boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
+  boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
   root: { flex: 1, backgroundColor: colors.bg },
   content: {
     padding: 16,

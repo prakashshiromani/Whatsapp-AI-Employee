@@ -1,0 +1,120 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>PDF check karo — sab kuch</h1>
+<p class="date">PDF se jo mila wo neeche hai. <b>Galat ho to yahin badal do</b>, khaali row hata do, nayi row jod do. <b>Confirm</b> dabane par poora app ek saath isi hisaab se set ho jayega.</p>
+{% if err %}<div class="alert-err" role="alert">{{ err }}</div>{% endif %}
+{% if draft.warnings %}
+<div class="bpdf-warn"><b>Dhyaan do:</b>
+  <ul style="margin:6px 0 0; padding-left:18px;">
+  {% for warning in draft.warnings %}<li>{{ warning }}</li>{% endfor %}
+  </ul>
+</div>
+{% endif %}
+<form method="post" action="/dashboard/onboarding/business-pdf/apply">
+  <section class="panel bpdf-sec">
+    <div class="panel-head"><b>Business details</b></div>
+    <label class="field"><span>Business ka naam</span><input name="biz_name" type="text" maxlength="120" value="{{ draft.business.name }}"></label>
+    <div class="bpdf-row">
+      <label class="field"><span>Business type</span>
+        <select name="biz_type">
+          {% for key in types %}<option value="{{ key }}"{% if draft.business.type == key %} selected{% endif %}>{{ key|capitalize }}</option>{% endfor %}
+        </select></label>
+      <label class="field"><span>Phone</span><input name="biz_phone" type="text" maxlength="30" value="{{ draft.business.phone }}"></label>
+    </div>
+    <label class="field"><span>Address</span><input name="biz_address" type="text" maxlength="300" value="{{ draft.business.address }}"></label>
+    <div class="type-block" style="border-top:0; padding-left:0; padding-right:0;">
+      <b>{{ t('settings.audience') }}</b>
+      <span class="type-chips audience-chips">
+        <label class="chip{% if draft.business.audience == 'mens' %} active{% endif %}"><input type="radio" name="audience" value="mens" {% if draft.business.audience == 'mens' %}checked{% endif %}>{{ t('settings.audience_mens') }}</label>
+        <label class="chip{% if draft.business.audience == 'womens' %} active{% endif %}"><input type="radio" name="audience" value="womens" {% if draft.business.audience == 'womens' %}checked{% endif %}>{{ t('settings.audience_womens') }}</label>
+        <label class="chip{% if draft.business.audience == 'both' %} active{% endif %}"><input type="radio" name="audience" value="both" {% if draft.business.audience == 'both' %}checked{% endif %}>{{ t('settings.audience_both') }}</label>
+        <label class="chip{% if not draft.business.audience %} active{% endif %}"><input type="radio" name="audience" value="" {% if not draft.business.audience %}checked{% endif %}>{{ t('settings.audience_unset') }}</label>
+      </span>
+    </div>
+  </section>
+
+  <section class="panel bpdf-sec">
+    <div class="panel-head"><b>{{ item_label }}</b><span>{{ draft.services|length }} mile</span></div>
+    <p class="small muted">Yahi <b>price truth</b> hai — bot yahi price bolega. Naam khaali chhodo to row nahi judegi.</p>
+    {% for svc in draft.services %}
+    <div class="bpdf-row">
+      <label class="field"><span>Naam</span><input name="svc_name" type="text" maxlength="100" value="{{ svc.name }}"></label>
+      <label class="field"><span>Price (₹)</span><input name="svc_price" type="text" inputmode="decimal" value="{{ svc.price }}"></label>
+      <label class="field"><span>Samay (minute)</span><input name="svc_duration" type="text" inputmode="numeric" value="{{ svc.duration_min or '' }}"></label>
+      <label class="field"><span>Unit (per kg / per pack)</span><input name="svc_unit" type="text" maxlength="40" value="{{ svc.unit or '' }}"></label>
+    </div>
+    {% endfor %}
+    {% for _ in range(2) %}
+    <div class="bpdf-row">
+      <label class="field"><span>Naya naam</span><input name="svc_name" type="text" maxlength="100" value=""></label>
+      <label class="field"><span>Price (₹)</span><input name="svc_price" type="text" inputmode="decimal" value=""></label>
+      <label class="field"><span>Samay (minute)</span><input name="svc_duration" type="text" inputmode="numeric" value=""></label>
+      <label class="field"><span>Unit</span><input name="svc_unit" type="text" maxlength="40" value=""></label>
+    </div>
+    {% endfor %}
+  </section>
+
+  <section class="panel bpdf-sec">
+    <div class="panel-head"><b>Staff &amp; Timing</b><span>{{ draft.staff|length }} mile</span></div>
+    {% for member in draft.staff %}
+    <label class="field"><span>Staff ka naam</span><input name="staff_name" type="text" maxlength="80" value="{{ member.name }}"></label>
+    <label class="field"><span>Kya-kya karta hai (comma se alag karo)</span><input name="staff_services" type="text" value="{{ member.services|join(', ') }}"></label>
+    <div class="bpdf-row">
+      <label class="field"><span>Aane ka samay</span><input name="staff_start" type="time" value="{{ member.start or '' }}"></label>
+      <label class="field"><span>Jaane ka samay</span><input name="staff_end" type="time" value="{{ member.end or '' }}"></label>
+      <label class="field"><span>Break shuru</span><input name="staff_break_start" type="time" value="{{ member.break_start or '' }}"></label>
+      <label class="field"><span>Break khatm</span><input name="staff_break_end" type="time" value="{{ member.break_end or '' }}"></label>
+    </div>
+    <label class="field"><span>Hafte ki chhutti (jaise Sunday)</span><input name="staff_weekly_off" type="text" value="{{ member.weekly_off|join(', ') }}"></label>
+    {% endfor %}
+    <label class="field"><span>Naya staff ka naam</span><input name="staff_name" type="text" maxlength="80" value=""></label>
+    <label class="field"><span>Kya-kya karta hai</span><input name="staff_services" type="text" value=""></label>
+    <div class="bpdf-row">
+      <label class="field"><span>Aane ka samay</span><input name="staff_start" type="time" value=""></label>
+      <label class="field"><span>Jaane ka samay</span><input name="staff_end" type="time" value=""></label>
+      <label class="field"><span>Break shuru</span><input name="staff_break_start" type="time" value=""></label>
+      <label class="field"><span>Break khatm</span><input name="staff_break_end" type="time" value=""></label>
+    </div>
+    <label class="field"><span>Hafte ki chhutti</span><input name="staff_weekly_off" type="text" value=""></label>
+  </section>
+
+  <section class="panel bpdf-sec">
+    <div class="panel-head"><b>Working Hours</b></div>
+    {% for day in day_keys %}
+    <div class="bpdf-row">
+      <label class="field"><span>{{ day_labels[day] }} khulta hai</span><input name="hours_{{ day }}_open" type="time" value="{{ draft.hours[day][0] if draft.hours[day] else '' }}"></label>
+      <label class="field"><span>{{ day_labels[day] }} band hota hai</span><input name="hours_{{ day }}_close" type="time" value="{{ draft.hours[day][1] if draft.hours[day] else '' }}"></label>
+    </div>
+    <label class="chip" style="margin-bottom:12px;"><input type="checkbox" name="hours_{{ day }}_closed" value="1"{% if not draft.hours[day] %} checked{% endif %}>{{ day_labels[day] }} band hai</label>
+    {% endfor %}
+  </section>
+
+  <section class="panel bpdf-sec">
+    <div class="panel-head"><b>Holidays</b><span>{{ draft.closed_dates|length }} mile</span></div>
+    {% for item in draft.closed_dates %}
+    <div class="bpdf-row">
+      <label class="field"><span>Date</span><input name="closed_date" type="date" value="{{ item.date }}"></label>
+      <label class="field"><span>Naam (jaise Christmas)</span><input name="closed_label" type="text" maxlength="80" value="{{ item.label }}"></label>
+    </div>
+    {% endfor %}
+    <div class="bpdf-row">
+      <label class="field"><span>Nayi date</span><input name="closed_date" type="date" value=""></label>
+      <label class="field"><span>Naam</span><input name="closed_label" type="text" maxlength="80" value=""></label>
+    </div>
+  </section>
+
+  <section class="panel bpdf-sec">
+    <div class="panel-head"><b>Common Questions</b><span>{{ draft.faqs|length }} mile</span></div>
+    <p class="small muted">Bot inhi sawalon ke jawab <b>yahin se</b> dega.</p>
+    {% for item in draft.faqs %}
+    <label class="field"><span>Sawal</span><input name="faq_q" type="text" maxlength="300" value="{{ item.q }}"></label>
+    <label class="field"><span>Jawab</span><input name="faq_a" type="text" maxlength="2000" value="{{ item.a }}"></label>
+    {% endfor %}
+    <label class="field"><span>Naya sawal</span><input name="faq_q" type="text" maxlength="300" value=""></label>
+    <label class="field"><span>Jawab</span><input name="faq_a" type="text" maxlength="2000" value=""></label>
+  </section>
+
+  <button class="btn-primary btn-block" type="submit" style="margin-top:18px;">Confirm — poora setup lagao</button>
+  <a class="btn-ghost btn-block" href="/dashboard/onboarding" style="margin-top:10px;">Abhi nahi, wapas jao</a>
+</form>
+{% endblock %}

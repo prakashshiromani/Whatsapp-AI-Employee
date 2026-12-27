@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 
 import { useI18n } from '../i18n';
-import { colors, fonts, radius } from '../theme';
+import { colors, fonts, icon, radius, shadow, touch, type } from '../theme';
 import { FxSlide } from './fx';
 
 export function ScreenScroll({
@@ -67,7 +67,7 @@ export function LoadingCard() {
   const { t } = useI18n();
   return (
     <View style={[styles.rows, styles.centerCard]}>
-      <ActivityIndicator color={colors.brand} />
+      <ActivityIndicator color={colors.brand} size="large" />
       <Text style={styles.mutedText}>{t('common.loading')}</Text>
     </View>
   );
@@ -77,6 +77,9 @@ export function ErrorCard({ onRetry }: { onRetry: () => void }) {
   const { t } = useI18n();
   return (
     <View style={[styles.rows, styles.centerCard]}>
+      <View style={[styles.stateIcon, styles.stateIconBad]}>
+        <Ionicons name="alert-circle-outline" size={icon.lg} color={colors.bad} />
+      </View>
       <Text style={styles.emptyBig}>{t('common.something_wrong')}</Text>
       <Text style={styles.mutedText}>{t('app.load_error')}</Text>
       <Pressable
@@ -91,9 +94,20 @@ export function ErrorCard({ onRetry }: { onRetry: () => void }) {
   );
 }
 
-export function EmptyCard({ big, sub }: { big: string; sub?: string }) {
+export function EmptyCard({
+  big,
+  sub,
+  iconName = 'file-tray-outline',
+}: {
+  big: string;
+  sub?: string;
+  iconName?: keyof typeof Ionicons.glyphMap;
+}) {
   return (
     <View style={[styles.rows, styles.centerCard]}>
+      <View style={styles.stateIcon}>
+        <Ionicons name={iconName} size={icon.lg} color={colors.accentDeep} />
+      </View>
       <Text style={styles.emptyBig}>{big}</Text>
       {sub ? <Text style={styles.mutedText}>{sub}</Text> : null}
     </View>
@@ -106,7 +120,7 @@ export function NoteLine({ text, icon = 'information-circle-outline' }: {
 }) {
   return (
     <View style={styles.note}>
-      <Ionicons name={icon} size={18} color={colors.muted} />
+      <Ionicons name={icon} size={17} color={colors.muted} style={styles.noteIcon} />
       <Text style={styles.noteText}>{text}</Text>
     </View>
   );
@@ -127,7 +141,9 @@ export function SectionHead({
     <View style={styles.secHead}>
       <Text style={styles.secTitle}>
         {title}
-        {count !== undefined ? ` (${count})` : ''}
+        {count !== undefined ? (
+          <Text style={styles.secCount}>{`  ${count}`}</Text>
+        ) : null}
       </Text>
       {right ? (
         <Pressable
@@ -135,6 +151,7 @@ export function SectionHead({
           accessibilityRole="button"
           accessibilityLabel={right}
           hitSlop={8}
+          style={({ pressed }) => [styles.secRightBtn, pressed && styles.secRightPressed]}
         >
           <Text style={styles.secRight}>{right}</Text>
         </Pressable>
@@ -143,12 +160,15 @@ export function SectionHead({
   );
 }
 
+// Har akshar ka apna pastel tint (pehle do entry ek hi rang thi,
+// isliye aadhe avatar ek jaise lagte the). Sab halke tint + gehra
+// fg — letter contrast 4.5:1 se upar.
 const INI_COLORS: [string, string][] = [
   ['#E0F2FE', '#075985'],
-  ['#E0F2FE', '#14509E'],
+  ['#EDE9FE', '#5B21B6'],
   ['#CCFBF1', '#115E59'],
   ['#FEF3C7', '#92400E'],
-  ['#DBEAFE', '#14509E'],
+  ['#FCE7F3', '#9D174D'],
 ];
 
 export const Ini = memo(function Ini({ name, size = 40 }: { name: string; size?: number }) {
@@ -162,21 +182,21 @@ export const Ini = memo(function Ini({ name, size = 40 }: { name: string; size?:
         { width: size, height: size, borderRadius: size / 2, backgroundColor: bg },
       ]}
     >
-      <Text style={[styles.iniText, { color: fg }]}>{letter}</Text>
+      <Text style={[styles.iniText, { color: fg, fontSize: Math.round(size * 0.42) }]}>{letter}</Text>
     </View>
   );
 });
 
 export type BadgeKind = 'ok' | 'bad' | 'hot' | 'warm' | 'cold' | 'info' | 'noshow' | 'done';
 const BADGE_COLORS: Record<BadgeKind, [string, string]> = {
-  ok: ['#E7F6EC', '#15803D'],
-  bad: ['#FDECEC', '#DC2626'],
-  hot: ['#FDEADD', '#C2410C'],
-  warm: ['#FEF3D8', '#B45309'],
-  cold: ['#E0F2FE', '#45698C'],
-  info: ['#E0F2FE', '#1D7FE0'],
-  noshow: ['#FEF3D8', '#B45309'],
-  done: ['#E0F2FE', '#45698C'],
+  ok: [colors.okBg, colors.ok],
+  bad: [colors.badBg, colors.bad],
+  hot: [colors.hotBg, colors.hot],
+  warm: [colors.warnBg, colors.warn],
+  cold: [colors.infoBg, colors.ink3],
+  info: [colors.infoBg, colors.info],
+  noshow: [colors.warnBg, colors.warn],
+  done: [colors.infoBg, colors.ink3],
 };
 
 export const Badge = memo(function Badge({ kind, label }: { kind: BadgeKind; label: string }) {
@@ -229,48 +249,67 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   content: {
     padding: 16,
-    paddingBottom: 28,
+    paddingBottom: 32,
     gap: 12,
     width: '100%',
     maxWidth: 560,
     alignSelf: 'center',
   },
   contentSmall: { padding: 12, paddingBottom: 24 },
-  h1: { fontFamily: fonts.heading, fontSize: 26, color: colors.brandInk },
-  date: { fontFamily: fonts.body, fontSize: 13, color: '#45698C', marginTop: 2 },
+  h1: { fontFamily: fonts.heading, fontSize: type.h1, color: colors.brandInk, letterSpacing: -0.2 },
+  date: { fontFamily: fonts.bodyMedium, fontSize: type.small, color: colors.ink3, marginTop: 3 },
   rows: {
     backgroundColor: colors.surface,
     borderWidth: 1,
     borderColor: colors.line,
     borderRadius: radius.card,
     overflow: 'hidden',
+    ...shadow.card,
   },
-  centerCard: { alignItems: 'center', padding: 24, gap: 8 },
+  // Loading/empty/error teeno ki ek hi unchai — data aane par
+  // layout uchhalta nahi (CLS wala usool).
+  centerCard: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 24,
+    gap: 8,
+    minHeight: 168,
+  },
+  stateIcon: {
+    width: 52,
+    height: 52,
+    borderRadius: 26,
+    backgroundColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 2,
+  },
+  stateIconBad: { backgroundColor: colors.badBg },
   emptyBig: {
     fontFamily: fonts.bodyBold,
-    fontSize: 16,
+    fontSize: type.cardTitle,
     color: colors.brandInk,
     textAlign: 'center',
   },
   mutedText: {
     fontFamily: fonts.body,
-    fontSize: 13.5,
-    color: '#45698C',
+    fontSize: type.small,
+    color: colors.ink3,
     textAlign: 'center',
     lineHeight: 20,
   },
   retryBtn: {
     marginTop: 6,
-    minHeight: 44,
+    minHeight: touch.min,
     paddingHorizontal: 20,
-    borderRadius: 12,
+    borderRadius: radius.md,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  retryText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
+  retryText: { fontFamily: fonts.bodyBold, fontSize: type.body, color: colors.brandDeep },
   pressed: { backgroundColor: colors.accentSoft },
   note: {
     flexDirection: 'row',
@@ -278,26 +317,36 @@ const styles = StyleSheet.create({
     alignItems: 'flex-start',
     paddingHorizontal: 4,
   },
-  noteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
+  noteIcon: { marginTop: 1 },
+  noteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: colors.ink3 },
   secHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     marginTop: 6,
   },
-  secTitle: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
-  secRight: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: colors.brand },
+  secTitle: { fontFamily: fonts.bodyBold, fontSize: type.title, color: colors.brandInk },
+  secCount: { fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.muted },
+  secRightBtn: {
+    minHeight: touch.min,
+    justifyContent: 'center',
+    paddingHorizontal: 8,
+    marginRight: -8,
+    borderRadius: radius.sm,
+  },
+  secRightPressed: { backgroundColor: colors.surface2 },
+  secRight: { fontFamily: fonts.bodyBold, fontSize: type.small, color: colors.brandDeep },
   ini: { alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  iniText: { fontFamily: fonts.bodyBold, fontSize: 16 },
+  iniText: { fontFamily: fonts.bodyBold },
   badge: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     borderRadius: 999,
-    paddingVertical: 3,
+    paddingVertical: 4,
     paddingHorizontal: 9,
     flexShrink: 0,
   },
   badgeDot: { width: 6, height: 6, borderRadius: 3 },
-  badgeText: { fontFamily: fonts.bodyBold, fontSize: 11.5 },
+  badgeText: { fontFamily: fonts.bodyBold, fontSize: type.badge, letterSpacing: 0.2 },
 });

@@ -7,6 +7,7 @@
 // dono defensive tareeke se padhe jate hain.
 // Rerun button nahi hai — contract me rerun endpoint nahi diya,
 // nakli button nahi banega. Pull-to-refresh asal hai.
+import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
@@ -18,7 +19,6 @@ import {
   ErrorCard,
   FxSlide,
   LoadingCard,
-  NoteLine,
   PageTitle,
   ScreenScroll,
   SectionHead,
@@ -111,6 +111,20 @@ function PassBar({ pct }: { pct: number }) {
       <Animated.View style={{ width, height: '100%' }}>
         <Gradient colors={GRADIENTS.chip} style={styles.progressFill} />
       </Animated.View>
+    </View>
+  );
+}
+
+
+/** NoteLine jaisa, lekin important shabd bold (web <b> wala niyam). */
+function BoldNote({ icon = 'information-circle-outline', children }: {
+  icon?: keyof typeof Ionicons.glyphMap;
+  children: React.ReactNode;
+}) {
+  return (
+    <View style={styles.boldNote}>
+      <Ionicons name={icon} size={18} color={colors.muted} />
+      <Text style={styles.boldNoteText}>{children}</Text>
     </View>
   );
 }
@@ -242,7 +256,8 @@ export function EvalsScreen() {
                 <PassBar pct={d.pct} />
                 {d.handoffs !== undefined ? (
                   <Text style={styles.costLine}>
-                    {tr(lang, L.handoffs, { n: String(d.handoffs) })}
+                    {tr(lang, L.handoffs, { n: '' }).trim()}{' '}
+                    <Text style={styles.bold}>{d.handoffs}</Text>
                   </Text>
                 ) : null}
               </View>
@@ -275,9 +290,11 @@ export function EvalsScreen() {
       ) : null}
 
       {q.data ? (
-        <NoteLine
-          text={`${tr(lang, L.notePre)}${tr(lang, L.noteBold)}${tr(lang, L.notePost)}`}
-        />
+        <BoldNote>
+          {tr(lang, L.notePre)}
+          <Text style={styles.bold}>{tr(lang, L.noteBold)}</Text>
+          {tr(lang, L.notePost)}
+        </BoldNote>
       ) : null}
     </ScreenScroll>
   );
@@ -286,6 +303,9 @@ export function EvalsScreen() {
 export default EvalsScreen;
 
 const styles = StyleSheet.create({
+  boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
+  boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
+  bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
   whenLine: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: '#45698C' },
   stats: { flexDirection: 'row', gap: 9 },
   stat: {
