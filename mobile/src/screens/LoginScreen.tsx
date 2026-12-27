@@ -133,8 +133,17 @@ export function LoginScreen({
     >
       {/* Web body.no-nav gradient background ka native roop:
           halki neeli roshni upar dono taraf, neeche #EFF6FF. */}
+      <LinearGradient
+        colors={['#DCEFFF', '#F5FAFF', '#EAF4FF']}
+        locations={[0, 0.55, 1]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
       <View style={styles.bgGlowLeft} pointerEvents="none" />
       <View style={styles.bgGlowRight} pointerEvents="none" />
+      <View style={styles.bgRing} pointerEvents="none" />
       <ScrollView
         contentContainerStyle={[
           styles.content,
@@ -155,6 +164,9 @@ export function LoginScreen({
                 style={styles.mark}
               >
                 <Text style={styles.markText}>AI</Text>
+                <View style={styles.markBadge}>
+                  <Ionicons name="sparkles" size={11} color="#fff" />
+                </View>
               </LinearGradient>
               <Text style={styles.title} accessibilityRole="header">
                 {t('login.title')}
@@ -172,13 +184,14 @@ export function LoginScreen({
                 style={[styles.errorBox, { transform: [{ translateX: shake }] }]}
                 accessibilityRole="alert"
               >
+                <Ionicons name="alert-circle" size={18} color={WEB.bad} />
                 <Text style={styles.errorText}>{error}</Text>
               </Animated.View>
             ) : null}
 
             <Text style={styles.label}>{t('login.username')}</Text>
             <View style={[styles.field, focused === 'username' && styles.fieldFocus]}>
-              <Ionicons name="person-outline" size={19} color={WEB.muted} />
+              <View style={styles.iconTile}><Ionicons name="person-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 style={styles.input}
                 value={username}
@@ -200,7 +213,7 @@ export function LoginScreen({
 
             <Text style={styles.label}>{t('login.password')}</Text>
             <View style={[styles.field, focused === 'password' && styles.fieldFocus]}>
-              <Ionicons name="lock-closed-outline" size={19} color={WEB.muted} />
+              <View style={styles.iconTile}><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={passwordRef}
                 style={styles.input}
@@ -291,6 +304,7 @@ export function LoginScreen({
                 }
               >
                 <Text style={styles.btnText}>{t('login.submit')}</Text>
+                <Ionicons name="arrow-forward" size={18} color="#fff" />
               </FxButton>
             </View>
 
@@ -319,250 +333,134 @@ export function LoginScreen({
 }
 
 const styles = StyleSheet.create({
-  // Web body.no-nav: linear-gradient(160deg, #E0F2FE, #F5FAFF, #EFF6FF)
   root: { flex: 1, backgroundColor: '#EFF6FF', overflow: 'hidden' },
   bgGlowLeft: {
-    position: 'absolute',
-    top: -190,
-    left: -170,
-    width: 420,
-    height: 420,
-    borderRadius: 210,
-    backgroundColor: 'rgba(56,189,248,0.20)',
+    position: 'absolute', top: -220, left: -190, width: 430, height: 430,
+    borderRadius: 215, backgroundColor: 'rgba(56,189,248,0.16)',
   },
   bgGlowRight: {
-    position: 'absolute',
-    top: -150,
-    right: -180,
-    width: 400,
-    height: 400,
-    borderRadius: 200,
-    backgroundColor: 'rgba(29,127,224,0.14)',
+    position: 'absolute', bottom: -240, right: -200, width: 440, height: 440,
+    borderRadius: 220, backgroundColor: 'rgba(29,127,224,0.12)',
   },
-  // Web .container padding 16 + .login beech me (justify center)
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 16,
+  bgRing: {
+    position: 'absolute', top: 64, right: -54, width: 150, height: 150,
+    borderRadius: 75, borderWidth: 22, borderColor: 'rgba(56,189,248,0.14)',
   },
+  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 18 },
   cardWrap: { width: '100%', maxWidth: 420, alignSelf: 'center' },
-  // Web .login-card
   card: {
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 20,
-    paddingTop: 28,
-    paddingHorizontal: 24,
-    paddingBottom: 24,
-    shadowColor: '#111114',
-    shadowOpacity: 0.09,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 12 },
-    elevation: 6,
+    borderWidth: 1, borderColor: 'rgba(191,219,254,0.9)',
+    borderRadius: 26,
+    paddingTop: 30, paddingHorizontal: 24, paddingBottom: 26,
+    shadowColor: '#14509E', shadowOpacity: 0.14, shadowRadius: 32,
+    shadowOffset: { width: 0, height: 16 }, elevation: 9,
   },
-  // Web .login-brand
-  brand: { alignItems: 'center', marginBottom: 22 },
-  // Web .login-mark: 56x56, radius 16, margin 0 auto 14,
-  // gradient 135deg #1D7FE0 -> #1668C4, shadow brand .32
+  brand: { alignItems: 'center', marginBottom: 24 },
   mark: {
-    width: 56,
-    height: 56,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-    shadowColor: colors.brand,
-    shadowOpacity: 0.32,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 6,
+    width: 64, height: 64, borderRadius: 20,
+    alignItems: 'center', justifyContent: 'center', marginBottom: 16,
+    shadowColor: colors.brand, shadowOpacity: 0.38, shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 }, elevation: 7,
   },
-  markText: {
-    color: '#fff',
-    fontFamily: fonts.bodyBold,
-    fontSize: 20,
-    letterSpacing: 0.4,
+  markBadge: {
+    position: 'absolute', top: -6, right: -6, width: 22, height: 22,
+    borderRadius: 11, backgroundColor: colors.accent,
+    borderWidth: 2, borderColor: '#fff',
+    alignItems: 'center', justifyContent: 'center',
   },
-  // Web .login-brand h1: Playfair 26, margin 0 0 4
+  markText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 22, letterSpacing: 0.5 },
   title: {
-    fontFamily: fonts.heading,
-    fontSize: 26,
-    color: colors.brandInk,
-    textAlign: 'center',
-    marginBottom: 4,
+    fontFamily: fonts.heading, fontSize: 30, lineHeight: 36,
+    color: colors.brandInk, textAlign: 'center', marginBottom: 5,
   },
-  // Web .login-sub: 13.5, weight 500, muted
   sub: {
-    fontFamily: fonts.bodyMedium,
-    fontSize: 13.5,
-    color: WEB.muted,
-    textAlign: 'center',
+    fontFamily: fonts.bodyMedium, fontSize: 13.5, lineHeight: 19,
+    color: WEB.muted, textAlign: 'center',
   },
-  // Web .login-info
-  info: {
-    backgroundColor: colors.surface2,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    marginBottom: 16,
-  },
-  infoText: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.brandInk },
-  // Web .field-error
   errorBox: {
-    backgroundColor: WEB.badBg,
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    marginBottom: 16,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    backgroundColor: WEB.badBg, borderWidth: 1, borderColor: '#F5C6C6',
+    borderRadius: 14, paddingVertical: 11, paddingHorizontal: 13, marginBottom: 18,
   },
-  errorText: { fontFamily: fonts.bodySemi, fontSize: 13, color: WEB.bad },
-  // Web .field span: 13, weight 700, ink-2, margin-bottom 7
+  errorText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 18, color: WEB.bad },
   label: {
-    fontFamily: fonts.bodyBold,
-    fontSize: 13,
-    color: colors.ink2,
-    marginBottom: 7,
+    fontFamily: fonts.bodyBold, fontSize: 13.5, letterSpacing: 0.2,
+    color: colors.ink2, marginBottom: 8, marginLeft: 2,
   },
-  // Web .login .field margin-bottom 16; input: 1.5 border
-  // line-strong, radius 12, min-height 52, icon left 14, bg #FBFDFF
   field: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: WEB.fieldBg,
-    borderWidth: 1.5,
-    borderColor: colors.lineStrong,
-    borderRadius: 12,
-    minHeight: 52,
-    paddingLeft: 14,
-    paddingRight: 8,
-    marginBottom: 16,
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    backgroundColor: '#F8FBFF',
+    borderWidth: 1.5, borderColor: colors.line,
+    borderRadius: 16, minHeight: 57,
+    paddingLeft: 9, paddingRight: 10, marginBottom: 16,
   },
-  // Web .login input:focus: 2px brand outline
-  fieldFocus: { borderColor: colors.brand, backgroundColor: '#fff' },
+  iconTile: {
+    width: 38, height: 38, borderRadius: 12,
+    backgroundColor: colors.surface2,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  fieldFocus: {
+    borderColor: colors.brand, backgroundColor: '#fff',
+    shadowColor: colors.brand, shadowOpacity: 0.16, shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 }, elevation: 3,
+  },
   input: {
-    flex: 1,
-    fontFamily: fonts.body,
-    fontSize: 16,
-    color: colors.ink2,
-    paddingVertical: 13,
+    flex: 1, fontFamily: fonts.bodyMedium, fontSize: 15.5,
+    color: colors.ink2, paddingVertical: 14,
   },
-  // Web .eye-btn: min 44x44, icon 20
-  eyeBtn: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  // Web .login .remember-row: min-height 44, padding 4 2, gap 9
-  rememberRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 9,
-    minHeight: 44,
-    paddingHorizontal: 2,
-    paddingVertical: 4,
-  },
-  // Web checkbox ticked: 20x20, radius 6, brand bg, safed tick
-  checkbox: {
-    width: 20,
-    height: 20,
-    borderRadius: 6,
-    backgroundColor: colors.brand,
-    borderWidth: 1.5,
-    borderColor: colors.brand,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rememberText: {
-    flex: 1,
-    fontFamily: fonts.bodySemi,
-    fontSize: 13.5,
-    color: colors.ink2,
-  },
-  // Web .field-hint: 12.5, weight 600, muted, margin-top 4
+  eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fieldHint: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 12.5,
-    color: WEB.muted,
-    marginTop: 4,
-    marginBottom: 18,
+    fontFamily: fonts.bodyMedium, fontSize: 12.5, lineHeight: 17,
+    color: WEB.muted, marginTop: -8, marginBottom: 18, marginLeft: 4,
   },
-  // Web .login .btn-primary: min-height 52, font 16, radius 14
   btnShadow: {
-    borderRadius: 14,
-    shadowColor: colors.brand,
-    shadowOpacity: 0.3,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
+    borderRadius: 16, shadowColor: colors.brand, shadowOpacity: 0.34,
+    shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 5,
   },
   btn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderRadius: 14,
-    minHeight: 52,
-    paddingVertical: 12,
-    paddingHorizontal: 20,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9,
+    borderRadius: 16, minHeight: 57, paddingVertical: 14, paddingHorizontal: 20,
   },
-  btnText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#fff' },
-  // Success: web --ok gehra hara, soft --ok-bg par (FxButton)
+  btnText: { fontFamily: fonts.bodyBold, fontSize: 16.5, letterSpacing: 0.2, color: '#fff' },
   btnTextSuccess: { color: '#15803D' },
-  // Web .login-hint: center, 12.5, line-height 1.55, margin 16 4 0
-  hint: {
-    fontFamily: fonts.bodyMedium,
-    fontSize: 12.5,
-    lineHeight: 19.5,
-    color: WEB.muted,
-    textAlign: 'center',
-    marginTop: 16,
-    marginHorizontal: 4,
-  },
-  // Web .login-divider: margin 20 0 16, 1px line
-  divider: {
-    height: 1,
-    backgroundColor: colors.line,
-    marginTop: 20,
-    marginBottom: 16,
-  },
-  // Web .login-alt: center, 13.5, weight 600, muted, margin-bottom 10
-  alt: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 13.5,
-    color: WEB.muted,
-    textAlign: 'center',
-    marginBottom: 10,
-  },
-  // Web .btn-ghost.login-signup: safed, 1.5 brand-line border,
-  // radius 14, min-height 50, text brand-deep bold 14.5
-  signupBtn: {
-    minHeight: 50,
-    borderRadius: 14,
-    borderWidth: 1.5,
-    borderColor: colors.line,
-    backgroundColor: '#fff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-    paddingHorizontal: 12,
-  },
-  signupPressed: { backgroundColor: colors.bg, transform: [{ scale: 0.98 }] },
-  signupText: {
-    fontFamily: fonts.bodyBold,
-    fontSize: 14.5,
-    color: colors.brandDeep,
-  },
-  // Web .login-foot: center, 12, weight 600, faint, margin-top 18
   foot: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 12,
-    color: WEB.faint,
-    textAlign: 'center',
-    marginTop: 18,
+    fontFamily: fonts.bodySemi, fontSize: 12, color: WEB.faint,
+    textAlign: 'center', marginTop: 20,
   },
+
+  info: {
+    backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.line,
+    borderRadius: 14, paddingVertical: 11, paddingHorizontal: 13, marginBottom: 18,
+  },
+  infoText: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 18, color: colors.brandInk },
+  fieldSpacer: { height: 12 },
+  rememberRow: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    minHeight: 44, paddingHorizontal: 2, paddingVertical: 4, marginTop: 4,
+  },
+  checkbox: {
+    width: 22, height: 22, borderRadius: 7, backgroundColor: colors.brand,
+    alignItems: 'center', justifyContent: 'center',
+    shadowColor: colors.brand, shadowOpacity: 0.3, shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 }, elevation: 2,
+  },
+  rememberText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 13.5, lineHeight: 19, color: colors.ink2 },
+  hint: {
+    fontFamily: fonts.bodyMedium, fontSize: 12.5, lineHeight: 19,
+    color: WEB.muted, textAlign: 'center', marginTop: 18, marginHorizontal: 6,
+  },
+  divider: { height: 1, backgroundColor: colors.line, marginTop: 22, marginBottom: 18 },
+  alt: {
+    fontFamily: fonts.bodyMedium, fontSize: 13.5, color: WEB.muted,
+    textAlign: 'center', marginBottom: 12,
+  },
+  signupBtn: {
+    minHeight: 54, borderRadius: 16, borderWidth: 1.5,
+    borderColor: colors.lineStrong, backgroundColor: '#F8FBFF',
+    alignItems: 'center', justifyContent: 'center',
+    paddingVertical: 13, paddingHorizontal: 12,
+  },
+  signupPressed: { backgroundColor: colors.surface2, transform: [{ scale: 0.98 }] },
+  signupText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
 });

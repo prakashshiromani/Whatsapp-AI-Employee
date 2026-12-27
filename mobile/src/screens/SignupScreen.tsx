@@ -72,6 +72,22 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
   const passwordRef = useRef<any>(null);
   const password2Ref = useRef<any>(null);
   const shake = useRef(new Animated.Value(0)).current;
+  // Form kitna bhara — upar wale progress segments asal haalat dikhate hain.
+  const filled =
+    (businessName.trim() ? 1 : 0) +
+    (USERNAME_RE.test(username.trim()) ? 1 : 0) +
+    (password.length >= 8 ? 1 : 0) +
+    (password2 && password2 === password ? 1 : 0);
+  // Password taakat: lambai + variety (number/bada akshar/nishan).
+  const strength = !password
+    ? 0
+    : Math.min(
+        4,
+        (password.length >= 8 ? 1 : 0) +
+          (password.length >= 12 ? 1 : 0) +
+          (/[0-9]/.test(password) ? 1 : 0) +
+          (/[A-Z]/.test(password) || /[^A-Za-z0-9]/.test(password) ? 1 : 0),
+      );
 
   // Web .shake: shakeX 280ms ease, 2 baar, ±6px (LoginScreen jaisa).
   const runShake = () => {
@@ -163,9 +179,12 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
 
   const fieldError = (key: FieldKey) =>
     fieldErrors[key] ? (
-      <Text style={styles.fieldError} accessibilityRole="alert">
-        {fieldErrors[key]}
-      </Text>
+      <View style={styles.fieldErrorRow}>
+        <Ionicons name="alert-circle" size={15} color={WEB.bad} />
+        <Text style={styles.fieldError} accessibilityRole="alert">
+          {fieldErrors[key]}
+        </Text>
+      </View>
     ) : (
       // Galti na ho to wahi jagah khaali — field ki doori Login
       // jaisi (16) bani rahe, layout uchhle nahi.
@@ -195,8 +214,17 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       {/* LoginScreen wala hi gradient background. */}
+      <LinearGradient
+        colors={['#DCEFFF', '#F5FAFF', '#EAF4FF']}
+        locations={[0, 0.55, 1]}
+        start={{ x: 0, y: 0 }}
+        end={{ x: 1, y: 1 }}
+        style={StyleSheet.absoluteFill}
+        pointerEvents="none"
+      />
       <View style={styles.bgGlowLeft} pointerEvents="none" />
       <View style={styles.bgGlowRight} pointerEvents="none" />
+      <View style={styles.bgRing} pointerEvents="none" />
       <ScrollView
         contentContainerStyle={[
           styles.content,
@@ -229,11 +257,22 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 style={styles.mark}
               >
                 <Text style={styles.markText}>AI</Text>
+                <View style={styles.markBadge}>
+                  <Ionicons name="sparkles" size={11} color="#fff" />
+                </View>
               </LinearGradient>
               <Text style={styles.title} accessibilityRole="header">
                 {t('signup.title')}
               </Text>
               <Text style={styles.sub}>{t('login.sub')}</Text>
+              <View style={styles.progressRow} accessibilityElementsHidden>
+                {[0, 1, 2, 3].map((i) => (
+                  <View
+                    key={i}
+                    style={[styles.progressSeg, i < filled && styles.progressSegOn]}
+                  />
+                ))}
+              </View>
             </View>
 
             {error ? (
@@ -241,6 +280,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 style={[styles.errorBox, { transform: [{ translateX: shake }] }]}
                 accessibilityRole="alert"
               >
+                <Ionicons name="alert-circle" size={18} color={WEB.bad} />
                 <Text style={styles.errorText}>{error}</Text>
               </Animated.View>
             ) : null}
@@ -253,7 +293,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 fieldErrors.business ? styles.fieldBad : null,
               ]}
             >
-              <Ionicons name="storefront-outline" size={19} color={WEB.muted} />
+              <View style={styles.iconTile}><Ionicons name="storefront-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 style={styles.input}
                 value={businessName}
@@ -285,7 +325,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 fieldErrors.username ? styles.fieldBad : null,
               ]}
             >
-              <Ionicons name="person-outline" size={19} color={WEB.muted} />
+              <View style={styles.iconTile}><Ionicons name="person-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={usernameRef}
                 style={styles.input}
@@ -307,6 +347,9 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 editable={!busy}
                 accessibilityLabel={t('login.username')}
               />
+              {USERNAME_RE.test(username.trim()) ? (
+                <Ionicons name="checkmark-circle" size={20} color="#15803D" />
+              ) : null}
             </View>
             {fieldErrors.username ? (
               fieldError('username')
@@ -322,7 +365,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 fieldErrors.password ? styles.fieldBad : null,
               ]}
             >
-              <Ionicons name="lock-closed-outline" size={19} color={WEB.muted} />
+              <View style={styles.iconTile}><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={passwordRef}
                 style={styles.input}
@@ -350,6 +393,23 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
             </View>
             {fieldErrors.password ? (
               fieldError('password')
+            ) : password ? (
+              <View style={styles.strengthRow} accessibilityElementsHidden>
+                {[0, 1, 2, 3].map((i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.strengthSeg,
+                      i < strength &&
+                        (strength <= 1
+                          ? styles.strengthWeak
+                          : strength === 2
+                            ? styles.strengthMid
+                            : styles.strengthStrong),
+                    ]}
+                  />
+                ))}
+              </View>
             ) : (
               <Text style={styles.fieldHint}>{t('signup.password_hint')}</Text>
             )}
@@ -362,7 +422,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 fieldErrors.password2 ? styles.fieldBad : null,
               ]}
             >
-              <Ionicons name="lock-closed-outline" size={19} color={WEB.muted} />
+              <View style={styles.iconTile}><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={password2Ref}
                 style={styles.input}
@@ -394,6 +454,9 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 editable={!busy}
                 accessibilityLabel={t('signup.password2')}
               />
+              {password2 && password2 === password ? (
+                <Ionicons name="checkmark-circle" size={20} color="#15803D" />
+              ) : null}
               {eyeButton(showPassword2, () => setShowPassword2((v) => !v))}
             </View>
             {fieldError('password2')}
@@ -432,6 +495,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 }
               >
                 <Text style={styles.btnText}>{t('signup.submit')}</Text>
+                <Ionicons name="arrow-forward" size={18} color="#fff" />
               </FxButton>
             </View>
 
@@ -461,198 +525,134 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: '#EFF6FF', overflow: 'hidden' },
   bgGlowLeft: {
-    position: 'absolute',
-    top: -190,
-    left: -170,
-    width: 420,
-    height: 420,
-    borderRadius: 210,
-    backgroundColor: 'rgba(56,189,248,0.20)',
+    position: 'absolute', top: -220, left: -190, width: 430, height: 430,
+    borderRadius: 215, backgroundColor: 'rgba(56,189,248,0.16)',
   },
   bgGlowRight: {
-    position: 'absolute',
-    top: -150,
-    right: -180,
-    width: 400,
-    height: 400,
-    borderRadius: 200,
-    backgroundColor: 'rgba(29,127,224,0.14)',
+    position: 'absolute', bottom: -240, right: -200, width: 440, height: 440,
+    borderRadius: 220, backgroundColor: 'rgba(29,127,224,0.12)',
   },
-  content: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    paddingHorizontal: 16,
+  bgRing: {
+    position: 'absolute', top: 64, right: -54, width: 150, height: 150,
+    borderRadius: 75, borderWidth: 22, borderColor: 'rgba(56,189,248,0.14)',
   },
+  content: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 18 },
   cardWrap: { width: '100%', maxWidth: 420, alignSelf: 'center' },
-  backBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    alignSelf: 'flex-start',
-    minHeight: 44,
-    paddingHorizontal: 6,
-    marginBottom: 6,
-  },
-  backPressed: { opacity: 0.6 },
-  backText: {
-    fontFamily: fonts.bodyBold,
-    fontSize: 14.5,
-    color: colors.brandDeep,
-  },
-  // Web .login-card (LoginScreen jaisa)
   card: {
     backgroundColor: colors.surface,
-    borderWidth: 1,
-    borderColor: colors.line,
-    borderRadius: 20,
-    paddingTop: 28,
-    paddingHorizontal: 24,
-    paddingBottom: 24,
-    shadowColor: '#111114',
-    shadowOpacity: 0.09,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 12 },
-    elevation: 6,
+    borderWidth: 1, borderColor: 'rgba(191,219,254,0.9)',
+    borderRadius: 26,
+    paddingTop: 30, paddingHorizontal: 24, paddingBottom: 26,
+    shadowColor: '#14509E', shadowOpacity: 0.14, shadowRadius: 32,
+    shadowOffset: { width: 0, height: 16 }, elevation: 9,
   },
-  brand: { alignItems: 'center', marginBottom: 22 },
+  brand: { alignItems: 'center', marginBottom: 24 },
   mark: {
-    width: 56,
-    height: 56,
-    borderRadius: 16,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 14,
-    shadowColor: colors.brand,
-    shadowOpacity: 0.32,
-    shadowRadius: 24,
-    shadowOffset: { width: 0, height: 10 },
-    elevation: 6,
+    width: 64, height: 64, borderRadius: 20,
+    alignItems: 'center', justifyContent: 'center', marginBottom: 16,
+    shadowColor: colors.brand, shadowOpacity: 0.38, shadowRadius: 20,
+    shadowOffset: { width: 0, height: 10 }, elevation: 7,
   },
-  markText: {
-    color: '#fff',
-    fontFamily: fonts.bodyBold,
-    fontSize: 20,
-    letterSpacing: 0.4,
+  markBadge: {
+    position: 'absolute', top: -6, right: -6, width: 22, height: 22,
+    borderRadius: 11, backgroundColor: colors.accent,
+    borderWidth: 2, borderColor: '#fff',
+    alignItems: 'center', justifyContent: 'center',
   },
+  markText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 22, letterSpacing: 0.5 },
   title: {
-    fontFamily: fonts.heading,
-    fontSize: 26,
-    color: colors.brandInk,
-    textAlign: 'center',
-    marginBottom: 4,
+    fontFamily: fonts.heading, fontSize: 30, lineHeight: 36,
+    color: colors.brandInk, textAlign: 'center', marginBottom: 5,
   },
   sub: {
-    fontFamily: fonts.bodyMedium,
-    fontSize: 13.5,
-    color: WEB.muted,
-    textAlign: 'center',
+    fontFamily: fonts.bodyMedium, fontSize: 13.5, lineHeight: 19,
+    color: WEB.muted, textAlign: 'center',
   },
-  // Web .field-error (upar wala box)
   errorBox: {
-    backgroundColor: WEB.badBg,
-    borderRadius: 10,
-    paddingVertical: 9,
-    paddingHorizontal: 12,
-    marginBottom: 16,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    backgroundColor: WEB.badBg, borderWidth: 1, borderColor: '#F5C6C6',
+    borderRadius: 14, paddingVertical: 11, paddingHorizontal: 13, marginBottom: 18,
   },
-  errorText: { fontFamily: fonts.bodySemi, fontSize: 13, color: WEB.bad },
-  // Web .field span: 13, weight 700 — important shabd bold
+  errorText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 18, color: WEB.bad },
   label: {
-    fontFamily: fonts.bodyBold,
-    fontSize: 13,
-    color: colors.ink2,
-    marginBottom: 7,
+    fontFamily: fonts.bodyBold, fontSize: 13.5, letterSpacing: 0.2,
+    color: colors.ink2, marginBottom: 8, marginLeft: 2,
   },
   field: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    backgroundColor: WEB.fieldBg,
-    borderWidth: 1.5,
-    borderColor: colors.lineStrong,
-    borderRadius: 12,
-    minHeight: 52,
-    paddingLeft: 14,
-    paddingRight: 8,
-    marginBottom: 6,
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    backgroundColor: '#F8FBFF',
+    borderWidth: 1.5, borderColor: colors.line,
+    borderRadius: 16, minHeight: 57,
+    paddingLeft: 9, paddingRight: 10, marginBottom: 6,
   },
-  fieldSpacer: { height: 10 },
-  fieldFocus: { borderColor: colors.brand, backgroundColor: '#fff' },
-  fieldBad: { borderColor: WEB.bad },
+  iconTile: {
+    width: 38, height: 38, borderRadius: 12,
+    backgroundColor: colors.surface2,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  fieldFocus: {
+    borderColor: colors.brand, backgroundColor: '#fff',
+    shadowColor: colors.brand, shadowOpacity: 0.16, shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 }, elevation: 3,
+  },
   input: {
-    flex: 1,
-    fontFamily: fonts.body,
-    fontSize: 16,
-    color: colors.ink2,
-    paddingVertical: 13,
+    flex: 1, fontFamily: fonts.bodyMedium, fontSize: 15.5,
+    color: colors.ink2, paddingVertical: 14,
   },
-  eyeBtn: {
-    width: 44,
-    height: 44,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  // Web .field-hint: 12.5, weight 600, muted
+  eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fieldHint: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 12.5,
-    color: WEB.muted,
-    marginBottom: 14,
-    paddingHorizontal: 2,
-  },
-  // Field ke neeche wali galti — saaf laal, bold-ish
-  fieldError: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: WEB.bad,
-    marginBottom: 14,
-    paddingHorizontal: 2,
+    fontFamily: fonts.bodyMedium, fontSize: 12.5, lineHeight: 17,
+    color: WEB.muted, marginBottom: 16, marginLeft: 4,
   },
   btnShadow: {
-    borderRadius: 14,
-    shadowColor: colors.brand,
-    shadowOpacity: 0.3,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
-    marginTop: 6,
+    borderRadius: 16, shadowColor: colors.brand, shadowOpacity: 0.34,
+    shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 5, marginTop: 8,
   },
   btn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    borderRadius: 14,
-    minHeight: 52,
-    paddingVertical: 12,
-    paddingHorizontal: 20,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9,
+    borderRadius: 16, minHeight: 57, paddingVertical: 14, paddingHorizontal: 20,
   },
-  btnText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#fff' },
+  btnText: { fontFamily: fonts.bodyBold, fontSize: 16.5, letterSpacing: 0.2, color: '#fff' },
   btnTextSuccess: { color: '#15803D' },
-  // Web .login-alt
-  altRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexWrap: 'wrap',
-    marginTop: 18,
-  },
-  alt: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 13.5,
-    color: WEB.muted,
-  },
-  altLink: {
-    fontFamily: fonts.bodyBold,
-    fontSize: 13.5,
-    color: colors.brandDeep,
-  },
   foot: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 12,
-    color: WEB.faint,
-    textAlign: 'center',
-    marginTop: 18,
+    fontFamily: fonts.bodySemi, fontSize: 12, color: WEB.faint,
+    textAlign: 'center', marginTop: 20,
   },
+
+  backBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5, alignSelf: 'flex-start',
+    minHeight: 42, paddingHorizontal: 14, marginBottom: 14,
+    backgroundColor: 'rgba(255,255,255,0.85)',
+    borderWidth: 1, borderColor: colors.line, borderRadius: 999,
+    shadowColor: '#14509E', shadowOpacity: 0.08, shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 }, elevation: 2,
+  },
+  backPressed: { opacity: 0.65, transform: [{ scale: 0.97 }] },
+  backText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
+  progressRow: { flexDirection: 'row', gap: 6, marginTop: 18, width: 168 },
+  progressSeg: { flex: 1, height: 5, borderRadius: 3, backgroundColor: colors.line },
+  progressSegOn: { backgroundColor: colors.brand },
+  fieldBad: { borderColor: WEB.bad, backgroundColor: '#FFF9F9' },
+  fieldSpacer: { height: 12 },
+  fieldErrorRow: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: 5,
+    marginBottom: 16, marginLeft: 4,
+  },
+  fieldError: {
+    flex: 1, fontFamily: fonts.bodySemi, fontSize: 12.5, lineHeight: 17, color: WEB.bad,
+  },
+  strengthRow: {
+    flexDirection: 'row', gap: 6, marginTop: 2, marginBottom: 21, marginLeft: 4,
+  },
+  strengthSeg: { width: 44, height: 5, borderRadius: 3, backgroundColor: colors.line },
+  strengthWeak: { backgroundColor: '#DC2626' },
+  strengthMid: { backgroundColor: '#F59E0B' },
+  strengthStrong: { backgroundColor: '#15803D' },
+  altRow: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    flexWrap: 'wrap', marginTop: 20, paddingTop: 18,
+    borderTopWidth: 1, borderTopColor: colors.line,
+  },
+  alt: { fontFamily: fonts.bodyMedium, fontSize: 13.5, color: WEB.muted },
+  altLink: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: colors.brandDeep },
 });
