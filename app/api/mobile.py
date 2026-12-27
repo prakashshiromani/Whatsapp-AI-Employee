@@ -248,6 +248,27 @@ def _token_pair(
     )
 
 
+def _new_mobile_session(
+    admin: AdminUser, device_name: str | None
+) -> tuple[MobileSession, str]:
+    """Login/signup dono ke liye ek hi session banane wala code.
+
+    Commit caller karta hai (signup me business+owner+session ek hi
+    transaction me jate hain). Refresh token sirf hash me DB jata hai.
+    """
+    refresh_token = new_refresh_token()
+    session = MobileSession(
+        admin_user_id=admin.id,
+        business_id=admin.business_id,
+        refresh_token_hash=hash_refresh_token(refresh_token),
+        device_name=(device_name or "").strip()[:80] or None,
+        expires_at=_now() + timedelta(days=refresh_ttl_days()),
+        last_used_at=_now(),
+    )
+    admin.last_login_at = _now()
+    return session, refresh_token
+
+
 async def _session_admin_business(
     db: AsyncSession, session: MobileSession
 ) -> tuple[AdminUser, Business] | None:
@@ -275,6 +296,17 @@ async def _session_admin_business(
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=1, max_length=512)
+    device_name: str | None = Field(default=None, max_length=80)
+
+
+class SignupRequest(BaseModel):
+    # Fields default khaali hain taaki missing/khaali value par
+    # pydantic 422 ki jagah signup wala saaf validation jawab
+    # (400, code "validation") jaye — web form jaisa hi.
+    business_name: str = Field(default="")
+    username: str = Field(default="")
+    password: str = Field(default="")
+    password2: str = Field(default="")
     device_name: str | None = Field(default=None, max_length=80)
 
 
@@ -346,18 +378,136 @@ async def mobile_login(
     if biz is None:
         raise MobileError(401, "invalid_credentials",
                           "Username ya password galat hai.")
-    refresh_token = new_refresh_token()
-    session = MobileSession(
-        admin_user_id=admin.id,
-        business_id=admin.business_id,
-        refresh_token_hash=hash_refresh_token(refresh_token),
-        device_name=(body.device_name or "").strip()[:80] or None,
-        expires_at=_now() + timedelta(days=refresh_ttl_days()),
-        last_used_at=_now(),
-    )
-    admin.last_login_at = _now()
+    session, refresh_token = _new_mobile_session(admin, body.device_name)
     db.add(session)
     await db.commit()
+    await db.refresh(session)
+    return _token_pair(admin, biz, session, refresh_token)
+
+
+@router.post("/auth/signup")
+async def mobile_signup(
+    body: SignupRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """App ke andar "Start a new setup" — website redirect nahi.
+
+    Logic web signup ki hu-bahu hai (source: app/api/dashboard.py
+    signup_submit): wahi validation, wahi Hinglish message, wahi
+    shared login rate-limit counter, wahi Business/AdminUser/
+    SecurityEvent banta hai. Fark sirf itna: jawab HTML/cookie ki
+    jagah mobile login jaisa token pair hai, aur error mobile shape
+    {ok:false,error:{code,message}} me jata hai.
+    """
+    ip = _client_ip(request)
+    biz_name = " ".join((body.business_name or "").split())
+    username_clean = (body.username or "").strip().lower()
+
+    async def _fail(message: str, status_code: int = 400,
+                    code: str = "validation") -> None:
+        # Web _fail jaisa: har galat koshish shared counter me ginti
+        # hai, taaki app alag darwaza bana kar limit bypass na kare.
+        await _record_login_failure(db, ip)
+        db.add(_security_event(None, "auth_failure",
+                               endpoint="/api/mobile/v1/auth/signup",
+                               action="mobile_signup_failed",
+                               username=username_clean, ip=ip))
+        await db.commit()
+        raise MobileError(status_code, code, message)
+
+    failures, remaining_minutes = await _login_failures(db, ip)
+    if failures >= LOGIN_LIMIT:
+        db.add(_security_event(None, "rate_limit",
+                               endpoint="/api/mobile/v1/auth/signup",
+                               action="mobile_signup_rate_limit",
+                               username=username_clean, ip=ip))
+        await db.commit()
+        message = (
+            f"Bahut zyada koshish ho gayi. {remaining_minutes} minute "
+            "baad dobara try karo."
+            if remaining_minutes
+            else "Bahut zyada koshish ho gayi. 15 minute baad dobara "
+                 "try karo."
+        )
+        raise MobileError(429, "rate_limited", message,
+                          retry_after=(remaining_minutes or 15) * 60)
+    if not biz_name or len(biz_name) > 120:
+        await _fail("Business ka naam likho")
+    if not re.fullmatch(r"[A-Za-z0-9_.\-]{3,32}", username_clean):
+        await _fail(
+            "Username 3-32 akshar ka rakho "
+            "(sirf angrezi akshar, number, _ . -)"
+        )
+    if len(body.password or "") < 8:
+        await _fail("Password kam se kam 8 akshar ka rakho")
+    if body.password != body.password2:
+        await _fail("Dono password ek jaise nahi hain")
+    # Duplicate check case-insensitive: signup username lowercase
+    # store hota hai, par team login se bana "Owner" bhi takrayega.
+    existing = (
+        await db.execute(
+            select(AdminUser).where(
+                func.lower(AdminUser.username) == username_clean
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        await _fail("Ye username pehle se hai", status_code=409,
+                    code="username_taken")
+    biz = Business(
+        name=biz_name,
+        type="salon",
+        timezone="Asia/Kolkata",
+        # owner_wa_id NOT NULL hai par signup par WhatsApp number
+        # abhi nahi milta — khaali string "abhi nahi diya" ka sach
+        # hai; number onboarding Step 4 me judta hai (web jaisa).
+        owner_wa_id="",
+        opening_hours={},
+        settings={},
+        onboarding_status="pending",
+    )
+    db.add(biz)
+    try:
+        await db.flush()
+        admin = AdminUser(
+            business_id=biz.id,
+            username=username_clean,
+            password_hash=_password_hash.hash(body.password),
+            role="owner",
+        )
+        db.add(admin)
+        db.add(
+            SecurityEvent(
+                business_id=biz.id,
+                event_type="owner_alert",
+                severity="low",
+                details={
+                    "endpoint": "/api/mobile/v1/auth/signup",
+                    "action": "business_signup",
+                    "username_hash": hashlib.sha256(
+                        username_clean.encode("utf-8")
+                    ).hexdigest()[:16],
+                    "ip": ip,
+                },
+            )
+        )
+        await db.flush()
+        # Auto-login: wahi session/token pair jo mobile login deta
+        # hai — app seedha onboarding par jayega (pending status
+        # business shape me saath jata hai).
+        session, refresh_token = _new_mobile_session(
+            admin, body.device_name
+        )
+        db.add(session)
+        await _reset_login_failures(db, ip)
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        await _fail("Ye username pehle se hai", status_code=409,
+                    code="username_taken")
+    await db.refresh(admin)
+    await db.refresh(biz)
     await db.refresh(session)
     return _token_pair(admin, biz, session, refresh_token)
 

@@ -10,8 +10,8 @@
 // app me login hamesha 15 din rehta hai (Prakash ka faisla), isliye
 // checkbox tick dikhta hai aur line me 15 din saaf likha hai — nakli
 // toggle nahi hai, neeche chhoti line me ye bata bhi diya hai.
-// Neeche wala "Naya setup shuru karo" web ke asal href
-// /dashboard/signup ko live base ke saath kholta hai.
+// Neeche wala "Start a new setup" app ke ANDAR SignupScreen kholta
+// hai — website redirect band (Prakash, 27 Dec 2026).
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRef, useState } from 'react';
@@ -19,7 +19,6 @@ import {
   ActivityIndicator,
   Animated,
   KeyboardAvoidingView,
-  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -34,7 +33,6 @@ import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
 import { FxButton } from '../components/FxButton';
 import { FxSlide } from '../components/fx';
-import { API_BASE_URL } from '../config';
 import { useI18n } from '../i18n';
 import { playSound } from '../sound';
 import { colors, fonts } from '../theme';
@@ -48,10 +46,6 @@ const WEB = {
   badBg: '#FDECEC', // --bad-bg
   fieldBg: '#FBFDFF', // .field input background
 } as const;
-
-// Web login.html: <a class="btn-ghost btn-block login-signup"
-// href="/dashboard/signup"> — wahi href, live base ke saath.
-const SIGNUP_URL = `${API_BASE_URL}/dashboard/signup`;
 
 function errorText(e: unknown, t: (k: string) => string): string {
   if (e instanceof ApiError) {
@@ -73,7 +67,13 @@ function errorText(e: unknown, t: (k: string) => string): string {
   return t('login.server_error');
 }
 
-export function LoginScreen({ notice }: { notice?: string }) {
+export function LoginScreen({
+  notice,
+  onSignup,
+}: {
+  notice?: string;
+  onSignup: () => void;
+}) {
   const { signIn } = useSession();
   const { t } = useI18n();
   const insets = useSafeAreaInsets();
@@ -123,26 +123,6 @@ export function LoginScreen({ notice }: { notice?: string }) {
       runShake();
     } finally {
       setBusy(false);
-    }
-  };
-
-  const [signupError, setSignupError] = useState<string | null>(null);
-
-  // Prakash 27 Dec raat: button dabane par kuch nahi hota tha aur
-  // error bhi nahi dikhta tha (error box card ke upar hai, nazar
-  // wahan jati hi nahi). Ab pehle canOpenURL se jaanch, phir
-  // openURL; fail ho to asal wajah button ke theek neeche dikhegi,
-  // URL ke saath — chup nahi rahega.
-  const openSignup = async () => {
-    setSignupError(null);
-    try {
-      const supported = await Linking.canOpenURL(SIGNUP_URL);
-      if (!supported) throw new Error('browser nahi khula');
-      await Linking.openURL(SIGNUP_URL);
-    } catch (e) {
-      console.warn('[login] signup open fail', SIGNUP_URL, e);
-      setSignupError(`${t('login.network')} (${SIGNUP_URL})`);
-      void playSound('error');
     }
   };
 
@@ -321,18 +301,13 @@ export function LoginScreen({ notice }: { notice?: string }) {
             <View style={styles.divider} />
             <Text style={styles.alt}>{t('login.new_here')}</Text>
             <Pressable
-              onPress={openSignup}
-              accessibilityRole="link"
+              onPress={onSignup}
+              accessibilityRole="button"
               accessibilityLabel={t('login.signup_link')}
               style={({ pressed }) => [styles.signupBtn, pressed && styles.signupPressed]}
             >
               <Text style={styles.signupText}>{t('login.signup_link')}</Text>
             </Pressable>
-            {signupError ? (
-              <Text style={styles.signupError} accessibilityRole="alert">
-                {signupError}
-              </Text>
-            ) : null}
           </View>
         </FxSlide>
 
@@ -581,14 +556,6 @@ const styles = StyleSheet.create({
     fontFamily: fonts.bodyBold,
     fontSize: 14.5,
     color: colors.brandDeep,
-  },
-  signupError: {
-    fontFamily: fonts.bodySemi,
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: WEB.bad,
-    textAlign: 'center',
-    marginTop: 10,
   },
   // Web .login-foot: center, 12, weight 600, faint, margin-top 18
   foot: {

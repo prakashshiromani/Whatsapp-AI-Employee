@@ -15,6 +15,8 @@ export type ApiErrorCode =
   | 'forbidden'
   | 'not_found'
   | 'validation_error'
+  | 'validation'
+  | 'username_taken'
   | 'server_error'
   | 'network_error'
   | 'conflict'
@@ -258,6 +260,33 @@ export async function login(
   const data = await rawRequest('/auth/login', {
     method: 'POST',
     body: { username, password, device_name: deviceName },
+  });
+  const pair = data as unknown as TokenPair;
+  await saveTokens(pair);
+  return pair;
+}
+
+// Naya setup app ke andar hi (Prakash, 27 Dec 2026) — website
+// redirect band. Backend contract: POST /auth/signup
+// {business_name, username, password, password2, device_name?},
+// success par login jaisa token pair, error {code,message} jisme
+// code validation/username_taken/rate_limited aur message asal wajah.
+export async function signup(
+  businessName: string,
+  username: string,
+  password: string,
+  password2: string,
+  deviceName?: string,
+): Promise<TokenPair> {
+  const data = await rawRequest('/auth/signup', {
+    method: 'POST',
+    body: {
+      business_name: businessName,
+      username,
+      password,
+      password2,
+      device_name: deviceName,
+    },
   });
   const pair = data as unknown as TokenPair;
   await saveTokens(pair);

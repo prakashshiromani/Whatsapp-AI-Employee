@@ -21,6 +21,7 @@ import {
   hasSession,
   login as apiLogin,
   logout as apiLogout,
+  signup as apiSignup,
   setAuthLostHandler,
   type BusinessInfo,
   type UserInfo,
@@ -31,13 +32,28 @@ import { unregisterPushToken } from '../push';
 export type SessionState =
   | { status: 'checking' }
   | { status: 'signedOut'; notice?: string }
-  | { status: 'signedIn'; user: UserInfo | null; business: BusinessInfo | null };
+  | {
+      status: 'signedIn';
+      user: UserInfo | null;
+      business: BusinessInfo | null;
+      // Sirf abhi-abhi signup karke aaye hon to true — Shell pehli
+      // baar seedha Review setup kholta hai. Login/app-restart par
+      // ye kabhi nahi hota.
+      justSignedUp?: boolean;
+    };
 
 interface SessionApi {
   state: SessionState;
   signIn: (
     username: string,
     password: string,
+    onAuthenticated?: () => void,
+  ) => Promise<void>;
+  signUp: (
+    businessName: string,
+    username: string,
+    password: string,
+    password2: string,
     onAuthenticated?: () => void,
   ) => Promise<void>;
   signOut: () => Promise<void>;
@@ -114,6 +130,39 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const signUp = useCallback(
+    async (
+      businessName: string,
+      username: string,
+      password: string,
+      password2: string,
+      onAuthenticated?: () => void,
+    ) => {
+      // Password sirf is call me rehta hai — log/cache/storage me kabhi nahi.
+      const pair = await apiSignup(
+        businessName.trim(),
+        username.trim(),
+        password,
+        password2,
+        'Android app',
+      );
+      // Signup asal me safal ho chuka hai — button ka tick wala
+      // success badlav dikhne ke liye screen badalne se pehle
+      // chhota sa rukna (signIn jaisa hi).
+      onAuthenticated?.();
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      // Purane business ka cache naye business ko kabhi na dikhe.
+      queryClient.clear();
+      setState({
+        status: 'signedIn',
+        user: pair.user,
+        business: pair.business,
+        justSignedUp: true,
+      });
+    },
+    [],
+  );
+
   const signOut = useCallback(async () => {
     // Step 5: logout se pehle push token backend se saaf, taaki
     // band account par is phone par push na aaye.
@@ -128,7 +177,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [toSignedOut]);
 
   return (
-    <SessionContext.Provider value={{ state, signIn, signOut }}>
+    <SessionContext.Provider value={{ state, signIn, signUp, signOut }}>
       {children}
     </SessionContext.Provider>
   );

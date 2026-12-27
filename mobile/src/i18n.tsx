@@ -405,6 +405,91 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "english": "The server is not responding right now. Please wait a bit and try again.",
     "hindi": "सर्वर अभी जवाब नहीं दे रहा। थोड़ी देर रुककर फिर कोशिश करें।"
   },
+  "signup.title": {
+    "hinglish": "Naya setup",
+    "english": "New setup",
+    "hindi": "नया सेटअप"
+  },
+  "signup.business_name": {
+    "hinglish": "Business ka naam",
+    "english": "Business name",
+    "hindi": "व्यवसाय का नाम"
+  },
+  "signup.business_name_ph": {
+    "hinglish": "Apne business ka naam likho",
+    "english": "Type your business name",
+    "hindi": "अपने व्यवसाय का नाम लिखें"
+  },
+  "signup.username_hint": {
+    "hinglish": "3-32 akshar, sirf angrezi akshar, number, _ . -",
+    "english": "3-32 characters, letters, numbers, _ . - only",
+    "hindi": "3-32 अक्षर, सिर्फ़ अंग्रेज़ी अक्षर, नंबर, _ . -"
+  },
+  "signup.password_ph": {
+    "hinglish": "Password banao",
+    "english": "Create a password",
+    "hindi": "पासवर्ड बनाएँ"
+  },
+  "signup.password_hint": {
+    "hinglish": "Kam se kam 8 akshar",
+    "english": "At least 8 characters",
+    "hindi": "कम से कम 8 अक्षर"
+  },
+  "signup.password2": {
+    "hinglish": "Password dobara likho",
+    "english": "Type the password again",
+    "hindi": "पासवर्ड फिर लिखें"
+  },
+  "signup.password2_ph": {
+    "hinglish": "Wahi password dobara",
+    "english": "The same password again",
+    "hindi": "वही पासवर्ड फिर से"
+  },
+  "signup.password_mismatch": {
+    "hinglish": "Dono password ek jaise nahi hain",
+    "english": "The two passwords do not match",
+    "hindi": "दोनों पासवर्ड एक जैसे नहीं हैं"
+  },
+  "signup.submit": {
+    "hinglish": "Setup shuru karo",
+    "english": "Start setup",
+    "hindi": "सेटअप शुरू करें"
+  },
+  "signup.loading": {
+    "hinglish": "Setup shuru ho raha hai…",
+    "english": "Starting setup…",
+    "hindi": "सेटअप शुरू हो रहा है…"
+  },
+  "signup.have_account": {
+    "hinglish": "Pehle se account hai?",
+    "english": "Already have an account?",
+    "hindi": "पहले से खाता है?"
+  },
+  "signup.login_link": {
+    "hinglish": "Login karo",
+    "english": "Log in",
+    "hindi": "लॉगिन करें"
+  },
+  "signup.err_business_required": {
+    "hinglish": "Business ka naam likho.",
+    "english": "Please enter your business name.",
+    "hindi": "व्यवसाय का नाम लिखें।"
+  },
+  "signup.err_username_invalid": {
+    "hinglish": "Username 3-32 akshar ka rakho — sirf angrezi akshar, number, _ . - chalega.",
+    "english": "Username must be 3-32 characters — letters, numbers, _ . - only.",
+    "hindi": "यूज़रनेम 3-32 अक्षर का रखें — सिर्फ़ अंग्रेज़ी अक्षर, नंबर, _ . - चलेगा।"
+  },
+  "signup.err_password_short": {
+    "hinglish": "Password kam se kam 8 akshar ka rakho.",
+    "english": "Password must be at least 8 characters.",
+    "hindi": "पासवर्ड कम से कम 8 अक्षर का रखें।"
+  },
+  "signup.err_username_taken": {
+    "hinglish": "Ye username pehle se liya hua hai. Dusra username rakho.",
+    "english": "This username is already taken. Please choose another one.",
+    "hindi": "यह यूज़रनेम पहले से लिया हुआ है। दूसरा यूज़रनेम रखें।"
+  },
   "home.today_action": {"hinglish": "Aaj ki {action}", "english": "Today's {action}", "hindi": "आज की {action}"},
   "home.pending_approval": {"hinglish": "Pending approval", "english": "Pending approval", "hindi": "बाकी मंज़ूरी"},
   "home.hot_lead": {"hinglish": "Garam lead", "english": "Hot lead", "hindi": "गरम लीड"},

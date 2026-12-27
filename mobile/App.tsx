@@ -45,6 +45,7 @@ import { Gradient, GRADIENTS } from './src/components/Gradient';
 import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
 import { I18nProvider, useI18n } from './src/i18n';
 import { LoginScreen } from './src/screens/LoginScreen';
+import { SignupScreen } from './src/screens/SignupScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
 import { BookingDetailScreen, BookingsScreen } from './src/screens/BookingsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
@@ -454,6 +455,23 @@ function HeaderIconButton({
 
 function Gate() {
   const { state } = useSession();
+  // Signed-out me login/signup switch — "Start a new setup" app ke
+  // andar SignupScreen kholta hai, website redirect band (Prakash,
+  // 27 Dec 2026). Phone ka back button signup se login par wapas
+  // lata hai, app band nahi karta.
+  const [authScreen, setAuthScreen] = useState<'login' | 'signup'>('login');
+  useEffect(() => {
+    if (state.status !== 'signedOut' || authScreen !== 'signup') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setAuthScreen('login');
+      return true;
+    });
+    return () => sub.remove();
+  }, [state.status, authScreen]);
+  // Logout/session-end par hamesha login se shuru.
+  useEffect(() => {
+    if (state.status === 'signedIn') setAuthScreen('login');
+  }, [state.status]);
   if (state.status === 'checking') {
     return (
       <View style={styles.loading}>
@@ -466,7 +484,16 @@ function Gate() {
       </View>
     );
   }
-  if (state.status === 'signedOut') return <LoginScreen notice={state.notice} />;
+  if (state.status === 'signedOut') {
+    return authScreen === 'signup' ? (
+      <SignupScreen onBack={() => setAuthScreen('login')} />
+    ) : (
+      <LoginScreen
+        notice={state.notice}
+        onSignup={() => setAuthScreen('signup')}
+      />
+    );
+  }
   return <Shell />;
 }
 
@@ -487,7 +514,18 @@ function Shell() {
   // tab bar ke upar, back ke saath. Bottom nav hamesha dikhta hai,
   // web dashboard ki tarah. Ek ke upar ek khule to stack banta hai,
   // back dabane par ek-ek karke band hoti hai.
-  const [detailStack, setDetailStack] = useState<Detail[]>([]);
+  // Abhi-abhi signup karke aaye hon to pehli baar seedha Review
+  // setup khula mile — naya business onboarding pending hota hai,
+  // wahi se setup poora hoga. Back dabane par normal Home/tabs.
+  // Login ya app-restart par ye nahi hota (justSignedUp sirf
+  // signUp set karta hai).
+  const justSignedUp =
+    state.status === 'signedIn' && state.justSignedUp === true;
+  const [detailStack, setDetailStack] = useState<Detail[]>(() =>
+    justSignedUp
+      ? [{ kind: 'more', titleKey: MORE_TITLE_KEYS.setup, moreKey: 'setup' }]
+      : [],
+  );
   const detail = detailStack[detailStack.length - 1] ?? null;
   const pushDetail = (d: Detail) =>
     setDetailStack((stack) => [...stack, d]);
