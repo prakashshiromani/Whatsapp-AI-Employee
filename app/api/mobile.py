@@ -1,4 +1,4 @@
-"""M7 Step 0 — Mobile API (/api/mobile/v1), demo read-only.
+"""M7 Mobile API (/api/mobile/v1) — Step 0 read + Step 4 write.
 
 Niyam (spec step0-mobile-api-spec-v1.md, Prakash 27 Dec 2026):
 - Website cookie login bilkul nahi chhuega: alag router, alag token.
@@ -22,14 +22,15 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.admin import get_admin_wa_sender
 from app.api.auth import (
     LOGIN_LIMIT,
     _client_ip,
@@ -47,6 +48,7 @@ from app.db.models import (
     Business,
     Conversation,
     Customer,
+    DeliveryQueue,
     Document,
     Handoff,
     Job,
@@ -925,6 +927,31 @@ async def mobile_booking_detail(
     item = _booking_shape(appt, customer, service, staff)
     item["created_at"] = _iso(appt.created_at)
     item["updated_at"] = _iso(appt.updated_at)
+    # Web sheet wali reminder line ka asal data: delivery_queue ki
+    # haalat, warna settings se aane wala/band. Shabd app bhasha me.
+    from app.services.delivery_core import (
+        lead_hours_from_settings,
+        reminder_enabled_from_settings,
+    )
+
+    dq = (
+        await db.execute(
+            select(DeliveryQueue)
+            .where(
+                DeliveryQueue.kind == "booking_reminder",
+                DeliveryQueue.appointment_id == appt.id,
+            )
+            .order_by(DeliveryQueue.id.asc())
+        )
+    ).scalars().first()
+    item["reminder"] = {
+        "status": dq.status if dq is not None else None,
+        "last_error": dq.last_error if dq is not None else None,
+        "enabled": reminder_enabled_from_settings(ctx.biz.settings),
+        "lead_hours": lead_hours_from_settings(
+            ctx.biz.settings, get_settings().reminder_lead_hours
+        ),
+    }
     return ok_body(item)
 
 
@@ -963,9 +990,34 @@ async def mobile_approvals(
             .offset(off)
         )
     ).all()
+    limit_inr = int(
+        ((ctx.biz.settings or {}).get("ai") or {}).get(
+            "discount_limit_inr", 500
+        )
+        or 500
+    )
     items = []
     for approval, customer in rows:
         action = approval.action or {}
+        # Web card wala customer itihaas (AP-6): pehle kitni booking.
+        visit_count = (
+            await db.execute(
+                select(func.count(Appointment.id)).where(
+                    Appointment.business_id == ctx.biz.id,
+                    Appointment.customer_id == customer.id,
+                    Appointment.status.in_(["confirmed", "completed"]),
+                )
+            )
+        ).scalar_one()
+        last_visit = (
+            await db.execute(
+                select(func.max(Appointment.starts_at)).where(
+                    Appointment.business_id == ctx.biz.id,
+                    Appointment.customer_id == customer.id,
+                    Appointment.status.in_(["confirmed", "completed"]),
+                )
+            )
+        ).scalar_one()
         parts = approval_price_parts(action)  # Q67 wala hi sach
         starts_at = action.get("starts_at")
         items.append(
@@ -979,14 +1031,86 @@ async def mobile_approvals(
                 "list_price_inr": parts["list_inr"] if parts else None,
                 "final_price_inr": parts["final_inr"] if parts else None,
                 "customer_message": action.get("customer_message"),
+                # Web approvals card wala hi hisaab (dashboard.py):
+                # pct_off discount/list se, high_discount 50% se
+                # zyada ya payload flag, injection kind/type se.
+                "pct_off": (
+                    round(parts["discount_inr"] * 100 / parts["list_inr"])
+                    if parts and parts.get("list_inr") else None
+                ),
+                "high_discount": bool(action.get("high_discount")) or bool(
+                    parts and parts.get("list_inr")
+                    and parts["discount_inr"] * 2 > parts["list_inr"]
+                ),
+                "is_injection": (
+                    action.get("kind") == "injection"
+                    or action.get("type") == "injection"
+                ),
+                "limit_inr": limit_inr,
+                "limit_over": (
+                    int(action["discount_inr"]) - limit_inr
+                    if action.get("type") == "discount"
+                    and action.get("discount_inr") is not None
+                    and int(action["discount_inr"]) > limit_inr
+                    else None
+                ),
+                "visit_count": int(visit_count),
+                "last_visit_at": _iso(last_visit),
+                "attempts": action.get("attempts"),
+                "superseded_from": action.get("superseded_from"),
+                "amount_inr": action.get("amount_inr"),
+                "detail": action.get("detail") or action.get("reason"),
                 "starts_at": starts_at if isinstance(starts_at, str) else None,
                 "expires_at": _iso(approval.expires_at),
+                "created_at": _iso(approval.created_at),
+            }
+        )
+    # Web approvals.html ka "Decided" section: pichhle 10 faisle
+    # (approved/rejected/expired), decided_at naye se purane.
+    decided_rows = (
+        await db.execute(
+            select(Approval, Customer)
+            .join(Conversation, Conversation.id == Approval.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Approval.status.in_(["approved", "rejected", "expired"]),
+                Conversation.is_test.is_not(True),
+            )
+            .order_by(Approval.decided_at.desc(), Approval.id.desc())
+            .limit(10)
+        )
+    ).all()
+    decided = []
+    for approval, customer in decided_rows:
+        action = approval.action or {}
+        parts = approval_price_parts(action)
+        decided.append(
+            {
+                "id": approval.id,
+                # Wapas li hui request expired se alag dikhe (web G7).
+                "status": (
+                    "withdrawn" if action.get("withdrawn")
+                    else approval.status
+                ),
+                "type": action.get("type"),
+                "is_injection": (
+                    action.get("kind") == "injection"
+                    or action.get("type") == "injection"
+                ),
+                "customer_name": customer.name or customer.wa_id,
+                "service_name": action.get("service_name"),
+                "discount_inr": parts["discount_inr"] if parts else None,
+                "list_price_inr": parts["list_inr"] if parts else None,
+                "final_price_inr": parts["final_inr"] if parts else None,
+                "decided_at": _iso(approval.decided_at),
                 "created_at": _iso(approval.created_at),
             }
         )
     return ok_body(
         {
             "items": items,
+            "decided": decided,
             "total": int(total),
             "limit": lim,
             "offset": off,
@@ -1150,3 +1274,303 @@ async def mobile_leads(
             "has_more": off + len(items) < int(total),
         }
     )
+
+
+# ---------------------------------------------------------- Step 4 write
+# Web dashboard wale hi write action, wahi niyam, wahi asal logic
+# reuse (dashboard.py bookings_status / bookings_undo_complete /
+# bookings_reschedule / approvals_decide / notifications routes).
+# business_id hamesha token se; doosre business ki row 404.
+# Galat haalat par saaf code wala error — app usi code se apni
+# bhasha me message dikhati hai, galat mapping kahin nahi.
+# Schema badlav nahi — koi nayi table/column nahi, isliye
+# cloud-migrate nahi lagega.
+
+class BookingStatusRequest(BaseModel):
+    status: str
+
+
+class RescheduleRequest(BaseModel):
+    new_date: str
+    new_time: str
+
+
+class ApprovalDecideRequest(BaseModel):
+    decision: str
+    confirm_high_discount: bool = False
+
+
+async def _own_booking(
+    db: AsyncSession, business_id: int, booking_id: int
+) -> Appointment:
+    appt = (
+        await db.execute(
+            select(Appointment).where(
+                Appointment.id == booking_id,
+                Appointment.business_id == business_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if appt is None:
+        # Doosre business ki booking bhi 404 — existence leak nahi.
+        raise MobileError(404, "not_found", "Booking nahi mili.")
+    return appt
+
+
+async def _booking_item(
+    db: AsyncSession, business_id: int, booking_id: int
+) -> dict[str, Any]:
+    row = (
+        await db.execute(
+            _booking_query(business_id).where(Appointment.id == booking_id)
+        )
+    ).first()
+    if row is None:
+        raise MobileError(404, "not_found", "Booking nahi mili.")
+    appt, customer, service, staff = row
+    return _booking_shape(appt, customer, service, staff)
+
+
+@router.post("/bookings/{booking_id}/status")
+async def mobile_booking_status(
+    booking_id: int,
+    body: BookingStatusRequest,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Complete/Cancel/No-show — dashboard bookings_status wale
+    transition niyam: sirf confirmed se aage badhega. Wahi status
+    dobara bhejo to idempotent safalta (double-tap par error
+    nahi); band ho chuki booking par doosra action 409."""
+    status = (body.status or "").strip()
+    if status not in ("completed", "cancelled", "no_show"):
+        raise MobileError(422, "validation_error", "Status sahi nahi hai.")
+    appt = await _own_booking(db, ctx.biz.id, booking_id)
+    if appt.status == status:
+        item = await _booking_item(db, ctx.biz.id, booking_id)
+        return ok_body({"booking": item, "already": True})
+    if appt.status != "confirmed":
+        raise MobileError(
+            409, "conflict",
+            f"Ye booking pehle hi {appt.status} hai.",
+        )
+    appt.status = status
+    await db.commit()
+    if status == "cancelled":
+        # Dashboard cancel wala hi Sheet/Calendar sync hook.
+        # Best-effort — cancel pakka hai, sync retry queue se hoga.
+        try:
+            from app.services.delivery import enqueue_n8n_booking_event
+
+            await enqueue_n8n_booking_event(
+                db, int(appt.id), event="booking_cancelled")
+        except Exception as exc:
+            print(f"n8n sync hook fail mobile cancel "
+                  f"{type(exc).__name__}", flush=True)
+    item = await _booking_item(db, ctx.biz.id, booking_id)
+    return ok_body({"booking": item, "already": False})
+
+
+@router.post("/bookings/{booking_id}/undo-complete")
+async def mobile_booking_undo_complete(
+    booking_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dashboard A-BK1 wala hi niyam: Done galti se dab gaya ho to
+    15 minute ke andar wapas confirmed, uske baad saaf mana."""
+    appt = await _own_booking(db, ctx.biz.id, booking_id)
+    if appt.status != "completed":
+        raise MobileError(409, "conflict", "Undo nahi ho saka.")
+    updated = appt.updated_at
+    if updated is not None and updated.tzinfo is None:
+        updated = updated.replace(tzinfo=timezone.utc)
+    if updated is None or _now() - updated > timedelta(minutes=15):
+        raise MobileError(
+            409, "undo_expired", "Undo ka samay beet gaya (15 minute).")
+    appt.status = "confirmed"
+    await db.commit()
+    item = await _booking_item(db, ctx.biz.id, booking_id)
+    return ok_body({"booking": item})
+
+
+@router.post("/bookings/{booking_id}/reschedule")
+async def mobile_booking_reschedule(
+    booking_id: int,
+    body: RescheduleRequest,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Time badlo — dashboard bookings_reschedule wala hi asal
+    engine (reschedule_appointment_detailed: slot validation +
+    atomic move). Bhara/band/break/bahar wala slot nahi milega,
+    booking wahi rahegi, saaf code wala error milega."""
+    from app.services.booking import (
+        BookingError,
+        HorizonExceededError,
+        PastDateError,
+        SlotTakenError,
+        reschedule_appointment_detailed,
+    )
+
+    appt = await _own_booking(db, ctx.biz.id, booking_id)
+    try:
+        target_date = date.fromisoformat((body.new_date or "").strip())
+        hh, mm = (body.new_time or "").strip().split(":")[:2]
+        target_time = time(int(hh), int(mm))
+    except (ValueError, TypeError):
+        raise MobileError(
+            422, "validation_error", "Date aur time sahi chuno."
+        ) from None
+    tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
+    new_starts_at = datetime.combine(target_date, target_time, tzinfo=tz)
+    try:
+        moved, meta = await reschedule_appointment_detailed(
+            db,
+            business_id=ctx.biz.id,
+            customer_id=appt.customer_id,
+            appointment_id=appt.id,
+            new_starts_at=new_starts_at,
+            now=datetime.now(tz),
+        )
+    except SlotTakenError:
+        raise MobileError(
+            409, "slot_taken",
+            "Ye time pehle se bhara hai — doosra time chuno.",
+        ) from None
+    except PastDateError:
+        raise MobileError(
+            422, "past_date",
+            "Ye samay beet gaya hai — aane wala time chuno.",
+        ) from None
+    except HorizonExceededError:
+        raise MobileError(
+            422, "horizon_exceeded",
+            "Itni door ki booking abhi nahi hoti — nazdeek ka din chuno.",
+        ) from None
+    except BookingError as exc:
+        raw = str(exc).lower()
+        if "only confirmed" in raw:
+            raise MobileError(
+                409, "conflict",
+                "Sirf confirmed booking ka time badal sakta hai.",
+            ) from None
+        if "closed" in raw:
+            code, msg = "closed_day", "Us din band hai — doosra din chuno."
+        elif "break" in raw:
+            code, msg = (
+                "staff_break",
+                "Ye samay staff ke break me hai — doosra time chuno.",
+            )
+        elif "outside working hours" in raw:
+            code, msg = (
+                "outside_hours",
+                "Ye samay khulne ke samay ke bahar hai — doosra time chuno.",
+            )
+        else:
+            code, msg = (
+                "reschedule_failed",
+                "Time nahi badla — doosra time chuno.",
+            )
+        raise MobileError(422, code, msg) from None
+    item = await _booking_item(db, ctx.biz.id, int(moved.id))
+    return ok_body({"booking": item, "noop": bool(meta.get("noop"))})
+
+
+@router.post("/approvals/{approval_id}/decide")
+async def mobile_approval_decide(
+    approval_id: int,
+    body: ApprovalDecideRequest,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+    sender: Any = Depends(get_admin_wa_sender),
+) -> Any:
+    """Approve/Reject — dashboard approvals_decide wali hi asal
+    logic (app.api.admin.decide_approval): owner-only, apne
+    business ki approval, expired/decided par 409, 50% se zyada
+    discount par extra confirm lazmi, faisle ke baad customer ko
+    WhatsApp jawab wahi raaste se. Amount client nahi badal sakta."""
+    from app.api.admin import ApprovalDecision, decide_approval
+
+    if body.decision not in ("approved", "rejected"):
+        raise MobileError(422, "validation_error", "Galat faisla.")
+    try:
+        result = await decide_approval(
+            approval_id,
+            payload=ApprovalDecision(
+                decision=body.decision,
+                confirm_high_discount=bool(body.confirm_high_discount),
+            ),
+            admin=ctx.admin,
+            db=db,
+            sender=sender,
+        )
+    except HTTPException as exc:
+        detail = (
+            exc.detail if isinstance(exc.detail, str)
+            else "Approval decide nahi hua."
+        )
+        code = {
+            400: "high_discount_confirm_required",
+            403: "forbidden",
+            404: "not_found",
+            409: "conflict",
+        }.get(exc.status_code, "server_error")
+        raise MobileError(exc.status_code, code, detail) from None
+    return ok_body(
+        {
+            "decision": body.decision,
+            "customer_message_sent": bool(
+                result.get("customer_message_sent")),
+            "note": result.get("note"),
+            "pending_count": await _pending_approvals_count(db, ctx.biz.id),
+        }
+    )
+
+
+@router.post("/notifications/{notification_id}/read")
+async def mobile_notification_read(
+    notification_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web par notification dabane se padha mark hota hai
+    (dashboard notification_read) — wahi yahan. Sirf apni
+    notification; doosre ki id par 404, koi leak nahi.
+    Dobara dabana idempotent hai."""
+    notif = (
+        await db.execute(
+            select(Notification).where(
+                Notification.id == notification_id,
+                Notification.admin_user_id == ctx.admin.id,
+                Notification.business_id == ctx.biz.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if notif is None:
+        raise MobileError(404, "not_found", "Notification nahi mili.")
+    now = _now()
+    if notif.read_at is None:
+        notif.read_at = now
+    if notif.seen_at is None:
+        notif.seen_at = now
+    await db.commit()
+    return ok_body(
+        {"unread_count": await _unread_count(db, ctx.admin.id)})
+
+
+@router.post("/notifications/clear-all")
+async def mobile_notifications_clear_all(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Dashboard Q65 wala hi sach: is admin + is business ki
+    notification rows asal me delete. Doosre ki kabhi nahi udti."""
+    result = await db.execute(
+        delete(Notification).where(
+            Notification.admin_user_id == ctx.admin.id,
+            Notification.business_id == ctx.biz.id,
+        )
+    )
+    await db.commit()
+    return ok_body({"cleared": result.rowcount or 0, "unread_count": 0})

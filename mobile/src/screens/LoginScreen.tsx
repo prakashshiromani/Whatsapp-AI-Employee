@@ -65,10 +65,12 @@ function errorText(e: unknown, t: (k: string) => string): string {
       case 'network_error':
         return t('login.network');
       default:
-        return t('login.wrong');
+        // Server slow/deploy (500/502/503) bhi yahan aata hai —
+        // use wrong password mat batao, asal wajah saaf bolo.
+        return t('login.server_error');
     }
   }
-  return t('login.wrong');
+  return t('login.server_error');
 }
 
 export function LoginScreen({ notice }: { notice?: string }) {
@@ -288,8 +290,10 @@ export function LoginScreen({ notice }: { notice?: string }) {
                 }
                 successContent={
                   <>
-                    <Ionicons name="checkmark-circle" size={22} color="#fff" />
-                    <Text style={styles.btnText}>{t('app.done')}</Text>
+                    <Ionicons name="checkmark-circle" size={22} color="#15803D" />
+                    <Text style={[styles.btnText, styles.btnTextSuccess]}>
+                      {t('app.done')}
+                    </Text>
                   </>
                 }
               >
@@ -514,6 +518,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
   },
   btnText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#fff' },
+  // Success: web --ok gehra hara, soft --ok-bg par (FxButton)
+  btnTextSuccess: { color: '#15803D' },
   // Web .login-hint: center, 12.5, line-height 1.55, margin 16 4 0
   hint: {
     fontFamily: fonts.bodyMedium,

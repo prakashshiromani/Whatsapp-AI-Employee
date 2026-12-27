@@ -213,6 +213,7 @@ def _seed(*, notifications: int = 0, bookings: int = 1):
             ids.update({
                 "biz_a": biz_a.id, "biz_b": biz_b.id,
                 "owner_a": owner_a.id, "appt_ids": appt_ids,
+                "approval_a": approval.id, "approval_b": approval_b.id,
                 "appt_b": appt_b.id, "today": today_ist.isoformat(),
             })
         await engine.dispose()
@@ -723,5 +724,231 @@ def test_leads_isolation_hot_first_orders():
             # Bina login leads nahi milega.
             res2 = client.get("/api/mobile/v1/leads")
             assert res2.status_code == 401, res2.text
+    finally:
+        _cleanup(ids)
+
+
+# ---------------------------------------------------------- Step 4 write
+# Har action: safalta, doosre business ki isolation (404),
+# galat haalat (409/422), bina login 401.
+
+def _token(client, ids):
+    resp = _login(client, ids)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]["access_token"]
+
+
+def test_step4_booking_status_complete_undo_idempotent():
+    ids = _seed(bookings=2)
+    try:
+        with _client() as client:
+            appt_id, appt2 = ids["appt_ids"]
+            # Bina login 401
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "completed"})
+            assert r.status_code == 401
+            token = _token(client, ids)
+            # Doosre business ki booking 404, status nahi badla
+            r = client.post(
+                f"/api/mobile/v1/bookings/{ids['appt_b']}/status",
+                json={"status": "completed"}, headers=_auth(token))
+            assert r.status_code == 404
+            assert r.json()["error"]["code"] == "not_found"
+            # Galat status value 422
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "confirmed"},
+                            headers=_auth(token))
+            assert r.status_code == 422
+            # Complete safal
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "completed"},
+                            headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["booking"]["status"] == "completed"
+            assert r.json()["data"]["already"] is False
+            # Double-tap: wahi status dobara idempotent safalta
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "completed"},
+                            headers=_auth(token))
+            assert r.status_code == 200
+            assert r.json()["data"]["already"] is True
+            # Band booking par doosra action 409
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "cancelled"},
+                            headers=_auth(token))
+            assert r.status_code == 409
+            assert r.json()["error"]["code"] == "conflict"
+            # Undo (15 minute ke andar) wapas confirmed
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/undo-complete",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["booking"]["status"] == "confirmed"
+            # Confirmed par undo galat haalat 409
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/undo-complete",
+                json={}, headers=_auth(token))
+            assert r.status_code == 409
+            # Cancel + no-show safal
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "cancelled"},
+                            headers=_auth(token))
+            assert r.status_code == 200
+            assert r.json()["data"]["booking"]["status"] == "cancelled"
+            r = client.post(f"/api/mobile/v1/bookings/{appt2}/status",
+                            json={"status": "no_show"},
+                            headers=_auth(token))
+            assert r.status_code == 200
+            assert r.json()["data"]["booking"]["status"] == "no_show"
+    finally:
+        _cleanup(ids)
+
+
+def test_step4_booking_reschedule():
+    ids = _seed()
+    try:
+        with _client() as client:
+            appt_id = ids["appt_ids"][0]
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/reschedule",
+                json={"new_date": ids["today"], "new_time": "17:00"})
+            assert r.status_code == 401
+            token = _token(client, ids)
+            # Doosre business ki booking 404
+            r = client.post(
+                f"/api/mobile/v1/bookings/{ids['appt_b']}/reschedule",
+                json={"new_date": ids["today"], "new_time": "17:00"},
+                headers=_auth(token))
+            assert r.status_code == 404
+            # Wahi slot dobara: asal engine ka noop safalta
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/reschedule",
+                json={"new_date": ids["today"], "new_time": "17:00"},
+                headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["noop"] is True
+            # Beet gaya samay saaf error, booking wahi rahi
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/reschedule",
+                json={"new_date": "2020-01-01", "new_time": "10:00"},
+                headers=_auth(token))
+            assert r.status_code == 422
+            assert r.json()["error"]["code"] == "past_date"
+            # Galat date format 422
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/reschedule",
+                json={"new_date": "kal", "new_time": "10:00"},
+                headers=_auth(token))
+            assert r.status_code == 422
+            # Cancel ke baad reschedule galat haalat 409
+            client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                        json={"status": "cancelled"},
+                        headers=_auth(token))
+            r = client.post(
+                f"/api/mobile/v1/bookings/{appt_id}/reschedule",
+                json={"new_date": ids["today"], "new_time": "18:00"},
+                headers=_auth(token))
+            assert r.status_code == 409
+    finally:
+        _cleanup(ids)
+
+
+def test_step4_approval_decide():
+    ids = _seed()
+    try:
+        with _client() as client:
+            from app.api.admin import get_admin_wa_sender
+            from app.main import app
+
+            # Asal Meta kabhi nahi chhuega — sender band rakho.
+            app.dependency_overrides[get_admin_wa_sender] = lambda: None
+            try:
+                appr_id = ids["approval_a"]
+                r = client.post(
+                    f"/api/mobile/v1/approvals/{appr_id}/decide",
+                    json={"decision": "approved"})
+                assert r.status_code == 401
+                token = _token(client, ids)
+                # Doosre business ki approval 404
+                r = client.post(
+                    f"/api/mobile/v1/approvals/{ids['approval_b']}/decide",
+                    json={"decision": "approved"},
+                    headers=_auth(token))
+                assert r.status_code == 404
+                # Galat faisla 422
+                r = client.post(
+                    f"/api/mobile/v1/approvals/{appr_id}/decide",
+                    json={"decision": "maybe"}, headers=_auth(token))
+                assert r.status_code == 422
+                # Approve safal, pending count ghata
+                r = client.post(
+                    f"/api/mobile/v1/approvals/{appr_id}/decide",
+                    json={"decision": "approved"},
+                    headers=_auth(token))
+                assert r.status_code == 200, r.text
+                assert r.json()["data"]["decision"] == "approved"
+                assert r.json()["data"]["pending_count"] == 0
+                # Decided section ka asal data: faisla list me aaya,
+                # doosre business ka faisla kabhi nahi.
+                r = client.get("/api/mobile/v1/approvals",
+                               headers=_auth(token))
+                assert r.status_code == 200
+                decided = r.json()["data"]["decided"]
+                assert any(
+                    d["id"] == appr_id and d["status"] == "approved"
+                    for d in decided
+                )
+                assert all(
+                    d["id"] != ids["approval_b"] for d in decided
+                )
+                # Dobara decide galat haalat 409
+                r = client.post(
+                    f"/api/mobile/v1/approvals/{appr_id}/decide",
+                    json={"decision": "rejected"},
+                    headers=_auth(token))
+                assert r.status_code == 409
+            finally:
+                app.dependency_overrides.pop(get_admin_wa_sender, None)
+    finally:
+        _cleanup(ids)
+
+
+def test_step4_notifications_read_clear():
+    ids = _seed(notifications=3)
+    try:
+        with _client() as client:
+            r = client.post("/api/mobile/v1/notifications/clear-all",
+                            json={})
+            assert r.status_code == 401
+            token = _token(client, ids)
+            r = client.get("/api/mobile/v1/notifications",
+                           headers=_auth(token))
+            assert r.status_code == 200
+            items = r.json()["data"]["items"]
+            assert len(items) == 3
+            first_id = items[0]["id"]
+            # Read safal + idempotent dobara
+            r = client.post(
+                f"/api/mobile/v1/notifications/{first_id}/read",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            r = client.post(
+                f"/api/mobile/v1/notifications/{first_id}/read",
+                json={}, headers=_auth(token))
+            assert r.status_code == 200
+            # Na-mili id 404
+            r = client.post(
+                "/api/mobile/v1/notifications/999999999/read",
+                json={}, headers=_auth(token))
+            assert r.status_code == 404
+            # Clear all: sirf apni rows, count saaf
+            r = client.post("/api/mobile/v1/notifications/clear-all",
+                            json={}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["cleared"] >= 3
+            assert r.json()["data"]["unread_count"] == 0
+            r = client.get("/api/mobile/v1/notifications",
+                           headers=_auth(token))
+            assert r.json()["data"]["total"] == 0
     finally:
         _cleanup(ids)

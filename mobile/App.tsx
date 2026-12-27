@@ -96,11 +96,15 @@ function LightningTab({
   focused,
   onPress,
   onLongPress,
+  badge,
+  dot,
 }: {
   label: string;
   focused: boolean;
   onPress: () => void;
   onLongPress: () => void;
+  badge?: number;
+  dot?: boolean;
 }) {
   const flash = useRef(new Animated.Value(0)).current;
   const pop = useRef(new Animated.Value(1)).current;
@@ -189,6 +193,15 @@ function LightningTab({
             size={22}
             color={focused ? ACTIVE_ICON : colors.faint}
           />
+          {badge && badge > 0 ? (
+            <View style={styles.tabBadge} pointerEvents="none">
+              <Text style={styles.tabBadgeText}>
+                {badge > 99 ? '99+' : badge}
+              </Text>
+            </View>
+          ) : dot ? (
+            <View style={styles.tabDot} pointerEvents="none" />
+          ) : null}
           <Animated.View
             pointerEvents="none"
             style={[
@@ -229,7 +242,13 @@ function LightningTabBar({
   state,
   navigation,
   onTabPress,
-}: BottomTabBarProps & { onTabPress?: () => void }) {
+  approvalsBadge,
+  moreDot,
+}: BottomTabBarProps & {
+  onTabPress?: () => void;
+  approvalsBadge?: number;
+  moreDot?: boolean;
+}) {
   const insets = useSafeAreaInsets();
   const [barWidth, setBarWidth] = useState(0);
   const slide = useRef(new Animated.Value(0)).current;
@@ -288,6 +307,8 @@ function LightningTabBar({
             focused={focused}
             onPress={onPress}
             onLongPress={onLongPress}
+            badge={route.name === 'Approvals' ? approvalsBadge : undefined}
+            dot={route.name === 'More' ? moreDot : undefined}
           />
         );
       })}
@@ -457,6 +478,12 @@ function Shell() {
     queryFn: api.notificationsBadge,
     refetchInterval: 30_000,
   });
+  // Web bottom-nav: Approvals par pending badge, More par dot.
+  const approvalsQ = useQuery({
+    queryKey: queryKeys.approvals,
+    queryFn: api.approvals,
+    refetchInterval: 30_000,
+  });
   // Login ke baad saare tabs ka data pehle se la lo — pehla tab
   // switch bhi turant, cache se. Notifications sabse pehle.
   useEffect(() => {
@@ -560,7 +587,15 @@ function Shell() {
           <StatusBar style="dark" />
           <Tab.Navigator
             tabBar={(props) => (
-              <LightningTabBar {...props} onTabPress={clearDetail} />
+              <LightningTabBar
+                {...props}
+                onTabPress={clearDetail}
+                approvalsBadge={approvalsQ.data?.total ?? 0}
+                moreDot={
+                  (approvalsQ.data?.total ?? 0) > 0 ||
+                  (badgeQ.data?.unread_count ?? 0) > 0
+                }
+              />
             )}
             screenOptions={{
               header: () => (
@@ -633,7 +668,11 @@ function Shell() {
             <Tab.Screen name="Bookings">
               {() => <BookingsScreen onOpenBooking={openBooking} />}
             </Tab.Screen>
-            <Tab.Screen name="Approvals" component={ApprovalsScreen} />
+            <Tab.Screen name="Approvals">
+              {() => (
+                <ApprovalsScreen onOpenSettings={() => openMore('nav.settings')} />
+              )}
+            </Tab.Screen>
             <Tab.Screen name="Leads" component={LeadsScreen} />
             <Tab.Screen name="More">
               {() => (
@@ -872,6 +911,34 @@ const styles = StyleSheet.create({
   tabInner: { alignItems: 'center', gap: 2 },
   // Web bottom-nav label: Inter 13px weight 600, wahi yahan.
   tabLabel: { fontFamily: fonts.bodySemi, fontSize: 11 },
+  tabBadge: {
+    position: 'absolute',
+    top: -6,
+    right: -12,
+    minWidth: 18,
+    height: 18,
+    borderRadius: 9,
+    paddingHorizontal: 4,
+    backgroundColor: '#DC2626',
+    borderWidth: 2,
+    borderColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 2,
+  },
+  tabBadgeText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 10 },
+  tabDot: {
+    position: 'absolute',
+    top: -3,
+    right: -7,
+    width: 9,
+    height: 9,
+    borderRadius: 5,
+    backgroundColor: '#DC2626',
+    borderWidth: 1.5,
+    borderColor: '#fff',
+    zIndex: 2,
+  },
   glowTop: {
     position: 'absolute',
     top: 0,

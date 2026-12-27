@@ -16,7 +16,17 @@ export type ApiErrorCode =
   | 'not_found'
   | 'validation_error'
   | 'server_error'
-  | 'network_error';
+  | 'network_error'
+  | 'conflict'
+  | 'undo_expired'
+  | 'slot_taken'
+  | 'past_date'
+  | 'horizon_exceeded'
+  | 'closed_day'
+  | 'staff_break'
+  | 'outside_hours'
+  | 'reschedule_failed'
+  | 'high_discount_confirm_required';
 
 export class ApiError extends Error {
   code: ApiErrorCode;
@@ -230,6 +240,12 @@ export interface BookingItem {
   discount_inr: number;
   created_at?: string;
   updated_at?: string;
+  reminder?: {
+    status: string | null;
+    last_error: string | null;
+    enabled: boolean;
+    lead_hours: number;
+  };
 }
 
 export interface HomeData {
@@ -277,6 +293,33 @@ export interface ApprovalItem {
   customer_message: string | null;
   starts_at: string | null;
   expires_at: string | null;
+  created_at: string;
+  // Web approvals card wala sach; purane live backend par na ho to
+  // warn/checkbox bas nahi dikhega, crash nahi.
+  pct_off?: number | null;
+  high_discount?: boolean;
+  is_injection?: boolean;
+  limit_inr?: number;
+  limit_over?: number | null;
+  visit_count?: number;
+  last_visit_at?: string | null;
+  attempts?: number | null;
+  superseded_from?: number | null;
+  amount_inr?: number | null;
+  detail?: string | null;
+}
+
+export interface DecidedApproval {
+  id: number;
+  status: string; // approved | rejected | expired | withdrawn
+  type: string | null;
+  is_injection?: boolean;
+  customer_name: string;
+  service_name: string | null;
+  discount_inr: number | null;
+  list_price_inr: number | null;
+  final_price_inr: number | null;
+  decided_at: string | null;
   created_at: string;
 }
 
@@ -340,7 +383,10 @@ export const api = {
     );
   },
   booking: (id: number) => apiRequest<BookingItem>(`/bookings/${id}`),
-  approvals: () => apiRequest<Page<ApprovalItem>>('/approvals'),
+  approvals: () =>
+    apiRequest<Page<ApprovalItem> & { decided?: DecidedApproval[] }>(
+      '/approvals',
+    ),
   leads: () => apiRequest<LeadsData>('/leads'),
   notifications: (limit = 30, offset = 0) =>
     apiRequest<NotificationsData>(
@@ -348,4 +394,44 @@ export const api = {
     ),
   notificationsBadge: () =>
     apiRequest<{ unread_count: number }>('/notifications/badge'),
+  // Step 4 write action — web dashboard wale hi niyam backend par.
+  bookingStatus: (id: number, status: 'completed' | 'cancelled' | 'no_show') =>
+    apiRequest<{ booking: BookingItem; already: boolean }>(
+      `/bookings/${id}/status`,
+      { method: 'POST', body: { status } },
+    ),
+  bookingUndoComplete: (id: number) =>
+    apiRequest<{ booking: BookingItem }>(`/bookings/${id}/undo-complete`, {
+      method: 'POST',
+      body: {},
+    }),
+  bookingReschedule: (id: number, newDate: string, newTime: string) =>
+    apiRequest<{ booking: BookingItem; noop: boolean }>(
+      `/bookings/${id}/reschedule`,
+      { method: 'POST', body: { new_date: newDate, new_time: newTime } },
+    ),
+  approvalDecide: (
+    id: number,
+    decision: 'approved' | 'rejected',
+    confirmHighDiscount = false,
+  ) =>
+    apiRequest<{
+      decision: string;
+      customer_message_sent: boolean;
+      note: string | null;
+      pending_count: number;
+    }>(`/approvals/${id}/decide`, {
+      method: 'POST',
+      body: { decision, confirm_high_discount: confirmHighDiscount },
+    }),
+  notificationRead: (id: number) =>
+    apiRequest<{ unread_count: number }>(`/notifications/${id}/read`, {
+      method: 'POST',
+      body: {},
+    }),
+  notificationsClearAll: () =>
+    apiRequest<{ cleared: number; unread_count: number }>(
+      '/notifications/clear-all',
+      { method: 'POST', body: {} },
+    ),
 };

@@ -75,7 +75,7 @@ export function LeadsScreen() {
                       </View>
                     </View>
                     <View style={styles.side}>
-                      <Badge kind={lead.score as BadgeKind} label={lead.score} />
+                      <Badge kind={lead.score as BadgeKind} label={t(`leads.score_${lead.score}`)} />
                       {/* Tap ripple style (FAROS reel) */}
                       <FxButton
                         variant="tap"

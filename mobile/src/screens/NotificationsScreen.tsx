@@ -1,24 +1,31 @@
 // Notifications — Prakash ki sabse badi shikayat web par yahi slow
 // thi. Native me cache-first: purani list turant, fresh peeche se,
 // pagination 30 (max 50 backend par), badge alag halke endpoint se.
-// Groups web jaise: Needs action / New / Earlier. Clear all Step 4
-// write hai — fake button nahi, note line.
+// Groups web jaise: Needs action / New / Earlier. Step 4: Clear
+// all asal backend se, row tap par pehle mark-read phir link khulta
+// hai (web data-notif-read jaisa).
 import { Ionicons } from '@expo/vector-icons';
-import { useInfiniteQuery } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api, type NotificationItem } from '../api/client';
 import { queryKeys } from '../cache/queryClient';
 import {
+  ActionSheet,
+  refreshAfterAction,
+  useActionError,
+} from '../components/ActionUi';
+import {
   EmptyCard,
   ErrorCard,
   LoadingCard,
-  NoteLine,
   PageTitle,
   relTime,
   ScreenScroll,
   SectionHead,
 } from '../components/DataUi';
+import { useToast } from '../components/Toast';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
 
@@ -45,6 +52,11 @@ export function NotificationsScreen({
   onOpenLink: (link: string) => void;
 }) {
   const { t } = useI18n();
+  const qc = useQueryClient();
+  const { showToast } = useToast();
+  const actionError = useActionError();
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const q = useInfiniteQuery({
     queryKey: queryKeys.notifications,
     queryFn: ({ pageParam }) => api.notifications(30, pageParam),
@@ -71,7 +83,7 @@ export function NotificationsScreen({
             return (
               <Pressable
                 key={n.id}
-                onPress={() => onOpenLink(n.link)}
+                onPress={() => void openItem(n)}
                 accessibilityRole="button"
                 accessibilityLabel={n.title}
                 style={({ pressed }) => [
@@ -91,7 +103,7 @@ export function NotificationsScreen({
                 <View style={styles.main}>
                   <Text style={styles.title}>{n.title}</Text>
                   {n.body ? (
-                    <Text style={styles.body} numberOfLines={2}>
+                    <Text style={styles.body}>
                       {n.body}
                     </Text>
                   ) : null}
@@ -105,9 +117,51 @@ export function NotificationsScreen({
       </View>
     ) : null;
 
+  const total = q.data?.pages[0]?.total ?? items.length;
+
+  async function openItem(n: NotificationItem) {
+    if (n.unread) {
+      try {
+        await api.notificationRead(n.id);
+      } catch (e) {
+        showToast(actionError(e), 'error');
+      }
+      refreshAfterAction(qc);
+    }
+    onOpenLink(n.link);
+  }
+
+  async function clearAll() {
+    if (clearing) return;
+    setClearing(true);
+    try {
+      await api.notificationsClearAll();
+      showToast(t('msg.notifications_cleared'), 'pop');
+    } catch (e) {
+      showToast(actionError(e), 'error');
+    }
+    setClearing(false);
+    refreshAfterAction(qc);
+  }
+
   return (
     <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
-      <PageTitle title={t('notifications.title')} sub={t('notifications.sub')} />
+      <View style={styles.headRow}>
+        <View style={styles.headMain}>
+          <PageTitle title={t('notifications.title')} sub={t('notifications.sub')} />
+        </View>
+        {items.length ? (
+          <Pressable
+            onPress={() => setClearConfirm(true)}
+            disabled={clearing}
+            accessibilityRole="button"
+            accessibilityLabel={t('notifications.clear_all')}
+            style={({ pressed }) => [styles.clearBtn, pressed && styles.pressed]}
+          >
+            <Text style={styles.clearText}>{t('notifications.clear_all')}</Text>
+          </Pressable>
+        ) : null}
+      </View>
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
       {q.data && items.length === 0 ? (
@@ -129,7 +183,19 @@ export function NotificationsScreen({
           </Text>
         </Pressable>
       ) : null}
-      {items.length ? <NoteLine text={t('app.clear_next_step')} /> : null}
+      <ActionSheet
+        visible={clearConfirm}
+        title={t('notifications.clear_confirm', { n: String(total) })}
+        cancelLabel={t('common.confirm_no')}
+        onClose={() => setClearConfirm(false)}
+        options={[
+          {
+            label: t('notifications.clear_all'),
+            danger: true,
+            onPress: () => void clearAll(),
+          },
+        ]}
+      />
     </ScreenScroll>
   );
 }
@@ -175,4 +241,18 @@ const styles = StyleSheet.create({
   },
   moreText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   pressed: { backgroundColor: colors.accentSoft },
+  headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
+  headMain: { flex: 1 },
+  clearBtn: {
+    minHeight: 44,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    marginTop: 6,
+  },
+  clearText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#DC2626' },
 });

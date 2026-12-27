@@ -23,7 +23,9 @@ import {
   SectionHead,
   timeParts,
 } from '../components/DataUi';
-import { FxButton } from '../components/FxButton';
+import { displayName } from '../components/ActionUi';
+import { FxButton, type FxButtonState } from '../components/FxButton';
+import { Gradient, GRADIENTS } from '../components/Gradient';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
 
@@ -359,18 +361,28 @@ export function BookingRow({
   booking,
   last,
   onPress,
+  onDone,
+  doneState,
+  onMenu,
 }: {
   booking: BookingItem;
   last?: boolean;
   onPress: () => void;
+  /** Bookings screen par row se direct Done (web screenshot jaisa).
+      Home par nahi diya jata, wahan row sirf detail kholti hai. */
+  onDone?: () => void;
+  doneState?: FxButtonState;
+  onMenu?: () => void;
 }) {
   const { t } = useI18n();
   const { hm, ampm } = timeParts(booking.starts_at);
+  const name = displayName(booking.customer_name);
+  const canAct = booking.status === 'confirmed' && !!onDone;
   return (
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${hm} ${ampm}, ${booking.customer_name}, ${booking.service_name}`}
+      accessibilityLabel={`${hm} ${ampm}, ${name}, ${booking.service_name}`}
       style={({ pressed }) => [
         styles.row,
         !last && styles.rowBorder,
@@ -379,24 +391,85 @@ export function BookingRow({
       ]}
     >
       <View style={styles.timeBox}>
-        <Text style={styles.timeHm}>{hm}</Text>
+        <Text
+          style={[
+            styles.timeHm,
+            booking.status === 'cancelled' && styles.timeStrike,
+          ]}
+        >
+          {hm}
+        </Text>
         <Text style={styles.timeAmpm}>{ampm}</Text>
       </View>
       <View style={styles.vline} />
       <Ini name={booking.customer_name} />
+      {/* Saaf padhne wala kram (Prakash ka sudhaar faisla): naam
+          sabse bada, service-staff uske neeche, phir ek hi line me
+          status pill + price + halka #ID — chipon ki bheed nahi. */}
       <View style={styles.who}>
         <Text style={styles.whoName} numberOfLines={1}>
-          {booking.customer_name}
+          {name}
         </Text>
         <Text style={styles.whoSub} numberOfLines={1}>
           {booking.service_name}
-          {booking.staff_name ? ` · ${booking.staff_name}` : ''} · {money(booking.price_inr)}
+          {booking.staff_name ? ` · ${booking.staff_name}` : ''}
         </Text>
+        <View style={styles.metaRow}>
+          <Badge
+            kind={bookingBadgeKind(booking.status)}
+            label={t(`bookings.status_${booking.status}`)}
+          />
+          <Text style={styles.price}>{money(booking.price_inr)}</Text>
+          <View style={styles.idChip}>
+            <Text style={styles.idText}>ID {booking.id}</Text>
+          </View>
+          {booking.discount_inr ? (
+            <View style={styles.discChip}>
+              <Text style={styles.discText}>
+                {t('bookings.discount_chip', {
+                  amt: String(booking.discount_inr),
+                })}
+              </Text>
+            </View>
+          ) : null}
+        </View>
       </View>
-      <Badge
-        kind={bookingBadgeKind(booking.status)}
-        label={t(`bookings.status_${booking.status}`)}
-      />
+      {canAct ? (
+        <>
+          <FxButton
+            variant="confirm"
+            state={doneState ?? 'idle'}
+            onPress={onDone}
+            accessibilityLabel={`${t('bookings.done')} — ${name}`}
+            style={styles.doneBtn}
+            background={
+              <Gradient colors={GRADIENTS.primary} style={styles.doneBg} />
+            }
+            successContent={
+              <>
+                <Ionicons name="checkmark" size={17} color="#15803D" />
+                <Text style={styles.doneSuccessText}>
+                  {t('bookings.done')}
+                </Text>
+              </>
+            }
+          >
+            <Text style={styles.doneText}>{t('bookings.done')}</Text>
+          </FxButton>
+          <Pressable
+            onPress={onMenu}
+            accessibilityRole="button"
+            accessibilityLabel={t('bookings.more_actions')}
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.menuBtn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Ionicons name="ellipsis-horizontal" size={20} color="#45698C" />
+          </Pressable>
+        </>
+      ) : null}
     </Pressable>
   );
 }
@@ -492,7 +565,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.card,
     overflow: 'hidden',
   },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 11, padding: 13, minHeight: 68 },
+  row: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 13, minHeight: 76 },
   rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
   cancelled: { opacity: 0.55 },
   timeBox: { width: 46, alignItems: 'center' },
@@ -500,7 +573,7 @@ const styles = StyleSheet.create({
   timeAmpm: { fontFamily: fonts.bodySemi, fontSize: 10.5, color: '#45698C' },
   vline: { width: 1, alignSelf: 'stretch', backgroundColor: colors.line },
   who: { flex: 1 },
-  whoName: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandInk },
+  whoName: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk },
   whoSub: { fontFamily: fonts.body, fontSize: 12.5, color: '#45698C', marginTop: 1 },
   moreRow: {
     flexDirection: 'row',
@@ -525,4 +598,48 @@ const styles = StyleSheet.create({
   costText: { fontFamily: fonts.body, fontSize: 13.5, color: colors.brandInk },
   bold: { fontFamily: fonts.bodyBold },
   pressed: { backgroundColor: colors.accentSoft },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 5,
+    flexWrap: 'wrap',
+  },
+  price: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: colors.brandInk },
+  idChip: {
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface2,
+    borderRadius: 999,
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+  },
+  idText: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
+  timeStrike: { textDecorationLine: 'line-through', color: '#45698C' },
+  doneBtn: {
+    minWidth: 68,
+    minHeight: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    overflow: 'hidden',
+  },
+  doneBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
+  doneText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
+  doneSuccessText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
+  discChip: {
+    backgroundColor: '#E7F6EC',
+    borderRadius: 999,
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+  },
+  discText: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#15803D' },
+  menuBtn: {
+    width: 40,
+    height: 46,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

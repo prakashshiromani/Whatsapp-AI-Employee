@@ -180,8 +180,10 @@ export function Badge({ kind, label }: { kind: BadgeKind; label: string }) {
 }
 
 export function bookingBadgeKind(status: string): BadgeKind {
+  // Prakash ka rang faisla (27 Dec, sudhra hua): Confirmed neela,
+  // Done ke baad Completed halka hara (--ok-bg/--ok), Cancelled laal.
   if (status === 'confirmed') return 'info';
-  if (status === 'completed') return 'done';
+  if (status === 'completed') return 'ok';
   if (status === 'cancelled') return 'bad';
   return 'noshow';
 }

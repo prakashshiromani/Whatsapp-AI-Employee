@@ -49,7 +49,8 @@ interface FxButtonProps {
   outerStyle?: ViewStyle;
   /** Lehar ka rang; safed button par halka neela, gradient par safed-ish */
   rippleColor?: string;
-  /** Success par bharne wala rang (web toast ke tick wala hara) */
+  /** Success par bharne wala rang — web --ok-bg soft hara.
+      Is par content gehra hara (--ok #15803D) rakho, safed nahi. */
   successColor?: string;
   accessibilityLabel?: string;
   /** Sabse peeche ki parat, jaise web wala gradient (absolute fill) */
@@ -92,7 +93,9 @@ export function FxButton({
   style,
   outerStyle,
   rippleColor = 'rgba(29,127,224,0.18)',
-  successColor = '#16A34A',
+  // Web dashboard.css --ok-bg: halka professional hara. Poora
+  // button tez hara (#16A34A) Prakash ko ganda laga (27 Dec).
+  successColor = '#E7F6EC',
   accessibilityLabel,
   background,
   children,
