@@ -1,0 +1,565 @@
+// M7 Step 1 — Expo app ka dhacha.
+// Bottom tabs web jaise: Home, Bookings, Approvals, Leads, More.
+// Notifications neeche nahi — upar header me bell, web dashboard jaisa.
+// Customers screen web par hai hi nahi, isliye yahan bhi nahi.
+// Login Step 2 me, asal data Step 3 me cache ke saath aayega.
+import {
+  Inter_400Regular,
+  Inter_500Medium,
+  Inter_600SemiBold,
+  Inter_700Bold,
+  useFonts,
+} from '@expo-google-fonts/inter';
+import {
+  PlayfairDisplay_600SemiBold,
+  PlayfairDisplay_700Bold,
+} from '@expo-google-fonts/playfair-display';
+import { Ionicons } from '@expo/vector-icons';
+import {
+  createBottomTabNavigator,
+  type BottomTabBarProps,
+} from '@react-navigation/bottom-tabs';
+import { NavigationContainer } from '@react-navigation/native';
+import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
+import { StatusBar } from 'expo-status-bar';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ActivityIndicator,
+  Animated,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import {
+  SafeAreaProvider,
+  useSafeAreaInsets,
+} from 'react-native-safe-area-context';
+
+import { persister, queryClient } from './src/cache/queryClient';
+import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
+import { BookingsScreen } from './src/screens/BookingsScreen';
+import { HomeScreen } from './src/screens/HomeScreen';
+import { DhachaScreen } from './src/components/DhachaScreen';
+import { LeadsScreen } from './src/screens/LeadsScreen';
+import { MoreScreen, type MoreItem } from './src/screens/MoreScreen';
+import { NotificationsScreen } from './src/screens/NotificationsScreen';
+import { colors, fonts } from './src/theme';
+
+const Tab = createBottomTabNavigator();
+
+type IconName = keyof typeof Ionicons.glyphMap;
+
+// Web bottom-nav icon outline stroke wale hain (Lucide jaisi), bhare hue
+// nahi. Leads web par log (people) icon hai, More hamburger lines.
+// English me pehle tab ka naam web par 'Today' hai (nav.home).
+const TAB_ICONS: Record<string, IconName> = {
+  Home: 'home-outline',
+  Bookings: 'calendar-outline',
+  Approvals: 'checkmark-circle-outline',
+  Leads: 'people-outline',
+  More: 'menu',
+};
+const TAB_LABELS: Record<string, string> = { Home: 'Today' };
+
+// Gradient feel bina nayi dependency ke: icon brand aur accent ke beech
+// ka ujla neela, label gehra brand neela, upar wali line teen rang ke
+// tukdon me accent se brandDeep tak jaati hai — flat nahi lagta.
+const ACTIVE_ICON = '#2296E8';
+
+// Tab bar ki unchai (safe-area inset alag se judta hai). Andar wali
+// screen (Settings/Notifications/More item) iske upar rukti hai, taaki
+// bottom nav web ki tarah har page par dikhe.
+const TAB_BAR_HEIGHT = 56;
+
+// Ek tab — tap par lightning glow: upar se halki neeli roshni phalti hai,
+// icon ke paas bijli bolt chamakta hai, icon halka pop hota hai, phir
+// sab ghul jata hai. Gol half-circle/pill bilkul nahi, sound nahi.
+function LightningTab({
+  label,
+  focused,
+  onPress,
+  onLongPress,
+}: {
+  label: string;
+  focused: boolean;
+  onPress: () => void;
+  onLongPress: () => void;
+}) {
+  const flash = useRef(new Animated.Value(0)).current;
+  const pop = useRef(new Animated.Value(1)).current;
+  const icon = TAB_ICONS[label];
+
+  const strike = () => {
+    flash.stopAnimation();
+    pop.stopAnimation();
+    flash.setValue(0);
+    pop.setValue(1);
+    Animated.parallel([
+      Animated.sequence([
+        Animated.timing(flash, {
+          toValue: 1,
+          duration: 70,
+          useNativeDriver: true,
+        }),
+        Animated.timing(flash, {
+          toValue: 0,
+          duration: 340,
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.sequence([
+        Animated.timing(pop, {
+          toValue: 1.14,
+          duration: 90,
+          useNativeDriver: true,
+        }),
+        Animated.spring(pop, {
+          toValue: 1,
+          friction: 5,
+          tension: 170,
+          useNativeDriver: true,
+        }),
+      ]),
+    ]).start();
+  };
+
+  return (
+    <Pressable
+      onPress={onPress}
+      onLongPress={onLongPress}
+      onPressIn={strike}
+      accessibilityRole="tab"
+      accessibilityLabel={label}
+      accessibilityState={{ selected: focused }}
+      style={styles.tab}
+    >
+      {/* Upar se phalti roshni — teen patli parat, neeche jaate hue halki */}
+      <Animated.View
+        pointerEvents="none"
+        style={[styles.glowTop, { opacity: flash }]}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.glowMid,
+          {
+            opacity: flash.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0, 0.55],
+            }),
+          },
+        ]}
+      />
+      <Animated.View
+        pointerEvents="none"
+        style={[
+          styles.glowLow,
+          {
+            opacity: flash.interpolate({
+              inputRange: [0, 1],
+              outputRange: [0, 0.3],
+            }),
+          },
+        ]}
+      />
+      <Animated.View
+        style={[styles.tabInner, { transform: [{ scale: pop }] }]}
+      >
+        <View>
+          <Ionicons
+            name={icon}
+            size={22}
+            color={focused ? ACTIVE_ICON : colors.faint}
+          />
+          <Animated.View
+            pointerEvents="none"
+            style={[
+              styles.flashBolt,
+              {
+                opacity: flash,
+                transform: [
+                  {
+                    scale: flash.interpolate({
+                      inputRange: [0, 1],
+                      outputRange: [1.7, 1],
+                    }),
+                  },
+                  { rotate: '-10deg' },
+                ],
+              },
+            ]}
+          >
+            <Ionicons name="flash" size={15} color={colors.accent} />
+          </Animated.View>
+        </View>
+        <Text
+          style={[
+            styles.tabLabel,
+            { color: focused ? colors.brandDeep : colors.faint },
+          ]}
+        >
+          {TAB_LABELS[label] ?? label}
+        </Text>
+      </Animated.View>
+    </Pressable>
+  );
+}
+
+// Tab bar — dusra design: safed bar, selected tab ke upar patli neeli
+// line jo tab badalne par smooth slide karti hai, baaki tab grey.
+function LightningTabBar({
+  state,
+  navigation,
+  onTabPress,
+}: BottomTabBarProps & { onTabPress?: () => void }) {
+  const insets = useSafeAreaInsets();
+  const [barWidth, setBarWidth] = useState(0);
+  const slide = useRef(new Animated.Value(0)).current;
+  const tabCount = state.routes.length;
+  const tabWidth = barWidth > 0 ? barWidth / tabCount : 0;
+
+  useEffect(() => {
+    if (tabWidth === 0) return;
+    Animated.spring(slide, {
+      toValue: state.index * tabWidth + tabWidth / 2 - 15,
+      friction: 8,
+      tension: 90,
+      useNativeDriver: true,
+    }).start();
+  }, [state.index, tabWidth, slide]);
+
+  return (
+    <View
+      style={[styles.tabBar, { paddingBottom: insets.bottom }]}
+      onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}
+    >
+      {tabWidth > 0 && (
+        <Animated.View
+          pointerEvents="none"
+          style={[styles.indicator, { transform: [{ translateX: slide }] }]}
+        >
+          <View style={[styles.indicatorSeg, { backgroundColor: colors.accent }]} />
+          <View style={[styles.indicatorSeg, { backgroundColor: colors.brand }]} />
+          <View style={[styles.indicatorSeg, { backgroundColor: colors.brandDeep }]} />
+        </Animated.View>
+      )}
+      {state.routes.map((route, index) => {
+        const focused = state.index === index;
+        const onPress = () => {
+          // Andar wali screen khuli ho to tab dabate hi band — web par
+          // bottom nav har page se seedha dusre page le jata hai.
+          onTabPress?.();
+          const event = navigation.emit({
+            type: 'tabPress',
+            target: route.key,
+            canPreventDefault: true,
+          });
+          if (!focused && !event.defaultPrevented) {
+            navigation.navigate(route.name, route.params);
+          }
+        };
+        const onLongPress = () =>
+          navigation.emit({ type: 'tabLongPress', target: route.key });
+        return (
+          <LightningTab
+            key={route.key}
+            label={route.name}
+            focused={focused}
+            onPress={onPress}
+            onLongPress={onLongPress}
+          />
+        );
+      })}
+    </View>
+  );
+}
+
+type Detail = { title: string; note?: string };
+
+export default function App() {
+  const [fontsLoaded] = useFonts({
+    Inter_400Regular,
+    Inter_500Medium,
+    Inter_600SemiBold,
+    Inter_700Bold,
+    PlayfairDisplay_600SemiBold,
+    PlayfairDisplay_700Bold,
+  });
+
+  if (!fontsLoaded) {
+    return (
+      <View style={styles.loading}>
+        <ActivityIndicator color={colors.brand} />
+      </View>
+    );
+  }
+
+  return (
+    <SafeAreaProvider>
+      <PersistQueryClientProvider
+        client={queryClient}
+        persistOptions={{ persister, maxAge: 24 * 60 * 60 * 1000 }}
+      >
+        <Shell />
+      </PersistQueryClientProvider>
+    </SafeAreaProvider>
+  );
+}
+
+function Shell() {
+  // Bell / More item se khulne wali screen — tab bar ke upar, back ke saath.
+  // Bottom nav hamesha dikhta hai, web dashboard ki tarah.
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const insets = useSafeAreaInsets();
+  return (
+        <NavigationContainer>
+          <StatusBar style="dark" />
+          <Tab.Navigator
+            tabBar={(props) => (
+              <LightningTabBar {...props} onTabPress={() => setDetail(null)} />
+            )}
+            screenOptions={{
+              header: () => (
+                <View style={[styles.topbar, { paddingTop: 44 }]}>
+                  <View style={styles.brandWrap}>
+                    <View>
+                      <View style={styles.avatar}>
+                        <Text style={styles.avatarText}>GS</Text>
+                      </View>
+                      <View style={styles.presence} />
+                    </View>
+                    <View>
+                      <Text style={styles.brandName}>WhatsApp AI OS</Text>
+                      <View style={styles.aiPill}>
+                        <View style={styles.aiDot} />
+                        <Text style={styles.aiPillText}>AI employee is active</Text>
+                      </View>
+                    </View>
+                  </View>
+                  <View style={styles.headerActions}>
+                    <Pressable
+                      onPress={() =>
+                        setDetail({
+                          title: 'Settings',
+                          note: 'This is the Settings layout. Real settings for hours, discount and sound will come in a later step — no toggle works yet.',
+                        })
+                      }
+                      accessibilityRole="button"
+                      accessibilityLabel="Open settings"
+                      style={styles.iconBtn}
+                    >
+                      <Ionicons name="settings-outline" size={20} color="#1D6FD1" />
+                    </Pressable>
+                    <Pressable
+                      onPress={() => setDetail({ title: 'Notifications' })}
+                      accessibilityRole="button"
+                      accessibilityLabel="Notifications"
+                      style={styles.iconBtn}
+                    >
+                      <Ionicons name="notifications-outline" size={20} color="#1D6FD1" />
+                    </Pressable>
+                  </View>
+                </View>
+              ),
+              lazy: true,
+              freezeOnBlur: false,
+            }}
+          >
+            <Tab.Screen name="Home" component={HomeScreen} />
+            <Tab.Screen name="Bookings" component={BookingsScreen} />
+            <Tab.Screen name="Approvals" component={ApprovalsScreen} />
+            <Tab.Screen name="Leads" component={LeadsScreen} />
+            <Tab.Screen name="More">
+              {() => (
+                <MoreScreen
+                  onOpen={(item: MoreItem) =>
+                    setDetail({
+                      title: item.title,
+                      note: `This is the ${item.title} layout. Real data will come in a later step.`,
+                    })
+                  }
+                />
+              )}
+            </Tab.Screen>
+          </Tab.Navigator>
+          {detail && (
+            <View
+              style={[
+                styles.detailRoot,
+                { bottom: TAB_BAR_HEIGHT + insets.bottom },
+              ]}
+            >
+              <View style={styles.detailHeader}>
+                <Pressable
+                  onPress={() => setDetail(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Back"
+                  hitSlop={10}
+                >
+                  <Ionicons name="arrow-back" size={24} color={colors.brandInk} />
+                </Pressable>
+                <Text style={styles.detailTitle}>{detail.title}</Text>
+                <View style={styles.detailSpacer} />
+              </View>
+              {detail.title === 'Notifications' ? (
+                <NotificationsScreen />
+              ) : (
+                <DhachaScreen title={detail.title} note={detail.note ?? ''} />
+              )}
+            </View>
+          )}
+        </NavigationContainer>
+  );
+}
+
+const styles = StyleSheet.create({
+  // Web topbar: avatar + business naam + AI pill, dahine gear phir bell,
+  // dono 42px safed dabbe me (dashboard.css .topbar/.gear-btn/.bell).
+  topbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: colors.surface,
+    borderBottomWidth: 1,
+    borderBottomColor: colors.line,
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+  },
+  brandWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  avatar: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: '#2563EB',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 16 },
+  presence: {
+    position: 'absolute',
+    right: 0,
+    bottom: 0,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: '#22C55E',
+    borderWidth: 2.5,
+    borderColor: '#fff',
+  },
+  brandName: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk },
+  aiPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    alignSelf: 'flex-start',
+    marginTop: 3,
+    backgroundColor: '#E7F6EC',
+    borderRadius: 999,
+    paddingVertical: 2,
+    paddingHorizontal: 8,
+  },
+  aiDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#15803D' },
+  aiPillText: { fontFamily: fonts.bodyBold, fontSize: 11.5, color: '#15803D' },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  iconBtn: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    backgroundColor: '#fff',
+    borderWidth: 1,
+    borderColor: colors.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  // bottom inline aata hai (tab bar + inset) — nav kabhi nahi dabta.
+  detailRoot: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: colors.bg,
+  },
+  detailHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    backgroundColor: colors.surface,
+    paddingTop: 52,
+    paddingBottom: 14,
+    paddingHorizontal: 16,
+  },
+  detailTitle: {
+    flex: 1,
+    fontFamily: fonts.heading,
+    fontSize: 20,
+    color: colors.brandInk,
+  },
+  detailSpacer: { width: 24 },
+  loading: {
+    flex: 1,
+    backgroundColor: colors.bg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tabBar: {
+    flexDirection: 'row',
+    backgroundColor: colors.surface,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: colors.line,
+  },
+  // Selected tab ke upar patli line — tab se chhoti, kinare gol.
+  indicator: {
+    position: 'absolute',
+    top: -1,
+    left: 0,
+    width: 30,
+    height: 3,
+    borderRadius: 999,
+    overflow: 'hidden',
+    flexDirection: 'row',
+    zIndex: 2,
+  },
+  indicatorSeg: { flex: 1 },
+  tab: {
+    flex: 1,
+    minHeight: TAB_BAR_HEIGHT,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingTop: 6,
+    paddingBottom: 4,
+  },
+  tabInner: { alignItems: 'center', gap: 2 },
+  // Web bottom-nav label: Inter 13px weight 600, wahi yahan.
+  tabLabel: { fontFamily: fonts.bodySemi, fontSize: 11 },
+  glowTop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    height: 10,
+    backgroundColor: colors.accentSoft,
+  },
+  glowMid: {
+    position: 'absolute',
+    top: 10,
+    left: 0,
+    right: 0,
+    height: 14,
+    backgroundColor: colors.accentSoft,
+  },
+  glowLow: {
+    position: 'absolute',
+    top: 24,
+    left: 0,
+    right: 0,
+    height: 18,
+    backgroundColor: colors.accentSoft,
+  },
+  // Icon ke upar-dahine ek pal ke liye bijli bolt.
+  flashBolt: {
+    position: 'absolute',
+    top: -4,
+    right: -10,
+  },
+});

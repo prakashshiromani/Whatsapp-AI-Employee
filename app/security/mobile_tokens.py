@@ -21,13 +21,32 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 ACCESS_TTL_SECONDS = 15 * 60
-REFRESH_TTL_DAYS = 30
+# Faisla (Prakash, 27 Dec 2026): login 15 din bana rahega.
+# Env MOBILE_REFRESH_TTL_DAYS se badal sakta hai, default 15.
+REFRESH_TTL_DAYS = 15
 REFRESH_GRACE_SECONDS = 30
+
+
+def refresh_ttl_days() -> int:
+    """Refresh absolute expiry din me (default 15, env se badle).
+
+    Galat env value (number nahi / 1 se kam / 90 se zyada) par
+    default 15 hi chalega — env ki galti login ko lamba ya
+    turant-expire nahi karegi.
+    """
+    try:
+        days = int(os.environ.get("MOBILE_REFRESH_TTL_DAYS", ""))
+    except ValueError:
+        return REFRESH_TTL_DAYS
+    return days if 1 <= days <= 90 else REFRESH_TTL_DAYS
+
+
 MOBILE_TOKEN_TYPE = "mobile_access"
 _DERIVE_LABEL = b"mobile-access-v1"
 
@@ -173,19 +192,6 @@ def clamp_pagination(
     except (TypeError, ValueError):
         off = 0
     return max(1, min(lim, max_limit)), max(0, off)
-
-
-def mask_phone(wa_id: str | None) -> str:
-    """Customer number masked: ******3210 (spec hissa 3).
-
-    PC par verify karna hai web Bookings par poora number dikhta hai
-    ya masked — design niyam ke hisaab se app web jaisa hoga; faisla
-    Prakash ka hai (spec hissa 7), tab tak masked surakshit hai.
-    """
-    digits = "".join(ch for ch in (wa_id or "") if ch.isdigit())
-    if len(digits) < 4:
-        return "******"
-    return "******" + digits[-4:]
 
 
 def error_body(code: str, message: str) -> dict[str, Any]:

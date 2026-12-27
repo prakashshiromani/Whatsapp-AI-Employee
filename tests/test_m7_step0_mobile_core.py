@@ -19,7 +19,7 @@ from app.security.mobile_tokens import (
     decode_access_token,
     error_body,
     hash_refresh_token,
-    mask_phone,
+    refresh_ttl_days,
     new_refresh_token,
     ok_body,
 )
@@ -108,11 +108,17 @@ def test_pagination_clamp():
     assert clamp_pagination(0, 3, default_limit=30, max_limit=50) == (1, 3)
 
 
-def test_mask_phone():
-    assert mask_phone("919876543210") == "******3210"
-    assert mask_phone("+91 98765 43210") == "******3210"
-    assert mask_phone("") == "******"
-    assert mask_phone(None) == "******"
+def test_refresh_ttl_15_din_default(monkeypatch):
+    # Faisla (Prakash, 27 Dec 2026): login 15 din bana rahega.
+    monkeypatch.delenv("MOBILE_REFRESH_TTL_DAYS", raising=False)
+    assert refresh_ttl_days() == 15
+    monkeypatch.setenv("MOBILE_REFRESH_TTL_DAYS", "7")
+    assert refresh_ttl_days() == 7
+    # Galat env par default 15 hi chalega.
+    monkeypatch.setenv("MOBILE_REFRESH_TTL_DAYS", "kachra")
+    assert refresh_ttl_days() == 15
+    monkeypatch.setenv("MOBILE_REFRESH_TTL_DAYS", "365")
+    assert refresh_ttl_days() == 15
 
 
 def test_jawab_shape():

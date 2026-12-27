@@ -1,0 +1,214 @@
+// Mobile API client — Step 0 spec ke hisaab se.
+// Jawab format: success {ok:true,data:{...}},
+// error {ok:false,error:{code,message}}.
+// token_expired par chupke se refresh, token_invalid par login screen
+// (Step 2 me session state se judega; yahan sirf error phenka jata hai).
+import * as SecureStore from 'expo-secure-store';
+
+import { MOBILE_API } from '../config';
+
+export type ApiErrorCode =
+  | 'invalid_credentials'
+  | 'token_expired'
+  | 'token_invalid'
+  | 'rate_limited'
+  | 'forbidden'
+  | 'not_found'
+  | 'validation_error'
+  | 'server_error'
+  | 'network_error';
+
+export class ApiError extends Error {
+  code: ApiErrorCode;
+  status: number;
+  constructor(code: ApiErrorCode, message: string, status: number) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+export interface UserInfo {
+  id: number;
+  username: string;
+  role: 'owner' | 'staff';
+  ui_language?: string;
+}
+
+export interface BusinessInfo {
+  id: number;
+  name: string;
+  type: string;
+  timezone: string;
+  onboarding_status?: string;
+}
+
+export interface TokenPair {
+  access_token: string;
+  refresh_token: string;
+  access_expires_in: number;
+  refresh_expires_at: string;
+  user: UserInfo;
+  business: BusinessInfo;
+}
+
+const ACCESS_KEY = 'm7.access_token';
+const REFRESH_KEY = 'm7.refresh_token';
+
+// Token phone ke secure storage me rahenge, AsyncStorage me kabhi nahi.
+export async function saveTokens(pair: TokenPair): Promise<void> {
+  await SecureStore.setItemAsync(ACCESS_KEY, pair.access_token);
+  await SecureStore.setItemAsync(REFRESH_KEY, pair.refresh_token);
+}
+
+export async function clearTokens(): Promise<void> {
+  await SecureStore.deleteItemAsync(ACCESS_KEY);
+  await SecureStore.deleteItemAsync(REFRESH_KEY);
+}
+
+async function getAccess(): Promise<string | null> {
+  return SecureStore.getItemAsync(ACCESS_KEY);
+}
+
+async function getRefresh(): Promise<string | null> {
+  return SecureStore.getItemAsync(REFRESH_KEY);
+}
+
+export async function hasSession(): Promise<boolean> {
+  return (await getRefresh()) !== null;
+}
+
+type Json = Record<string, unknown>;
+
+async function parseBody(res: Response): Promise<Json> {
+  try {
+    return (await res.json()) as Json;
+  } catch {
+    return {};
+  }
+}
+
+function toApiError(status: number, body: Json): ApiError {
+  const err = (body.error ?? {}) as { code?: string; message?: string };
+  const code = (err.code ?? 'server_error') as ApiErrorCode;
+  return new ApiError(code, err.message ?? 'Kuch galat ho gaya. Dobara try karo.', status);
+}
+
+async function rawRequest(
+  path: string,
+  init: { method?: string; body?: unknown; token?: string | null } = {},
+): Promise<Json> {
+  let res: Response;
+  try {
+    res = await fetch(`${MOBILE_API}${path}`, {
+      method: init.method ?? 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
+      },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    });
+  } catch {
+    // Net band / server so raha hai — screen cache dikhayegi (Step 3).
+    throw new ApiError('network_error', 'Network nahi mil raha. Dobara try karo.', 0);
+  }
+  const body = await parseBody(res);
+  if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
+  return (body.data ?? {}) as Json;
+}
+
+// Refresh ek samay par ek hi chalega — kai request ek saath expire hon
+// to sab wahi ek refresh ka intezaar karengi, rotation nahi todega.
+let refreshInFlight: Promise<TokenPair> | null = null;
+
+export async function refreshTokens(): Promise<TokenPair> {
+  if (refreshInFlight) return refreshInFlight;
+  refreshInFlight = (async () => {
+    const refresh = await getRefresh();
+    if (!refresh) {
+      throw new ApiError('token_invalid', 'Login zaroori hai.', 401);
+    }
+    const data = await rawRequest('/auth/refresh', {
+      method: 'POST',
+      body: { refresh_token: refresh },
+    });
+    const pair = data as unknown as TokenPair;
+    await saveTokens(pair);
+    return pair;
+  })();
+  try {
+    return await refreshInFlight;
+  } catch (e) {
+    // Refresh fail = session gaya, purane token saaf karo.
+    await clearTokens();
+    throw e;
+  } finally {
+    refreshInFlight = null;
+  }
+}
+
+// Auth wala request: access token lagao, token_expired aaye to ek baar
+// refresh karke wahi request dobara chalao.
+export async function apiRequest<T>(
+  path: string,
+  init: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const token = await getAccess();
+  try {
+    return (await rawRequest(path, { ...init, token })) as T;
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'token_expired') {
+      const pair = await refreshTokens();
+      return (await rawRequest(path, { ...init, token: pair.access_token })) as T;
+    }
+    throw e;
+  }
+}
+
+export async function login(
+  username: string,
+  password: string,
+  deviceName?: string,
+): Promise<TokenPair> {
+  const data = await rawRequest('/auth/login', {
+    method: 'POST',
+    body: { username, password, device_name: deviceName },
+  });
+  const pair = data as unknown as TokenPair;
+  await saveTokens(pair);
+  return pair;
+}
+
+export async function logout(): Promise<void> {
+  const token = await getAccess();
+  const refresh = await getRefresh();
+  try {
+    await rawRequest('/auth/logout', {
+      method: 'POST',
+      token,
+      body: refresh ? { refresh_token: refresh } : {},
+    });
+  } finally {
+    // Server jawab de ya na de, phone se token hamesha saaf hoga.
+    await clearTokens();
+  }
+}
+
+// Read endpoints (Step 3 screens inhi ko cache ke saath bulayengi).
+export const api = {
+  me: () => apiRequest<{ user: UserInfo; business: BusinessInfo }>('/me'),
+  home: () => apiRequest<Json>('/home'),
+  bookings: (date?: string, status?: string) => {
+    const q = new URLSearchParams();
+    if (date) q.set('date', date);
+    if (status) q.set('status', status);
+    const s = q.toString();
+    return apiRequest<Json>(`/bookings${s ? `?${s}` : ''}`);
+  },
+  booking: (id: number) => apiRequest<Json>(`/bookings/${id}`),
+  approvals: () => apiRequest<Json>('/approvals'),
+  notifications: (limit = 30, offset = 0) =>
+    apiRequest<Json>(`/notifications?limit=${limit}&offset=${offset}`),
+  notificationsBadge: () =>
+    apiRequest<{ unread_count: number }>('/notifications/badge'),
+};

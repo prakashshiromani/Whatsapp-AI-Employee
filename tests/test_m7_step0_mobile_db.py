@@ -307,6 +307,9 @@ def test_login_sahi_session_row_hash_only():
                 assert rows[0].refresh_token_hash == hash_refresh_token(
                     data["refresh_token"])
                 assert rows[0].refresh_token_hash != data["refresh_token"]
+                # Faisla: login 15 din bana rahega (absolute expiry).
+                bacha = rows[0].expires_at - datetime.now(timezone.utc)
+                assert timedelta(days=14, hours=23) < bacha <= timedelta(days=15)
             await engine.dispose()
 
         asyncio.run(_check())
@@ -479,7 +482,7 @@ def test_logout_turant_idempotent():
         _cleanup(ids)
 
 
-# Spec test 11: 30-din expiry paar = refresh + access 401
+# Spec test 11: 15-din expiry paar = refresh + access 401
 def test_session_expiry():
     ids = _seed()
     try:
@@ -539,7 +542,12 @@ def test_bookings_isolation_pagination_error():
             assert data["total"] == 3  # client ka business_id ignore
             assert data["limit"] == 100  # 500 maanga, 100 par kata
             assert data["has_more"] is False
-            assert all(i["customer_phone_masked"].startswith("******")
+            # Faisla (Prakash, 27 Dec 2026): poora number dikhega.
+            assert all(i["customer_phone"].startswith("9198")
+                       and len(i["customer_phone"]) == 12
+                       and "*" not in i["customer_phone"]
+                       for i in data["items"])
+            assert all("customer_phone_masked" not in i
                        for i in data["items"])
             page = client.get(
                 f"/api/mobile/v1/bookings?date={ids['today']}"
@@ -555,6 +563,8 @@ def test_bookings_isolation_pagination_error():
                 headers=_auth(token))
             assert own.status_code == 200
             assert own.json()["data"]["price_inr"] == 500
+            assert own.json()["data"]["customer_phone"].startswith("9198")
+            assert len(own.json()["data"]["customer_phone"]) == 12
             for bad_url in ("/api/mobile/v1/bookings?date=27-12-2026",
                             "/api/mobile/v1/bookings?status=anjaan"):
                 bad = client.get(bad_url, headers=_auth(token))
@@ -583,6 +593,8 @@ def test_approvals_aur_home():
             assert home["today"]["pending_approvals"] == 1
             assert home["today"]["collection_inr"] == 500
             assert len(home["today_bookings"]) == 1
+            assert home["today_bookings"][0]["customer_phone"].startswith("9198")
+            assert len(home["today_bookings"][0]["customer_phone"]) == 12
     finally:
         _cleanup(ids)
 

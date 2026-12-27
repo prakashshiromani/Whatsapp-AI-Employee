@@ -59,7 +59,6 @@ from app.db.models import (
 from app.security.mobile_tokens import (
     ACCESS_TTL_SECONDS,
     REFRESH_GRACE_SECONDS,
-    REFRESH_TTL_DAYS,
     MobileTokenError,
     clamp_pagination,
     classify_refresh,
@@ -67,7 +66,7 @@ from app.security.mobile_tokens import (
     decode_access_token,
     error_body,
     hash_refresh_token,
-    mask_phone,
+    refresh_ttl_days,
     new_refresh_token,
     ok_body,
 )
@@ -332,7 +331,7 @@ async def mobile_login(
         business_id=admin.business_id,
         refresh_token_hash=hash_refresh_token(refresh_token),
         device_name=(body.device_name or "").strip()[:80] or None,
-        expires_at=_now() + timedelta(days=REFRESH_TTL_DAYS),
+        expires_at=_now() + timedelta(days=refresh_ttl_days()),
         last_used_at=_now(),
     )
     admin.last_login_at = _now()
@@ -550,7 +549,12 @@ def _booking_shape(
     return {
         "id": appt.id,
         "customer_name": customer.name or customer.wa_id,
-        "customer_phone_masked": mask_phone(customer.wa_id),
+        # Faisla (Prakash, 27 Dec 2026): customer ka poora number
+        # app me dikhega, web par bhi poora dikhta hai. Suraksha:
+        # ye shape sirf authenticated owner ko jata hai aur query
+        # business_id server se bandhi hai (_booking_query), isliye
+        # doosre business ke customer ka number kabhi nahi jayega.
+        "customer_phone": customer.wa_id,
         "service_name": service.name,
         "staff_name": staff.name if staff is not None else None,
         "starts_at": _iso(appt.starts_at),

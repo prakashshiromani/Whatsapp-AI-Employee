@@ -1,0 +1,42 @@
+{
+  "expo": {
+    "name": "WhatsApp AI OS",
+    "slug": "whatsapp-ai-employee",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.prakashshiromani.whatsappaiemployee"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#F5FAFF",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.prakashshiromani.whatsappaiemployee"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-font",
+      "expo-splash-screen",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200,
+          "resizeMode": "contain",
+          "backgroundColor": "#F5FAFF"
+        }
+      ]
+    ],
+    "scheme": "whatsappaiemployee"
+  }
+}
