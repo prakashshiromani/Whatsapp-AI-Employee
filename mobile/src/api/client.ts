@@ -215,21 +215,130 @@ export async function logout(): Promise<void> {
   }
 }
 
-// Read endpoints (Step 3 screens inhi ko cache ke saath bulayengi).
+// Read endpoints — Step 3 screens inhi ko cache ke saath bulati hain.
+// Shape backend app/api/mobile.py se hu-bahu hai.
+export interface BookingItem {
+  id: number;
+  customer_name: string;
+  customer_phone: string;
+  service_name: string;
+  staff_name: string | null;
+  starts_at: string;
+  ends_at: string;
+  status: 'confirmed' | 'cancelled' | 'completed' | 'no_show';
+  price_inr: number;
+  discount_inr: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface HomeData {
+  date: string;
+  timezone: string;
+  today: {
+    bookings_count: number;
+    cancelled_today: number;
+    collection_inr: number;
+    week_collection_inr?: number;
+    bookings_delta_vs_yesterday?: number;
+    docs_ready?: number;
+    docs_processing?: number;
+    docs_stuck?: boolean;
+    failed_jobs?: number;
+    ai_cost_today_inr?: number;
+    ai_cost_7d_inr?: number;
+    conversations_today?: number;
+    per_conversation_inr?: number;
+    pending_approvals: number;
+    open_handoffs: number;
+    hot_leads: number;
+  };
+  today_bookings: BookingItem[];
+  week_chart?: { date: string; amount_inr: number; is_today: boolean }[];
+}
+
+export interface Page<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+  has_more: boolean;
+}
+
+export interface ApprovalItem {
+  id: number;
+  status: string;
+  type: string | null;
+  customer_name: string;
+  service_name: string | null;
+  discount_inr: number | null;
+  list_price_inr: number | null;
+  final_price_inr: number | null;
+  customer_message: string | null;
+  starts_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+export interface LeadItem {
+  id: number;
+  customer_name: string;
+  customer_phone: string;
+  interest: string;
+  score: 'hot' | 'warm' | 'cold';
+  score_num: number;
+  stage: string;
+  created_at: string;
+}
+
+export interface OrderItemRow {
+  id: number;
+  customer_name: string;
+  customer_phone: string;
+  items_text: string;
+  total_inr: number;
+  status: string;
+  created_at: string;
+}
+
+export interface LeadsData extends Page<LeadItem> {
+  orders: OrderItemRow[];
+  hot_count: number;
+}
+
+export interface NotificationItem {
+  id: number;
+  type: string;
+  title: string;
+  body: string;
+  link: string;
+  unread: boolean;
+  created_at: string;
+}
+
+export interface NotificationsData extends Page<NotificationItem> {
+  unread_count: number;
+}
+
 export const api = {
   me: () => apiRequest<{ user: UserInfo; business: BusinessInfo }>('/me'),
-  home: () => apiRequest<Json>('/home'),
+  home: () => apiRequest<HomeData>('/home'),
   bookings: (date?: string, status?: string) => {
     const q = new URLSearchParams();
     if (date) q.set('date', date);
     if (status) q.set('status', status);
     const s = q.toString();
-    return apiRequest<Json>(`/bookings${s ? `?${s}` : ''}`);
+    return apiRequest<Page<BookingItem> & { date: string }>(
+      `/bookings${s ? `?${s}` : ''}`,
+    );
   },
-  booking: (id: number) => apiRequest<Json>(`/bookings/${id}`),
-  approvals: () => apiRequest<Json>('/approvals'),
+  booking: (id: number) => apiRequest<BookingItem>(`/bookings/${id}`),
+  approvals: () => apiRequest<Page<ApprovalItem>>('/approvals'),
+  leads: () => apiRequest<LeadsData>('/leads'),
   notifications: (limit = 30, offset = 0) =>
-    apiRequest<Json>(`/notifications?limit=${limit}&offset=${offset}`),
+    apiRequest<NotificationsData>(
+      `/notifications?limit=${limit}&offset=${offset}`,
+    ),
   notificationsBadge: () =>
     apiRequest<{ unread_count: number }>('/notifications/badge'),
 };

@@ -35,6 +35,8 @@ export const queryKeys = {
   home: ['home'] as const,
   bookings: (date: string) => ['bookings', date] as const,
   approvals: ['approvals'] as const,
+  leads: ['leads'] as const,
+  booking: (id: number) => ['booking', id] as const,
   notifications: ['notifications'] as const,
   notificationsBadge: ['notifications', 'badge'] as const,
 };

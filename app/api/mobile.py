@@ -47,14 +47,20 @@ from app.db.models import (
     Business,
     Conversation,
     Customer,
+    Document,
     Handoff,
+    Job,
     Lead,
+    Message,
     MobileSession,
     Notification,
+    Order,
+    OrderItem,
     RateLimitCounter,
     SecurityEvent,
     Service,
     Staff,
+    UsageLog,
 )
 from app.security.mobile_tokens import (
     ACCESS_TTL_SECONDS,
@@ -670,6 +676,119 @@ async def mobile_home(
             )
         )
     ).scalar_one()
+    # Step 3 web-match: web Home par "This week's collection" hai
+    # (home.html week_collection + chart, dashboard
+    # _week_collection_chart: Mon-Sun, confirmed+completed, Q49
+    # snapshot pehle). Purana collection_inr aaj ka jod tha — wo
+    # field waisa hi rakha hai (purane test/app na tootein), asal
+    # web number week_collection_inr + week_chart me jata hai.
+    monday = today - timedelta(days=today.weekday())
+    week_start, _ = _day_bounds(monday, tz)
+    _, week_end = _day_bounds(monday + timedelta(days=6), tz)
+    week_rows = (
+        await db.execute(
+            select(Appointment.starts_at, Appointment.price_inr,
+                   Service.price_inr, Service.offer_price_inr)
+            .join(Service, Service.id == Appointment.service_id)
+            .where(
+                Appointment.business_id == ctx.biz.id,
+                Appointment.starts_at >= week_start,
+                Appointment.starts_at < week_end,
+                Appointment.status.in_(["confirmed", "completed"]),
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).all()
+    week_totals = [0] * 7
+    for starts_at, snap_price, price, offer in week_rows:
+        idx = (starts_at.astimezone(tz).date() - monday).days
+        if 0 <= idx < 7:
+            amt = snap_price if snap_price is not None else (
+                offer if offer is not None else price or 0)
+            week_totals[idx] += int(Decimal(str(amt)))
+    week_chart = [
+        {
+            "date": (monday + timedelta(days=i)).isoformat(),
+            "amount_inr": week_totals[i],
+            "is_today": i == today.weekday(),
+        }
+        for i in range(7)
+    ]
+    # Kal se delta (web stat sub-line) + docs strip + cost strip +
+    # failed jobs — sab web Home ke asal number, invent kuch nahi.
+    y_start, y_end = _day_bounds(today - timedelta(days=1), tz)
+    yesterday_count = (
+        await db.execute(
+            select(func.count(Appointment.id)).where(
+                Appointment.business_id == ctx.biz.id,
+                Appointment.starts_at >= y_start,
+                Appointment.starts_at < y_end,
+                Appointment.status.in_(["confirmed", "completed"]),
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).scalar_one()
+    docs_ready = (
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == ctx.biz.id,
+                Document.status == "indexed")
+        )
+    ).scalar_one()
+    docs_processing = (
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == ctx.biz.id,
+                Document.status == "pending_index")
+        )
+    ).scalar_one()
+    oldest_processing = (
+        await db.execute(
+            select(func.min(Document.created_at)).where(
+                Document.business_id == ctx.biz.id,
+                Document.status == "pending_index")
+        )
+    ).scalar_one()
+    docs_stuck = bool(
+        oldest_processing
+        and _now() - oldest_processing > timedelta(minutes=10))
+    cost_today = Decimal(str((
+        await db.execute(
+            select(func.coalesce(func.sum(UsageLog.est_cost_inr), 0))
+            .where(UsageLog.business_id == ctx.biz.id,
+                   UsageLog.created_at >= day_start,
+                   UsageLog.created_at < day_end)
+        )
+    ).scalar_one() or 0))
+    cost_7d_start, _ = _day_bounds(today - timedelta(days=6), tz)
+    cost_7d = Decimal(str((
+        await db.execute(
+            select(func.coalesce(func.sum(UsageLog.est_cost_inr), 0))
+            .where(UsageLog.business_id == ctx.biz.id,
+                   UsageLog.created_at >= cost_7d_start,
+                   UsageLog.created_at < day_end)
+        )
+    ).scalar_one() or 0))
+    conv_count = (
+        await db.execute(
+            select(func.count(func.distinct(UsageLog.conversation_id)))
+            .where(UsageLog.business_id == ctx.biz.id,
+                   UsageLog.created_at >= day_start,
+                   UsageLog.created_at < day_end,
+                   UsageLog.conversation_id.is_not(None))
+        )
+    ).scalar_one()
+    failed_jobs = (
+        await db.execute(
+            select(func.count(Job.id))
+            .join(Message, Message.id == Job.message_id)
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(Customer.business_id == ctx.biz.id,
+                   Job.status == "failed",
+                   Conversation.is_test.is_not(True))
+        )
+    ).scalar_one()
     return ok_body(
         {
             "date": today.isoformat(),
@@ -683,11 +802,24 @@ async def mobile_home(
                 # collection wala hi basis (Q49). PC par verify: web
                 # Home par ye number alag se dikhta hai ya week total.
                 "collection_inr": sum(b["price_inr"] for b in active),
+                "week_collection_inr": sum(week_totals),
+                "bookings_delta_vs_yesterday":
+                    len(active) - int(yesterday_count),
+                "docs_ready": int(docs_ready),
+                "docs_processing": int(docs_processing),
+                "docs_stuck": docs_stuck,
+                "failed_jobs": int(failed_jobs),
+                "ai_cost_today_inr": float(cost_today),
+                "ai_cost_7d_inr": float(cost_7d),
+                "conversations_today": int(conv_count or 0),
+                "per_conversation_inr": float(
+                    cost_today / conv_count) if conv_count else 0,
                 "pending_approvals": await _pending_approvals_count(db, ctx.biz.id),
                 "open_handoffs": int(open_handoffs),
                 "hot_leads": int(hot_leads),
             },
             "today_bookings": bookings,
+            "week_chart": week_chart,
         }
     )
 
@@ -889,3 +1021,104 @@ async def mobile_notifications_badge(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     return ok_body({"unread_count": await _unread_count(db, ctx.admin.id)})
+
+
+# ------------------------------------------------------------ Step 3 Leads
+# Web Leads page (dashboard leads_page) wala hi data: Lead + Customer
+# join, business_id server se, test customer bahar, hot pehle.
+# Orders bhi web Leads ke neeche dikhte hain, wahi yahan bhi.
+# Schema badlav nahi — Lead/Order table pehle se hain, isliye
+# cloud-migrate nahi lagega.
+_LEAD_SCORE_RANK = {"hot": 0, "warm": 1, "cold": 2}
+_LEAD_SCORE_NUM = {"hot": 80, "warm": 50, "cold": 20}
+
+
+@router.get("/leads")
+async def mobile_leads(
+    limit: int | None = None,
+    offset: int | None = None,
+    ctx: MobileContext = Depends(require_mobile_admin),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    lim, off = clamp_pagination(limit, offset, default_limit=50,
+                                max_limit=100)
+    query = (
+        select(Lead, Customer)
+        .join(Customer, Customer.id == Lead.customer_id)
+        .where(
+            Customer.business_id == ctx.biz.id,
+            Lead.customer_id.notin_(test_customer_ids()),
+        )
+    )
+    total = (
+        await db.execute(select(func.count()).select_from(query.subquery()))
+    ).scalar_one()
+    rows = (
+        await db.execute(
+            query.order_by(Lead.created_at.desc(), Lead.id.desc())
+            .limit(lim)
+            .offset(off)
+        )
+    ).all()
+    items = [
+        {
+            "id": lead.id,
+            "customer_name": customer.name or customer.wa_id,
+            # Poora number sirf authenticated owner ko (Prakash ka
+            # faisla); query business_id se bandhi hai.
+            "customer_phone": customer.wa_id,
+            "interest": lead.interest or "—",
+            "score": lead.score or "warm",
+            "score_num": _LEAD_SCORE_NUM.get(lead.score or "warm", 50),
+            "stage": lead.stage or "new",
+            "created_at": _iso(lead.created_at),
+        }
+        for lead, customer in rows
+    ]
+    # Web niyam: garam lead pehle (score rank), baaki waise hi.
+    items.sort(key=lambda x: _LEAD_SCORE_RANK.get(x["score"], 1))
+    order_rows = (
+        await db.execute(
+            select(Order, Customer)
+            .join(Customer, Customer.id == Order.customer_id)
+            .where(
+                Order.business_id == ctx.biz.id,
+                Order.customer_id.notin_(test_customer_ids()),
+            )
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .limit(30)
+        )
+    ).all()
+    orders = []
+    for order, customer in order_rows:
+        item_rows = (
+            await db.execute(
+                select(OrderItem, Service)
+                .join(Service, Service.id == OrderItem.service_id)
+                .where(OrderItem.order_id == order.id)
+            )
+        ).all()
+        orders.append(
+            {
+                "id": order.id,
+                "customer_name": customer.name or customer.wa_id,
+                "customer_phone": customer.wa_id,
+                "items_text": ", ".join(
+                    f"{svc.name} ×{it.qty}" for it, svc in item_rows
+                ) or "—",
+                "total_inr": int(Decimal(str(order.total_inr or 0))),
+                "status": order.status,
+                "created_at": _iso(order.created_at),
+            }
+        )
+    return ok_body(
+        {
+            "items": items,
+            "orders": orders,
+            "total": int(total),
+            "hot_count": sum(1 for x in items if x["score"] == "hot"),
+            "limit": lim,
+            "offset": off,
+            "has_more": off + len(items) < int(total),
+        }
+    )

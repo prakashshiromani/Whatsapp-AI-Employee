@@ -66,8 +66,8 @@ def _seed(*, notifications: int = 0, bookings: int = 1):
         engine, AsyncSessionLocal = _db()
         from app.db.models import (
             AdminUser, Appointment, Approval, Business, Conversation,
-            Customer, Notification, RateLimitCounter, SecurityEvent,
-            Service, Staff,
+            Customer, Lead, Notification, Order, OrderItem,
+            RateLimitCounter, SecurityEvent, Service, Staff,
         )
 
         pw = PasswordHash.recommended().hash(PASSWORD)
@@ -171,6 +171,22 @@ def _seed(*, notifications: int = 0, bookings: int = 1):
                 status="pending", expires_at=now + timedelta(hours=6),
             )
             s.add_all([approval, approval_b])
+            await s.flush()
+            # Step 3: leads + order (web Leads page wala data).
+            # Lead/Order insert par P10 auto notification banti hai;
+            # notifications wala test seeded rows se pehle auto rows
+            # hata deta hai, isliye uska count nahi badlega.
+            lead_a = Lead(customer_id=cust.id, interest="Keratin",
+                          score="hot", stage="new")
+            lead_b = Lead(customer_id=cust_b.id, interest="Haircut B",
+                          score="cold", stage="new")
+            order_a = Order(business_id=biz_a.id, customer_id=cust.id,
+                            total_inr=Decimal("500"), status="confirmed",
+                            idempotency_key=f"m7-order-{tag}")
+            s.add_all([lead_a, lead_b, order_a])
+            await s.flush()
+            s.add(OrderItem(order_id=order_a.id, service_id=svc.id,
+                            qty=1, unit_price_inr=Decimal("500")))
             await s.flush()
             if notifications:
                 # P10 producers Appointment aur Approval insert par
@@ -592,6 +608,11 @@ def test_approvals_aur_home():
             assert home["today"]["bookings_count"] == 1
             assert home["today"]["pending_approvals"] == 1
             assert home["today"]["collection_inr"] == 500
+            # Step 3 web-match: web Home week collection dikhata hai.
+            assert home["today"]["week_collection_inr"] == 500
+            assert len(home["week_chart"]) == 7
+            assert sum(d["amount_inr"] for d in home["week_chart"]) == 500
+            assert sum(1 for d in home["week_chart"] if d["is_today"]) == 1
             assert len(home["today_bookings"]) == 1
             assert home["today_bookings"][0]["customer_phone"].startswith("9198")
             assert len(home["today_bookings"][0]["customer_phone"]) == 12
@@ -660,5 +681,37 @@ def test_website_login_regression():
             assert home.status_code == 200, home.status_code
             out = client.post("/dashboard/logout", follow_redirects=False)
             assert out.status_code in (302, 303), out.status_code
+    finally:
+        _cleanup(ids)
+
+
+# Step 3: leads endpoint — isolation, hot pehle, poora number, orders
+def test_leads_isolation_hot_first_orders():
+    ids = _seed()
+    try:
+        with _client() as client:
+            token = _login(client, ids).json()["data"]["access_token"]
+            res = client.get("/api/mobile/v1/leads", headers=_auth(token))
+            assert res.status_code == 200, res.text
+            data = res.json()["data"]
+            assert data["total"] == 1
+            assert data["hot_count"] == 1
+            assert len(data["items"]) == 1
+            lead = data["items"][0]
+            assert lead["customer_name"] == "Rahul"
+            assert lead["interest"] == "Keratin"
+            assert lead["score"] == "hot"
+            assert lead["stage"] == "new"
+            assert lead["customer_phone"].startswith("9198")
+            assert len(lead["customer_phone"]) == 12
+            # Doosre business ki lead kabhi nahi aayegi.
+            assert all(x["customer_name"] != "Doosra"
+                       for x in data["items"])
+            assert len(data["orders"]) == 1
+            assert data["orders"][0]["total_inr"] == 500
+            assert "Haircut" in data["orders"][0]["items_text"]
+            # Bina login leads nahi milega.
+            res2 = client.get("/api/mobile/v1/leads")
+            assert res2.status_code == 401, res2.text
     finally:
         _cleanup(ids)

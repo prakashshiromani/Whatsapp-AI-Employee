@@ -1,7 +1,178 @@
-import { DhachaScreen } from '../components/DhachaScreen';
-import { useI18n } from '../i18n';
+// Notifications — Prakash ki sabse badi shikayat web par yahi slow
+// thi. Native me cache-first: purani list turant, fresh peeche se,
+// pagination 30 (max 50 backend par), badge alag halke endpoint se.
+// Groups web jaise: Needs action / New / Earlier. Clear all Step 4
+// write hai — fake button nahi, note line.
+import { Ionicons } from '@expo/vector-icons';
+import { useInfiniteQuery } from '@tanstack/react-query';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-export function NotificationsScreen() {
+import { api, type NotificationItem } from '../api/client';
+import { queryKeys } from '../cache/queryClient';
+import {
+  EmptyCard,
+  ErrorCard,
+  LoadingCard,
+  NoteLine,
+  PageTitle,
+  relTime,
+  ScreenScroll,
+  SectionHead,
+} from '../components/DataUi';
+import { useI18n } from '../i18n';
+import { colors, fonts, radius } from '../theme';
+
+const TYPE_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
+  approval: 'checkmark-circle-outline',
+  handoff: 'people-outline',
+  lead: 'flame-outline',
+  booking: 'calendar-outline',
+  job: 'alert-circle-outline',
+  delivery: 'alert-circle-outline',
+};
+const TYPE_COLORS: Record<string, [string, string]> = {
+  approval: ['#FEF3D8', '#B45309'],
+  handoff: ['#E0F2FE', '#0369A1'],
+  lead: ['#FDEADD', '#C2410C'],
+  booking: ['#E7F6EC', '#15803D'],
+  job: ['#FDECEC', '#DC2626'],
+  delivery: ['#FDECEC', '#DC2626'],
+};
+
+export function NotificationsScreen({
+  onOpenLink,
+}: {
+  onOpenLink: (link: string) => void;
+}) {
   const { t } = useI18n();
-  return <DhachaScreen title={t('notifications.title')} note={t('app.notifications_note')} />;
+  const q = useInfiniteQuery({
+    queryKey: queryKeys.notifications,
+    queryFn: ({ pageParam }) => api.notifications(30, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) =>
+      last.has_more ? last.offset + last.items.length : undefined,
+  });
+  const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+  const action = items.filter(
+    (n) => n.unread && (n.type === 'approval' || n.type === 'handoff'),
+  );
+  const fresh = items.filter(
+    (n) => n.unread && n.type !== 'approval' && n.type !== 'handoff',
+  );
+  const old = items.filter((n) => !n.unread);
+
+  const group = (title: string, list: NotificationItem[]) =>
+    list.length ? (
+      <View key={title}>
+        <SectionHead title={title} count={list.length} />
+        <View style={styles.rows}>
+          {list.map((n, i) => {
+            const [bg, fg] = TYPE_COLORS[n.type] ?? [colors.accentSoft, colors.brand];
+            return (
+              <Pressable
+                key={n.id}
+                onPress={() => onOpenLink(n.link)}
+                accessibilityRole="button"
+                accessibilityLabel={n.title}
+                style={({ pressed }) => [
+                  styles.row,
+                  i < list.length - 1 && styles.rowBorder,
+                  n.unread && styles.unreadRow,
+                  pressed && styles.pressed,
+                ]}
+              >
+                <View style={[styles.iconBox, { backgroundColor: bg }]}>
+                  <Ionicons
+                    name={TYPE_ICONS[n.type] ?? 'notifications-outline'}
+                    size={19}
+                    color={fg}
+                  />
+                </View>
+                <View style={styles.main}>
+                  <Text style={styles.title}>{n.title}</Text>
+                  {n.body ? (
+                    <Text style={styles.body} numberOfLines={2}>
+                      {n.body}
+                    </Text>
+                  ) : null}
+                </View>
+                <Text style={styles.when}>{relTime(n.created_at, t)}</Text>
+                {n.unread ? <View style={styles.dot} /> : null}
+              </Pressable>
+            );
+          })}
+        </View>
+      </View>
+    ) : null;
+
+  return (
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+      <PageTitle title={t('notifications.title')} sub={t('notifications.sub')} />
+      {!q.data && q.isPending ? <LoadingCard /> : null}
+      {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
+      {q.data && items.length === 0 ? (
+        <EmptyCard big={t('notifications.empty')} sub={t('notifications.empty_sub')} />
+      ) : null}
+      {group(t('notifications.action_group'), action)}
+      {group(t('notifications.new_group'), fresh)}
+      {group(t('notifications.old_group'), old)}
+      {q.hasNextPage ? (
+        <Pressable
+          onPress={() => void q.fetchNextPage()}
+          disabled={q.isFetchingNextPage}
+          accessibilityRole="button"
+          accessibilityLabel={t('app.load_more')}
+          style={({ pressed }) => [styles.moreBtn, pressed && styles.pressed]}
+        >
+          <Text style={styles.moreText}>
+            {q.isFetchingNextPage ? t('common.loading') : t('app.load_more')}
+          </Text>
+        </Pressable>
+      ) : null}
+      {items.length ? <NoteLine text={t('app.clear_next_step')} /> : null}
+    </ScreenScroll>
+  );
 }
+
+const styles = StyleSheet.create({
+  rows: {
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: radius.card,
+    overflow: 'hidden',
+  },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 11,
+    padding: 13,
+    minHeight: 64,
+  },
+  rowBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
+  unreadRow: { backgroundColor: '#F5FAFF' },
+  iconBox: {
+    width: 38,
+    height: 38,
+    borderRadius: 11,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  main: { flex: 1 },
+  title: { fontFamily: fonts.bodyBold, fontSize: 14, lineHeight: 19, color: colors.brandInk },
+  body: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 17, color: '#45698C', marginTop: 1 },
+  when: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
+  dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.brand },
+  moreBtn: {
+    minHeight: 48,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  moreText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
+  pressed: { backgroundColor: colors.accentSoft },
+});

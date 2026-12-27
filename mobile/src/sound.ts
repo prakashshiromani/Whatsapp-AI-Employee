@@ -1,19 +1,22 @@
 // Web dashboard ke 8 sound, wahi tone recipe se bane WAV
 // (booking/pop/success/approval/handoff/error/order/report).
 // Default ON, More se band ho sakta hai aur choice save rehti hai.
-// Sound fail ho to UI kabhi na ruke.
+// Sound fail ho to UI kabhi na ruke, par error console me dikhega.
 //
-// 27 Dec 2026 fix — phone par kuch sunai nahi de raha tha, teen wajah:
-// 1. playsInSilentMode false tha: Android par ringer silent/vibrate
-//    ho to playback dab jata hai (expo-audio docs). Ab true hai.
-// 2. WAV ka peak sirf 0.07-0.15 tha, phone speaker par na ke barabar.
-//    Files normalize karke peak ~0.85 kar diya, tone wahi hai.
-// 3. Player bante hi seekTo(0) await hota tha; load se pehle seek
-//    fail ho to catch me play() tak baat pahunchti hi nahi thi.
-//    Ab players pehle se bane rehte hain aur seek fail ho tab bhi
-//    play() chalega.
+// 27 Dec 2026 Step 3 fix — Prakash ka phone proof: app reload ke
+// baad pehla tab switch bajta tha, uske baad kabhi nahi.
+// Wajah: ek hi AudioPlayer dobara istemal ho raha tha. Bajne ke
+// baad player end par khada rehta hai; seekTo(0) + play() Android
+// (Expo Go) par dobara nahi bajata tha — isliye sirf pehli baar
+// awaaz aati thi. WAV format theek hai (PCM 16-bit, 44100 Hz,
+// mono, peak ~0.85 naap kar verify kiya).
+// Ilaaj: har baar naya player banao, bajne ke baad use hata do.
+// Naya player hamesha shuru se bajta hai, replay wala jhanjhat hi
+// nahi rehta. expo-audio SDK 58 types se verify: createAudioPlayer,
+// player.play(), player.remove(), playbackStatusUpdate event me
+// didJustFinish (Audio.types.d.ts).
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
+import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 
 export type SoundName =
   | 'booking'
@@ -39,42 +42,34 @@ const SOURCES: Record<SoundName, number> = {
 const KEY = 'm7.sound_on';
 let soundOn = true;
 let loaded = false;
-const players = new Map<SoundName, AudioPlayer>();
-
-function getPlayer(name: SoundName): AudioPlayer {
-  let player = players.get(name);
-  if (!player) {
-    player = createAudioPlayer(SOURCES[name]);
-    player.volume = 1;
-    players.set(name, player);
-  }
-  return player;
-}
+let loading: Promise<void> | null = null;
 
 async function ensureLoaded(): Promise<void> {
   if (loaded) return;
-  loaded = true;
+  if (loading) return loading;
+  loading = (async () => {
+    try {
+      const saved = await AsyncStorage.getItem(KEY);
+      if (saved === 'off') soundOn = false;
+      if (saved === 'on') soundOn = true;
+    } catch (e) {
+      console.warn('[sound] choice padhna fail, default ON', e);
+    }
+    try {
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        interruptionMode: 'mixWithOthers',
+        shouldPlayInBackground: false,
+      });
+    } catch (e) {
+      console.warn('[sound] audio mode set fail', e);
+    }
+    loaded = true;
+  })();
   try {
-    const saved = await AsyncStorage.getItem(KEY);
-    if (saved === 'off') soundOn = false;
-    if (saved === 'on') soundOn = true;
-  } catch {
-    // Default ON, web jaisa.
-  }
-  try {
-    await setAudioModeAsync({
-      playsInSilentMode: true,
-      interruptionMode: 'mixWithOthers',
-      shouldPlayInBackground: false,
-    });
-  } catch {
-    // ignore
-  }
-  // Saare player pehle se bana lo taaki pehli baar bhi turant baje.
-  try {
-    (Object.keys(SOURCES) as SoundName[]).forEach(getPlayer);
-  } catch {
-    // ignore
+    await loading;
+  } finally {
+    loading = null;
   }
 }
 
@@ -88,8 +83,8 @@ export async function setSoundOn(on: boolean): Promise<void> {
   loaded = true;
   try {
     await AsyncStorage.setItem(KEY, on ? 'on' : 'off');
-  } catch {
-    // ignore
+  } catch (e) {
+    console.warn('[sound] choice save fail', e);
   }
   if (on) void playSound('success', true);
 }
@@ -98,17 +93,31 @@ export async function playSound(name: SoundName, force = false): Promise<void> {
   try {
     await ensureLoaded();
     if (!soundOn && !force) return;
-    const player = getPlayer(name);
+    // Har baar naya player — yahi replay bug ka ilaaj hai.
+    const player = createAudioPlayer(SOURCES[name]);
     player.volume = 1;
-    // Dobara bajane ke liye shuru par le jao, lekin seek fail ho
-    // (player abhi load ho raha ho) tab bhi play zaroor chalao.
+    let removed = false;
+    const cleanup = () => {
+      if (removed) return;
+      removed = true;
+      try {
+        player.remove();
+      } catch (e) {
+        console.warn('[sound] player remove fail', name, e);
+      }
+    };
     try {
-      if (player.isLoaded) await player.seekTo(0);
-    } catch {
-      // ignore — play phir bhi chalega
+      player.addListener('playbackStatusUpdate', (status) => {
+        if (status.didJustFinish) cleanup();
+      });
+    } catch (e) {
+      console.warn('[sound] status listener fail', name, e);
     }
+    // Safety: didJustFinish na aaye to bhi player atka na rahe.
+    setTimeout(cleanup, 4000);
     player.play();
-  } catch {
-    // Sound fail ho to UI kabhi na ruke (web niyam).
+  } catch (e) {
+    // Sound fail ho to UI kabhi na ruke, par chupke se niglo mat.
+    console.warn('[sound] play fail', name, e);
   }
 }

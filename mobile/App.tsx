@@ -20,6 +20,7 @@ import {
   type BottomTabBarProps,
 } from '@react-navigation/bottom-tabs';
 import { NavigationContainer } from '@react-navigation/native';
+import { useQuery } from '@tanstack/react-query';
 import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useRef, useState } from 'react';
@@ -37,14 +38,15 @@ import {
 } from 'react-native-safe-area-context';
 
 import { SessionProvider, useSession } from './src/auth/session';
-import { persister, queryClient } from './src/cache/queryClient';
+import { api, type BookingItem } from './src/api/client';
+import { persister, queryClient, queryKeys } from './src/cache/queryClient';
 import { Gradient, GRADIENTS } from './src/components/Gradient';
 import { ToastProvider } from './src/components/Toast';
 import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
 import { I18nProvider, useI18n } from './src/i18n';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
-import { BookingsScreen } from './src/screens/BookingsScreen';
+import { BookingDetailScreen, BookingsScreen } from './src/screens/BookingsScreen';
 import { HomeScreen } from './src/screens/HomeScreen';
 import { DhachaScreen } from './src/components/DhachaScreen';
 import { LeadsScreen } from './src/screens/LeadsScreen';
@@ -292,7 +294,10 @@ function LightningTabBar({
   );
 }
 
-type Detail = { titleKey: string; noteKey?: string; titleVars?: Record<string, string> };
+type Detail =
+  | { kind: 'placeholder'; titleKey: string; noteKey?: string; titleVars?: Record<string, string> }
+  | { kind: 'notifications'; titleKey: string }
+  | { kind: 'booking'; titleKey: string; bookingId: number };
 
 export default function App() {
   const [fontsLoaded] = useFonts({
@@ -339,11 +344,13 @@ function HeaderIconButton({
   icon,
   label,
   kind,
+  badge,
   onPress,
 }: {
   icon: IconName;
   label: string;
   kind: 'gear' | 'bell';
+  badge?: number;
   onPress: () => void;
 }) {
   const v = useRef(new Animated.Value(0)).current;
@@ -377,6 +384,11 @@ function HeaderIconButton({
       <Animated.View style={{ transform: [{ rotate }, { scale }] }}>
         <Ionicons name={icon} size={20} color="#1D6FD1" />
       </Animated.View>
+      {badge && badge > 0 ? (
+        <View style={styles.bellBadge}>
+          <Text style={styles.bellBadgeText}>{badge > 99 ? '99+' : badge}</Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 }
@@ -415,8 +427,98 @@ function Shell() {
   // Bottom nav hamesha dikhta hai, web dashboard ki tarah.
   const [detail, setDetail] = useState<Detail | null>(null);
   const insets = useSafeAreaInsets();
+  const navRef = useRef<{ navigate: (name: string) => void } | null>(null);
+
+  // Bell badge — halka endpoint, 30 second me taza (web poll jaisa).
+  const badgeQ = useQuery({
+    queryKey: queryKeys.notificationsBadge,
+    queryFn: api.notificationsBadge,
+    refetchInterval: 30_000,
+  });
+  // Login ke baad saare tabs ka data pehle se la lo — pehla tab
+  // switch bhi turant, cache se. Notifications sabse pehle.
+  useEffect(() => {
+    void queryClient.prefetchInfiniteQuery({
+      queryKey: queryKeys.notifications,
+      queryFn: ({ pageParam }: { pageParam: number }) =>
+        api.notifications(30, pageParam),
+      initialPageParam: 0,
+      getNextPageParam: (last) =>
+        last.has_more ? last.offset + last.items.length : undefined,
+    });
+    void queryClient.prefetchQuery({ queryKey: queryKeys.home, queryFn: api.home });
+    void queryClient.prefetchQuery({
+      queryKey: queryKeys.bookings(
+        `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`,
+      ),
+      queryFn: () => api.bookings(),
+    });
+    void queryClient.prefetchQuery({
+      queryKey: queryKeys.approvals,
+      queryFn: api.approvals,
+    });
+    void queryClient.prefetchQuery({ queryKey: queryKeys.leads, queryFn: api.leads });
+  }, []);
+  // Naya notification aaye to uske type ki awaaz — refetch par naye
+  // id ka pata lagakar, purane par dobara kabhi nahi. Pehli list
+  // par awaaz nahi (wo purane hain).
+  const seenNotifIds = useRef<Set<number> | null>(null);
+  const notifQ = useQuery({
+    queryKey: ['notifications', 'watch'] as const,
+    queryFn: () => api.notifications(30, 0),
+    refetchInterval: 30_000,
+  });
+  useEffect(() => {
+    const items = notifQ.data?.items;
+    if (!items) return;
+    if (seenNotifIds.current === null) {
+      seenNotifIds.current = new Set(items.map((n) => n.id));
+      return;
+    }
+    const fresh = items.filter((n) => !seenNotifIds.current?.has(n.id));
+    fresh.forEach((n) => seenNotifIds.current?.add(n.id));
+    if (fresh.length) {
+      const type = fresh[0].type;
+      const sound =
+        type === 'booking'
+          ? 'booking'
+          : type === 'approval'
+            ? 'approval'
+            : type === 'handoff'
+              ? 'handoff'
+              : type === 'lead'
+                ? 'order'
+                : 'report';
+      void playSound(sound);
+    }
+  }, [notifQ.data]);
+
+  const openTab = (tab: string) => {
+    setDetail(null);
+    navRef.current?.navigate(tab);
+  };
+  const openMore = (titleKey: string) =>
+    setDetail({
+      kind: 'placeholder',
+      titleKey,
+      noteKey: titleKey === 'nav.settings' ? 'app.settings_note' : 'app.layout_note',
+      titleVars: { title: t(titleKey) },
+    });
+  const openBooking = (booking: BookingItem) =>
+    setDetail({ kind: 'booking', titleKey: 'nav.bookings', bookingId: booking.id });
+  const openNotifLink = (link: string) => {
+    if (link.includes('/approvals')) openTab('Approvals');
+    else if (link.includes('/bookings')) openTab('Bookings');
+    else if (link.includes('/leads')) openTab('Leads');
+    else if (link.includes('/handoffs')) openMore('more.handoffs');
+    else if (link.includes('/documents')) openMore('more.documents');
+    else if (link.includes('/services')) openMore('nav.services');
+    else if (link.includes('/report')) openMore('more.report');
+    else if (link.includes('/settings')) openMore('nav.settings');
+    else openTab('Home');
+  };
   return (
-        <NavigationContainer>
+        <NavigationContainer ref={navRef as never}>
           <StatusBar style="dark" />
           <Tab.Navigator
             tabBar={(props) => (
@@ -445,13 +547,16 @@ function Shell() {
                       icon="settings-outline"
                       kind="gear"
                       label={t('nav.settings')}
-                      onPress={() => setDetail({ titleKey: 'nav.settings', noteKey: 'app.settings_note' })}
+                      onPress={() => openMore('nav.settings')}
                     />
                     <HeaderIconButton
                       icon="notifications-outline"
                       kind="bell"
                       label={t('nav.notifications')}
-                      onPress={() => setDetail({ titleKey: 'nav.notifications' })}
+                      badge={badgeQ.data?.unread_count ?? 0}
+                      onPress={() =>
+                        setDetail({ kind: 'notifications', titleKey: 'nav.notifications' })
+                      }
                     />
                   </View>
                 </View>
@@ -460,20 +565,24 @@ function Shell() {
               freezeOnBlur: false,
             }}
           >
-            <Tab.Screen name="Home" component={HomeScreen} />
-            <Tab.Screen name="Bookings" component={BookingsScreen} />
+            <Tab.Screen name="Home">
+              {() => (
+                <HomeScreen
+                  onOpenTab={openTab}
+                  onOpenMore={openMore}
+                  onOpenBooking={openBooking}
+                />
+              )}
+            </Tab.Screen>
+            <Tab.Screen name="Bookings">
+              {() => <BookingsScreen onOpenBooking={openBooking} />}
+            </Tab.Screen>
             <Tab.Screen name="Approvals" component={ApprovalsScreen} />
             <Tab.Screen name="Leads" component={LeadsScreen} />
             <Tab.Screen name="More">
               {() => (
                 <MoreScreen
-                  onOpen={(item: MoreItem) =>
-                    setDetail({
-                      titleKey: item.titleKey,
-                      noteKey: item.key === 'settings' ? 'app.settings_note' : 'app.layout_note',
-                      titleVars: { title: t(item.titleKey) },
-                    })
-                  }
+                  onOpen={(item: MoreItem) => openMore(item.titleKey)}
                   onLogout={() => void signOut()}
                 />
               )}
@@ -498,9 +607,13 @@ function Shell() {
                 <Text style={styles.detailTitle}>{t(detail.titleKey)}</Text>
                 <View style={styles.detailSpacer} />
               </View>
-              <FxScreen key={detail.titleKey}>
-                {detail.titleKey === 'nav.notifications' ? (
-                  <NotificationsScreen />
+              <FxScreen
+                key={detail.kind === 'booking' ? `booking-${detail.bookingId}` : detail.titleKey}
+              >
+                {detail.kind === 'notifications' ? (
+                  <NotificationsScreen onOpenLink={openNotifLink} />
+                ) : detail.kind === 'booking' ? (
+                  <BookingDetailScreen bookingId={detail.bookingId} />
                 ) : (
                   <DhachaScreen
                     title={t(detail.titleKey)}
@@ -581,6 +694,21 @@ const styles = StyleSheet.create({
   },
   // Web hover/press background accent-soft #E0F2FE — tab wash wala rang.
   iconBtnPressed: { backgroundColor: colors.accentSoft },
+  bellBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -5,
+    minWidth: 19,
+    height: 19,
+    borderRadius: 10,
+    backgroundColor: '#DC2626',
+    borderWidth: 2,
+    borderColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  bellBadgeText: { color: '#fff', fontFamily: fonts.bodyBold, fontSize: 10.5 },
   iconBtnWash: {
     position: 'absolute',
     top: 0,
