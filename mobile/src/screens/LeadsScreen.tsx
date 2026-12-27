@@ -3,7 +3,7 @@
 // neeche Orders, badge wali note line.
 import { Ionicons } from '@expo/vector-icons';
 import { useQuery } from '@tanstack/react-query';
-import { Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../api/client';
 import { queryKeys } from '../cache/queryClient';
@@ -22,6 +22,7 @@ import {
   SectionHead,
   type BadgeKind,
 } from '../components/DataUi';
+import { FxButton } from '../components/FxButton';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
 
@@ -75,17 +76,18 @@ export function LeadsScreen() {
                     </View>
                     <View style={styles.side}>
                       <Badge kind={lead.score as BadgeKind} label={lead.score} />
-                      <Pressable
+                      {/* Tap ripple style (FAROS reel) */}
+                      <FxButton
+                        variant="tap"
                         onPress={() =>
                           void Linking.openURL(`https://wa.me/${phone}?text=${prefill}`)
                         }
-                        accessibilityRole="button"
                         accessibilityLabel={`${t('leads.open_whatsapp')} — ${lead.customer_name}`}
-                        style={({ pressed }) => [styles.waBtn, pressed && styles.pressed]}
+                        style={styles.waBtn}
                       >
                         <Ionicons name="logo-whatsapp" size={16} color="#075E54" />
                         <Text style={styles.waText}>{t('leads.open_whatsapp')}</Text>
-                      </Pressable>
+                      </FxButton>
                     </View>
                   </View>
                 </FxSlide>
@@ -159,7 +161,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    minHeight: 40,
+    minHeight: 44,
     paddingHorizontal: 12,
     borderRadius: 11,
     borderWidth: 1.5,
@@ -168,5 +170,4 @@ const styles = StyleSheet.create({
   },
   waText: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brandDeep },
   orderTotal: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
-  pressed: { backgroundColor: colors.accentSoft },
 });

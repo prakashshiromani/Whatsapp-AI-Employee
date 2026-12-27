@@ -32,6 +32,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
+import { FxButton } from '../components/FxButton';
 import { FxSlide } from '../components/fx';
 import { API_BASE_URL } from '../config';
 import { useI18n } from '../i18n';
@@ -78,6 +79,7 @@ export function LoginScreen({ notice }: { notice?: string }) {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [loginDone, setLoginDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focused, setFocused] = useState<'username' | 'password' | null>(null);
   const passwordRef = useRef<any>(null);
@@ -106,9 +108,11 @@ export function LoginScreen({ notice }: { notice?: string }) {
       return;
     }
     setBusy(true);
+    setLoginDone(false);
     setError(null);
     try {
-      await signIn(username, password);
+      // Tick wala success sirf tab, jab login asal me safal ho jaye.
+      await signIn(username, password, () => setLoginDone(true));
       setPassword('');
       void playSound('success');
     } catch (e) {
@@ -255,32 +259,43 @@ export function LoginScreen({ notice }: { notice?: string }) {
             </View>
             <Text style={styles.fieldHint}>{t('login.remember_app_hint')}</Text>
 
-            <Pressable
-              onPress={submit}
-              disabled={busy}
-              accessibilityRole="button"
-              accessibilityLabel={t('login.submit')}
-              accessibilityState={{ disabled: busy, busy }}
-              style={({ pressed }) => [pressed && styles.btnPressed]}
-            >
-              {/* Web .btn-primary: linear-gradient(135deg, #4DB2F0, #1D7FE0),
-                  shadow 0 4px 14px rgba(29,127,224,.30) */}
-              <LinearGradient
-                colors={['#4DB2F0', '#1D7FE0']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 1 }}
-                style={[styles.btn, busy && styles.btnBusy]}
-              >
-                {busy ? (
+            {/* Confirm/Success Transition style (FAROS reel, Prakash
+                27 Dec): login chalte waqt progress fill, asal safalta
+                par tick wala hara badlav. Rang web wala gradient hi
+                hai — .btn-primary linear-gradient(135deg, #4DB2F0,
+                #1D7FE0), shadow 0 4px 14px rgba(29,127,224,.30). */}
+            <View style={styles.btnShadow}>
+              <FxButton
+                variant="confirm"
+                state={loginDone ? 'success' : busy ? 'busy' : 'idle'}
+                onPress={submit}
+                disabled={busy}
+                accessibilityLabel={t('login.submit')}
+                style={styles.btn}
+                background={
+                  <LinearGradient
+                    colors={['#4DB2F0', '#1D7FE0']}
+                    start={{ x: 0, y: 0 }}
+                    end={{ x: 1, y: 1 }}
+                    style={StyleSheet.absoluteFill}
+                  />
+                }
+                busyContent={
                   <>
                     <ActivityIndicator color="#fff" size="small" />
                     <Text style={styles.btnText}>{t('login.logging_in')}</Text>
                   </>
-                ) : (
-                  <Text style={styles.btnText}>{t('login.submit')}</Text>
-                )}
-              </LinearGradient>
-            </Pressable>
+                }
+                successContent={
+                  <>
+                    <Ionicons name="checkmark-circle" size={22} color="#fff" />
+                    <Text style={styles.btnText}>{t('app.done')}</Text>
+                  </>
+                }
+              >
+                <Text style={styles.btnText}>{t('login.submit')}</Text>
+              </FxButton>
+            </View>
 
             {/* Web .login-hint */}
             <Text style={styles.hint}>{t('login.hint')}</Text>
@@ -480,6 +495,14 @@ const styles = StyleSheet.create({
     marginBottom: 18,
   },
   // Web .login .btn-primary: min-height 52, font 16, radius 14
+  btnShadow: {
+    borderRadius: 14,
+    shadowColor: colors.brand,
+    shadowOpacity: 0.3,
+    shadowRadius: 14,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
   btn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -489,14 +512,7 @@ const styles = StyleSheet.create({
     minHeight: 52,
     paddingVertical: 12,
     paddingHorizontal: 20,
-    shadowColor: colors.brand,
-    shadowOpacity: 0.3,
-    shadowRadius: 14,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 4,
   },
-  btnBusy: { opacity: 0.65 },
-  btnPressed: { transform: [{ scale: 0.96 }] },
   btnText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#fff' },
   // Web .login-hint: center, 12.5, line-height 1.55, margin 16 4 0
   hint: {

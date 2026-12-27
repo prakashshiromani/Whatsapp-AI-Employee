@@ -867,9 +867,37 @@ async def mobile_bookings(
         )
     ).all()
     items = [_booking_shape(a, c, s, st) for a, c, s, st in rows]
+    # Date chip count badge (Prakash, 27 Dec 2026): aaj se 7 din ka
+    # asal count, web chip jaisi hi ginati — saare status, test
+    # customer bahar, business_id server se. Pichhli date nahi.
+    today = datetime.now(tz).date()
+    strip_start, _ = _day_bounds(today, tz)
+    _, strip_end = _day_bounds(today + timedelta(days=6), tz)
+    strip_rows = (
+        await db.execute(
+            select(Appointment.starts_at).where(
+                Appointment.business_id == ctx.biz.id,
+                Appointment.starts_at >= strip_start,
+                Appointment.starts_at < strip_end,
+                Appointment.customer_id.notin_(test_customer_ids()),
+            )
+        )
+    ).scalars().all()
+    counts: dict[str, int] = {}
+    for starts_at in strip_rows:
+        key = starts_at.astimezone(tz).date().isoformat()
+        counts[key] = counts.get(key, 0) + 1
+    day_counts = [
+        {
+            "date": (today + timedelta(days=i)).isoformat(),
+            "count": counts.get((today + timedelta(days=i)).isoformat(), 0),
+        }
+        for i in range(7)
+    ]
     return ok_body(
         {
             "date": day.isoformat(),
+            "day_counts": day_counts,
             "items": items,
             "total": int(total),
             "limit": lim,

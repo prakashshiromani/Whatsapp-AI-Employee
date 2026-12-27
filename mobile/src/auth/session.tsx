@@ -34,7 +34,11 @@ export type SessionState =
 
 interface SessionApi {
   state: SessionState;
-  signIn: (username: string, password: string) => Promise<void>;
+  signIn: (
+    username: string,
+    password: string,
+    onAuthenticated?: () => void,
+  ) => Promise<void>;
   signOut: () => Promise<void>;
 }
 
@@ -95,12 +99,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [toSignedOut]);
 
-  const signIn = useCallback(async (username: string, password: string) => {
-    // Password sirf is call me rehta hai — log/cache/storage me kabhi nahi.
-    const pair = await apiLogin(username.trim(), password, 'Android app');
-    queryClient.clear();
-    setState({ status: 'signedIn', user: pair.user, business: pair.business });
-  }, []);
+  const signIn = useCallback(
+    async (username: string, password: string, onAuthenticated?: () => void) => {
+      // Password sirf is call me rehta hai — log/cache/storage me kabhi nahi.
+      const pair = await apiLogin(username.trim(), password, 'Android app');
+      // Login asal me safal ho chuka hai — button ka tick wala success
+      // badlav dikhne ke liye screen badalne se pehle chhota sa rukna.
+      onAuthenticated?.();
+      await new Promise((resolve) => setTimeout(resolve, 650));
+      queryClient.clear();
+      setState({ status: 'signedIn', user: pair.user, business: pair.business });
+    },
+    [],
+  );
 
   const signOut = useCallback(async () => {
     try {

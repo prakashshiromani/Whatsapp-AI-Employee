@@ -27,6 +27,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  BackHandler,
   Pressable,
   StyleSheet,
   Text,
@@ -423,9 +424,30 @@ function Shell() {
   const { t } = useI18n();
   const business = state.status === 'signedIn' ? state.business : null;
   const businessName = business?.name ?? 'WhatsApp AI OS';
-  // Bell / More item se khulne wali screen — tab bar ke upar, back ke saath.
-  // Bottom nav hamesha dikhta hai, web dashboard ki tarah.
-  const [detail, setDetail] = useState<Detail | null>(null);
+  // Bell / More item / Home shortcut se khulne wali andar ki screen —
+  // tab bar ke upar, back ke saath. Bottom nav hamesha dikhta hai,
+  // web dashboard ki tarah. Ek ke upar ek khule to stack banta hai,
+  // back dabane par ek-ek karke band hoti hai.
+  const [detailStack, setDetailStack] = useState<Detail[]>([]);
+  const detail = detailStack[detailStack.length - 1] ?? null;
+  const pushDetail = (d: Detail) =>
+    setDetailStack((stack) => [...stack, d]);
+  const popDetail = () => setDetailStack((stack) => stack.slice(0, -1));
+  const clearDetail = () => setDetailStack([]);
+
+  // Phone ka back button (Prakash, 27 Dec 2026): andar wali screen
+  // khuli ho to back wahi kare jo upar wala back arrow karta hai —
+  // screen band, pichhli jagah par wapas, app band NA ho. Koi andar
+  // wali screen na khuli ho to handler lagta hi nahi, back ka normal
+  // behaviour rehta hai. Login par ye Shell hai hi nahi.
+  useEffect(() => {
+    if (detailStack.length === 0) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      popDetail();
+      return true;
+    });
+    return () => sub.remove();
+  }, [detailStack.length]);
   const insets = useSafeAreaInsets();
   const navRef = useRef<{ navigate: (name: string) => void } | null>(null);
 
@@ -493,19 +515,35 @@ function Shell() {
     }
   }, [notifQ.data]);
 
+  // Web base.html ki fresh-chip: topbar ke neeche "Live · updated
+  // <time>", time asal last successful poll ka (web dashboard.js
+  // freshOk/freshFail jaisa). Yahan poll bell badge wala hai
+  // (30 second). 2 baar fail ho to chip amber stale ho jati hai,
+  // jhootha ticking time kabhi nahi.
+  const freshTime = badgeQ.dataUpdatedAt
+    ? new Date(badgeQ.dataUpdatedAt).toLocaleTimeString([], {
+        hour: 'numeric',
+        minute: '2-digit',
+      })
+    : '…';
+  const freshStale = badgeQ.isError && badgeQ.failureCount >= 2;
+  const freshLabel = freshStale
+    ? t('js.conn_stale', { time: freshTime })
+    : t('js.live_updated', { time: freshTime });
+
   const openTab = (tab: string) => {
-    setDetail(null);
+    clearDetail();
     navRef.current?.navigate(tab);
   };
   const openMore = (titleKey: string) =>
-    setDetail({
+    pushDetail({
       kind: 'placeholder',
       titleKey,
       noteKey: titleKey === 'nav.settings' ? 'app.settings_note' : 'app.layout_note',
       titleVars: { title: t(titleKey) },
     });
   const openBooking = (booking: BookingItem) =>
-    setDetail({ kind: 'booking', titleKey: 'nav.bookings', bookingId: booking.id });
+    pushDetail({ kind: 'booking', titleKey: 'nav.bookings', bookingId: booking.id });
   const openNotifLink = (link: string) => {
     if (link.includes('/approvals')) openTab('Approvals');
     else if (link.includes('/bookings')) openTab('Bookings');
@@ -522,10 +560,11 @@ function Shell() {
           <StatusBar style="dark" />
           <Tab.Navigator
             tabBar={(props) => (
-              <LightningTabBar {...props} onTabPress={() => setDetail(null)} />
+              <LightningTabBar {...props} onTabPress={clearDetail} />
             )}
             screenOptions={{
               header: () => (
+                <View style={styles.headerWrap}>
                 <View style={[styles.topbar, { paddingTop: 44 }]}>
                   <View style={styles.brandWrap}>
                     <View>
@@ -555,10 +594,27 @@ function Shell() {
                       label={t('nav.notifications')}
                       badge={badgeQ.data?.unread_count ?? 0}
                       onPress={() =>
-                        setDetail({ kind: 'notifications', titleKey: 'nav.notifications' })
+                        pushDetail({ kind: 'notifications', titleKey: 'nav.notifications' })
                       }
                     />
                   </View>
+                </View>
+                <View style={styles.freshRow}>
+                  <View
+                    style={[styles.freshChip, freshStale && styles.freshChipStale]}
+                    accessibilityRole="text"
+                    accessibilityLabel={freshLabel}
+                  >
+                    <View
+                      style={[styles.freshDot, freshStale && styles.freshDotStale]}
+                    />
+                    <Text
+                      style={[styles.freshText, freshStale && styles.freshTextStale]}
+                    >
+                      {freshLabel}
+                    </Text>
+                  </View>
+                </View>
                 </View>
               ),
               lazy: true,
@@ -597,7 +653,7 @@ function Shell() {
             >
               <View style={styles.detailHeader}>
                 <Pressable
-                  onPress={() => setDetail(null)}
+                  onPress={popDetail}
                   accessibilityRole="button"
                   accessibilityLabel="Back"
                   hitSlop={10}
@@ -630,6 +686,7 @@ function Shell() {
 const styles = StyleSheet.create({
   // Web topbar: avatar + business naam + AI pill, dahine gear phir bell,
   // dono 42px safed dabbe me (dashboard.css .topbar/.gear-btn/.bell).
+  headerWrap: { backgroundColor: colors.bg },
   topbar: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -640,6 +697,30 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 10,
   },
+  // Web dashboard.css .fresh-chip hu-bahu: safed pill, halki border,
+  // hara dot, 12px bold muted shabd; stale par amber.
+  freshRow: {
+    flexDirection: 'row',
+    paddingHorizontal: 16,
+    paddingTop: 8,
+    paddingBottom: 2,
+  },
+  freshChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    backgroundColor: colors.surface,
+    borderWidth: 1,
+    borderColor: colors.line,
+    borderRadius: 999,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+  },
+  freshChipStale: { backgroundColor: '#FFF7E6', borderColor: '#F2D5A0' },
+  freshDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: '#15803D' },
+  freshDotStale: { backgroundColor: '#D97706' },
+  freshText: { fontFamily: fonts.bodyBold, fontSize: 12, color: '#45698C' },
+  freshTextStale: { color: '#92400E' },
   brandWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatar: {
     width: 42,

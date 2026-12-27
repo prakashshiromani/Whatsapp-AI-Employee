@@ -23,6 +23,7 @@ import {
   SectionHead,
   timeParts,
 } from '../components/DataUi';
+import { FxButton } from '../components/FxButton';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
 
@@ -105,11 +106,35 @@ export function HomeScreen({
               </Text>
             </Pressable>
           ) : null}
+          {/* Web home.html: failed wali orange alert-line, click par
+              /dashboard/chat (Test Chat) khulta hai. Count asal
+              failed_jobs hai, 0 ho to strip hi nahi (web jaisa). */}
           {(today.failed_jobs ?? 0) > 0 ? (
-            <NoteLine
-              icon="alert-circle-outline"
-              text={`${today.failed_jobs}${t('home.failed_note_post')}`}
-            />
+            <>
+              <Pressable
+                onPress={() => onOpenMore('more.test_chat')}
+                accessibilityRole="button"
+                accessibilityLabel={t('home.alert_failed', {
+                  n: String(today.failed_jobs),
+                })}
+                style={({ pressed }) => [styles.alert, pressed && styles.pressed]}
+              >
+                <Text style={styles.alertText}>
+                  {t('home.alert_failed', { n: String(today.failed_jobs) })} ›
+                </Text>
+              </Pressable>
+              {/* Web ki note line Settings le jati hai — wahi yahan. */}
+              <Pressable
+                onPress={() => onOpenMore('nav.settings')}
+                accessibilityRole="button"
+                hitSlop={6}
+              >
+                <NoteLine
+                  icon="alert-circle-outline"
+                  text={`${today.failed_jobs}${t('home.failed_note_post')}`}
+                />
+              </Pressable>
+            </>
           ) : null}
 
           <FxSlide index={1}>
@@ -141,33 +166,48 @@ export function HomeScreen({
               <Ionicons name="chevron-forward" size={18} color={colors.muted} />
             </Pressable>
             <View style={styles.shortcuts}>
-              <Pressable
+              {/* Elastic press style (FAROS reel) */}
+              <FxButton
+                variant="elastic"
                 onPress={() => onOpenMore('nav.services')}
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.shortcut, pressed && styles.pressed]}
+                accessibilityLabel={t('home.change_price')}
+                outerStyle={styles.shortcutOuter}
+                style={styles.shortcut}
               >
                 <View style={styles.setIc}>
                   <Ionicons name="pricetag-outline" size={20} color={colors.brand} />
                 </View>
                 <Text style={styles.stripTitle}>{t('home.change_price')}</Text>
                 <Text style={styles.stripSub}>{t('app.services_word')}</Text>
-              </Pressable>
-              <Pressable
+              </FxButton>
+              {/* Elastic press style (FAROS reel) */}
+              <FxButton
+                variant="elastic"
                 onPress={() => onOpenMore('more.documents')}
-                accessibilityRole="button"
-                style={({ pressed }) => [styles.shortcut, pressed && styles.pressed]}
+                accessibilityLabel={t('home.add_document')}
+                outerStyle={styles.shortcutOuter}
+                style={styles.shortcut}
               >
                 <View style={styles.setIc}>
                   <Ionicons name="cloud-upload-outline" size={20} color={colors.brand} />
                 </View>
                 <Text style={styles.stripTitle}>{t('home.add_document')}</Text>
                 <Text style={styles.stripSub}>{t('home.upload_pdf')}</Text>
-              </Pressable>
+              </FxButton>
             </View>
           </FxSlide>
 
           <FxSlide index={2}>
-            <View style={styles.panel}>
+            {/* Poora collection card tap par Report khulta hai
+                (Prakash, 27 Dec) — wahi screen jo More ke Report
+                aur See report se khulti hai. Tap ripple se dabne
+                ka pata chalta hai. */}
+            <FxButton
+              variant="tap"
+              onPress={() => onOpenMore('more.report')}
+              accessibilityLabel={t('home.week_collection')}
+              style={styles.panel}
+            >
               <View style={styles.panelHead}>
                 <Text style={styles.panelTitle}>{t('home.week_collection')}</Text>
                 <Text style={styles.panelAmt}>
@@ -203,7 +243,7 @@ export function HomeScreen({
                   </View>
                 ))}
               </View>
-            </View>
+            </FxButton>
           </FxSlide>
 
           <SectionHead
@@ -223,10 +263,11 @@ export function HomeScreen({
                 />
               ))}
               {moreCount > 0 ? (
-                <Pressable
+                <FxButton
+                  variant="tap"
                   onPress={() => onOpenTab('Bookings')}
-                  accessibilityRole="button"
-                  style={({ pressed }) => [styles.moreRow, pressed && styles.pressed]}
+                  accessibilityLabel={t('home.see_all')}
+                  style={styles.moreRow}
                 >
                   <Text style={styles.moreText}>
                     {t('home.more_today', {
@@ -235,7 +276,7 @@ export function HomeScreen({
                     })}
                   </Text>
                   <Text style={styles.moreGo}>{t('home.see_all')} ›</Text>
-                </Pressable>
+                </FxButton>
               ) : null}
             </View>
           ) : (
@@ -417,6 +458,7 @@ const styles = StyleSheet.create({
   stripTitle: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandInk },
   stripSub: { fontFamily: fonts.body, fontSize: 12.5, color: '#45698C', marginTop: 1 },
   shortcuts: { flexDirection: 'row', gap: 10 },
+  shortcutOuter: { flex: 1 },
   shortcut: {
     flex: 1,
     backgroundColor: colors.surface,

@@ -1,4 +1,7 @@
-// Bookings — web bookings.html jaisa: upar din wale chips, sections
+// Bookings — web bookings.html jaisa: upar din wale chips (Prakash
+// ka faisla 27 Dec: strip hamesha aaj se shuru, kul 7 din, pichhli
+// date ek bhi nahi; chip ke upar kone par web jaisa count badge),
+// sections
 // (Needs update / Upcoming / Earlier), row tap par detail.
 // Detail me poora phone number, Call (tel:) aur WhatsApp (wa.me)
 // asal linking. Complete/Change time/Cancel/No-show/Undo Step 4 ke
@@ -31,6 +34,7 @@ import {
   SectionHead,
   timeParts,
 } from '../components/DataUi';
+import { FxButton } from '../components/FxButton';
 import { Gradient, GRADIENTS } from '../components/Gradient';
 import { useI18n } from '../i18n';
 import { colors, fonts, radius } from '../theme';
@@ -77,7 +81,11 @@ export function BookingsScreen({
     ].filter((s) => s.items.length > 0);
   }, [items, isToday, t]);
 
-  const chips = Array.from({ length: 14 }, (_, i) => i - 3);
+  // Aaj se 7 din — pehla chip Today, pichhli date kabhi nahi.
+  const chips = Array.from({ length: 7 }, (_, i) => i);
+  const dayCounts = new Map(
+    (q.data?.day_counts ?? []).map((d) => [d.date, d.count]),
+  );
 
   return (
     <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
@@ -110,21 +118,43 @@ export function BookingsScreen({
               </Text>
             </>
           );
+          const count = dayCounts.get(day) ?? 0;
           return (
             <Pressable
               key={day}
               onPress={() => setSel(day)}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
-              accessibilityLabel={day}
+              accessibilityLabel={
+                count > 0 ? `${day}, ${count} ${t('app.bookings_word')}` : day
+              }
             >
-              {active ? (
-                <Gradient colors={GRADIENTS.primary} style={styles.chip}>
-                  {chip}
-                </Gradient>
-              ) : (
-                <View style={[styles.chip, styles.chipOff]}>{chip}</View>
-              )}
+              <View style={styles.chipWrap}>
+                {active ? (
+                  <Gradient colors={GRADIENTS.primary} style={styles.chip}>
+                    {chip}
+                  </Gradient>
+                ) : (
+                  <View style={[styles.chip, styles.chipOff]}>{chip}</View>
+                )}
+                {/* Web .bk-chip-count: upar daahine kone par badge,
+                    active chip par safed badge neele akshar ke saath */}
+                {count > 0 ? (
+                  <View
+                    style={[styles.chipCount, active && styles.chipCountOn]}
+                    pointerEvents="none"
+                  >
+                    <Text
+                      style={[
+                        styles.chipCountText,
+                        active && styles.chipCountTextOn,
+                      ]}
+                    >
+                      {count}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
             </Pressable>
           );
         })}
@@ -208,25 +238,28 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
               last
             />
           </View>
+          {/* Tap ripple style (FAROS reel): lehar button ke andar hi */}
           <View style={styles.contactRow}>
-            <Pressable
+            <FxButton
+              variant="tap"
               onPress={() => void Linking.openURL(`https://wa.me/${phone}`)}
-              accessibilityRole="button"
               accessibilityLabel={t('bookings.whatsapp_open')}
-              style={({ pressed }) => [styles.contactBtn, pressed && styles.pressed]}
+              outerStyle={styles.contactOuter}
+              style={styles.contactBtn}
             >
               <Ionicons name="logo-whatsapp" size={19} color="#075E54" />
               <Text style={styles.contactText}>{t('bookings.whatsapp_open')}</Text>
-            </Pressable>
-            <Pressable
+            </FxButton>
+            <FxButton
+              variant="tap"
               onPress={() => void Linking.openURL(`tel:+${phone}`)}
-              accessibilityRole="button"
               accessibilityLabel={t('bookings.call')}
-              style={({ pressed }) => [styles.contactBtn, pressed && styles.pressed]}
+              outerStyle={styles.contactOuter}
+              style={styles.contactBtn}
             >
               <Ionicons name="call-outline" size={19} color={colors.brandDeep} />
               <Text style={styles.contactText}>{t('bookings.call')}</Text>
-            </Pressable>
+            </FxButton>
           </View>
           <NoteLine text={t('app.actions_next_step')} />
         </>
@@ -262,7 +295,8 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   todayPillText: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brandDeep },
-  strip: { gap: 8, paddingVertical: 2 },
+  strip: { gap: 8, paddingTop: 8, paddingBottom: 4, paddingHorizontal: 4 },
+  chipWrap: { position: 'relative' },
   chip: {
     width: 56,
     minHeight: 62,
@@ -280,6 +314,25 @@ const styles = StyleSheet.create({
   chipDow: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
   chipNum: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk },
   chipTextOn: { color: '#fff' },
+  // Web .bk-chip-count hu-bahu: top -6, right -4, min 19x19,
+  // radius 999, brand bg, safed 11 bold, 2px surface-2 border.
+  chipCount: {
+    position: 'absolute',
+    top: -6,
+    right: -4,
+    minWidth: 19,
+    height: 19,
+    paddingHorizontal: 5,
+    borderRadius: 999,
+    backgroundColor: colors.brand,
+    borderWidth: 2,
+    borderColor: colors.surface2,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  chipCountOn: { backgroundColor: '#fff', borderColor: colors.brand },
+  chipCountText: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#fff' },
+  chipCountTextOn: { color: colors.brandDeep },
   secSub: { fontFamily: fonts.body, fontSize: 12.5, color: '#B45309', marginBottom: 8 },
   rows: {
     backgroundColor: colors.surface,
@@ -311,6 +364,7 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   contactRow: { flexDirection: 'row', gap: 10 },
+  contactOuter: { flex: 1 },
   contactBtn: {
     flex: 1,
     flexDirection: 'row',

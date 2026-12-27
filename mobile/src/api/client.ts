@@ -328,7 +328,14 @@ export const api = {
     if (date) q.set('date', date);
     if (status) q.set('status', status);
     const s = q.toString();
-    return apiRequest<Page<BookingItem> & { date: string }>(
+    return apiRequest<
+      Page<BookingItem> & {
+        date: string;
+        // Aaj se 7 din ke chip count; purane live backend par ye
+        // field nahi hoga, tab badge bas nahi dikhega, crash nahi.
+        day_counts?: { date: string; count: number }[];
+      }
+    >(
       `/bookings${s ? `?${s}` : ''}`,
     );
   },

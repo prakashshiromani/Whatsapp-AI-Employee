@@ -556,6 +556,16 @@ def test_bookings_isolation_pagination_error():
             assert resp.status_code == 200, resp.text[:300]
             data = resp.json()["data"]
             assert data["total"] == 3  # client ka business_id ignore
+            # Chip count badge: aaj se 7 din, pichhli date nahi,
+            # doosre business ki booking count me nahi aati.
+            from datetime import date as _date, timedelta as _td
+            dc = data["day_counts"]
+            assert len(dc) == 7
+            assert dc[0] == {"date": ids["today"], "count": 3}
+            assert [d["count"] for d in dc[1:]] == [0] * 6
+            assert dc[6]["date"] == (
+                _date.fromisoformat(ids["today"]) + _td(days=6)
+            ).isoformat()
             assert data["limit"] == 100  # 500 maanga, 100 par kata
             assert data["has_more"] is False
             # Faisla (Prakash, 27 Dec 2026): poora number dikhega.

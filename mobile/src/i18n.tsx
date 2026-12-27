@@ -429,6 +429,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "home.price_note_post": {"hinglish": " Price {item} me badlo — AI turant naya price bolega. PDF padhne ke baad uski jaankari jawab me aayegi.", "english": " Change the price in {item} — the AI quotes the new price at once. Once a PDF is read, its details appear in replies.", "hindi": " कीमत {item} में बदलें — AI तुरंत नई कीमत बताएगा। PDF पढ़ने के बाद उसकी जानकारी जवाबों में आएगी।"},
   "home.alert_approval": {"hinglish": "{n} discount approval baaki hai", "english": "{n} discount approvals pending", "hindi": "{n} डिस्काउंट मंज़ूरी बाकी है"},
   "home.alert_failed": {"hinglish": "{n} message fail hue — dobara bhejo", "english": "{n} messages failed — resend them", "hindi": "{n} मैसेज फेल हुए — दोबारा भेजें"},
+  "js.live_updated": {"hinglish": "Live · {time} updated", "english": "Live · updated {time}", "hindi": "Live · {time} अपडेट हुआ"},
+  "js.conn_stale": {"hinglish": "Connection ruka hai — last update {time}", "english": "Connection paused — last update {time}", "hindi": "कनेक्शन रुका है — आख़िरी अपडेट {time}"},
+  "js.login_again": {"hinglish": "Login dobara karo", "english": "Please log in again", "hindi": "दोबारा लॉगिन करें"},
   "home.failed_note_post": {"hinglish": " message fail hue hain — Settings dekhein, wahan se Chat par dobara bhejne ka button milega.", "english": " message(s) failed to send — open Settings, the resend button is on the Chat page.", "hindi": " संदेश नहीं गए — सेटिंग्स देखें, फिर से भेजने का बटन चैट पेज पर है।"},
   "home.delta_same": {"hinglish": "Kal jitni hi", "english": "Same as yesterday", "hindi": "कल जितनी ही"},
   "report.delta_yesterday": {"hinglish": "{delta} kal se", "english": "{delta} vs yesterday", "hindi": "{delta} कल से"},
@@ -515,6 +518,7 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "app.bookings_word": {"hinglish": "bookings", "english": "bookings", "hindi": "बुकिंग"},
   "app.services_word": {"hinglish": "Services & Price", "english": "Services & Price", "hindi": "सेवाएँ और कीमत"},
   "app.expires_in": {"hinglish": "Expire hoga: {when}", "english": "Expires: {when}", "hindi": "समय खत्म होगा: {when}"},
+  "app.done": {"hinglish": "Ho gaya", "english": "Done", "hindi": "हो गया"},
   "logout.confirm": {
     "hinglish": "Logout kar dein? Dobara login karna padega.",
     "english": "Log out? You will need to log in again.",
