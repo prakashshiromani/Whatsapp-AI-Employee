@@ -822,6 +822,34 @@ async def execute_tool(
         return {"ok": False, "error_class": "unknown", "message": "Internal tool error"}
 
 
+# tool_calls.error_class par DB check constraint hai
+# (ck_tool_calls_error_class) — sirf ye values ja sakti hain.
+_LOG_ERROR_CLASSES = frozenset({
+    "timeout", "provider_5xx", "validation", "slot_taken",
+    "grounding_block", "rate_limited", "unknown",
+})
+# Return-value wale naam jo log me allowed nahi hain; nodes inhi
+# naamo par branch karte hain, isliye return kabhi nahi badalta —
+# sirf log row ka naam map hota hai.
+_LOG_ERROR_CLASS_MAP = {
+    "horizon_exceeded": "validation",
+    "past_date": "validation",
+}
+
+
+def _log_error_class(error_class: str | None) -> str | None:
+    """Log row ke liye constraint-safe error_class.
+
+    Allowed naam waisa hi; horizon_exceeded/past_date -> validation;
+    baaki sab (db_error samet) -> unknown. None (status ok) -> None.
+    Ye sirf _log_tool_call ke andar lagta hai — tool ke return
+    dict ka error_class kabhi nahi badalta.
+    """
+    if error_class is None or error_class in _LOG_ERROR_CLASSES:
+        return error_class
+    return _LOG_ERROR_CLASS_MAP.get(error_class, "unknown")
+
+
 async def _log_tool_call(
     ctx: ToolContext,
     *,
@@ -836,6 +864,7 @@ async def _log_tool_call(
     expected_state: dict[str, Any] | None = None,
     actual_state: dict[str, Any] | None = None,
 ) -> None:
+    error_class = _log_error_class(error_class)
     row = ToolCall(
         conversation_id=ctx.conversation_id,
         run_id=ctx.run_id,

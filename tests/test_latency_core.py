@@ -70,7 +70,7 @@ def test_memory_send_ke_baad_likhti_hai():
     ready_to_send = claimed.split("llm reply ready", 1)[1].split(
         "reply send ok", 1
     )[0]
-    assert ready_to_send.count("_refresh_rows(db, biz, cust, conv, msg)") == 1
+    assert ready_to_send.count("_refresh_rows(db, cust, conv)") == 1
     assert "UPDATE jobs SET updated_at" not in ready_to_send
     assert "already_fresh=True" in ready_to_send
 

@@ -27,6 +27,16 @@
       </label>
       {% endfor %}
     </div>
+    <div class="type-block">
+      <b>{{ t('settings.audience') }}</b>
+      <span class="type-sub">{{ t('settings.audience_sub') }}</span>
+      <span class="type-chips">
+        <label class="chip{% if audience == 'mens' %} active{% endif %}"><input type="radio" name="audience" value="mens" {% if audience == 'mens' %}checked{% endif %}>{{ t('settings.audience_mens') }}</label>
+        <label class="chip{% if audience == 'womens' %} active{% endif %}"><input type="radio" name="audience" value="womens" {% if audience == 'womens' %}checked{% endif %}>{{ t('settings.audience_womens') }}</label>
+        <label class="chip{% if audience == 'both' %} active{% endif %}"><input type="radio" name="audience" value="both" {% if audience == 'both' %}checked{% endif %}>{{ t('settings.audience_both') }}</label>
+        <label class="chip{% if not audience %} active{% endif %}"><input type="radio" name="audience" value="" {% if not audience %}checked{% endif %}>{{ t('settings.audience_unset') }}</label>
+      </span>
+    </div>
     <div class="ob-note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4M12 8h.01"/></svg><span>{{ t('onboarding.step1_note') }}</span></div>
     <p class="field-hint" data-type-hint>{{ t('onboarding.pick_type_hint') }}</p>
     <button class="btn-primary btn-block ob-next" type="submit" data-type-next>{{ t('onboarding.next') }}</button>

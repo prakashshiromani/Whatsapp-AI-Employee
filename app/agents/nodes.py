@@ -16,6 +16,12 @@ from app.agents.state import MAX_TOOL_LOOPS, AgentState
 from app.channels.whatsapp import build_slot_row_id, parse_service_row_id, parse_slot_row_id
 from app.db.models import Appointment, Business, Customer, Handoff, Lead, Order, OrderItem, Service, Staff
 from app.services.approval import is_discount_withdrawal
+from app.services.audience_core import (
+    audience_from_settings,
+    audience_reply_key,
+    detect_audience_question,
+    is_availability_question,
+)
 from app.providers.llm import AllProvidersFailedError, LLMProvider
 from app.services.booking import (
     BookingError,
@@ -711,6 +717,52 @@ async def _create_unknown_price_handoff(
         )
     )
     await ctx.db.flush()
+    return True
+
+
+async def _create_unknown_fact_handoff(ctx: ToolContext, question: str) -> bool:
+    """Unknown-fact sawal ka handoff BINA conversation pause kiye.
+
+    26 Dec 2026: "girls ka haircut hota hai kya" par bot ne bina
+    data haan bol diya tha. Ab data me jawab na ho to Handoff row
+    banta hai (reason rag_miss — maujooda DB check me hai, migration
+    nahi chahiye), owner alert jata hai, par booking baat-cheet
+    chalti rehti hai. Dedup: wahi sawal ka open row ho to naya nahi.
+    Returns True jab naya row bana.
+    """
+    summary = f"Unknown-fact sawal: {question[:180]}"
+    existing = (
+        await ctx.db.execute(
+            select(Handoff).where(
+                Handoff.conversation_id == ctx.conversation_id,
+                Handoff.reason == "rag_miss",
+                Handoff.status == "open",
+            )
+        )
+    ).scalars().all()
+    for h in existing:
+        if question.strip().lower() in (h.summary or "").lower():
+            return False
+    ctx.db.add(
+        Handoff(
+            conversation_id=ctx.conversation_id,
+            reason="rag_miss",
+            summary=summary,
+            status="open",
+        )
+    )
+    await ctx.db.flush()
+    _biz = await ctx.db.get(Business, ctx.business_id)
+    if _biz is not None:
+        from app.services.approval import record_owner_alert
+
+        await record_owner_alert(
+            ctx.db,
+            business=_biz,
+            kind="handoff",
+            details={"summary": summary},
+            customer_id=ctx.customer_id,
+        )
     return True
 
 
@@ -8596,6 +8648,79 @@ async def _run_tool_loop(
                 "pending_offer": pending_offer,
                 "handoff": True,
                 "handoff_reason": "unknown_price",
+                "llm_usage": llm_usage,
+            }
+
+        # Audience / unknown-fact guard (26 Dec 2026 incident), LLM
+        # loop se PEHLE: ladies/gents sawal ka jawab sirf
+        # settings["audience"] fact se; unset ho ya facility sawal
+        # ka jawab data me na ho to partial handoff — bot andaze
+        # se haan/na kabhi nahi bolega. Known service ka availability
+        # sawal ("haircut hota hai kya") yahan nahi rukta, upar wale
+        # sach wale raaste use sambhal chuke hote hain.
+        _aud_side = detect_audience_question(text_low)
+        _unknown_fact = _aud_side is not None or (
+            is_availability_question(text_low)
+            and svc_id_guard is None
+            and not state.get("detected_service_ids")
+            and not price_word
+            and not skip_guard
+            and _specific_service_ask
+        )
+        if _unknown_fact:
+            _reply_key = None
+            if _aud_side is not None:
+                _settings_row = (
+                    await ctx.db.execute(
+                        select(Business.settings).where(
+                            Business.id == ctx.business_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                _reply_key = audience_reply_key(
+                    audience_from_settings(_settings_row), _aud_side
+                )
+            if _reply_key is not None:
+                _aud_reply = _lt(_lang(state), _reply_key)
+                return {
+                    "reply": _aud_reply,
+                    "reply_kind": None,
+                    "pending_booking_service": None,
+                    "tools_ran": tools_ran,
+                    "tool_outputs": tool_outputs + [_aud_reply],
+                    "price_outputs": price_outputs + [_aud_reply],
+                    "kb_sources": kb_sources,
+                    "kb_price_amounts": kb_price_amounts,
+                    "tool_events": tool_events,
+                    "writes_attempted": writes_attempted,
+                    "changes_made": changes_made,
+                    "no_change_reason": no_change_reason,
+                    "pending_action": pending_action,
+                    "pending_offer": pending_offer,
+                    "handoff": handoff,
+                    "handoff_reason": handoff_reason,
+                    "llm_usage": llm_usage,
+                }
+            _question = (state.get("user_message") or "").strip()
+            _created = await _create_unknown_fact_handoff(ctx, _question)
+            _fact_reply = _lt(_lang(state), "unknown_fact_text")
+            return {
+                "reply": _fact_reply,
+                "reply_kind": None,
+                "pending_booking_service": None,
+                "tools_ran": tools_ran,
+                "tool_outputs": tool_outputs + [_fact_reply],
+                "price_outputs": price_outputs + [_fact_reply],
+                "kb_sources": kb_sources,
+                "kb_price_amounts": kb_price_amounts,
+                "tool_events": tool_events,
+                "writes_attempted": writes_attempted + (1 if _created else 0),
+                "changes_made": changes_made + (1 if _created else 0),
+                "no_change_reason": no_change_reason,
+                "pending_action": pending_action,
+                "pending_offer": pending_offer,
+                "handoff": True,
+                "handoff_reason": "rag_miss",
                 "llm_usage": llm_usage,
             }
 

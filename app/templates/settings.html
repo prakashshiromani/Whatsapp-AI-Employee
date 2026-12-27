@@ -39,6 +39,16 @@
       </span>
       <p class="type-note" data-type-note hidden>{{ t('settings.type_note', action=tpl.action_label, items=tpl.item_label) }}</p>
     </div>
+    <div class="type-block">
+      <b>{{ t('settings.audience') }}</b>
+      <span class="type-sub">{{ t('settings.audience_sub') }}</span>
+      <span class="type-chips">
+        <label class="chip{% if audience == 'mens' %} active{% endif %}"><input type="radio" name="audience" value="mens" {% if audience == 'mens' %}checked{% endif %} {% if not is_owner %}disabled{% endif %}>{{ t('settings.audience_mens') }}</label>
+        <label class="chip{% if audience == 'womens' %} active{% endif %}"><input type="radio" name="audience" value="womens" {% if audience == 'womens' %}checked{% endif %} {% if not is_owner %}disabled{% endif %}>{{ t('settings.audience_womens') }}</label>
+        <label class="chip{% if audience == 'both' %} active{% endif %}"><input type="radio" name="audience" value="both" {% if audience == 'both' %}checked{% endif %} {% if not is_owner %}disabled{% endif %}>{{ t('settings.audience_both') }}</label>
+        <label class="chip{% if not audience %} active{% endif %}"><input type="radio" name="audience" value="" {% if not audience %}checked{% endif %} {% if not is_owner %}disabled{% endif %}>{{ t('settings.audience_unset') }}</label>
+      </span>
+    </div>
   </div>
 
   <div class="set-sec" id="wa-connect"><b>{{ t('settings.wa_connection') }}</b></div>

@@ -105,6 +105,7 @@ from app.api.dashboard_step7 import (
     severity_label_key as _sec_sev_label_key,
 )
 from app.i18n import UI_LANGUAGES, make_t, normalize_lang, translate
+from app.services.audience_core import audience_from_settings
 from app.services.price_draft import (
     clear_rollback_if_doc,
     confirm_draft,
@@ -4396,6 +4397,7 @@ async def settings_page(
             # bhasha ui_languages + lang (ctx) se aati hai.
             "ui_languages": UI_LANGUAGES,
             "phone": settings.get("phone") or "",
+            "audience": audience_from_settings(settings) or "",
             "address": settings.get("address") or "",
             "hours_rows": hours_rows,
             # P1: "Hafte ka band din: Sunday" line ka data.
@@ -4459,6 +4461,7 @@ async def settings_save(
     phone: str = Form(default=""),
     address: str = Form(default=""),
     biz_type: str = Form(default="salon"),
+    audience: str | None = Form(default=None),
     discount_limit_inr: str = Form(default="500"),
     ai_enabled: str | None = Form(default=None),
     voice: str | None = Form(default=None),
@@ -4531,6 +4534,7 @@ async def settings_save(
                 "memory": bool(memory),
                 "discount_limit_inr": limit_val,
             },
+            audience=audience,
             notifications={
                 "approval_alert": bool(approval_alert),
                 "lead_alert": bool(lead_alert),
@@ -5361,6 +5365,7 @@ async def onboarding_page(
         nav="more",
         extra={
             "types": types,
+            "audience": audience_from_settings(biz.settings) or "",
             "msg": msg,
             "err": err,
             "draft_panel": draft_panel,
@@ -5408,6 +5413,7 @@ async def onboarding_finish(
 async def onboarding_type(
     request: Request,
     biz_type: str = Form(...),
+    audience: str | None = Form(default=None),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -5420,6 +5426,13 @@ async def onboarding_type(
     if biz_type not in TYPE_TEMPLATES:
         return RedirectResponse(url="/dashboard/onboarding", status_code=303)
     await set_business_type(payload=BusinessTypeRequest(type=biz_type), admin=admin, db=db)  # type: ignore[arg-type]
+    if audience is not None:
+        # Audience bhi yahin save: "" = unset, valid = set, galat
+        # value ignore (patch_business whitelist). Type save ke
+        # baad alag patch — dono ek hi settings dict sambhalte hain.
+        await patch_business(
+            payload=BusinessPatch(audience=audience), admin=admin, db=db
+        )
     return RedirectResponse(
         url="/dashboard/onboarding?msg=Type+save+ho+gaya.+Labels+badal+gaye+hain", status_code=303
     )

@@ -19,6 +19,10 @@ from sqlalchemy import select
 
 from app.agents.state import AgentState
 from app.db.models import Conversation, Handoff, Service
+from app.services.audience_core import (
+    detect_audience_question,
+    is_availability_question,
+)
 
 _CONFIRM_WORDS = frozenset(
     {
@@ -1092,6 +1096,19 @@ def classify_intent(
             return "booking"
         if _has_confirm(text) or any(h in text for h in _BOOKING_WORDS):
             return "booking"
+    # Audience / unknown-fact sawal (26 Dec 2026 incident: "girls ka
+    # haircut hota hai kya" par bot ne bina data haan bol diya tha).
+    # Pending-state blocks ke BAAD hai, isliye mid-booking confirm/
+    # cancel/revision aur approval-wait nahi tutta. Booking shabd
+    # saath ho to booking hi chalega (booking-intent audience gate
+    # v1 me nahi hai — spec me open decision). Jawab support guard
+    # data se dega, data na ho to handoff — LLM invent nahi karega.
+    if not any(h in text for h in _BOOKING_WORDS) and (
+        detect_audience_question(text) is not None
+        or is_availability_question(text)
+    ):
+        return "support"
+
     if any(h in text for h in _HANDOFF_HINTS):
         return "handoff"
 

@@ -206,51 +206,45 @@ async def staff_service_mapped_ids(
     Table na ho to to_regclass NULL deta hai aur hum None lauta
     dete hain — koi exception transaction ko kharab nahi karta.
     """
-    try:
-        exists = (
-            await session.execute(
-                text("SELECT to_regclass('staff_services') IS NOT NULL")
-            )
-        ).scalar()
-    except Exception:
-        return None
-    if not exists:
-        return None
+    # Latency pack 2: pehle to_regclass + COUNT + JOIN = 3 Neon
+    # chakkar the. Ab ek hi query: table na ho to to_regclass NULL
+    # aur baaki hisse chalte hi nahi (CASE guard); mapping khaali
+    # ho to total=0 wali ek row; warna har mapped staff ki row.
     try:
         async with session.begin_nested():
-            total = (
-                await session.execute(
-                    text(
-                        "SELECT COUNT(*) FROM staff_services "
-                        "WHERE service_id = :sid"
-                    ),
-                    {"sid": int(service_id)},
-                )
-            ).scalar()
-            if not total:
-                return None
             rows = (
                 await session.execute(
                     text(
                         """
-                        SELECT ss.staff_id
-                        FROM staff_services ss
-                        JOIN staff s ON s.id = ss.staff_id
-                        WHERE ss.service_id = :sid
-                          AND s.business_id = :bid
-                          AND s.active = true
+                        SELECT total, staff_id FROM (
+                          SELECT COUNT(*) AS total, NULL::bigint AS staff_id
+                          FROM staff_services WHERE service_id = :sid
+                          UNION ALL
+                          SELECT NULL, ss.staff_id
+                          FROM staff_services ss
+                          JOIN staff s ON s.id = ss.staff_id
+                          WHERE ss.service_id = :sid
+                            AND s.business_id = :bid
+                            AND s.active = true
+                        ) q
+                        WHERE to_regclass('staff_services') IS NOT NULL
                         """
                     ),
                     {"sid": int(service_id), "bid": int(business_id)},
                 )
-            ).scalars().all()
+            ).all()
     except Exception:
         # Table hai par shape alag/adhura hai — booking engine
         # mapping ke bina bhi chale (purana behavior), crash kabhi
         # nahi. Savepoint rollback se bahari transaction saaf rehta
         # hai.
         return None
-    return {int(r) for r in rows}
+    if not rows:
+        return None
+    total = next((r[0] for r in rows if r[0] is not None), 0)
+    if not total:
+        return None
+    return {int(r[1]) for r in rows if r[1] is not None}
 
 
 async def staff_eligible_for_service(
@@ -284,6 +278,35 @@ async def _booked_intervals(
     return [(row[0], row[1]) for row in booked_rows.all()]
 
 
+async def _booked_intervals_all_staff(
+    session: AsyncSession, staff_ids: list[int], day_start: datetime, day_end: datetime
+) -> dict[int, list[tuple[datetime, datetime]]]:
+    """Latency pack 2: saare staff ke booked interval EK query me.
+
+    Pehle har staff ka alag Neon chakkar tha (3 staff = 3 query).
+    Sach wahi hai — confirmed appointments, wahi din-window.
+    """
+    if not staff_ids:
+        return {}
+    rows = await session.execute(
+        text(
+            """
+            SELECT staff_id, starts_at, ends_at
+            FROM appointments
+            WHERE staff_id = ANY(:staff_ids)
+              AND status = 'confirmed'
+              AND tstzrange(starts_at, ends_at) && tstzrange(:day_start, :day_end)
+            ORDER BY staff_id, starts_at
+            """
+        ),
+        {"staff_ids": [int(i) for i in staff_ids], "day_start": day_start, "day_end": day_end},
+    )
+    out: dict[int, list[tuple[datetime, datetime]]] = {}
+    for sid, starts, ends in rows.all():
+        out.setdefault(int(sid), []).append((starts, ends))
+    return out
+
+
 async def _slots_for_staff(
     session: AsyncSession,
     *,
@@ -292,6 +315,7 @@ async def _slots_for_staff(
     service: Service,
     target_date: date,
     now: datetime,
+    booked: list[tuple[datetime, datetime]] | None = None,
 ) -> dict:
     """One staff member's slot picture for a date (fit + breaks applied)."""
     parsed = parse_day_window(staff.working_hours, target_date, business.timezone)
@@ -306,7 +330,8 @@ async def _slots_for_staff(
             "slots": [],
         }
     day_start, day_end, breaks = parsed
-    booked = await _booked_intervals(session, staff.id, day_start, day_end)
+    if booked is None:
+        booked = await _booked_intervals(session, staff.id, day_start, day_end)
     bset = _booking_settings(business)
     slots = generate_slots(
         day_start,
@@ -418,8 +443,15 @@ async def check_slots_detailed(
       staff ke slots — bot sach bolkar sahi staff offer karega,
       chup-chaap switch kabhi nahi.
     """
-    business = await session.get(Business, business_id)
-    service = await session.get(Service, service_id)
+    # Latency pack 2: business+service ek JOIN query me (2 chakkar -> 1).
+    _bs = (
+        await session.execute(
+            select(Business, Service)
+            .join(Service, Service.id == int(service_id))
+            .where(Business.id == int(business_id))
+        )
+    ).first()
+    business, service = (_bs[0], _bs[1]) if _bs else (None, None)
     if not business or not service:
         raise NotFoundError("Business or service not found")
     if service.business_id != business_id:
@@ -537,6 +569,24 @@ async def check_slots_detailed(
 
     # P7: pictures sirf eligible staff ke — ineligible staff ke
     # slots slot_options/alternatives me kahin nahi aayenge.
+    # Latency pack 2: booked interval saare eligible staff ke ek
+    # query me; din-window pehle khule staff se (sabka window alag
+    # ho sakta hai, isliye sabse chauda window lekar har staff ko
+    # uske apne hisse diye jate hain — generate_slots window ke
+    # bahar ke interval khud nazarandaz karta hai).
+    _windows = [
+        parse_day_window(s.working_hours, target_date, business.timezone)
+        for s in eligible_rows
+    ]
+    _open = [w for w in _windows if w is not None]
+    _booked_map: dict[int, list[tuple[datetime, datetime]]] = {}
+    if _open:
+        _booked_map = await _booked_intervals_all_staff(
+            session,
+            [int(s.id) for s in eligible_rows],
+            min(w[0] for w in _open),
+            max(w[1] for w in _open),
+        )
     pictures = [
         await _slots_for_staff(
             session,
@@ -545,6 +595,7 @@ async def check_slots_detailed(
             service=service,
             target_date=target_date,
             now=now,
+            booked=_booked_map.get(int(s.id), []),
         )
         for s in eligible_rows
     ]
@@ -792,9 +843,17 @@ async def book_appointment(
             ):
                 raise BookingError("Idempotency key belongs to another customer")
 
-    service = await session.get(Service, service_id)
-    staff = await session.get(Staff, staff_id)
-    business = await session.get(Business, business_id)
+    # Latency pack 2: service+staff+business ek JOIN query me (3 -> 1).
+    _ssb = (
+        await session.execute(
+            select(Service, Staff, Business)
+            .select_from(Service)
+            .join(Staff, Staff.id == int(staff_id))
+            .join(Business, Business.id == int(business_id))
+            .where(Service.id == int(service_id))
+        )
+    ).first()
+    service, staff, business = (_ssb[0], _ssb[1], _ssb[2]) if _ssb else (None, None, None)
     if not service or not staff or not business or service.business_id != business_id or staff.business_id != business_id:
         raise NotFoundError("Service or staff not found for business")
     if not service.duration_min:

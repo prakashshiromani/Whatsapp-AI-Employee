@@ -234,15 +234,25 @@ async def receive_webhook(
         else:
             conv.last_inbound_at = now
 
-        # Atomic idempotent message insert (WA-04 replay defense)
-        inserted_msg_id = (
+        # Atomic idempotent message insert (WA-04 replay defense).
+        # Latency pack 2: message + job ek hi CTE statement me —
+        # pehle do alag Neon chakkar the. Duplicate par CTE khaali,
+        # job banta hi nahi (purana sach waisa hi).
+        _ins = (
             await db.execute(
                 text(
                     """
-                    INSERT INTO messages (conversation_id, wa_message_id, direction, type, body, media_id, reply_id)
-                    VALUES (:cid, :mid, 'in', :mtype, :body, :media_id, :reply_id)
-                    ON CONFLICT (wa_message_id) DO NOTHING
-                    RETURNING id
+                    WITH m AS (
+                      INSERT INTO messages (conversation_id, wa_message_id, direction, type, body, media_id, reply_id)
+                      VALUES (:cid, :mid, 'in', :mtype, :body, :media_id, :reply_id)
+                      ON CONFLICT (wa_message_id) DO NOTHING
+                      RETURNING id
+                    ), j AS (
+                      INSERT INTO jobs (message_id, status)
+                      SELECT id, 'pending' FROM m
+                      RETURNING id
+                    )
+                    SELECT (SELECT id FROM m) AS msg_id, (SELECT id FROM j) AS job_id
                     """
                 ),
                 {
@@ -254,23 +264,11 @@ async def receive_webhook(
                     "reply_id": msg.reply_id,
                 },
             )
-        ).scalar_one_or_none()
-
+        ).first()
+        inserted_msg_id = _ins[0] if _ins else None
         if inserted_msg_id is not None:
             print(f"inbox saved msg_id={inserted_msg_id} ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
-            job_id = (
-                await db.execute(
-                    text(
-                        """
-                        INSERT INTO jobs (message_id, status)
-                        VALUES (:msg_id, 'pending')
-                        RETURNING id
-                        """
-                    ),
-                    {"msg_id": inserted_msg_id},
-                )
-            ).scalar_one()
-            created_job_ids.append(job_id)
+            created_job_ids.append(int(_ins[1]))
         else:
             print(f"inbox duplicate ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
 

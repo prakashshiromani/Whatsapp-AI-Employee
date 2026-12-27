@@ -114,6 +114,11 @@ BURST_MAX_GROUP = 10
 # tha; 60s me ek baar per business kaafi hai (expiry 24h ki hai,
 # dashboard list apna sweep khud chalata hai).
 _EXPIRY_SWEEP_CACHE = TTLCache()
+# Latency pack 2: stuck-job sweep har webhook par UPDATE+commit
+# karta tha aur job claim se pehle khada tha. 60s me ek baar kaafi
+# hai — stuck timeout waise bhi minuteon ka hai.
+_STUCK_SWEEP_CACHE = TTLCache()
+STUCK_SWEEP_TTL_SECONDS = 60.0
 EXPIRY_SWEEP_TTL_SECONDS = 60.0
 # G3 deferral retry (fixfull 2026-12-20, failure 10): interactive
 # burst me baad wala job pehle lock le le to _process_claimed_job
@@ -429,6 +434,9 @@ async def _refresh_rows(db: AsyncSession, *rows: Any) -> None:
 
 async def sweep_stuck_jobs(db: AsyncSession) -> int:
     """Reset stale 'processing' jobs back to 'pending' on startup or webhook (no polling)."""
+    if _STUCK_SWEEP_CACHE.get("stuck_sweep") is not None:
+        return 0
+    _STUCK_SWEEP_CACHE.set("stuck_sweep", True, ttl_seconds=STUCK_SWEEP_TTL_SECONDS)
     cutoff = datetime.now(timezone.utc) - STUCK_JOB_TIMEOUT
     res = await db.execute(
         text(
@@ -4133,7 +4141,10 @@ async def _process_claimed_job(
         # query), memory record send ke BAAD hai — customer ko
         # jawab pehle mile, pasand phir bhi agle turn se pehle
         # likh jati hai kyunki customer lock _done tak held hai.
-        await _refresh_rows(db, biz, cust, conv, msg)
+        # Latency pack 2: send ko sirf cust+conv chahiye (biz_id
+        # plain int jata hai, msg send me padha hi nahi jata) —
+        # refresh 4 query se 2 query.
+        await _refresh_rows(db, cust, conv)
         await _send_whatsapp_reply(
             db,
             sender=wa_sender,
@@ -4306,10 +4317,12 @@ async def process_job(
                                 WHERE id = :job_id AND status = 'pending'
                                 FOR UPDATE SKIP LOCKED
                             )
-                            RETURNING id, message_id
+                            RETURNING id, message_id,
+                              (SELECT COALESCE(MAX(m2.id), 0) FROM messages m2
+                                WHERE m2.conversation_id = :conv_id) AS watermark
                             """
                         ),
-                        {"job_id": job_id},
+                        {"job_id": job_id, "conv_id": peek_conversation_id},
                     )
                 ).first()
                 if claimed is None:
@@ -4332,22 +4345,26 @@ async def process_job(
                     deferred = True
                 else:
                     claimed_ours = True
-                    await _sync_job_identity(db, [int(job_id)])
-                    # P10: is claim ke baad bani failed Message row
-                    # hi is turn ki hogi — watermark yahin pakdo.
-                    fail_watermark = int(claimed[1])
-                    try:
-                        async with db.begin_nested():
-                            fail_watermark = max(
-                                fail_watermark,
-                                await _conversation_message_watermark(
-                                    db, peek_conversation_id
-                                ),
-                            )
-                    except Exception:
-                        pass
+                    # Latency pack 2: _sync_job_identity yahan bekaar
+                    # tha (Job object identity map me hai hi nahi, peek
+                    # raw SQL tha) aur watermark alag query tha — ab
+                    # claim ke RETURNING me hi aa jata hai. P10 sach
+                    # wahi: is claim ke baad bani failed Message row
+                    # hi is turn ki hogi.
+                    fail_watermark = max(int(claimed[1]), int(claimed[2] or 0))
 
-                    msg = await db.get(Message, claimed[1])
+                    # Latency pack 2: msg+conv+cust+biz chaar alag get
+                    # ki jagah ek JOIN query (4 Neon chakkar -> 1).
+                    _row = (
+                        await db.execute(
+                            select(Message, Conversation, Customer, Business)
+                            .join(Conversation, Conversation.id == Message.conversation_id)
+                            .join(Customer, Customer.id == Conversation.customer_id)
+                            .join(Business, Business.id == Customer.business_id)
+                            .where(Message.id == int(claimed[1]))
+                        )
+                    ).first()
+                    msg = _row[0] if _row else None
                     if msg is None:
                         _biz_missing = None
                         try:
@@ -4388,9 +4405,7 @@ async def process_job(
                         await _sync_job_identity(db, [int(job_id)])
                         return False
 
-                    conv = await db.get(Conversation, msg.conversation_id)
-                    cust = await db.get(Customer, conv.customer_id) if conv else None
-                    biz = await db.get(Business, cust.business_id) if cust else None
+                    conv, cust, biz = _row[1], _row[2], _row[3]
                     if cust is not None:
                         claimed_business_id = int(cust.business_id)
                     if not conv or not cust or not biz:

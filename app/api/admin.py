@@ -1708,6 +1708,9 @@ class BusinessPatch(BaseModel):
     opening_hours: dict[str, Any] | None = None
     ai: dict[str, Any] | None = None
     notifications: dict[str, Any] | None = None
+    # Shop audience (26 Dec 2026): "mens"|"womens"|"both", "" = unset
+    # (key hatao), None = field absent, purani value barkarar.
+    audience: str | None = Field(default=None, max_length=10)
 
 
 _DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -1803,6 +1806,13 @@ async def patch_business(
         # bhi saaf ho jati hai taaki koi use padh na le.
         merged.pop("language", None)
         settings["ai"] = merged
+    if payload.audience is not None:
+        # Whitelist ke bahar ki value ignore — galat data bot tak
+        # kabhi nahi jayega. "" explicit unset hai.
+        if payload.audience == "":
+            settings.pop("audience", None)
+        elif payload.audience in ("mens", "womens", "both"):
+            settings["audience"] = payload.audience
     if payload.notifications is not None:
         merged_n = dict(settings.get("notifications") or {})
         merged_n.update(payload.notifications)
