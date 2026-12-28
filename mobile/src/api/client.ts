@@ -705,8 +705,9 @@ export const api = {
       method: 'DELETE',
     }),
   // Help Bot — saare endpoint wahi auth/refresh wale raste se.
-  helpBotQa: () =>
-    apiRequest<{ items: HelpBotQaItem[] }>('/help-bot/qa'),
+  helpBotQa: (language: string) =>
+    apiRequest<{ items: HelpBotQaItem[] }>(
+      `/help-bot/qa?language=${encodeURIComponent(language)}`),
   helpBotMessage: (text: string, language: string) =>
     apiRequest<HelpBotReply>('/help-bot/message', {
       method: 'POST',
@@ -717,15 +718,19 @@ export const api = {
   // backend contract me pakka nahi tha, isliye wahi file 'audio'/
   // 'image' aur 'file' dono naam se jati hai; backend jo naam
   // padhta hai wahi uthayega, dusra ignore ho jayega.
-  helpBotVoice: (
+  // Mic = dictation: server sirf suna hua text lautata hai
+  // (mode=transcribe), draft/change kuch nahi banta. Text typing
+  // bar me aata hai, send owner khud dabata hai.
+  helpBotTranscribe: (
     file: { uri: string; name: string; mimeType?: string | null },
     language: string,
   ) =>
-    apiUpload<HelpBotReply>('/help-bot/voice', async () => {
+    apiUpload<{ text: string }>('/help-bot/voice', async () => {
       const form = new FormData();
       await appendFilePart(form, 'audio', file, 'audio/m4a');
       await appendFilePart(form, 'file', file, 'audio/m4a');
       form.append('language', language);
+      form.append('mode', 'transcribe');
       return form;
     }),
   helpBotPhoto: (
@@ -741,14 +746,14 @@ export const api = {
       form.append('language', language);
       return form;
     }),
-  helpBotDraftConfirm: (draftId: number | string) =>
+  helpBotDraftConfirm: (draftId: number | string, language: string) =>
     apiRequest<{ reply: string; change_id: number | string; can_undo: boolean }>(
       `/help-bot/drafts/${encodeURIComponent(String(draftId))}/confirm`,
-      { method: 'POST', body: {} },
+      { method: 'POST', body: { language } },
     ),
-  helpBotChangeUndo: (changeId: number | string) =>
+  helpBotChangeUndo: (changeId: number | string, language: string) =>
     apiRequest<{ reply: string }>(
       `/help-bot/changes/${encodeURIComponent(String(changeId))}/undo`,
-      { method: 'POST', body: {} },
+      { method: 'POST', body: { language } },
     ),
 };

@@ -1966,8 +1966,16 @@ button[disabled] { opacity: .55; cursor: not-allowed; }
   border: 1px solid rgba(255,255,255,.55);
   box-shadow: 0 8px 22px rgba(29,127,224,.38);
   transition: transform .16s var(--ease), box-shadow .16s var(--ease); }
-.help-fab svg.help-logo { width: 34px; height: 34px; }
-.help-fab:hover { transform: translateY(-2px); box-shadow: 0 12px 26px rgba(29,127,224,.42); }
+.help-fab .help-logo-img { width: 56px; height: 56px; border-radius: 50%; display: block; pointer-events: none; }
+.help-logo-img { width: 22px; height: 22px; border-radius: 6px; display: block; }
+.side-link .help-logo-img { width: 21px; height: 21px; }
+.gear-btn .help-logo-img { width: 24px; height: 24px; border-radius: 7px; }
+.set-ic .help-logo-img { width: 26px; height: 26px; border-radius: 8px; }
+.hb-avatar .help-logo-img { width: 42px; height: 42px; border-radius: 50%; }
+.hb-mini .help-logo-img { width: 26px; height: 26px; border-radius: 50%; }
+.help-fab { touch-action: none; cursor: grab; -webkit-user-select: none; user-select: none; -webkit-tap-highlight-color: transparent; }
+.help-fab.dragging { cursor: grabbing; transition: none; }
+.help-fab:hover { box-shadow: 0 12px 26px rgba(29,127,224,.42); }
 .help-fab:active { transform: scale(.92); }
 .help-fab:focus-visible { outline: 3px solid rgba(29,127,224,.45); outline-offset: 3px; }
 @media (min-width: 1024px) { .help-fab { right: 24px; bottom: 24px; } }

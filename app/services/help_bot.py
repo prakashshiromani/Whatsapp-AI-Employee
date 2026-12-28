@@ -112,26 +112,16 @@ def _now() -> datetime:
 
 
 def normalize_language(raw: Any, text: str = "") -> str:
-    """hinglish | english | hindi — client value, warna text se."""
+    """hinglish | english | hindi — jawab ki bhasha APP ki
+    selected language se tay hoti hai (Prakash 28 Dec), user
+    jis bhasha me likhe usse nahi; parser teenon samajhta hai.
+    Language na aaye to default English."""
     value = str(raw or "").strip().lower()
-    if value in ("en", "english", "eng"):
-        return "english"
     if value in ("hi", "hindi", "hin", "devanagari"):
         return "hindi"
     if value in ("hinglish", "hi-en", "roman"):
         return "hinglish"
-    if re.search(r"[ऀ-ॿ]", text or ""):
-        return "hindi"
-    lowered = f" {(text or '').lower()} "
-    english_hints = (" how ", " where ", " what ", " please ",
-                     " change ", " add ", " remove ")
-    hinglish_hints = (" kar do", " kaise", " kahan", " rakho",
-                      " chahiye", " batao", " mera ", " meri ")
-    if any(h in lowered for h in hinglish_hints):
-        return "hinglish"
-    if any(h in lowered for h in english_hints):
-        return "english"
-    return "hinglish"
+    return "english"
 
 
 def _pick(lang: str, hinglish: str, english: str, hindi: str = "") -> str:
@@ -140,6 +130,12 @@ def _pick(lang: str, hinglish: str, english: str, hindi: str = "") -> str:
     if lang == "hindi" and hindi:
         return hindi
     return hinglish
+
+
+def pick_text(lang: str, hinglish: str, english: str,
+              hindi: str = "") -> str:
+    """API layer ke error message bhi app bhasha me."""
+    return _pick(lang, hinglish, english, hindi)
 
 
 def _words(biz: Business) -> dict[str, str]:
@@ -1267,7 +1263,7 @@ def _draft_title(actions: list[dict[str, Any]], lang: str,
 
 async def _apply_actions(
     db: AsyncSession, biz: Business, admin_id: int,
-    actions: list[dict[str, Any]],
+    actions: list[dict[str, Any]], lang: str = "english",
 ) -> dict[str, Any]:
     """Actions ek transaction me apply. Flush-only; commit caller.
 
@@ -1298,8 +1294,10 @@ async def _apply_actions(
         elif kind in ("service_price", "service_add"):
             price = _price(action["price"])
             if price is None:
-                raise HelpBotError(422, "validation_error",
-                                   "Price sahi number nahi hai.")
+                raise HelpBotError(422, "validation_error", _pick(
+                    lang, "Price sahi number nahi hai.",
+                    "The price is not a valid number.",
+                    "कीमत सही नंबर नहीं है।"))
             current = live.get(_norm_name(action["name"]))
             if current is not None:
                 current.price_inr = price
@@ -1328,9 +1326,14 @@ async def _apply_actions(
             if current is None:
                 if kind == "staff_update":
                     raise HelpBotError(
-                        422, "validation_error",
-                        f"'{action['name']}' naam ka staff nahi "
-                        "mila. Pehle staff add karo.")
+                        422, "validation_error", _pick(
+                            lang,
+                            f"'{action['name']}' naam ka staff nahi "
+                            "mila. Pehle staff add karo.",
+                            f"No staff named '{action['name']}' "
+                            "found. Add the staff first.",
+                            f"'{action['name']}' नाम का स्टाफ़ नहीं "
+                            "मिला। पहले स्टाफ़ जोड़ें।"))
                 current = Staff(business_id=biz.id,
                                 name=action["name"],
                                 working_hours={}, active=True)
@@ -1365,9 +1368,14 @@ async def _apply_actions(
                 for svc_name in action["services"]:
                     target = live.get(_norm_name(svc_name))
                     if target is None:
-                        summary["warnings"].append(
+                        summary["warnings"].append(_pick(
+                            lang,
                             f"'{svc_name}' price list me nahi hai "
-                            "— mapping me nahi juda.")
+                            "— mapping me nahi juda.",
+                            f"'{svc_name}' is not in the price "
+                            "list — not added to the mapping.",
+                            f"'{svc_name}' कीमत सूची में नहीं है "
+                            "— मैपिंग में नहीं जुड़ा।"))
                     else:
                         wanted.append(int(target.id))
                 await db.execute(delete(StaffService).where(
@@ -1380,8 +1388,11 @@ async def _apply_actions(
             current = staff_by_name.get(_norm_name(action["name"]))
             if current is None:
                 raise HelpBotError(
-                    422, "validation_error",
-                    f"'{action['name']}' naam ka staff nahi mila.")
+                    422, "validation_error", _pick(
+                        lang,
+                        f"'{action['name']}' naam ka staff nahi mila.",
+                        f"No staff named '{action['name']}' found.",
+                        f"'{action['name']}' नाम का स्टाफ़ नहीं मिला।"))
             current.active = False
         elif kind == "working_hours":
             opening = dict(biz.opening_hours or {})
@@ -1829,6 +1840,7 @@ async def handle_message(
 
 async def _own_draft(
     db: AsyncSession, biz: Business, draft_id: int,
+    lang: str = "english",
 ) -> HelpBotDraft:
     draft = (await db.execute(
         select(HelpBotDraft).where(
@@ -1837,7 +1849,9 @@ async def _own_draft(
     )).scalar_one_or_none()
     if draft is None:
         # Dusre business ka draft bhi 404 — existence leak nahi.
-        raise HelpBotError(404, "not_found", "Draft nahi mila.")
+        raise HelpBotError(404, "not_found", _pick(
+            lang, "Draft nahi mila.", "Draft not found.",
+            "ड्राफ़्ट नहीं मिला।"))
     return draft
 
 
@@ -1846,29 +1860,42 @@ async def confirm_draft(
     *, language: Any = None,
 ) -> dict[str, Any]:
     """Draft ek transaction me apply + change record (Undo ke liye)."""
-    draft = await _own_draft(db, biz, draft_id)
-    lang = normalize_language(language or draft.language)
+    lang = normalize_language(language)
+    draft = await _own_draft(db, biz, draft_id, lang)
+    if not language:
+        lang = normalize_language(draft.language)
     if draft.status == "applied":
         raise HelpBotError(
-            409, "already_applied",
-            "Ye draft pehle hi apply ho chuka hai.")
+            409, "already_applied", _pick(
+                lang, "Ye draft pehle hi apply ho chuka hai.",
+                "This draft has already been applied.",
+                "यह ड्राफ़्ट पहले ही लागू हो चुका है।"))
     if draft.status != "pending":
-        raise HelpBotError(409, "draft_not_pending",
-                           "Ye draft ab apply nahi ho sakta.")
+        raise HelpBotError(409, "draft_not_pending", _pick(
+            lang, "Ye draft ab apply nahi ho sakta.",
+            "This draft can no longer be applied.",
+            "यह ड्राफ़्ट अब लागू नहीं हो सकता।"))
     if draft.expires_at is not None and _now() > draft.expires_at:
         draft.status = "expired"
         await db.commit()
         raise HelpBotError(
-            410, "draft_expired",
-            "Draft purana ho gaya hai. Dobara bolo, naya draft "
-            "bana dunga.")
+            410, "draft_expired", _pick(
+                lang,
+                "Draft purana ho gaya hai. Dobara bolo, naya draft "
+                "bana dunga.",
+                "This draft has expired. Say it again and I will "
+                "make a new draft.",
+                "ड्राफ़्ट पुराना हो गया है। दोबारा बोलें, नया ड्राफ़्ट "
+                "बना दूँगा।"))
     actions = _validate_actions(draft.actions)
     if not actions:
-        raise HelpBotError(422, "validation_error",
-                           "Draft sahi nahi hai.")
+        raise HelpBotError(422, "validation_error", _pick(
+            lang, "Draft sahi nahi hai.", "This draft is not valid.",
+            "ड्राफ़्ट सही नहीं है।"))
     before = await _snapshot(db, biz)
     try:
-        summary = await _apply_actions(db, biz, admin_id, actions)
+        summary = await _apply_actions(
+            db, biz, admin_id, actions, lang)
         after = await _snapshot(db, biz)
         draft.status = "applied"
         draft.applied_at = _now()
@@ -1902,9 +1929,14 @@ async def confirm_draft(
     except Exception:
         await db.rollback()
         raise HelpBotError(
-            500, "apply_failed",
-            "Save nahi hua, dobara try karo. Kuch aadha apply "
-            "nahi hua hai.") from None
+            500, "apply_failed", _pick(
+                lang,
+                "Save nahi hua, dobara try karo. Kuch aadha apply "
+                "nahi hua hai.",
+                "Could not save, please try again. Nothing was "
+                "half-applied.",
+                "सेव नहीं हुआ, दोबारा कोशिश करें। कुछ आधा लागू "
+                "नहीं हुआ है।")) from None
     # FAQ vectors commit ke BAAD (business_pdf wala niyam).
     faq_warning = None
     if summary.get("faq_doc_id"):
@@ -1938,15 +1970,21 @@ async def undo_change(
             HelpBotChange.id == int(change_id),
             HelpBotChange.business_id == biz.id)
     )).scalar_one_or_none()
-    if change is None:
-        raise HelpBotError(404, "not_found", "Change nahi mila.")
     lang = normalize_language(language)
+    if change is None:
+        raise HelpBotError(404, "not_found", _pick(
+            lang, "Change nahi mila.", "Change not found.",
+            "बदलाव नहीं मिला।"))
     if change.status == "undone":
-        raise HelpBotError(409, "already_undone",
-                           "Ye change pehle hi Undo ho chuka hai.")
+        raise HelpBotError(409, "already_undone", _pick(
+            lang, "Ye change pehle hi Undo ho chuka hai.",
+            "This change has already been undone.",
+            "यह बदलाव पहले ही Undo हो चुका है।"))
     if change.status != "applied":
-        raise HelpBotError(409, "change_not_applied",
-                           "Ye change Undo nahi ho sakta.")
+        raise HelpBotError(409, "change_not_applied", _pick(
+            lang, "Ye change Undo nahi ho sakta.",
+            "This change cannot be undone.",
+            "यह बदलाव Undo नहीं हो सकता।"))
     try:
         faq_doc_id = await _restore_snapshot(
             db, biz, change.before_snapshot or {})
@@ -1966,8 +2004,10 @@ async def undo_change(
     except Exception:
         await db.rollback()
         raise HelpBotError(
-            500, "undo_failed",
-            "Undo nahi hua, dobara try karo.") from None
+            500, "undo_failed", _pick(
+                lang, "Undo nahi hua, dobara try karo.",
+                "Undo did not work, please try again.",
+                "Undo नहीं हुआ, दोबारा कोशिश करें।")) from None
     if faq_doc_id:
         from app.services.business_pdf import index_faq_document
 

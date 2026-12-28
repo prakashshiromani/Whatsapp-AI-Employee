@@ -13,13 +13,21 @@ import {
   useAudioRecorder,
 } from 'expo-audio';
 import * as ImagePicker from 'expo-image-picker';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ElementRef,
+} from 'react';
 import {
   ActivityIndicator,
   Alert,
   Animated,
   Image,
+  Keyboard,
   KeyboardAvoidingView,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -144,11 +152,13 @@ export function HelpBotScreen() {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [photo, setPhoto] = useState<PendingPhoto | null>(null);
+  const [photoSheet, setPhotoSheet] = useState(false);
   const [qaOpen, setQaOpen] = useState(false);
   const [qaItems, setQaItems] = useState<HelpBotQaItem[] | null>(null);
   const [qaBusy, setQaBusy] = useState(false);
   const [qaError, setQaError] = useState('');
   const [recording, setRecording] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
   const [failed, setFailed] = useState<{
     message: string;
@@ -158,6 +168,7 @@ export function HelpBotScreen() {
   const busyRef = useRef(false);
   const recordTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordStartedAt = useRef(0);
+  const inputRef = useRef<ElementRef<typeof TextInput> | null>(null);
   const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
 
   useEffect(() => {
@@ -319,15 +330,26 @@ export function HelpBotScreen() {
     [errText, showToast, t],
   );
 
+  // Photo source: bada safed Alert popup nahi (Prakash 28 Dec —
+  // "not look like a professional, zarurat hi nahi thi"). Neeche
+  // se slide-up bottom sheet, do bade rows, koi lamba paragraph
+  // nahi. Honest caption line photo preview me chhoti si hai.
   const askPhotoSource = () => {
-    Alert.alert(t('help.photo'), t('help.photo_note').replaceAll('**', ''), [
-      { text: t('help.camera'), onPress: () => void pickPhoto(true) },
-      { text: t('help.gallery'), onPress: () => void pickPhoto(false) },
-      { text: t('common.confirm_no'), style: 'cancel' },
-    ]);
+    Keyboard.dismiss();
+    setPhotoSheet(true);
   };
 
-  const stopAndSendVoice = useCallback(async () => {
+  const choosePhotoSource = (fromCamera: boolean) => {
+    setPhotoSheet(false);
+    // Sheet band hone ke baad picker kholo — Android par dono
+    // ek saath khulne se picker atak sakta hai.
+    setTimeout(() => void pickPhoto(fromCamera), 260);
+  };
+
+  // Mic = dictation (Prakash 28 Dec): bolne par suna hua text
+  // typing bar me aata hai, user padhkar theek karke khud send
+  // dabata hai. Voice message seedha kabhi nahi jata.
+  const stopAndTranscribe = useCallback(async () => {
     if (recordTimer.current) clearInterval(recordTimer.current);
     setRecording(false);
     const secs = (Date.now() - recordStartedAt.current) / 1000;
@@ -349,29 +371,28 @@ export function HelpBotScreen() {
       name: `help-voice.${ext}`,
       mimeType: ext === 'wav' ? 'audio/wav' : ext === 'mp3' ? 'audio/mpeg' : 'audio/m4a',
     };
-    const ownerId = newId();
-    setMessages((list) => [
-      ...list,
-      { id: ownerId, role: 'owner', text: t('help.voice_msg') },
-    ]);
-    const attempt = () =>
-      runBusy(
-        async () => {
-          const res = await api.helpBotVoice(file, lang);
-          // Backend ne jo suna wahi owner bubble me dikhe.
-          if (res.transcript?.trim()) {
-            patchMsg(ownerId, { text: res.transcript.trim() });
-          }
-          addBotReply(res);
-        },
-        (msg) => setFailed({ message: msg, retry: () => void attempt() }),
-      );
-    void attempt();
-  }, [addBotReply, errText, lang, patchMsg, recorder, runBusy, showToast, t]);
+    setTranscribing(true);
+    try {
+      const res = await api.helpBotTranscribe(file, lang);
+      const heard = (res.text || '').trim();
+      if (!heard) {
+        showToast(t('help.mic_too_short'), 'error');
+        return;
+      }
+      // Pehle se text hai to aage jud jaye, purana na ude.
+      setInput((prev) => (prev.trim() ? `${prev.trim()} ${heard}` : heard));
+      setTimeout(() => inputRef.current?.focus(), 60);
+    } catch (e) {
+      // Fail par asal wajah toast me, bar ka text jaisa tha waisa.
+      showToast(errText(e), 'error');
+    } finally {
+      setTranscribing(false);
+    }
+  }, [errText, lang, recorder, showToast, t]);
 
   const toggleMic = useCallback(async () => {
     if (recording) {
-      void stopAndSendVoice();
+      void stopAndTranscribe();
       return;
     }
     if (busyRef.current) return;
@@ -400,21 +421,26 @@ export function HelpBotScreen() {
     } catch (e) {
       showToast(errText(e), 'error');
     }
-  }, [errText, recorder, recording, showToast, stopAndSendVoice, t]);
+  }, [errText, recorder, recording, showToast, stopAndTranscribe, t]);
+
+  // App bhasha badle to purani bhasha ke Q&A na dikhen.
+  useEffect(() => {
+    setQaItems(null);
+  }, [lang]);
 
   const loadQa = useCallback(async () => {
     if (qaBusy) return;
     setQaBusy(true);
     setQaError('');
     try {
-      const res = await api.helpBotQa();
+      const res = await api.helpBotQa(lang);
       setQaItems(Array.isArray(res.items) ? res.items : []);
     } catch (e) {
       setQaError(errText(e));
     } finally {
       setQaBusy(false);
     }
-  }, [errText, qaBusy]);
+  }, [errText, qaBusy, lang]);
 
   const toggleQa = () => {
     const next = !qaOpen;
@@ -437,7 +463,7 @@ export function HelpBotScreen() {
     patchMsg(msg.id, { draftState: 'confirming' });
     void runBusy(
       async () => {
-        const res = await api.helpBotDraftConfirm(draftId);
+        const res = await api.helpBotDraftConfirm(draftId, lang);
         // Success sirf backend success par — card tabhi confirmed.
         patchMsg(msg.id, {
           draftState: 'confirmed',
@@ -476,7 +502,7 @@ export function HelpBotScreen() {
     patchMsg(msg.id, { draftState: 'undoing' });
     void runBusy(
       async () => {
-        const res = await api.helpBotChangeUndo(changeId);
+        const res = await api.helpBotChangeUndo(changeId, lang);
         patchMsg(msg.id, { draftState: 'undone', canUndo: false });
         setMessages((list) => [
           ...list,
@@ -493,7 +519,7 @@ export function HelpBotScreen() {
   };
 
   const newChat = () => {
-    if (busyRef.current || recording) return;
+    if (busyRef.current || recording || transcribing) return;
     Alert.alert(t('help.new_chat'), t('help.new_chat_confirm'), [
       { text: t('common.confirm_no'), style: 'cancel' },
       {
@@ -515,7 +541,8 @@ export function HelpBotScreen() {
     t('help.chip_reminder'),
   ];
   const empty = messages.length === 0;
-  const sendDisabled = busy || recording || (!photo && !input.trim());
+  const sendDisabled =
+    busy || recording || transcribing || (!photo && !input.trim());
 
   const renderDraft = (msg: ChatMsg) => {
     const draft = msg.draft;
@@ -846,18 +873,25 @@ export function HelpBotScreen() {
         <View style={[styles.composer, recording && styles.composerRecording]}>
           <Pressable
             onPress={askPhotoSource}
-            disabled={busy || recording}
+            disabled={busy || recording || transcribing}
             accessibilityRole="button"
             accessibilityLabel={t('help.photo')}
             style={({ pressed }) => [
               styles.composerIconBtn,
-              (busy || recording) && styles.composerBtnOff,
+              (busy || recording || transcribing) && styles.composerBtnOff,
               pressed && styles.pressed,
             ]}
           >
             <Ionicons name="image-outline" size={21} color={colors.brandDeep} />
           </Pressable>
-          {recording ? (
+          {transcribing ? (
+            <View style={styles.recordingBox} accessibilityRole="text">
+              <ActivityIndicator color={colors.brandDeep} size="small" />
+              <Text style={styles.transcribingText}>
+                {t('help.transcribing')}
+              </Text>
+            </View>
+          ) : recording ? (
             <View style={styles.recordingBox} accessibilityRole="text">
               <View style={styles.recordingDot} />
               <Text style={styles.recordingText}>
@@ -866,6 +900,7 @@ export function HelpBotScreen() {
             </View>
           ) : (
             <TextInput
+              ref={inputRef}
               value={input}
               onChangeText={setInput}
               placeholder={photo ? t('help.caption_ph') : t('help.input_ph')}
@@ -879,7 +914,7 @@ export function HelpBotScreen() {
           )}
           <Pressable
             onPress={() => void toggleMic()}
-            disabled={busy && !recording}
+            disabled={(busy || transcribing) && !recording}
             accessibilityRole="button"
             accessibilityLabel={recording ? t('help.mic_stop') : t('help.mic')}
             accessibilityState={{ selected: recording }}
@@ -903,21 +938,99 @@ export function HelpBotScreen() {
               accessibilityLabel={t('help.send')}
               style={({ pressed }) => [
                 styles.sendWrap,
-                sendDisabled && styles.sendDisabled,
-                pressed && styles.pressed,
+                pressed && !sendDisabled && styles.pressed,
               ]}
             >
-              <Gradient colors={GRADIENTS.primary} style={styles.sendBtn}>
-                {busy ? (
-                  <ActivityIndicator color="#fff" size="small" />
-                ) : (
+              {sendDisabled && !busy ? (
+                <View style={[styles.sendBtn, styles.sendBtnOff]}>
                   <Ionicons name="arrow-up" size={20} color="#fff" />
-                )}
-              </Gradient>
+                </View>
+              ) : (
+                <Gradient colors={GRADIENTS.primary} style={styles.sendBtn}>
+                  {busy ? (
+                    <ActivityIndicator color="#fff" size="small" />
+                  ) : (
+                    <Ionicons name="arrow-up" size={20} color="#fff" />
+                  )}
+                </Gradient>
+              )}
             </Pressable>
           ) : null}
         </View>
       </View>
+
+      {/* Photo source bottom sheet — grab handle, do bade rows
+          (gradient icon tile + bold naam + chhoti sub-line),
+          neeche halka grey Cancel. Bahar tap / back = band. */}
+      <Modal
+        visible={photoSheet}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setPhotoSheet(false)}
+      >
+        <Pressable
+          style={styles.sheetBackdrop}
+          onPress={() => setPhotoSheet(false)}
+          accessibilityRole="button"
+          accessibilityLabel={t('help.photo_cancel')}
+        >
+          <Pressable
+            style={styles.photoSheet}
+            onPress={() => undefined}
+            accessibilityViewIsModal
+          >
+            <View style={styles.grabHandle} />
+            <Text style={styles.sheetTitle}>{t('help.photo')}</Text>
+            <Pressable
+              onPress={() => choosePhotoSource(false)}
+              accessibilityRole="button"
+              accessibilityLabel={t('help.gallery')}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed && styles.sheetRowPressed,
+              ]}
+            >
+              <Gradient colors={GRADIENTS.primary} style={styles.sheetIconTile}>
+                <Ionicons name="images-outline" size={23} color="#fff" />
+              </Gradient>
+              <View style={styles.sheetRowMain}>
+                <Text style={styles.sheetRowTitle}>{t('help.gallery')}</Text>
+                <Text style={styles.sheetRowSub}>{t('help.photo_gallery_sub')}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.faint} />
+            </Pressable>
+            <Pressable
+              onPress={() => choosePhotoSource(true)}
+              accessibilityRole="button"
+              accessibilityLabel={t('help.camera')}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed && styles.sheetRowPressed,
+              ]}
+            >
+              <Gradient colors={GRADIENTS.primary} style={styles.sheetIconTile}>
+                <Ionicons name="camera-outline" size={23} color="#fff" />
+              </Gradient>
+              <View style={styles.sheetRowMain}>
+                <Text style={styles.sheetRowTitle}>{t('help.camera')}</Text>
+                <Text style={styles.sheetRowSub}>{t('help.photo_camera_sub')}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.faint} />
+            </Pressable>
+            <Pressable
+              onPress={() => setPhotoSheet(false)}
+              accessibilityRole="button"
+              accessibilityLabel={t('help.photo_cancel')}
+              style={({ pressed }) => [
+                styles.sheetCancel,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.sheetCancelText}>{t('help.photo_cancel')}</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -1199,7 +1312,7 @@ const styles = StyleSheet.create({
   },
   photoThumb: { width: 52, height: 52, borderRadius: radius.sm },
   photoMain: { flex: 1 },
-  photoNote: { fontFamily: fonts.body, fontSize: type.caption, lineHeight: 17, color: colors.ink3 },
+  photoNote: { fontFamily: fonts.body, fontSize: type.caption, lineHeight: 17, color: colors.muted },
   photoRemove: {
     width: 36,
     height: 36,
@@ -1216,18 +1329,21 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.line,
   },
-  // Ek bada rounded typing bar — halki border, naram shadow,
-  // andar photo/text/mic/send sab ek line me (text badhne par
-  // bar uncha hota hai, button neeche chipke rehte hain).
+  // Compact rounded typing bar (Antigravity jaisa, Prakash
+  // 28 Dec): photo/text/mic/send chaaron ek hi horizontal line
+  // par vertically center — bar text se bada ho tab bhi icons
+  // neeche nahi chipakte, center rehte hain.
   composer: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: 4,
+    alignItems: 'center',
+    gap: 2,
+    minHeight: 56,
     backgroundColor: '#fff',
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: colors.lineStrong,
     borderRadius: 28,
-    padding: 6,
+    paddingHorizontal: 7,
+    paddingVertical: 7,
     shadowColor: '#0F2D5A',
     shadowOpacity: 0.08,
     shadowRadius: 10,
@@ -1236,9 +1352,9 @@ const styles = StyleSheet.create({
   },
   composerRecording: { borderColor: '#F5C6C6', backgroundColor: '#FFF9F9' },
   composerIconBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1246,7 +1362,7 @@ const styles = StyleSheet.create({
   micRecording: { backgroundColor: colors.badSolid },
   recordingBox: {
     flex: 1,
-    minHeight: 42,
+    minHeight: 40,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 9,
@@ -1254,24 +1370,108 @@ const styles = StyleSheet.create({
   },
   recordingDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.badSolid },
   recordingText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.bad },
+  transcribingText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.brandDeep },
   input: {
     flex: 1,
-    minHeight: 42,
-    maxHeight: 120,
-    paddingHorizontal: 8,
-    paddingTop: Platform.OS === 'ios' ? 11 : 9,
-    paddingBottom: Platform.OS === 'ios' ? 11 : 9,
+    minHeight: 40,
+    maxHeight: 104,
+    paddingHorizontal: 6,
+    paddingTop: 8,
+    paddingBottom: 8,
     fontFamily: fonts.body,
-    fontSize: type.body,
+    fontSize: 15,
+    lineHeight: 21,
     color: colors.ink2,
+    textAlignVertical: 'center',
+    includeFontPadding: false,
   },
-  sendWrap: { borderRadius: 21 },
-  sendDisabled: { opacity: 0.35 },
+  sendWrap: { borderRadius: 20 },
   sendBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  // Khaali text par halka grey-blue gola, safed arrow saaf dikhe
+  // (opacity wala purana tareeka arrow gayab kar deta tha).
+  sendBtnOff: { backgroundColor: '#B9CFE8' },
+  // Photo bottom sheet — upar gol kone 24, halki shadow,
+  // grab handle, bade tappable rows.
+  sheetBackdrop: {
+    flex: 1,
+    backgroundColor: colors.scrim,
+    justifyContent: 'flex-end',
+  },
+  photoSheet: {
+    backgroundColor: colors.surface,
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 28,
+    width: '100%',
+    maxWidth: 560,
+    alignSelf: 'center',
+    shadowColor: '#0F2A50',
+    shadowOpacity: 0.18,
+    shadowRadius: 24,
+    shadowOffset: { width: 0, height: -6 },
+    elevation: 12,
+  },
+  grabHandle: {
+    width: 40,
+    height: 4.5,
+    borderRadius: 3,
+    backgroundColor: colors.lineStrong,
+    alignSelf: 'center',
+    marginBottom: 14,
+  },
+  sheetTitle: {
+    fontFamily: fonts.bodyBold,
+    fontSize: type.dialogTitle,
+    color: colors.brandInk,
+    marginBottom: 6,
+  },
+  sheetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    minHeight: 68,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 16,
+  },
+  sheetRowPressed: { backgroundColor: colors.surface2 },
+  sheetIconTile: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetRowMain: { flex: 1, minWidth: 0, gap: 2 },
+  sheetRowTitle: {
+    fontFamily: fonts.bodyBold,
+    fontSize: type.title,
+    color: colors.brandInk,
+  },
+  sheetRowSub: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: type.caption,
+    color: colors.muted,
+  },
+  sheetCancel: {
+    marginTop: 10,
+    minHeight: 50,
+    borderRadius: 14,
+    backgroundColor: '#EEF2F7',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sheetCancelText: {
+    fontFamily: fonts.bodyBold,
+    fontSize: type.title,
+    color: colors.ink2,
   },
 });

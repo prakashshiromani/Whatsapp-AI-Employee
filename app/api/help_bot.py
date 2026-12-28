@@ -3,7 +3,8 @@
 Mobile (owner-only, business_id token se):
   GET  /api/mobile/v1/help-bot/qa
   POST /api/mobile/v1/help-bot/message {text, language?}
-  POST /api/mobile/v1/help-bot/voice   (multipart audio)
+  POST /api/mobile/v1/help-bot/voice   (multipart audio;
+       mode=transcribe par sirf {text}, draft/change nahi)
   POST /api/mobile/v1/help-bot/photo   (multipart image + caption?)
   POST /api/mobile/v1/help-bot/drafts/{id}/confirm
   POST /api/mobile/v1/help-bot/changes/{id}/undo
@@ -59,6 +60,10 @@ MESSAGE_RATE_LIMIT = 30  # message / minute / admin
 MEDIA_RATE_LIMIT = 10  # voice/photo / minute / admin
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+class HelpBotLangBody(BaseModel):
+    language: str | None = Field(default=None, max_length=20)
 
 
 class HelpBotMessageBody(BaseModel):
@@ -135,26 +140,37 @@ async def mobile_help_bot_message(
 async def mobile_help_bot_voice(
     file: UploadFile = File(...),
     language: str | None = Form(default=None),
+    mode: str | None = Form(default=None),
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Voice note -> Sarvam STT -> wahi message wala raasta."""
+    """Voice -> Sarvam STT. mode=transcribe (dictation, Prakash
+    28 Dec): sirf suna hua {text} lautao, draft/change kuch na
+    banao — text app ke typing bar me aata hai, send owner khud
+    dabata hai. Bina mode ke purana raasta (seedha message)."""
     await _rate_gate(db, ctx.admin.id, media=True)
+    lang = hb.normalize_language(language)
     data = await file.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
-        raise MobileError(422, "validation_error",
-                          "Voice file bahut badi hai, chhoti "
-                          "recording bhejo.")
+        raise MobileError(422, "validation_error", hb.pick_text(
+            lang,
+            "Voice file bahut badi hai, chhoti recording bhejo.",
+            "The voice file is too big, send a shorter recording.",
+            "वॉइस फ़ाइल बहुत बड़ी है, छोटी रिकॉर्डिंग भेजें।"))
     if not data:
-        raise MobileError(422, "validation_error",
-                          "Voice file khaali hai.")
+        raise MobileError(422, "validation_error", hb.pick_text(
+            lang, "Voice file khaali hai.",
+            "The voice file is empty.", "वॉइस फ़ाइल खाली है।"))
     settings = get_settings()
     if not settings.sarvam_api_key:
         # STT server par configured nahi — honest error, jhootha
         # transcript kabhi nahi.
         raise MobileError(
-            503, "voice_unavailable",
-            "Voice abhi chalu nahi hai. Type karke bata do.")
+            503, "voice_unavailable", hb.pick_text(
+                lang,
+                "Voice abhi chalu nahi hai. Type karke bata do.",
+                "Voice is not on yet. Please type instead.",
+                "वॉइस अभी चालू नहीं है। लिखकर बताएँ।"))
     from app.providers.voice import get_voice_client
 
     mime = file.content_type or "audio/ogg"
@@ -163,14 +179,26 @@ async def mobile_help_bot_voice(
             data, mime_type=mime)
     except Exception:
         raise MobileError(
-            503, "voice_unavailable",
-            "Voice samajh nahi aayi. Type karke bata do.") from None
+            503, "voice_unavailable", hb.pick_text(
+                lang,
+                "Voice samajh nahi aayi. Type karke bata do.",
+                "I could not understand the voice. Please type "
+                "instead.",
+                "आवाज़ समझ नहीं आई। लिखकर बताएँ।")) from None
     transcript = (result.text or "").strip()
     if result.status != "ok" or not transcript:
         raise MobileError(
-            422, "voice_unclear",
-            "Awaaz saaf samajh nahi aayi. Dobara bolo ya type "
-            "karke bata do.")
+            422, "voice_unclear", hb.pick_text(
+                lang,
+                "Awaaz saaf samajh nahi aayi. Dobara bolo ya type "
+                "karke bata do.",
+                "I could not hear that clearly. Say it again or "
+                "type instead.",
+                "आवाज़ साफ़ समझ नहीं आई। दोबारा बोलें या लिखकर "
+                "बताएँ।"))
+    if mode == "transcribe":
+        return {"ok": True, "text": transcript,
+                "transcript": transcript}
     try:
         payload = await hb.handle_message(
             db, ctx.biz, ctx.admin.id, transcript,
@@ -222,13 +250,15 @@ async def mobile_help_bot_photo(
 @router.post("/api/mobile/v1/help-bot/drafts/{draft_id}/confirm")
 async def mobile_help_bot_confirm(
     draft_id: int,
+    body: HelpBotLangBody | None = None,
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     await _rate_gate(db, ctx.admin.id)
     try:
         return await hb.confirm_draft(
-            db, ctx.biz, ctx.admin.id, draft_id)
+            db, ctx.biz, ctx.admin.id, draft_id,
+            language=body.language if body else None)
     except hb.HelpBotError as exc:
         raise MobileError(exc.status_code, exc.code,
                           exc.message) from None
@@ -237,13 +267,15 @@ async def mobile_help_bot_confirm(
 @router.post("/api/mobile/v1/help-bot/changes/{change_id}/undo")
 async def mobile_help_bot_undo(
     change_id: int,
+    body: HelpBotLangBody | None = None,
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     await _rate_gate(db, ctx.admin.id)
     try:
         return await hb.undo_change(
-            db, ctx.biz, ctx.admin.id, change_id)
+            db, ctx.biz, ctx.admin.id, change_id,
+            language=body.language if body else None)
     except hb.HelpBotError as exc:
         raise MobileError(exc.status_code, exc.code,
                           exc.message) from None
@@ -362,7 +394,9 @@ async def dashboard_help_bot_message(
             status_code=exc.status_code)
     try:
         return await hb.handle_message(
-            db, biz, admin.id, body.text, language=body.language)
+            db, biz, admin.id, body.text,
+            language=body.language
+            or getattr(admin, "ui_language", None))
     except hb.HelpBotError as exc:
         return _error_response(exc)
 
@@ -434,7 +468,9 @@ async def dashboard_help_bot_confirm(
         return owner
     admin, biz = owner
     try:
-        return await hb.confirm_draft(db, biz, admin.id, draft_id)
+        return await hb.confirm_draft(
+            db, biz, admin.id, draft_id,
+            language=getattr(admin, "ui_language", None))
     except hb.HelpBotError as exc:
         return _error_response(exc)
 
@@ -451,6 +487,8 @@ async def dashboard_help_bot_undo(
         return owner
     admin, biz = owner
     try:
-        return await hb.undo_change(db, biz, admin.id, change_id)
+        return await hb.undo_change(
+            db, biz, admin.id, change_id,
+            language=getattr(admin, "ui_language", None))
     except hb.HelpBotError as exc:
         return _error_response(exc)

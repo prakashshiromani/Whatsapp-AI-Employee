@@ -29,11 +29,14 @@ import {
   Animated,
   BackHandler,
   Keyboard,
+  PanResponder,
   Pressable,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import {
   SafeAreaProvider,
   useSafeAreaInsets,
@@ -466,50 +469,167 @@ function HeaderIconButton({
 }
 
 // Help Bot floating button (Prakash, 28 Dec 2026) — har screen
-// par bottom-right, tab bar ke upar, tap karte hi chat khule.
-// Gradient gol button, safed AI robot logo, halki shadow,
-// dabne par scale. Login par Shell hai hi nahi, help bot screen
-// aur keyboard khule par ye khud chhup jata hai (Shell me gate).
+// par, Expo ke floating icon jaisa DRAGGABLE: ungli se pakadkar
+// kahin bhi ghaseeto, chhodne par sabse paas wale kinare
+// (left/right) par smooth snap, jagah AsyncStorage me yaad
+// rehti hai. Chhota tap = chat khule, drag ke baad chat nahi
+// khulta. Screen ke andar hi rehta hai (topbar ke neeche, tab
+// bar ke upar). Login par Shell hai hi nahi; help bot screen
+// aur keyboard khule par chhup jata hai (Shell me gate).
+const HELP_FAB_SIZE = 56;
+const HELP_FAB_KEY = 'help-fab-pos-v1';
+
 function HelpFab({
   label,
   bottom,
+  topLimit,
   onPress,
 }: {
   label: string;
   bottom: number;
+  topLimit: number;
   onPress: () => void;
 }) {
+  const { width, height } = useWindowDimensions();
   const scale = useRef(new Animated.Value(1)).current;
-  const pressIn = () =>
-    Animated.spring(scale, {
-      toValue: 0.92,
-      friction: 6,
-      tension: 220,
-      useNativeDriver: true,
-    }).start();
-  const pressOut = () =>
-    Animated.spring(scale, {
-      toValue: 1,
-      friction: 5,
-      tension: 180,
-      useNativeDriver: true,
-    }).start();
+  const pos = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
+  const current = useRef({ x: 0, y: 0 });
+  const start = useRef({ x: 0, y: 0 });
+  const moved = useRef(false);
+  const ready = useRef(false);
+
+  const minX = 12;
+  const maxX = Math.max(minX, width - HELP_FAB_SIZE - 12);
+  const minY = topLimit;
+  const maxY = Math.max(minY, height - bottom - HELP_FAB_SIZE);
+  const clamp = (x: number, y: number) => ({
+    x: Math.min(maxX, Math.max(minX, x)),
+    y: Math.min(maxY, Math.max(minY, y)),
+  });
+
+  // Pehli jagah: neeche-right; yaad rakhi jagah ho to wahi.
+  useEffect(() => {
+    let alive = true;
+    const fallback = clamp(maxX, maxY);
+    current.current = fallback;
+    pos.setValue(fallback);
+    AsyncStorage.getItem(HELP_FAB_KEY)
+      .then((raw) => {
+        if (!alive || !raw) return;
+        try {
+          const saved = JSON.parse(raw) as {
+            side?: string;
+            yRatio?: number;
+          };
+          const y =
+            typeof saved.yRatio === 'number'
+              ? saved.yRatio * height
+              : fallback.y;
+          const next = clamp(saved.side === 'left' ? minX : maxX, y);
+          current.current = next;
+          pos.setValue(next);
+        } catch {
+          // kharab saved value — default jagah hi rahegi
+        }
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        ready.current = true;
+      });
+    return () => {
+      alive = false;
+    };
+    // Sirf pehli baar; size badle to release par clamp ho jayega.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pan = useRef(
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: (_e, g) =>
+        Math.abs(g.dx) > 4 || Math.abs(g.dy) > 4,
+      onPanResponderGrant: () => {
+        moved.current = false;
+        start.current = { ...current.current };
+        Animated.spring(scale, {
+          toValue: 0.94,
+          friction: 6,
+          tension: 220,
+          useNativeDriver: false,
+        }).start();
+      },
+      onPanResponderMove: (_e, g) => {
+        if (Math.abs(g.dx) > 6 || Math.abs(g.dy) > 6) {
+          moved.current = true;
+        }
+        const next = clamp(
+          start.current.x + g.dx,
+          start.current.y + g.dy,
+        );
+        current.current = next;
+        pos.setValue(next);
+      },
+      onPanResponderRelease: () => {
+        Animated.spring(scale, {
+          toValue: 1,
+          friction: 5,
+          tension: 180,
+          useNativeDriver: false,
+        }).start();
+        if (!moved.current) {
+          onPress();
+          return;
+        }
+        // Paas wale kinare par smooth snap + jagah yaad rakho.
+        const side =
+          current.current.x + HELP_FAB_SIZE / 2 < width / 2
+            ? 'left'
+            : 'right';
+        const target = clamp(side === 'left' ? minX : maxX,
+          current.current.y);
+        current.current = target;
+        Animated.spring(pos, {
+          toValue: target,
+          friction: 7,
+          tension: 120,
+          useNativeDriver: false,
+        }).start();
+        AsyncStorage.setItem(
+          HELP_FAB_KEY,
+          JSON.stringify({
+            side,
+            yRatio: height > 0 ? target.y / height : 0,
+          }),
+        ).catch(() => undefined);
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(scale, {
+          toValue: 1,
+          friction: 5,
+          tension: 180,
+          useNativeDriver: false,
+        }).start();
+      },
+    }),
+  ).current;
+
   return (
     <Animated.View
-      style={[styles.helpFabWrap, { bottom, transform: [{ scale }] }]}
+      {...pan.panHandlers}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      style={[
+        styles.helpFabWrap,
+        {
+          transform: [
+            { translateX: pos.x },
+            { translateY: pos.y },
+            { scale },
+          ],
+        },
+      ]}
     >
-      <Pressable
-        onPress={onPress}
-        onPressIn={pressIn}
-        onPressOut={pressOut}
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        hitSlop={6}
-      >
-        <Gradient colors={GRADIENTS.primary} style={styles.helpFab}>
-          <HelpBotLogo size={36} variant="white" />
-        </Gradient>
-      </Pressable>
+      <HelpBotLogo size={HELP_FAB_SIZE} />
     </Animated.View>
   );
 }
@@ -980,6 +1100,7 @@ function Shell() {
             <HelpFab
               label={t('help.title')}
               bottom={TAB_BAR_HEIGHT + insets.bottom + 16}
+              topLimit={insets.top + 72}
               onPress={() => openMore('helpbot')}
             />
           ) : null}
@@ -1125,22 +1246,17 @@ const styles = StyleSheet.create({
   },
   helpFabWrap: {
     position: 'absolute',
-    right: 16,
+    left: 0,
+    top: 0,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     zIndex: 30,
     elevation: 8,
     shadowColor: '#1D7FE0',
     shadowOpacity: 0.35,
     shadowRadius: 12,
     shadowOffset: { width: 0, height: 6 },
-  },
-  helpFab: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.55)',
   },
   detailHeader: {
     flexDirection: 'row',
