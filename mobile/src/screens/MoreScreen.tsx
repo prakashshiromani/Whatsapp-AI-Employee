@@ -5,8 +5,9 @@
 // success sound bajta hai. Logout asal hai (Step 2).
 import { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
+import { ConfirmPopup } from '../components/ConfirmPopup';
 import { Gradient, GRADIENTS } from '../components/Gradient';
 import { HelpBotLogo } from '../components/HelpBotLogo';
 import { FxSlide } from '../components/fx';
@@ -60,20 +61,19 @@ export function MoreScreen({
   const { state } = useSession();
   const user = state.status === 'signedIn' ? state.user : null;
   const [sound, setSound] = useState(true);
+  const [logoutOpen, setLogoutOpen] = useState(false);
 
   useEffect(() => {
     isSoundOn().then(setSound).catch(() => undefined);
   }, []);
 
-  const confirmLogout = () => {
-    Alert.alert(t('more.logout'), t('logout.confirm'), [
-      { text: t('common.confirm_no'), style: 'cancel' },
-      { text: t('more.logout'), style: 'destructive', onPress: onLogout },
-    ]);
-  };
+  // Logout confirm — bada safed Alert nahi, wahi professional
+  // centred modal jo poori app me hai (ConfirmPopup).
+  const confirmLogout = () => setLogoutOpen(true);
 
   let rowIndex = 0;
   return (
+    <>
     <ScrollView style={styles.root} contentContainerStyle={styles.sheet} removeClippedSubviews>
       <Text style={styles.head}>{t('more.title')}</Text>
       {GROUPS.map((group) => (
@@ -198,6 +198,21 @@ export function MoreScreen({
         </View>
       </View>
     </ScrollView>
+    <ConfirmPopup
+      visible={logoutOpen}
+      icon="log-out-outline"
+      title={`${t('more.logout')}?`}
+      message={t('logout.confirm')}
+      confirmLabel={t('more.logout')}
+      cancelLabel={t('common.confirm_no')}
+      danger
+      onConfirm={() => {
+        setLogoutOpen(false);
+        onLogout();
+      }}
+      onCancel={() => setLogoutOpen(false)}
+    />
+    </>
   );
 }
 

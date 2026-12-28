@@ -219,9 +219,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "रिमाइंडर कैसे चालू करूँ?",
         },
         "a": {
-            "hinglish": "Settings me jaakar reminder on karo. {action} se pehle customer ko WhatsApp par reminder apne aap jata hai — kitne ghante pehle jaye, ye bhi Settings me set hota hai. Band karna ho to wahi se off kar do.",
-            "english": "Go to Settings and turn the reminder on. Before each {action_one}, the customer automatically gets a WhatsApp reminder — how many hours before is also set in Settings. Turn it off from the same place.",
-            "hindi": "Settings में जाकर रिमाइंडर ऑन करें। {action} से पहले ग्राहक को WhatsApp पर रिमाइंडर अपने आप जाता है — कितने घंटे पहले जाए, यह भी Settings में सेट होता है।",
+            "hinglish": "**Settings** me jaakar **reminder on** karo. {action} se pehle customer ko **WhatsApp reminder** apne aap jata hai — kitne ghante pehle jaye, ye bhi Settings me set hota hai. Band karna ho to wahi se off kar do.",
+            "english": "Go to **Settings** and turn the **reminder on**. Before each {action_one}, the customer automatically gets a **WhatsApp reminder** — how many hours before is also set in Settings. Turn it off from the same place.",
+            "hindi": "**Settings** में जाकर **रिमाइंडर ऑन** करें। {action} से पहले ग्राहक को **WhatsApp रिमाइंडर** अपने आप जाता है — कितने घंटे पहले जाए, यह भी Settings में सेट होता है।",
         },
     },
     {
@@ -234,9 +234,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "अप्रूवल कहाँ आएगा?",
         },
         "a": {
-            "hinglish": "Jab bot ko tumhari haan chahiye (jaise discount), approval Approvals screen par aata hai aur bell par notification bhi dikhta hai. Wahan Approve ya Reject dabao — bina tumhari haan ke bot discount nahi deta.",
-            "english": "When the bot needs your yes (for example a discount), the approval appears on the Approvals screen with a bell notification. Tap Approve or Reject there — the bot never gives a discount without your approval.",
-            "hindi": "जब बॉट को आपकी हाँ चाहिए (जैसे डिस्काउंट), अप्रूवल Approvals स्क्रीन पर आता है और बेल पर नोटिफिकेशन भी दिखता है। वहाँ Approve या Reject दबाएँ।",
+            "hinglish": "Jab bot ko tumhari haan chahiye (jaise discount), approval **Approvals screen** par aata hai aur bell par notification bhi dikhta hai. Wahan **Approve** ya **Reject** dabao — bina tumhari haan ke bot discount nahi deta.",
+            "english": "When the bot needs your yes (for example a discount), the approval appears on the **Approvals screen** with a bell notification. Tap **Approve** or **Reject** there — the bot never gives a discount without your approval.",
+            "hindi": "जब बॉट को आपकी हाँ चाहिए (जैसे डिस्काउंट), अप्रूवल **Approvals स्क्रीन** पर आता है और बेल पर नोटिफिकेशन भी दिखता है। वहाँ **Approve** या **Reject** दबाएँ।",
         },
     },
     {
@@ -249,9 +249,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "बॉट जवाब न दे पाए तो क्या होता है?",
         },
         "a": {
-            "hinglish": "Jis sawal ka jawab bot ke paas nahi hota, wo andaza nahi lagata — case Handoffs screen par tumhari team ke paas bhej deta hai. Wahan se tum khud customer ko jawab de sakte ho.",
-            "english": "If the bot does not know an answer, it does not guess — it sends the case to your team on the Handoffs screen, where you can reply to the customer yourself.",
-            "hindi": "जिस सवाल का जवाब बॉट के पास नहीं होता, वह अंदाज़ा नहीं लगाता — केस Handoffs स्क्रीन पर आपकी टीम के पास भेज देता है।",
+            "hinglish": "Jis sawal ka jawab bot ke paas nahi hota, wo andaza nahi lagata — case **Handoffs screen** par tumhari team ke paas bhej deta hai. Wahan se tum khud customer ko jawab de sakte ho.",
+            "english": "If the bot does not know an answer, it does not guess — it sends the case to your team on the **Handoffs screen**, where you can reply to the customer yourself.",
+            "hindi": "जिस सवाल का जवाब बॉट के पास नहीं होता, वह अंदाज़ा नहीं लगाता — केस **Handoffs स्क्रीन** पर आपकी टीम के पास भेज देता है।",
         },
     },
     {
@@ -264,9 +264,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "{item} का प्राइस कैसे बदलूँ?",
         },
         "a": {
-            "hinglish": "Do raaste hain: {item} & Price screen par price badlo, ya yahin mujhse bolo — jaise 'Haircut 600 kar do'. Main draft card dikhaunga, tum Haan bologe tabhi price badlega. Bot customer ko wahi price batata hai jo {item} list me hai.",
-            "english": "Two ways: change it on the {item} & Price screen, or just tell me here — for example 'Haircut 600 kar do'. I will show a draft card and the price changes only after you confirm. The bot quotes customers exactly the price in your {item} list.",
-            "hindi": "दो रास्ते हैं: {item} & Price स्क्रीन पर प्राइस बदलें, या यहीं मुझसे कहें — जैसे 'Haircut 600 kar do'। मैं ड्राफ्ट कार्ड दिखाऊँगा, आप हाँ कहेंगे तभी प्राइस बदलेगा।",
+            "hinglish": "Do raaste hain: **{item} & Price screen** par price badlo, ya yahin mujhse bolo — jaise 'Haircut 600 kar do'. Main **draft card** dikhaunga, tum **Haan** bologe tabhi price badlega. Bot customer ko wahi price batata hai jo {item} list me hai.",
+            "english": "Two ways: change it on the **{item} & Price screen**, or just tell me here — for example 'Haircut 600 kar do'. I will show a **draft card** and the price changes only after you **confirm**. The bot quotes customers exactly the price in your {item} list.",
+            "hindi": "दो रास्ते हैं: **{item} & Price स्क्रीन** पर प्राइस बदलें, या यहीं मुझसे कहें — जैसे 'Haircut 600 kar do'। मैं **ड्राफ्ट कार्ड** दिखाऊँगा, आप **हाँ** कहेंगे तभी प्राइस बदलेगा।",
         },
     },
     {
@@ -279,9 +279,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "Documents में क्या अपलोड करूँ?",
         },
         "a": {
-            "hinglish": "Documents screen par price list, policy ya FAQ wali PDF/text file upload karo — bot customer ke sawalon ka jawab usi jaankari se deta hai. Poora setup ek saath dena ho to ek PDF me {item}, {staff}, timing aur holidays likhkar onboarding me upload karo, ya yahin type karke bata do.",
-            "english": "Upload a price list, policy or FAQ PDF/text file on the Documents screen — the bot answers customers from that information. For a full setup in one go, upload one PDF with {item}, {staff}, timing and holidays in onboarding, or just type the details here.",
-            "hindi": "Documents स्क्रीन पर प्राइस लिस्ट, पॉलिसी या FAQ वाली PDF/टेक्स्ट फ़ाइल अपलोड करें — बॉट ग्राहकों के सवालों का जवाब उसी जानकारी से देता है।",
+            "hinglish": "**Documents screen** par **price list**, **policy** ya **FAQ** wali **PDF**/text file upload karo — bot customer ke sawalon ka jawab usi jaankari se deta hai. Poora setup ek saath dena ho to ek PDF me {item}, {staff}, timing aur holidays likhkar onboarding me **upload** karo, ya yahin type karke bata do.",
+            "english": "Upload a **price list**, **policy** or **FAQ PDF**/text file on the **Documents screen** — the bot answers customers from that information. For a full setup in one go, upload **one PDF** with {item}, {staff}, **timing** and **holidays** in **onboarding**, or just type the details here.",
+            "hindi": "**Documents स्क्रीन** पर **प्राइस लिस्ट**, **पॉलिसी** या **FAQ** वाली **PDF**/टेक्स्ट फ़ाइल अपलोड करें — बॉट ग्राहकों के सवालों का जवाब उसी जानकारी से देता है।",
         },
     },
     {
@@ -294,9 +294,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "Google Sheet / Calendar कैसे कनेक्ट करूँ?",
         },
         "a": {
-            "hinglish": "Settings me Google connect wala hissa hai. Connect dabao, apni Google ID se Allow karo — phir har {action_one} ki row Sheet me aur event Calendar me apne aap banega. Band karna ho to wahi se Disconnect kar do.",
-            "english": "Settings has the Google connect section. Tap Connect and Allow with your Google ID — after that every {action_one} adds a Sheet row and a Calendar event automatically. Disconnect from the same place anytime.",
-            "hindi": "Settings में Google connect वाला हिस्सा है। Connect दबाएँ, अपनी Google ID से Allow करें — फिर हर {action_one} की रो Sheet में और इवेंट Calendar में अपने आप बनेगा।",
+            "hinglish": "**Settings** me **Google connect** wala hissa hai. **Connect** dabao, apni Google ID se **Allow** karo — phir har {action_one} ki row **Sheet** me aur event **Calendar** me apne aap banega. Band karna ho to wahi se Disconnect kar do.",
+            "english": "**Settings** has the **Google connect** section. Tap **Connect** and **Allow** with your Google ID — after that every {action_one} adds a **Sheet row** and a **Calendar event** automatically. Disconnect from the same place anytime.",
+            "hindi": "**Settings** में **Google connect** वाला हिस्सा है। **Connect** दबाएँ, अपनी Google ID से **Allow** करें — फिर हर {action_one} की रो **Sheet** में और इवेंट **Calendar** में अपने आप बनेगा।",
         },
     },
     {
@@ -309,9 +309,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "{staff} कैसे जोड़ूँ?",
         },
         "a": {
-            "hinglish": "{staff} & Timing screen par naam, timing aur weekly off set karke add karo. Ya yahin bolo — jaise 'Ravi staff add kar do' — main draft bana dunga, Haan bolne par hi save hoga.",
-            "english": "Add them on the {staff} & Timing screen with name, timing and weekly off. Or tell me here — for example 'Ravi staff add kar do' — I will make a draft and it saves only after you confirm.",
-            "hindi": "{staff} & Timing स्क्रीन पर नाम, टाइमिंग और वीकली ऑफ सेट करके जोड़ें। या यहीं कहें — जैसे 'Ravi staff add kar do'।",
+            "hinglish": "**{staff} & Timing screen** par **naam**, **timing** aur **weekly off** set karke add karo. Ya yahin bolo — jaise 'Ravi staff add kar do' — main **draft** bana dunga, **Haan** bolne par hi save hoga.",
+            "english": "Add them on the **{staff} & Timing screen** with **name**, **timing** and **weekly off**. Or tell me here — for example 'Ravi staff add kar do' — I will make a **draft** and it saves only after you **confirm**.",
+            "hindi": "**{staff} & Timing स्क्रीन** पर **नाम**, **टाइमिंग** और **वीकली ऑफ** सेट करके जोड़ें। या यहीं कहें — जैसे 'Ravi staff add kar do'।",
         },
     },
     {
@@ -324,9 +324,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "छुट्टी / बंद दिन कैसे लगाऊँ?",
         },
         "a": {
-            "hinglish": "Settings me band din (holiday) ki date jodo — us din bot {action} nahi lega. Ya yahin bolo 'kal band rakho', main draft bana dunga aur Haan bolne par wo din band ho jayega.",
-            "english": "Add the closed date in Settings — the bot will not take {action} that day. Or tell me here, 'kal band rakho', and I will draft it; the day closes only after you confirm.",
-            "hindi": "Settings में बंद दिन की तारीख जोड़ें — उस दिन बॉट {action} नहीं लेगा। या यहीं कहें 'kal band rakho'।",
+            "hinglish": "**Settings** me **band din (holiday)** ki **date** jodo — us din bot {action} nahi lega. Ya yahin bolo 'kal band rakho', main **draft** bana dunga aur **Haan** bolne par wo din band ho jayega.",
+            "english": "Add the **closed date** in **Settings** — the bot will not take {action} that day. Or tell me here, 'kal band rakho', and I will **draft** it; the day closes only after you **confirm**.",
+            "hindi": "**Settings** में **बंद दिन** की **तारीख** जोड़ें — उस दिन बॉट {action} नहीं लेगा। या यहीं कहें 'kal band rakho'।",
         },
     },
     {
@@ -339,9 +339,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "ऐप की भाषा कैसे बदलूँ?",
         },
         "a": {
-            "hinglish": "Settings me language chun sakte ho — Hinglish, English ya Hindi. Ye sirf tumhari screen ki bhasha hai; bot customer ko usi ki bhasha me jawab deta hai.",
-            "english": "Choose the language in Settings — Hinglish, English or Hindi. This is only your screen language; the bot replies to each customer in their own language.",
-            "hindi": "Settings में भाषा चुन सकते हैं — Hinglish, English या Hindi। यह सिर्फ़ आपकी स्क्रीन की भाषा है; बॉट ग्राहक को उसी की भाषा में जवाब देता है।",
+            "hinglish": "**Settings** me **language** chun sakte ho — **Hinglish**, **English** ya **Hindi**. Ye sirf tumhari screen ki bhasha hai; bot customer ko usi ki bhasha me jawab deta hai.",
+            "english": "Choose the **language** in **Settings** — **Hinglish**, **English** or **Hindi**. This is only your screen language; the bot replies to each customer in their own language.",
+            "hindi": "**Settings** में **भाषा** चुन सकते हैं — **Hinglish**, **English** या **Hindi**। यह सिर्फ़ आपकी स्क्रीन की भाषा है; बॉट ग्राहक को उसी की भाषा में जवाब देता है।",
         },
     },
     {
@@ -354,9 +354,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "नोटिफिकेशन साउंड कैसे चालू/बंद करूँ?",
         },
         "a": {
-            "hinglish": "Settings me notification aur sound ke option hain — approval, handoff, {action} aur subah ki report ke alert alag-alag chalu/band kar sakte ho. Bell par bina-padhi notification ki ginti dikhti hai.",
-            "english": "Settings has notification and sound options — approval, handoff, {action} and morning-report alerts can be switched separately. The bell shows your unread count.",
-            "hindi": "Settings में नोटिफिकेशन और साउंड के विकल्प हैं — अप्रूवल, हैंडऑफ, {action} और सुबह की रिपोर्ट के अलर्ट अलग-अलग चालू/बंद कर सकते हैं।",
+            "hinglish": "**Settings** me **notification** aur **sound** ke option hain — approval, handoff, {action} aur subah ki report ke alert alag-alag chalu/band kar sakte ho. **Bell** par **bina-padhi notification** ki ginti dikhti hai.",
+            "english": "**Settings** has **notification** and **sound** options — approval, handoff, {action} and morning-report alerts can be switched separately. The **bell** shows your **unread count**.",
+            "hindi": "**Settings** में **नोटिफिकेशन** और **साउंड** के विकल्प हैं — अप्रूवल, हैंडऑफ, {action} और सुबह की रिपोर्ट के अलर्ट अलग-अलग चालू/बंद कर सकते हैं।",
         },
     },
     {
@@ -370,9 +370,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "आज के {action} कहाँ दिखेंगे?",
         },
         "a": {
-            "hinglish": "Home (Aaj ka Din) par aaj ke {action} dikhte hain, aur {action} screen par date chun karke kisi bhi din ke dekh sakte ho. Wahi se complete ya cancel bhi hota hai.",
-            "english": "Today's {action} are on Home (Aaj ka Din); on the {action} screen you can pick any date. Complete or cancel from there too.",
-            "hindi": "आज के {action} Home (Aaj ka Din) पर दिखते हैं, और {action} स्क्रीन पर तारीख चुनकर किसी भी दिन के देख सकते हैं।",
+            "hinglish": "**Home (Aaj ka Din)** par aaj ke {action} dikhte hain, aur **{action} screen** par date chun karke kisi bhi din ke dekh sakte ho. Wahi se **complete** ya **cancel** bhi hota hai.",
+            "english": "Today's {action} are on **Home (Aaj ka Din)**; on the **{action} screen** you can pick any date. **Complete** or **cancel** from there too.",
+            "hindi": "आज के {action} **Home (Aaj ka Din)** पर दिखते हैं, और **{action} स्क्रीन** पर तारीख चुनकर किसी भी दिन के देख सकते हैं।",
         },
     },
     {
@@ -385,9 +385,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "Help Bot क्या-क्या कर सकता है?",
         },
         "a": {
-            "hinglish": "Main teen kaam karta hoon: setup ki details lena ({item}, {staff}, timing, holidays, sawal-jawab), chhote change karna (price, {staff}, band din), aur app ke sawalon ke jawab dena. Har change se pehle draft card dikhata hoon — Haan bologe tabhi save hoga, aur galti ho to Undo se wapas ho jayega.",
-            "english": "I do three things: take setup details ({item}, {staff}, timing, holidays, FAQs), make small changes (price, {staff}, closed days), and answer app questions. Before every change I show a draft card — it saves only after you confirm, and Undo reverses a mistake.",
-            "hindi": "मैं तीन काम करता हूँ: सेटअप की जानकारी लेना, छोटे बदलाव करना, और ऐप के सवालों के जवाब देना। हर बदलाव से पहले ड्राफ्ट कार्ड दिखाता हूँ — हाँ कहेंगे तभी सेव होगा, गलती हो तो Undo से वापस हो जाएगा।",
+            "hinglish": "Main teen kaam karta hoon: setup ki details lena ({item}, {staff}, timing, holidays, sawal-jawab), chhote change karna (price, {staff}, band din), aur app ke sawalon ke jawab dena. Har change se pehle **draft card** dikhata hoon — **Haan** bologe tabhi save hoga, aur galti ho to **Undo** se wapas ho jayega.",
+            "english": "I do three things: take setup details ({item}, {staff}, timing, holidays, FAQs), make small changes (price, {staff}, closed days), and answer app questions. Before every change I show a **draft card** — it saves only after you **confirm**, and **Undo** reverses a mistake.",
+            "hindi": "मैं तीन काम करता हूँ: सेटअप की जानकारी लेना, छोटे बदलाव करना, और ऐप के सवालों के जवाब देना। हर बदलाव से पहले **ड्राफ्ट कार्ड** दिखाता हूँ — **हाँ** कहेंगे तभी सेव होगा, गलती हो तो **Undo** से वापस हो जाएगा।",
         },
     },
     {
@@ -400,9 +400,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "WhatsApp नंबर कैसे कनेक्ट करूँ?",
         },
         "a": {
-            "hinglish": "Settings me WhatsApp connect wala hissa hai — wahan diye kadam follow karke apna number jodo. Connect hone ke baad customer ke WhatsApp message ka jawab bot dega aur {action} yahin dikhenge.",
-            "english": "Settings has the WhatsApp connect section — follow the steps there to connect your number. After connecting, the bot replies to customer WhatsApp messages and {action} show up here.",
-            "hindi": "Settings में WhatsApp connect वाला हिस्सा है — वहाँ दिए कदमों से अपना नंबर जोड़ें। कनेक्ट होने के बाद ग्राहक के WhatsApp संदेश का जवाब बॉट देगा।",
+            "hinglish": "**Settings** me **WhatsApp connect** wala hissa hai — wahan diye kadam follow karke apna number jodo. Connect hone ke baad customer ke WhatsApp message ka jawab bot dega aur {action} yahin dikhenge.",
+            "english": "**Settings** has the **WhatsApp connect** section — follow the steps there to connect your number. After connecting, the bot replies to customer WhatsApp messages and {action} show up here.",
+            "hindi": "**Settings** में **WhatsApp connect** वाला हिस्सा है — वहाँ दिए कदमों से अपना नंबर जोड़ें। कनेक्ट होने के बाद ग्राहक के WhatsApp संदेश का जवाब बॉट देगा।",
         },
     },
     {
@@ -415,9 +415,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "सेटअप की जानकारी कैसे दूँ?",
         },
         "a": {
-            "hinglish": "Teen raaste hain: yahin type/voice se bata do, ek PDF upload karo jisme {item}, {staff}, timing, holidays aur sawal-jawab likhe hon, ya har screen par jaakar bharo. Jo bhi doge, pehle draft card me sab dikhega — Haan bolne par hi app set hoga.",
-            "english": "Three ways: tell me here by type/voice, upload one PDF with {item}, {staff}, timing, holidays and FAQs, or fill each screen yourself. Whatever you give, you first see it all on a draft card — the app sets up only after you confirm.",
-            "hindi": "तीन रास्ते हैं: यहीं टाइप/वॉइस से बताएँ, एक PDF अपलोड करें, या हर स्क्रीन पर जाकर भरें। जो भी देंगे, पहले ड्राफ्ट कार्ड में सब दिखेगा।",
+            "hinglish": "Teen raaste hain: yahin type/voice se bata do, ek **PDF upload** karo jisme {item}, {staff}, timing, holidays aur sawal-jawab likhe hon, ya har screen par jaakar bharo. Jo bhi doge, pehle **draft card** me sab dikhega — **Haan** bolne par hi app set hoga.",
+            "english": "Three ways: tell me here by type/voice, upload **one PDF** with {item}, {staff}, **timing**, **holidays** and **FAQs**, or fill each screen yourself. Whatever you give, you first see it all on a **draft card** — the app sets up only after you **confirm**.",
+            "hindi": "तीन रास्ते हैं: यहीं टाइप/वॉइस से बताएँ, एक **PDF अपलोड** करें, या हर स्क्रीन पर जाकर भरें। जो भी देंगे, पहले **ड्राफ्ट कार्ड** में सब दिखेगा।",
         },
     },
 ]
@@ -1592,39 +1592,39 @@ def _clarify_reply(reason: str, lang: str, biz: Business) -> str:
     if reason == "holiday_date":
         return _pick(
             lang,
-            "Kaunsi date band rakhun? Date batao — jaise 'kal band "
+            "Kaunsi **date** band rakhun? **Date** batao — jaise 'kal band "
             "rakho' ya '30 Dec band rakho'.",
-            "Which date should I close? Tell me the date — for "
+            "Which **date** should I close? Tell me the **date** — for "
             "example 'kal band rakho' or '30 Dec band rakho'.",
-            "कौनसी तारीख बंद रखूँ? तारीख बताएँ — जैसे 'kal band "
+            "कौनसी **तारीख** बंद रखूँ? **तारीख** बताएँ — जैसे 'kal band "
             "rakho'।")
     if reason == "staff_name":
         return _pick(
             lang,
-            f"{words['staff']} ka naam batao — jaise 'Ravi staff "
+            f"{words['staff']} ka **naam** batao — jaise 'Ravi staff "
             "add kar do'. Timing bhi bata sakte ho.",
-            f"Tell me the {words['staff'].lower()} name — for "
+            f"Tell me the {words['staff'].lower()} **name** — for "
             "example 'Ravi staff add kar do'. You can add timing "
             "too.",
-            f"{words['staff']} का नाम बताएँ — जैसे 'Ravi staff "
+            f"{words['staff']} का **नाम** बताएँ — जैसे 'Ravi staff "
             "add kar do'।")
     if reason == "service_name":
         return _pick(
             lang,
-            f"Kaunsi {words['item_one']} ka price badlun aur kitna "
+            f"Kaunsi {words['item_one']} ka **price** badlun aur kitna "
             "rakhun? Jaise 'Haircut 600 kar do'.",
-            f"Which {words['item_one']} and what price? For "
+            f"Which {words['item_one']} and what **price**? For "
             "example 'Haircut 600 kar do'.",
-            f"किस {words['item_one']} का प्राइस बदलूँ और कितना "
+            f"किस {words['item_one']} का **प्राइस** बदलूँ और कितना "
             "रखूँ? जैसे 'Haircut 600 kar do'।")
     if reason == "hours":
         return _pick(
             lang,
-            "Timing batao — jaise 'timing 10 se 7 kar do' ya "
+            "**Timing** batao — jaise 'timing 10 se 7 kar do' ya "
             "'10:00 to 19:00'. Sunday band ho to wo bhi bolo.",
-            "Tell me the timing — for example 'timing 10 se 7 kar "
+            "Tell me the **timing** — for example 'timing 10 se 7 kar "
             "do' or '10:00 to 19:00'. Mention if Sunday is closed.",
-            "टाइमिंग बताएँ — जैसे 'timing 10 se 7 kar do'।")
+            "**टाइमिंग** बताएँ — जैसे 'timing 10 se 7 kar do'।")
     if reason and reason != "generic":
         return reason
     return _pick(
@@ -1646,12 +1646,12 @@ def _unsupported_reply(lang: str, biz: Business) -> str:
         "Ye kaam main nahi kar sakta. Main setup details, "
         f"{words['item_one']} price, {words['staff'].lower()}, "
         "timing, band din aur sawal-jawab me madad karta hoon. "
-        "App ke sawal ke liye Q&A list dekho, ya support se "
+        "App ke sawal ke liye **Q&A list** dekho, ya **support** se "
         "sampark karo.",
         "I cannot do that. I help with setup details, "
         f"{words['item_one']} prices, {words['staff'].lower()}, "
         "timing, closed days and FAQs. For app questions see the "
-        "Q&A list, or contact support.",
+        "**Q&A list**, or contact **support**.",
         "यह काम मैं नहीं कर सकता। मैं सेटअप जानकारी, प्राइस, "
         "स्टाफ, टाइमिंग, बंद दिन और सवाल-जवाब में मदद करता हूँ।")
 
@@ -1660,13 +1660,13 @@ def _unknown_answer_reply(lang: str) -> str:
     return _pick(
         lang,
         "Ye jaankari mere paas nahi hai, isliye andaza nahi "
-        "lagaunga. Q&A list me dekho, wahan na mile to support se "
+        "lagaunga. **Q&A list** me dekho, wahan na mile to **support** se "
         "sampark karo.",
         "I do not have that information, so I will not guess. "
-        "Check the Q&A list, and if it is not there, contact "
-        "support.",
+        "Check the **Q&A list**, and if it is not there, contact "
+        "**support**.",
         "यह जानकारी मेरे पास नहीं है, इसलिए अंदाज़ा नहीं लगाऊँगा। "
-        "Q&A सूची देखें, वहाँ न मिले तो सपोर्ट से संपर्क करें।")
+        "**Q&A सूची** देखें, वहाँ न मिले तो **सपोर्ट** से संपर्क करें।")
 
 
 def draft_shape(draft: HelpBotDraft) -> dict[str, Any]:
@@ -1731,12 +1731,12 @@ async def _create_draft(
     await db.refresh(draft)
     reply = _pick(
         lang,
-        "Draft taiyaar hai — neeche purana aur naya dono dikh "
-        "raha hai. Sab sahi lage to Haan dabao, tabhi save hoga.",
-        "Draft is ready — old and new are shown below. Tap "
-        "confirm if it looks right; nothing saves before that.",
-        "ड्राफ्ट तैयार है — नीचे पुराना और नया दोनों दिख रहा है। "
-        "सब सही लगे तो हाँ दबाएँ, तभी सेव होगा।")
+        "**Draft taiyaar hai** — neeche **purana** aur **naya** dono dikh "
+        "raha hai. Sab sahi lage to **Haan** dabao, tabhi save hoga.",
+        "**Draft is ready** — **old** and **new** are shown below. Tap "
+        "**confirm** if it looks right; nothing saves before that.",
+        "**ड्राफ्ट तैयार है** — नीचे **पुराना** और **नया** दोनों दिख रहा है। "
+        "सब सही लगे तो **हाँ** दबाएँ, तभी सेव होगा।")
     return {"ok": True, "kind": "draft", "reply": reply,
             "draft": draft_shape(draft)}
 
@@ -1946,11 +1946,11 @@ async def confirm_draft(
             db, biz, summary["faq_doc_id"])
     reply = _pick(
         lang,
-        "Ho gaya — change save ho gaya hai. Galti lage to Undo "
+        "**Ho gaya** — change **save** ho gaya hai. Galti lage to **Undo** "
         "dabakar wapas kar sakte ho.",
-        "Done — the change is saved. If it looks wrong, tap "
-        "Undo to reverse it.",
-        "हो गया — बदलाव सेव हो गया है। गलती लगे तो Undo दबाकर "
+        "**Done** — the change is **saved**. If it looks wrong, tap "
+        "**Undo** to reverse it.",
+        "**हो गया** — बदलाव **सेव** हो गया है। गलती लगे तो **Undo** दबाकर "
         "वापस कर सकते हैं।")
     if faq_warning:
         reply = reply + " " + faq_warning
@@ -2014,9 +2014,9 @@ async def undo_change(
         await index_faq_document(db, biz, faq_doc_id)
     reply = _pick(
         lang,
-        "Undo ho gaya — purani haalat wapas aa gayi hai.",
-        "Undo done — things are back to how they were.",
-        "Undo हो गया — पुरानी हालत वापस आ गई है।")
+        "**Undo ho gaya** — purani haalat wapas aa gayi hai.",
+        "**Undo done** — things are back to how they were.",
+        "**Undo हो गया** — पुरानी हालत वापस आ गई है।")
     return {"ok": True, "reply": reply}
 
 
@@ -2024,11 +2024,11 @@ def photo_reply_prefix(lang: str) -> str:
     """Photo padhne ka jhootha daava nahi — saaf sach."""
     return _pick(
         lang,
-        "Photo main abhi padh nahi sakta, isliye photo se kuch "
+        "**Photo** main abhi padh nahi sakta, isliye photo se kuch "
         "nahi liya. Details type ya voice se bata do, draft bana "
         "dunga.",
-        "I cannot read photos yet, so I took nothing from the "
+        "I **cannot read photos yet**, so I took nothing from the "
         "photo. Tell me the details by typing or voice and I "
         "will make a draft.",
-        "फ़ोटो मैं अभी पढ़ नहीं सकता, इसलिए फ़ोटो से कुछ नहीं "
+        "**फ़ोटो** मैं अभी पढ़ नहीं सकता, इसलिए फ़ोटो से कुछ नहीं "
         "लिया। जानकारी टाइप या वॉइस से बताएँ।")

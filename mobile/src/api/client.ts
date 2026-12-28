@@ -291,11 +291,16 @@ export async function appendFilePart(
 export async function apiUpload<T>(
   path: string,
   makeForm: () => FormData | Promise<FormData>,
+  timeoutMs = 60000,
 ): Promise<T> {
   const send = async (token: string | null): Promise<Json> => {
     const form = await makeForm();
     return new Promise<Json>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
+      // Timeout asal me set karo — pehle sirf ontimeout handler tha,
+      // xhr.timeout kabhi set nahi hua, isliye server atke to
+      // spinner hamesha ghumta rehta tha (mic dictation bug).
+      xhr.timeout = timeoutMs;
       xhr.open('POST', `${MOBILE_API}${path}`);
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
       xhr.onload = () => {
@@ -327,7 +332,11 @@ export async function apiUpload<T>(
       };
       xhr.ontimeout = () => {
         reject(
-          new ApiError('network_error', 'Upload network error: timeout', 0),
+          new ApiError(
+            'network_error',
+            'Server ne jawab nahi diya (timeout). Dobara try karo ya type kar do.',
+            0,
+          ),
         );
       };
       xhr.send(form);
@@ -725,14 +734,19 @@ export const api = {
     file: { uri: string; name: string; mimeType?: string | null },
     language: string,
   ) =>
-    apiUpload<{ text: string }>('/help-bot/voice', async () => {
-      const form = new FormData();
-      await appendFilePart(form, 'audio', file, 'audio/m4a');
-      await appendFilePart(form, 'file', file, 'audio/m4a');
-      form.append('language', language);
-      form.append('mode', 'transcribe');
-      return form;
-    }),
+    apiUpload<{ text: string }>(
+      '/help-bot/voice',
+      async () => {
+        const form = new FormData();
+        // Sirf 'file' — pehle wahi recording 'audio' aur 'file'
+        // dono me ja rahi thi, upload dugna slow tha.
+        await appendFilePart(form, 'file', file, 'audio/m4a');
+        form.append('language', language);
+        form.append('mode', 'transcribe');
+        return form;
+      },
+      35000,
+    ),
   helpBotPhoto: (
     file: { uri: string; name: string; mimeType?: string | null },
     caption: string,

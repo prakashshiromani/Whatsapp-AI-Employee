@@ -111,6 +111,13 @@ def test_kb_grounded_and_category_words():
     assert _kb_answer(_biz(), "bitcoin ka price kya hai",
                       "hinglish") is None
 
+    # Har KB jawab me important shabd **bold** nishan ke saath
+    # (teenon bhasha) — app/web use neela bold dikhate hain.
+    for lang in ("hinglish", "english", "hindi"):
+        for item in qa_items(_biz(), lang):
+            assert "**" in item["a"], (lang, item["q"])
+            assert item["a"].count("**") % 2 == 0, (lang, item["q"])
+
 
 def test_whitelist_validation_drops_injected_actions():
     from app.services.help_bot import _validate_actions
@@ -557,6 +564,47 @@ def test_voice_transcribe_mode_sirf_text_deta_hai(monkeypatch):
         mode="transcribe", ctx=ctx, db=None))
     assert out == {"ok": True, "text": "Haircut 600 kar do",
                    "transcript": "Haircut 600 kar do"}
+
+
+def test_voice_stt_atke_to_saaf_error(monkeypatch):
+    """STT der kare to route timeout par saaf 503 de — app ka
+    'Writing what you said...' spinner hamesha na atke."""
+    import app.api.help_bot as api_hb
+    import app.providers.voice as voice_mod
+    from app.api.mobile import MobileError
+
+    async def _no_rate(db, admin_id, **kw):
+        return None
+
+    class _SlowVoice:
+        async def transcribe(self, data, mime_type=None):
+            await asyncio.sleep(5)
+            return SimpleNamespace(status="ok", text="der se aaya")
+
+    monkeypatch.setattr(api_hb, "_rate_gate", _no_rate)
+    monkeypatch.setattr(
+        api_hb, "get_settings",
+        lambda: SimpleNamespace(sarvam_api_key="test-key"))
+    monkeypatch.setattr(api_hb, "VOICE_STT_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(
+        voice_mod, "get_voice_client", lambda: _SlowVoice())
+
+    class _FakeFile:
+        content_type = "audio/m4a"
+
+        async def read(self, n=-1):
+            return b"fake-audio-bytes"
+
+    ctx = SimpleNamespace(admin=SimpleNamespace(id=7), biz=_biz())
+    try:
+        asyncio.run(api_hb.mobile_help_bot_voice(
+            file=_FakeFile(), language="english",
+            mode="transcribe", ctx=ctx, db=None))
+        raise AssertionError("timeout par error aana chahiye tha")
+    except MobileError as exc:
+        assert exc.status_code == 503
+        assert exc.code == "voice_unavailable"
+        assert "taking too long" in exc.message
 
 
 def test_jawab_ki_bhasha_app_language_se():

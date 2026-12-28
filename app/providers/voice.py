@@ -300,7 +300,18 @@ class SarvamVoiceClient:
     async def _sarvam_stt_once(self, audio_bytes: bytes, mime_type: str) -> tuple[str, float, str]:
         """One Sarvam STT call. Returns (transcript, confidence, language_code)."""
         headers = {"api-subscription-key": self.api_key}
-        files = {"file": ("voice.ogg", audio_bytes, mime_type)}
+        # File ka naam asal format jaisa ho — app ki m4a recording
+        # pehle "voice.ogg" naam se ja rahi thi, Sarvam use galat
+        # container samajhkar fail/slow ho sakta tha.
+        ext = {
+            "audio/ogg": "ogg", "audio/m4a": "m4a",
+            "audio/x-m4a": "m4a", "audio/mp4": "m4a",
+            "audio/mpeg": "mp3", "audio/mp3": "mp3",
+            "audio/wav": "wav", "audio/x-wav": "wav",
+            "audio/aac": "aac", "audio/webm": "webm",
+            "audio/flac": "flac",
+        }.get((mime_type or "").split(";")[0].strip().lower(), "ogg")
+        files = {"file": (f"voice.{ext}", audio_bytes, mime_type)}
         data = {"model": self.stt_model, "mode": self.stt_mode}
         last_exc: Exception | None = None
         for attempt in range(2):  # one retry, only for 429/503 (brief §3.1)
@@ -334,7 +345,11 @@ class SarvamVoiceClient:
 
     async def _whisper_stt(self, audio_bytes: bytes) -> str | None:
         """faster-whisper local fallback. Local only — never on deployed."""
-        if self.app_env == "prod":
+        # Sirf local dev me. Pehle sirf exact "prod" rukta tha —
+        # APP_ENV=production/staging par Render par model download
+        # hokar request minutes tak atki rehti thi (mic bug).
+        if (self.app_env or "").strip().lower() not in (
+                "dev", "local", "development", ""):
             return None
         try:
             from faster_whisper import WhisperModel  # lazy import

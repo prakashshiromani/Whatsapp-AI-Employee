@@ -744,6 +744,7 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "help.retry": {"hinglish": "Dobara try karo", "english": "Try again", "hindi": "फिर कोशिश करें"},
   "help.new_chat": {"hinglish": "Nayi baat shuru karo", "english": "Start a new chat", "hindi": "नई बात शुरू करें"},
   "help.new_chat_confirm": {"hinglish": "Purani baat saaf karke nayi shuru karein?", "english": "Clear this chat and start a new one?", "hindi": "पुरानी बात साफ़ करके नई शुरू करें?"},
+  "help.new_chat_yes": {"hinglish": "Haan, nayi shuru karo", "english": "Yes, start new", "hindi": "हाँ, नई शुरू करें"},
   "logout.confirm": {
     "hinglish": "Logout kar dein? Dobara login karna padega.",
     "english": "Log out? You will need to log in again.",

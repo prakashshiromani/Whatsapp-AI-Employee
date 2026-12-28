@@ -23,7 +23,6 @@ import {
 } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   Image,
   Keyboard,
@@ -45,6 +44,7 @@ import {
   type HelpBotQaItem,
   type HelpBotReply,
 } from '../../api/client';
+import { ConfirmPopup } from '../../components/ConfirmPopup';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { HelpBotLogo } from '../../components/HelpBotLogo';
 import { useToast } from '../../components/Toast';
@@ -156,6 +156,7 @@ export function HelpBotScreen() {
   const [busy, setBusy] = useState(false);
   const [photo, setPhoto] = useState<PendingPhoto | null>(null);
   const [photoSheet, setPhotoSheet] = useState(false);
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const [qaOpen, setQaOpen] = useState(false);
   const [qaItems, setQaItems] = useState<HelpBotQaItem[] | null>(null);
   const [qaBusy, setQaBusy] = useState(false);
@@ -187,6 +188,12 @@ export function HelpBotScreen() {
   const inputRef = useRef<ElementRef<typeof TextInput> | null>(null);
   const recorder = useAudioRecorder({
     ...RecordingPresets.HIGH_QUALITY,
+    // Dictation ke liye halki recording: mono 16kHz 32kbps —
+    // upload aur STT dono tez. HIGH_QUALITY stereo bhaari tha,
+    // slow net par spinner der tak ghumta tha.
+    sampleRate: 16000,
+    numberOfChannels: 1,
+    bitRate: 32000,
     isMeteringEnabled: true,
   });
 
@@ -632,20 +639,20 @@ export function HelpBotScreen() {
     );
   };
 
+  // Nayi chat confirm — bada safed Alert nahi, professional
+  // centred modal (ConfirmPopup). Bahar tap/back = band,
+  // chat clear nahi hoti.
   const newChat = () => {
     if (busyRef.current || recording || transcribing) return;
-    Alert.alert(t('help.new_chat'), t('help.new_chat_confirm'), [
-      { text: t('common.confirm_no'), style: 'cancel' },
-      {
-        text: t('help.haan'),
-        onPress: () => {
-          setMessages([]);
-          setFailed(null);
-          setPhoto(null);
-          setInput('');
-        },
-      },
-    ]);
+    setNewChatOpen(true);
+  };
+
+  const confirmNewChat = () => {
+    setNewChatOpen(false);
+    setMessages([]);
+    setFailed(null);
+    setPhoto(null);
+    setInput('');
   };
 
   const chips = [
@@ -1217,6 +1224,17 @@ export function HelpBotScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <ConfirmPopup
+        visible={newChatOpen}
+        icon="refresh"
+        title={`${t('help.new_chat')}?`}
+        message={t('help.new_chat_confirm')}
+        confirmLabel={t('help.new_chat_yes')}
+        cancelLabel={t('common.confirm_no')}
+        onConfirm={confirmNewChat}
+        onCancel={() => setNewChatOpen(false)}
+      />
     </KeyboardAvoidingView>
   );
 }

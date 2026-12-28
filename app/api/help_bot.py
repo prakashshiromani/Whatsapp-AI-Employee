@@ -29,6 +29,8 @@ se draft, warna saaf clarify.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Any
 
 from fastapi import (
@@ -55,6 +57,11 @@ from app.db.connection import get_db
 from app.services import help_bot as hb
 
 router = APIRouter(tags=["help-bot"])
+log = logging.getLogger(__name__)
+
+# Dictation STT ka kul budget — isse zyada der ho to saaf error,
+# app ka spinner kabhi hamesha ke liye na atke.
+VOICE_STT_TIMEOUT_SECONDS = 25.0
 
 MESSAGE_RATE_LIMIT = 30  # message / minute / admin
 MEDIA_RATE_LIMIT = 10  # voice/photo / minute / admin
@@ -235,9 +242,24 @@ async def mobile_help_bot_voice(
 
     mime = file.content_type or "audio/ogg"
     try:
-        result = await get_voice_client().transcribe(
-            data, mime_type=mime)
+        result = await asyncio.wait_for(
+            get_voice_client().transcribe(data, mime_type=mime),
+            timeout=VOICE_STT_TIMEOUT_SECONDS)
+    except (asyncio.TimeoutError, TimeoutError):
+        log.warning("help-bot voice STT timeout (%ss, mime=%s, %d bytes)",
+                    VOICE_STT_TIMEOUT_SECONDS, mime, len(data))
+        raise MobileError(
+            503, "voice_unavailable", hb.pick_text(
+                lang,
+                "Voice me bahut der lag rahi hai. Dobara bolo ya "
+                "type karke bata do.",
+                "Voice is taking too long. Say it again or type "
+                "instead.",
+                "आवाज़ में बहुत देर लग रही है। दोबारा बोलें या "
+                "लिखकर बताएँ।")) from None
     except Exception:
+        log.exception("help-bot voice STT fail (mime=%s, %d bytes)",
+                      mime, len(data))
         raise MobileError(
             503, "voice_unavailable", hb.pick_text(
                 lang,

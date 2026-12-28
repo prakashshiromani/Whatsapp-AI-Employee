@@ -1,21 +1,24 @@
-// ConfirmPopup — web dashboard jaisa beech-me-aane-wala popup
-// (Prakash 27 Dec 2026: "Sure? / Deactivate Mohan? They will not
-// get new bookings. / [Yes, sure] [No]" side-by-side).
-// Neeche-se-aane-wala bottom sheet HAR confirm ke liye band hai —
-// jahan bhi confirm chahiye, yahi component use karo.
+// ConfirmPopup — professional beech-me-aane-wala confirm modal
+// (Prakash 27-28 Dec 2026: bada safed Alert popup band — har
+// confirm yahi design: upar gradient icon tile, bold title, ek
+// line sub-text, neeche [No] [Yes] side-by-side, left halka grey,
+// right gradient blue. Bahar tap / Android back = band, kuch
+// nahi hota.)
 //
 // API:
 //   <ConfirmPopup
 //     visible={bool}
+//     icon="refresh"          // optional Ionicons naam
 //     title="Sure?"            // optional, default "Sure?"
 //     message="Deactivate Mohan? They will not get new bookings."
 //     confirmLabel="Yes, sure" // optional, default "Yes, sure"
 //     cancelLabel="No"         // optional, default "No"
-//     danger={false}           // true = confirm button laal
+//     danger={false}           // true = confirm button + tile laal
 //     busy={false}             // true = confirm par spinner, dono band
 //     onConfirm={() => ...}
 //     onCancel={() => ...}     // No / backdrop / Android back
 //   />
+import { Ionicons } from '@expo/vector-icons';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, fonts } from '../theme';
@@ -23,6 +26,7 @@ import { Gradient, GRADIENTS } from './Gradient';
 
 export interface ConfirmPopupProps {
   visible: boolean;
+  icon?: keyof typeof Ionicons.glyphMap;
   title?: string;
   message: string;
   confirmLabel?: string;
@@ -35,6 +39,7 @@ export interface ConfirmPopupProps {
 
 export function ConfirmPopup({
   visible,
+  icon,
   title = 'Sure?',
   message,
   confirmLabel = 'Yes, sure',
@@ -62,9 +67,36 @@ export function ConfirmPopup({
       >
         {/* Card par tap backdrop tak na jaye */}
         <Pressable style={styles.card} onPress={() => undefined} accessibilityViewIsModal>
-          <Text style={styles.title}>{title}</Text>
-          <Text style={styles.message}>{message}</Text>
+          {icon ? (
+            danger ? (
+              <View style={[styles.iconTile, styles.iconTileDanger]}>
+                <Ionicons name={icon} size={26} color="#fff" />
+              </View>
+            ) : (
+              <Gradient colors={GRADIENTS.primary} style={styles.iconTile}>
+                <Ionicons name={icon} size={26} color="#fff" />
+              </Gradient>
+            )
+          ) : null}
+          <Text style={[styles.title, icon ? styles.centered : null]}>{title}</Text>
+          <Text style={[styles.message, icon ? styles.centered : null]}>{message}</Text>
           <View style={styles.btnRow}>
+            <Pressable
+              onPress={onCancel}
+              disabled={busy}
+              accessibilityRole="button"
+              accessibilityLabel={cancelLabel}
+              accessibilityState={{ disabled: busy }}
+              style={({ pressed }) => [
+                styles.btnOuter,
+                styles.btn,
+                styles.btnCancel,
+                busy && styles.btnBusy,
+                pressed && !busy && styles.btnPressed,
+              ]}
+            >
+              <Text style={styles.btnTextCancel}>{cancelLabel}</Text>
+            </Pressable>
             <Pressable
               onPress={onConfirm}
               disabled={busy}
@@ -91,22 +123,6 @@ export function ConfirmPopup({
                 </Gradient>
               )}
             </Pressable>
-            <Pressable
-              onPress={onCancel}
-              disabled={busy}
-              accessibilityRole="button"
-              accessibilityLabel={cancelLabel}
-              accessibilityState={{ disabled: busy }}
-              style={({ pressed }) => [
-                styles.btnOuter,
-                styles.btn,
-                styles.btnCancel,
-                busy && styles.btnBusy,
-                pressed && !busy && styles.btnPressed,
-              ]}
-            >
-              <Text style={styles.btnTextCancel}>{cancelLabel}</Text>
-            </Pressable>
           </View>
         </Pressable>
       </Pressable>
@@ -122,36 +138,52 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(20, 48, 84, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 22,
   },
   card: {
     width: '100%',
-    maxWidth: 480,
+    maxWidth: 420,
     backgroundColor: colors.surface,
-    borderRadius: 20,
-    paddingHorizontal: 20,
-    paddingTop: 20,
-    paddingBottom: 18,
-    gap: 10,
+    borderRadius: 24,
+    paddingHorizontal: 22,
+    paddingTop: 24,
+    paddingBottom: 20,
+    gap: 8,
     shadowColor: '#14509E',
     shadowOpacity: 0.25,
     shadowRadius: 18,
     shadowOffset: { width: 0, height: 8 },
     elevation: 8,
   },
+  iconTile: {
+    width: 54,
+    height: 54,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+    alignSelf: 'center',
+    marginBottom: 4,
+    shadowColor: '#1D7FE0',
+    shadowOpacity: 0.3,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 4,
+  },
+  iconTileDanger: { backgroundColor: '#DC2626', shadowColor: '#DC2626' },
   title: { fontFamily: fonts.bodyBold, fontSize: 19, color: colors.brandInk },
   message: { fontFamily: fonts.body, fontSize: 15, lineHeight: 22, color: colors.ink2 },
-  btnRow: { flexDirection: 'row', gap: 12, marginTop: 8 },
+  centered: { textAlign: 'center' },
+  btnRow: { flexDirection: 'row', gap: 12, marginTop: 12 },
   btnOuter: { flex: 1 },
   btn: {
     minHeight: 52,
-    borderRadius: 13,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 12,
   },
   btnDanger: { backgroundColor: '#DC2626' },
-  btnCancel: { borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  btnCancel: { backgroundColor: '#EEF2F7' },
   btnBusy: { opacity: 0.65 },
   btnPressed: { transform: [{ scale: 0.97 }] },
   btnTextLight: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: '#fff' },
