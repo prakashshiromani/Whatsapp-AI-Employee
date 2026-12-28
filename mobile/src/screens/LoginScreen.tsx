@@ -32,7 +32,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
 import { FxButton } from '../components/FxButton';
-import { FxSlide } from '../components/fx';
 import { useI18n } from '../i18n';
 import { playSound } from '../sound';
 import { colors, fonts } from '../theme';
@@ -84,6 +83,7 @@ export function LoginScreen({
   const [loginDone, setLoginDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focused, setFocused] = useState<'username' | 'password' | null>(null);
+  const usernameRef = useRef<any>(null);
   const passwordRef = useRef<any>(null);
   const shake = useRef(new Animated.Value(0)).current;
 
@@ -129,7 +129,7 @@ export function LoginScreen({
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       {/* Web body.no-nav gradient background ka native roop:
           halki neeli roshni upar dono taraf, neeche #EFF6FF. */}
@@ -149,10 +149,10 @@ export function LoginScreen({
           styles.content,
           { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 },
         ]}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
       >
         {/* Web .login-card: safed card, radius 20, fxSlide animation */}
-        <FxSlide style={styles.cardWrap}>
+        <View style={styles.cardWrap}>
           <View style={styles.card}>
             {/* Web .login-brand: beech me mark, heading, sub-line */}
             <View style={styles.brand}>
@@ -190,9 +190,13 @@ export function LoginScreen({
             ) : null}
 
             <Text style={styles.label}>{t('login.username')}</Text>
-            <View style={[styles.field, focused === 'username' && styles.fieldFocus]}>
-              <View style={styles.iconTile}><Ionicons name="person-outline" size={18} color={colors.brandDeep} /></View>
+            <View
+              style={[styles.field, focused === 'username' && styles.fieldFocus]}
+              onTouchStart={() => { if (focused !== 'username') usernameRef.current?.focus(); }}
+            >
+              <View style={styles.iconTile} pointerEvents="none"><Ionicons name="person-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
+                ref={usernameRef}
                 style={styles.input}
                 value={username}
                 onChangeText={setUsername}
@@ -206,14 +210,16 @@ export function LoginScreen({
                 onSubmitEditing={() => passwordRef.current?.focus()}
                 onFocus={() => setFocused('username')}
                 onBlur={() => setFocused(null)}
-                editable={!busy}
                 accessibilityLabel={t('login.username')}
               />
             </View>
 
             <Text style={styles.label}>{t('login.password')}</Text>
-            <View style={[styles.field, focused === 'password' && styles.fieldFocus]}>
-              <View style={styles.iconTile}><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
+            <View
+              style={[styles.field, focused === 'password' && styles.fieldFocus]}
+              onTouchStart={() => { if (focused !== 'password') passwordRef.current?.focus(); }}
+            >
+              <View style={styles.iconTile} pointerEvents="none"><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={passwordRef}
                 style={styles.input}
@@ -230,7 +236,6 @@ export function LoginScreen({
                 onSubmitEditing={submit}
                 onFocus={() => setFocused('password')}
                 onBlur={() => setFocused(null)}
-                editable={!busy}
                 accessibilityLabel={t('login.password')}
               />
               <Pressable
@@ -323,7 +328,7 @@ export function LoginScreen({
               <Text style={styles.signupText}>{t('login.signup_link')}</Text>
             </Pressable>
           </View>
-        </FxSlide>
+        </View>
 
         {/* Web .login-foot: card ke neeche, beech me */}
         <Text style={styles.foot}>{t('login.footer')}</Text>
@@ -403,11 +408,12 @@ const styles = StyleSheet.create({
   fieldFocus: {
     borderColor: colors.brand, backgroundColor: '#fff',
     shadowColor: colors.brand, shadowOpacity: 0.16, shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 }, elevation: 3,
+    shadowOffset: { width: 0, height: 3 },
   },
   input: {
-    flex: 1, fontFamily: fonts.bodyMedium, fontSize: 15.5,
-    color: colors.ink2, paddingVertical: 14,
+    flex: 1, minHeight: 48, fontFamily: fonts.bodyMedium, fontSize: 15.5,
+    color: colors.ink2, paddingVertical: 10, includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fieldHint: {

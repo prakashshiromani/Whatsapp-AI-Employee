@@ -33,7 +33,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
 import { FxButton } from '../components/FxButton';
-import { FxSlide } from '../components/fx';
 import { useI18n } from '../i18n';
 import { playSound } from '../sound';
 import { colors, fonts } from '../theme';
@@ -68,6 +67,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [focused, setFocused] = useState<FieldKey | null>(null);
+  const businessRef = useRef<any>(null);
   const usernameRef = useRef<any>(null);
   const passwordRef = useRef<any>(null);
   const password2Ref = useRef<any>(null);
@@ -211,7 +211,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       {/* LoginScreen wala hi gradient background. */}
       <LinearGradient
@@ -230,9 +230,9 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
           styles.content,
           { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 },
         ]}
-        keyboardShouldPersistTaps="handled"
+        keyboardShouldPersistTaps="always"
       >
-        <FxSlide style={styles.cardWrap}>
+        <View style={styles.cardWrap}>
           {/* Back — login par wapas (phone ka back button bhi yahi
               karta hai, App.tsx Gate me laga hai). */}
           <Pressable
@@ -292,9 +292,11 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 focused === 'business' && styles.fieldFocus,
                 fieldErrors.business ? styles.fieldBad : null,
               ]}
+              onTouchStart={() => { if (focused !== 'business') businessRef.current?.focus(); }}
             >
-              <View style={styles.iconTile}><Ionicons name="storefront-outline" size={18} color={colors.brandDeep} /></View>
+              <View style={styles.iconTile} pointerEvents="none"><Ionicons name="storefront-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
+                ref={businessRef}
                 style={styles.input}
                 value={businessName}
                 onChangeText={(v) => {
@@ -311,7 +313,6 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 onSubmitEditing={() => usernameRef.current?.focus()}
                 onFocus={() => setFocused('business')}
                 onBlur={() => setFocused(null)}
-                editable={!busy}
                 accessibilityLabel={t('signup.business_name')}
               />
             </View>
@@ -324,8 +325,9 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 focused === 'username' && styles.fieldFocus,
                 fieldErrors.username ? styles.fieldBad : null,
               ]}
+              onTouchStart={() => { if (focused !== 'username') usernameRef.current?.focus(); }}
             >
-              <View style={styles.iconTile}><Ionicons name="person-outline" size={18} color={colors.brandDeep} /></View>
+              <View style={styles.iconTile} pointerEvents="none"><Ionicons name="person-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={usernameRef}
                 style={styles.input}
@@ -344,7 +346,6 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 onSubmitEditing={() => passwordRef.current?.focus()}
                 onFocus={() => setFocused('username')}
                 onBlur={() => setFocused(null)}
-                editable={!busy}
                 accessibilityLabel={t('login.username')}
               />
               {USERNAME_RE.test(username.trim()) ? (
@@ -364,8 +365,9 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 focused === 'password' && styles.fieldFocus,
                 fieldErrors.password ? styles.fieldBad : null,
               ]}
+              onTouchStart={() => { if (focused !== 'password') passwordRef.current?.focus(); }}
             >
-              <View style={styles.iconTile}><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
+              <View style={styles.iconTile} pointerEvents="none"><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={passwordRef}
                 style={styles.input}
@@ -386,7 +388,6 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 onSubmitEditing={() => password2Ref.current?.focus()}
                 onFocus={() => setFocused('password')}
                 onBlur={() => setFocused(null)}
-                editable={!busy}
                 accessibilityLabel={t('login.password')}
               />
               {eyeButton(showPassword, () => setShowPassword((v) => !v))}
@@ -421,8 +422,9 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 focused === 'password2' && styles.fieldFocus,
                 fieldErrors.password2 ? styles.fieldBad : null,
               ]}
+              onTouchStart={() => { if (focused !== 'password2') password2Ref.current?.focus(); }}
             >
-              <View style={styles.iconTile}><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
+              <View style={styles.iconTile} pointerEvents="none"><Ionicons name="lock-closed-outline" size={18} color={colors.brandDeep} /></View>
               <TextInput
                 ref={password2Ref}
                 style={styles.input}
@@ -451,7 +453,6 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 onSubmitEditing={submit}
                 onFocus={() => setFocused('password2')}
                 onBlur={() => setFocused(null)}
-                editable={!busy}
                 accessibilityLabel={t('signup.password2')}
               />
               {password2 && password2 === password ? (
@@ -513,7 +514,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
               </Pressable>
             </View>
           </View>
-        </FxSlide>
+        </View>
 
         {/* Web .login-foot: card ke neeche, beech me */}
         <Text style={styles.foot}>{t('login.footer')}</Text>
@@ -593,11 +594,12 @@ const styles = StyleSheet.create({
   fieldFocus: {
     borderColor: colors.brand, backgroundColor: '#fff',
     shadowColor: colors.brand, shadowOpacity: 0.16, shadowRadius: 10,
-    shadowOffset: { width: 0, height: 3 }, elevation: 3,
+    shadowOffset: { width: 0, height: 3 },
   },
   input: {
-    flex: 1, fontFamily: fonts.bodyMedium, fontSize: 15.5,
-    color: colors.ink2, paddingVertical: 14,
+    flex: 1, minHeight: 48, fontFamily: fonts.bodyMedium, fontSize: 15.5,
+    color: colors.ink2, paddingVertical: 10, includeFontPadding: false,
+    textAlignVertical: 'center',
   },
   eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fieldHint: {
