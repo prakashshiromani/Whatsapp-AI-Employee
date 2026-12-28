@@ -1788,9 +1788,23 @@ def test_more_settings_read_and_writes():
                 headers=_auth(token))
             assert r.status_code == 200, r.text
             assert r.json()["data"]["business"]["has_logo"] is True
+            # Logo har jagah dikhe: logo_url hash ke saath, /me me bhi,
+            # aur /logo asal image deta hai (bina login 401)
+            logo_url = r.json()["data"]["business"]["logo_url"]
+            assert logo_url.startswith("/logo?v="), logo_url
+            r = client.get("/api/mobile/v1/me", headers=_auth(token))
+            assert r.json()["data"]["business"]["logo_url"] == logo_url
+            r = client.get("/api/mobile/v1" + logo_url,
+                           headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.content == png
+            assert client.get("/api/mobile/v1/logo").status_code == 401
             r = client.post("/api/mobile/v1/settings/logo/remove",
                             json={}, headers=_auth(token))
             assert r.json()["data"]["business"]["has_logo"] is False
+            assert r.json()["data"]["business"]["logo_url"] == ""
+            r = client.get("/api/mobile/v1/logo", headers=_auth(token))
+            assert r.status_code == 404
             # Apna password: galat purana 422, sahi par badla
             r = client.post("/api/mobile/v1/settings/password", json={
                 "current_password": "galat-hai",

@@ -10,10 +10,12 @@
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import * as DocumentPicker from 'expo-document-picker';
+import * as ImagePicker from 'expo-image-picker';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
+  ActivityIndicator,
   Image,
+  Modal,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -27,6 +29,7 @@ import {
 import { apiRequest, apiUpload, appendFilePart, ApiError } from '../../api/client';
 import { useSession } from '../../auth/session';
 import { AudienceChips } from '../../components/AudienceChips';
+import { BusinessLogo } from '../../components/BusinessLogo';
 import { useActionError } from '../../components/ActionUi';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
@@ -96,6 +99,82 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hinglish": "PNG, JPG ya WebP, 1 MB tak. Logo na ho to naam ke pehle akshar dikhenge.",
   "english": "PNG, JPG or WebP, up to 1 MB. Without a logo, your name initials are shown.",
   "hindi": "PNG, JPG या WebP, 1 MB तक। लोगो न हो तो नाम के पहले अक्षर दिखेंगे।"
+ },
+
+ "settings.logo_add": {
+  "hinglish": "Logo lagao",
+  "english": "Add logo",
+  "hindi": "लोगो लगाओ"
+ },
+ "settings.logo_change": {
+  "hinglish": "Logo badlo",
+  "english": "Change logo",
+  "hindi": "लोगो बदलो"
+ },
+ "settings.logo_remove": {
+  "hinglish": "Logo hatao",
+  "english": "Remove logo",
+  "hindi": "लोगो हटाओ"
+ },
+ "settings.logo_remove_confirm": {
+  "hinglish": "Logo hata dein? Phir naam ke pehle akshar dikhenge.",
+  "english": "Remove the logo? Your name initials will be shown instead.",
+  "hindi": "लोगो हटा दें? फिर नाम के पहले अक्षर दिखेंगे।"
+ },
+ "settings.logo_preview_title": {
+  "hinglish": "Logo aisa dikhega",
+  "english": "This is how your logo will look",
+  "hindi": "लोगो ऐसा दिखेगा"
+ },
+ "settings.logo_preview_sub": {
+  "hinglish": "Upar wale hisse me naam ke saath yahi logo dikhega. Pasand ho to lagao, warna doosri photo chuno.",
+  "english": "This logo will appear next to your name at the top. Use it, or choose another photo.",
+  "hindi": "ऊपर वाले हिस्से में नाम के साथ यही लोगो दिखेगा। पसंद हो तो लगाओ, वरना दूसरी फ़ोटो चुनो।"
+ },
+ "settings.logo_use": {
+  "hinglish": "Ye logo lagao",
+  "english": "Use this logo",
+  "hindi": "यह लोगो लगाओ"
+ },
+ "settings.logo_choose_another": {
+  "hinglish": "Doosri photo",
+  "english": "Choose another",
+  "hindi": "दूसरी फ़ोटो"
+ },
+ "settings.logo_cancel": {
+  "hinglish": "Cancel",
+  "english": "Cancel",
+  "hindi": "Cancel"
+ },
+ "settings.logo_permission": {
+  "hinglish": "Photo chunne ke liye gallery ki permission chahiye. Phone ki Settings me jaakar app ko photo ki permission do.",
+  "english": "Gallery permission is needed to choose a photo. Allow photo access for this app in your phone Settings.",
+  "hindi": "फ़ोटो चुनने के लिए gallery की permission चाहिए। फ़ोन की Settings में जाकर app को फ़ोटो की permission दो।"
+ },
+ "settings.logo_too_big": {
+  "hinglish": "Ye image {size} hai — logo 1 MB se bada nahi ho sakta. Chhoti image chuno.",
+  "english": "This image is {size} — a logo cannot be over 1 MB. Choose a smaller image.",
+  "hindi": "यह image {size} है — लोगो 1 MB से बड़ा नहीं हो सकता। छोटी image चुनो।"
+ },
+ "settings.logo_bad_type": {
+  "hinglish": "Sirf PNG, JPG ya WebP image chalegi.",
+  "english": "Only PNG, JPG or WebP images work.",
+  "hindi": "सिर्फ़ PNG, JPG या WebP image चलेगी।"
+ },
+ "settings.logo_saved": {
+  "hinglish": "Logo lag gaya",
+  "english": "Logo saved",
+  "hindi": "लोगो लग गया"
+ },
+ "settings.logo_removed": {
+  "hinglish": "Logo hata diya",
+  "english": "Logo removed",
+  "hindi": "लोगो हटा दिया"
+ },
+ "settings.logo_crop_hint": {
+  "hinglish": "Photo chunte hi crop screen khulegi — logo ko gol ghare me set karke aage badho.",
+  "english": "Choosing a photo opens the crop screen — fit your logo in the circle and continue.",
+  "hindi": "फ़ोटो चुनते ही crop screen खुलेगी — लोगो को गोल घेरे में set करके आगे बढ़ो।"
  },
  "settings.business_type": {
   "hinglish": "Business type",
@@ -938,7 +1017,7 @@ export function SettingsScreen({
   const { showToast } = useToast();
   const actionError = useActionError();
   const qc = useQueryClient();
-  const { state } = useSession();
+  const { state, refreshBusiness } = useSession();
   const user = state.status === 'signedIn' ? state.user : null;
   const isOwner = user?.role === 'owner';
 
@@ -1037,6 +1116,12 @@ export function SettingsScreen({
   const [motion, setMotion] = useState<'full' | 'kam'>('full');
   const [confirm, setConfirm] = useState<{ message: string; danger?: boolean; run: () => Promise<void> } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  // Crop ke baad preview — Upload dabane se pehle logo kaisa
+  // lagega, wahi dikhta hai (other apps jaisa flow).
+  const [pendingLogo, setPendingLogo] = useState<{
+    uri: string; name: string; mimeType: string; size: number;
+  } | null>(null);
+  const [logoBusy, setLogoBusy] = useState(false);
 
   const inited = useRef(false);
   useEffect(() => {
@@ -1113,6 +1198,74 @@ export function SettingsScreen({
   const fail = (key: string, msg: string) => {
     setErrors((e) => ({ ...e, [key]: msg }));
     void playSound('error');
+  };
+
+  // Logo: photo chuno -> crop screen (1:1, gol ghare me set karo)
+  // -> preview -> Upload. Seedha upload nahi hota.
+  const pickLogo = async () => {
+    setErrors((e) => ({ ...e, logo: '' }));
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        fail('logo', s('settings.logo_permission'));
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.85,
+        selectionLimit: 1,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      const asset = picked.assets[0];
+      const mime = asset.mimeType ?? 'image/jpeg';
+      if (!['image/png', 'image/jpeg', 'image/webp'].includes(mime)) {
+        fail('logo', s('settings.logo_bad_type'));
+        return;
+      }
+      const ext = mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
+      setPendingLogo({
+        uri: asset.uri,
+        name: asset.fileName ?? `logo.${ext}`,
+        mimeType: mime,
+        size: asset.fileSize ?? 0,
+      });
+    } catch (e) {
+      fail('logo', actionError(e));
+    }
+  };
+  const uploadPendingLogo = async () => {
+    if (!pendingLogo || logoBusy) return;
+    if (pendingLogo.size > 1024 * 1024) {
+      fail('logo', s('settings.logo_too_big', {
+        size: `${(pendingLogo.size / (1024 * 1024)).toFixed(1)} MB`,
+      }));
+      return;
+    }
+    setLogoBusy(true);
+    const ok = await run('logo', async () => {
+      await apiUpload('/settings/logo', async () => {
+        const form = new FormData();
+        await appendFilePart(form, 'file', pendingLogo, pendingLogo.mimeType);
+        return form;
+      });
+      await refreshBusiness();
+    }, s('settings.logo_saved'));
+    setLogoBusy(false);
+    if (ok) setPendingLogo(null);
+  };
+  const removeLogo = () => {
+    setConfirm({
+      message: s('settings.logo_remove_confirm'),
+      danger: true,
+      run: async () => {
+        await run('logo-remove', async () => {
+          await apiRequest('/settings/logo/remove', { method: 'POST', body: {} });
+          await refreshBusiness();
+        }, s('settings.logo_removed'));
+      },
+    });
   };
 
   // Auto-save (point 5/9): chip/toggle tap = turant POST, alag
@@ -1390,7 +1543,20 @@ export function SettingsScreen({
             {section('sec-profile', s('settings.business_profile'), undefined, idx++, (
               <>
                 <View style={styles.row}>
-                  {logoUrl ? <Image source={{ uri: logoUrl }} style={styles.logo} accessibilityLabel={s('settings.logo_label')} /> : <Ini name={pName || bizType} size={48} />}
+                  <Pressable
+                    onPress={isOwner ? () => void pickLogo() : undefined}
+                    disabled={!isOwner}
+                    accessibilityRole="button"
+                    accessibilityLabel={s(logoUrl ? 'settings.logo_change' : 'settings.logo_add')}
+                    style={styles.logoWrap}
+                  >
+                    <BusinessLogo logoUrl={logoUrl} name={pName || bizType} size={52} />
+                    {isOwner ? (
+                      <View style={styles.logoBadge}>
+                        <Ionicons name="camera" size={12} color="#fff" />
+                      </View>
+                    ) : null}
+                  </Pressable>
                   <View style={styles.main}>
                     <Text style={styles.profileName}>{pName || '—'}</Text>
                     <Text style={styles.rowSub}>{bizType.charAt(0).toUpperCase() + bizType.slice(1)}{pPhone ? ` · ${pPhone}` : ''}</Text>
@@ -1407,46 +1573,29 @@ export function SettingsScreen({
                     {field(s('biz_name'), pName, setPName, { maxLength: 120 })}
                     {field(s('phone'), pPhone, setPPhone, { placeholder: s('phone_ph'), keyboard: 'phone-pad', maxLength: 30 })}
                     {field(s('address'), pAddress, setPAddress, { placeholder: s('address_ph'), maxLength: 300 })}
-                    <Text style={styles.rowSub}>{s('settings.logo_hint')}</Text>
+                    <Text style={styles.rowSub}>
+                      <Text style={styles.boldInk}>1 MB</Text>
+                      {` · ${s('settings.logo_hint')} ${s('settings.logo_crop_hint')}`}
+                    </Text>
                     <View style={styles.chipRow}>
                       <Pressable
-                        onPress={() =>
-                          void run('logo', async () => {
-                            const picked = await DocumentPicker.getDocumentAsync({
-                              type: ['image/png', 'image/jpeg', 'image/webp'],
-                              copyToCacheDirectory: true,
-                              multiple: false,
-                            });
-                            if (picked.canceled || !picked.assets?.length) return;
-                            const asset = picked.assets[0];
-                            if (asset.size && asset.size > 1024 * 1024) {
-                              throw new ApiError('validation_error', 'Logo 1 MB se bada hai, chhoti image dalo.', 422);
-                            }
-                            await apiUpload('/settings/logo', async () => {
-                              const form = new FormData();
-                              await appendFilePart(form, 'file', asset, 'image/png');
-                              return form;
-                            });
-                          })
-                        }
+                        onPress={() => void pickLogo()}
                         accessibilityRole="button"
-                        accessibilityLabel={s('settings.logo_label')}
-                        style={styles.editBtn}
+                        accessibilityLabel={s(logoUrl ? 'settings.logo_change' : 'settings.logo_add')}
+                        style={styles.logoBtn}
                       >
-                        <Text style={styles.editText}>{s('settings.logo_label')}</Text>
+                        <Ionicons name="image-outline" size={17} color={colors.brandDeep} />
+                        <Text style={styles.editText}>{s(logoUrl ? 'settings.logo_change' : 'settings.logo_add')}</Text>
                       </Pressable>
                       {logoUrl ? (
                         <Pressable
-                          onPress={() =>
-                            void run('logo-remove', async () => {
-                              await apiRequest('/settings/logo/remove', { method: 'POST', body: {} });
-                            })
-                          }
+                          onPress={removeLogo}
                           accessibilityRole="button"
-                          accessibilityLabel="Remove logo"
-                          style={styles.editBtn}
+                          accessibilityLabel={s('settings.logo_remove')}
+                          style={styles.logoRemoveBtn}
                         >
-                          <Text style={styles.editText}>Remove logo</Text>
+                          <Ionicons name="trash-outline" size={16} color="#DC2626" />
+                          <Text style={styles.logoRemoveText}>{s('settings.logo_remove')}</Text>
                         </Pressable>
                       ) : null}
                     </View>
@@ -2325,6 +2474,82 @@ export function SettingsScreen({
           </>
         ) : null}
       </ScrollView>
+      <Modal
+        visible={!!pendingLogo}
+        transparent
+        animationType="fade"
+        onRequestClose={() => { if (!logoBusy) setPendingLogo(null); }}
+      >
+        <View style={styles.modalScrim}>
+          <View style={styles.modalCard} accessibilityViewIsModal>
+            <Text style={styles.modalTitle}>{s('settings.logo_preview_title')}</Text>
+            <Text style={styles.modalSub}>{s('settings.logo_preview_sub')}</Text>
+            {pendingLogo ? (
+              <>
+                <View style={styles.previewRow}>
+                  <Image source={{ uri: pendingLogo.uri }} style={styles.previewRound} accessibilityLabel={s('settings.logo_label')} />
+                  <Image source={{ uri: pendingLogo.uri }} style={styles.previewSquare} accessibilityLabel={s('settings.logo_label')} />
+                </View>
+                <View style={styles.previewTopbar}>
+                  <Image source={{ uri: pendingLogo.uri }} style={styles.previewTopAvatar} accessibilityLabel={s('settings.logo_label')} />
+                  <View style={styles.main}>
+                    <Text style={styles.profileName} numberOfLines={1}>{pName || '—'}</Text>
+                    <Text style={styles.rowSub}>{bizType.charAt(0).toUpperCase() + bizType.slice(1)}</Text>
+                  </View>
+                </View>
+                {pendingLogo.size > 0 ? (
+                  <Text style={styles.previewSize}>
+                    <Text style={styles.boldInk}>{(pendingLogo.size / 1024).toFixed(0)} KB</Text>
+                    {' · 1 MB'}
+                  </Text>
+                ) : null}
+                {pendingLogo.size > 1024 * 1024 ? (
+                  <Text style={styles.previewError}>
+                    {s('settings.logo_too_big', { size: `${(pendingLogo.size / (1024 * 1024)).toFixed(1)} MB` })}
+                  </Text>
+                ) : null}
+              </>
+            ) : null}
+            {errors.logo ? <Text style={styles.previewError}>{errors.logo}</Text> : null}
+            <Pressable
+              onPress={() => void uploadPendingLogo()}
+              disabled={logoBusy || (pendingLogo?.size ?? 0) > 1024 * 1024}
+              accessibilityRole="button"
+              accessibilityLabel={s('settings.logo_use')}
+              style={[styles.modalPrimary, (logoBusy || (pendingLogo?.size ?? 0) > 1024 * 1024) && styles.modalPrimaryOff]}
+            >
+              {logoBusy ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <>
+                  <Ionicons name="checkmark-circle" size={18} color="#fff" />
+                  <Text style={styles.primaryText}>{s('settings.logo_use')}</Text>
+                </>
+              )}
+            </Pressable>
+            <View style={styles.modalBtnRow}>
+              <Pressable
+                onPress={() => { setPendingLogo(null); void pickLogo(); }}
+                disabled={logoBusy}
+                accessibilityRole="button"
+                accessibilityLabel={s('settings.logo_choose_another')}
+                style={styles.modalGhost}
+              >
+                <Text style={styles.editText}>{s('settings.logo_choose_another')}</Text>
+              </Pressable>
+              <Pressable
+                onPress={() => setPendingLogo(null)}
+                disabled={logoBusy}
+                accessibilityRole="button"
+                accessibilityLabel={s('settings.logo_cancel')}
+                style={styles.modalGhost}
+              >
+                <Text style={styles.editText}>{s('settings.logo_cancel')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
       <ConfirmPopup
         visible={!!confirm}
         title={t('common.confirm_title')}
@@ -2374,7 +2599,26 @@ const styles = StyleSheet.create({
   rowTitle: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.ink2 },
   rowSub: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C' },
   profileName: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk },
-  logo: { width: 48, height: 48, borderRadius: 24 },
+  logoWrap: { position: 'relative', flexShrink: 0 },
+  logoBadge: { position: 'absolute', right: -2, bottom: -2, width: 20, height: 20, borderRadius: 10, backgroundColor: colors.brand, borderWidth: 2, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  logoBtn: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 46, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: colors.surface2 },
+  logoRemoveBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 46, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1.5, borderColor: '#FECACA', backgroundColor: '#FEF2F2' },
+  logoRemoveText: { fontFamily: fonts.bodyBold, fontSize: 13, color: '#DC2626' },
+  modalScrim: { flex: 1, backgroundColor: colors.scrim, alignItems: 'center', justifyContent: 'center', padding: 20 },
+  modalCard: { width: '100%', maxWidth: 420, backgroundColor: '#fff', borderRadius: 20, padding: 20, gap: 12, shadowColor: '#14509E', shadowOpacity: 0.22, shadowRadius: 24, shadowOffset: { width: 0, height: 10 }, elevation: 8 },
+  modalTitle: { fontFamily: fonts.heading, fontSize: 21, color: colors.brandInk, textAlign: 'center' },
+  modalSub: { fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: colors.ink3, textAlign: 'center' },
+  previewRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 18, paddingVertical: 4 },
+  previewRound: { width: 104, height: 104, borderRadius: 52, borderWidth: 2, borderColor: colors.line, backgroundColor: colors.surface2 },
+  previewSquare: { width: 88, height: 88, borderRadius: 24, borderWidth: 2, borderColor: colors.line, backgroundColor: colors.surface2 },
+  previewTopbar: { flexDirection: 'row', alignItems: 'center', gap: 11, borderWidth: 1, borderColor: colors.line, borderRadius: 14, backgroundColor: colors.bg, paddingHorizontal: 13, paddingVertical: 10 },
+  previewTopAvatar: { width: 42, height: 42, borderRadius: 21, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface2 },
+  previewSize: { fontFamily: fonts.body, fontSize: 12.5, color: colors.ink3, textAlign: 'center' },
+  previewError: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 19, color: '#DC2626', textAlign: 'center' },
+  modalPrimary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 52, borderRadius: 13, backgroundColor: colors.brand },
+  modalPrimaryOff: { backgroundColor: '#9FB6CC' },
+  modalBtnRow: { flexDirection: 'row', gap: 10 },
+  modalGhost: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   editBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 11, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignSelf: 'flex-start' },
   editText: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.brandDeep },
   formBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 10 },

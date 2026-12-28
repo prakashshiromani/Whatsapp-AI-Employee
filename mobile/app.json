@@ -45,7 +45,22 @@
           "defaultChannel": "default"
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow WhatsApp AI OS to access your photos to set your business logo.",
+          "cameraPermission": false,
+          "microphonePermission": false,
+          "colors": {
+            "cropToolbarColor": "#14509E",
+            "cropToolbarIconColor": "#FFFFFF",
+            "cropToolbarActionTextColor": "#FFFFFF",
+            "cropToolbarBackButtonIconColor": "#FFFFFF",
+            "cropBackgroundColor": "#0F2A50"
+          }
+        }
+      ]
     ],
     "scheme": "whatsappaiemployee"
   }

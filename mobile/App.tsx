@@ -42,6 +42,7 @@ import { SessionProvider, useSession } from './src/auth/session';
 import { api, type BookingItem } from './src/api/client';
 import { persister, queryClient, queryKeys } from './src/cache/queryClient';
 import { Gradient, GRADIENTS } from './src/components/Gradient';
+import { BusinessLogo } from './src/components/BusinessLogo';
 import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
 import { I18nProvider, useI18n } from './src/i18n';
 import { LoginScreen } from './src/screens/LoginScreen';
@@ -748,9 +749,13 @@ function Shell() {
                 <View style={[styles.topbar, { paddingTop: 44 }]}>
                   <View style={styles.brandWrap}>
                     <View>
-                      <Gradient colors={GRADIENTS.mark} style={styles.avatar}>
-                        <Text style={styles.avatarText}>{initials(businessName)}</Text>
-                      </Gradient>
+                      {business?.logo_url ? (
+                        <BusinessLogo logoUrl={business.logo_url} name={businessName} size={42} />
+                      ) : (
+                        <Gradient colors={GRADIENTS.mark} style={styles.avatar}>
+                          <Text style={styles.avatarText}>{initials(businessName)}</Text>
+                        </Gradient>
+                      )}
                       <View style={styles.presence} />
                     </View>
                     <View>

@@ -35,7 +35,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, func, or_, select, update
@@ -176,6 +176,16 @@ def _business_shape(biz: Business) -> dict[str, Any]:
         "type": biz.type,
         "timezone": biz.timezone,
         "onboarding_status": biz.onboarding_status,
+        # Logo app me har jagah dikhe (topbar + Settings) — web
+        # wala hi cache-bust hash, taaki naya logo turant dikhe,
+        # purana cache na atke. URL /api/mobile/v1 ke hisaab se hai,
+        # app Authorization header ke saath mangta hai.
+        "has_logo": bool(getattr(biz, "logo_data", None)),
+        "logo_url": (
+            "/logo?v=" + hashlib.sha256(biz.logo_data).hexdigest()[:8]
+            if getattr(biz, "logo_data", None)
+            else ""
+        ),
     }
 
 
@@ -4269,6 +4279,21 @@ async def mobile_settings_logo_upload(
     ctx.biz.logo_mime = mime
     await db.commit()
     return ok_body(await _settings_payload(db, ctx))
+
+
+@router.get("/logo")
+async def mobile_business_logo(
+    ctx: MobileContext = Depends(require_mobile_admin),
+) -> Response:
+    """Is business ka logo (topbar/profile avatar) — business_id
+    token se server-injected, doosre business ka logo kabhi nahi."""
+    if not ctx.biz.logo_data:
+        raise MobileError(404, "not_found", "Logo nahi hai.")
+    return Response(
+        content=ctx.biz.logo_data,
+        media_type=ctx.biz.logo_mime or "image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
 
 
 @router.post("/settings/logo/remove")

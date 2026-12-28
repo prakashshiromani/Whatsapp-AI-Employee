@@ -53,6 +53,23 @@ export interface BusinessInfo {
   type: string;
   timezone: string;
   onboarding_status?: string;
+  has_logo?: boolean;
+  // "/logo?v=<hash>" — MOBILE_API ke hisaab se, hash badalte hi
+  // naya logo dikhta hai, purana cache nahi atkega.
+  logo_url?: string;
+}
+
+// Logo image ke liye poora URL + Authorization header (Image
+// source me jata hai). Token yahin rehta hai, log kabhi nahi.
+export async function logoImageSource(
+  logoUrl: string,
+): Promise<{ uri: string; headers: Record<string, string> } | null> {
+  if (!logoUrl) return null;
+  const token = await getAccess();
+  return {
+    uri: logoUrl.startsWith('http') ? logoUrl : `${MOBILE_API}${logoUrl}`,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  };
 }
 
 export interface TokenPair {

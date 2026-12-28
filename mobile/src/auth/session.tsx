@@ -57,6 +57,8 @@ interface SessionApi {
     onAuthenticated?: () => void,
   ) => Promise<void>;
   signOut: () => Promise<void>;
+  // Logo/naam badalne ke baad topbar turant taza ho (bina logout).
+  refreshBusiness: () => Promise<void>;
 }
 
 const SessionContext = createContext<SessionApi | null>(null);
@@ -163,6 +165,19 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const refreshBusiness = useCallback(async () => {
+    try {
+      const me = await api.me();
+      setState((prev) =>
+        prev.status === 'signedIn'
+          ? { ...prev, user: me.user, business: me.business }
+          : prev,
+      );
+    } catch {
+      // Net ki dikkat par purana naam/logo hi dikhta rahega.
+    }
+  }, []);
+
   const signOut = useCallback(async () => {
     // Step 5: logout se pehle push token backend se saaf, taaki
     // band account par is phone par push na aaye.
@@ -177,7 +192,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [toSignedOut]);
 
   return (
-    <SessionContext.Provider value={{ state, signIn, signUp, signOut }}>
+    <SessionContext.Provider value={{ state, signIn, signUp, signOut, refreshBusiness }}>
       {children}
     </SessionContext.Provider>
   );
