@@ -2246,6 +2246,14 @@ async def bookings_status(
     if status == "completed" and appt.status == "confirmed":
         appt.status = "completed"
         await db.commit()
+        try:
+            from app.services.delivery import kick_delivery
+            from app.services.google_connect import queue_google_sync
+
+            if await queue_google_sync(db, int(appt.id)):
+                kick_delivery()
+        except Exception as exc:
+            print(f"google sync hook fail {type(exc).__name__}", flush=True)
         # A-BK1: galti se Done dab jaye to Undo ka raasta (15 min).
         return RedirectResponse(
             url=f"{back}&msg=Booking+complete+mark+ho+gayi&undo={appt.id}", status_code=303
@@ -2253,6 +2261,14 @@ async def bookings_status(
     if status == "no_show" and appt.status == "confirmed":
         appt.status = "no_show"
         await db.commit()
+        try:
+            from app.services.delivery import kick_delivery
+            from app.services.google_connect import queue_google_sync
+
+            if await queue_google_sync(db, int(appt.id)):
+                kick_delivery()
+        except Exception as exc:
+            print(f"google sync hook fail {type(exc).__name__}", flush=True)
         return RedirectResponse(url=f"{back}&msg=Booking+no-show+mark+ho+gayi", status_code=303)
     if status == "confirmed" and appt.status in ("cancelled", "completed", "no_show"):
         return RedirectResponse(
@@ -2298,6 +2314,14 @@ async def bookings_undo_complete(
         )
     appt.status = "confirmed"
     await db.commit()
+    try:
+        from app.services.delivery import kick_delivery
+        from app.services.google_connect import queue_google_sync
+
+        if await queue_google_sync(db, int(appt.id)):
+            kick_delivery()
+    except Exception as exc:
+        print(f"google sync hook fail {type(exc).__name__}", flush=True)
     return RedirectResponse(url=f"{back}&msg=Booking+wapas+confirmed+ho+gayi", status_code=303)
 
 
@@ -4463,6 +4487,7 @@ async def settings_page(
                 "handoff_alert": bool(notif.get("handoff_alert", True)),
                 "morning_report": bool(notif.get("morning_report", True)),
             },
+            "google": await _google_payload(db, biz.id),
             "msg": msg,
             "err": err,
         },
@@ -4633,6 +4658,87 @@ async def settings_whatsapp_disconnect(
     biz.wa_phone_number_id = None
     await db.commit()
     return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
+
+
+async def _google_payload(db: AsyncSession, business_id: int) -> dict:
+    from app.services.google_connect import google_settings_payload
+
+    return await google_settings_payload(db, business_id)
+
+
+@router.post("/settings/google/connect")
+async def settings_google_connect(
+    request: Request,
+    service: str = Form(default="sheet"),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """M7 Step 7: ek-tap Google connect — admin sirf Allow dabata hai.
+
+    Pehle se connected ho to doosri service bina OAuth chalu ho
+    jati hai. Setup (env) na ho to jhootha vaada nahi, saaf message.
+    business_id session se, form se sirf service ka naam.
+    """
+    from app.services.google_connect import (
+        GoogleClient,
+        enable_existing_service,
+        google_configured,
+        make_oauth_state,
+    )
+
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/settings/google/connect")
+    if forbidden is not None:
+        return forbidden
+    if service not in ("sheet", "calendar"):
+        return RedirectResponse(
+            url="/dashboard/settings?err=Galat+Google+service#google-connect",
+            status_code=303)
+    settings = get_settings()
+    if not google_configured(settings):
+        return RedirectResponse(
+            url="/dashboard/settings?err="
+                + quote_plus(_msg(admin, "settings.google_setup_pending"))
+                + "#google-connect",
+            status_code=303)
+    enabled = await enable_existing_service(
+        db, biz=biz, service=service, settings=settings)
+    if enabled is not None:
+        return RedirectResponse(
+            url="/dashboard/settings?msg="
+                + quote_plus(_msg(admin, "settings.google_connected_msg"))
+                + "#google-connect",
+            status_code=303)
+    state = make_oauth_state(
+        business_id=biz.id, admin_id=admin.id,
+        return_to="web", service=service, settings=settings)
+    return RedirectResponse(
+        url=GoogleClient(settings).auth_url(state), status_code=303)
+
+
+@router.post("/settings/google/disconnect")
+async def settings_google_disconnect(
+    request: Request,
+    service: str = Form(default="sheet"),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    from app.services.google_connect import disconnect_service
+
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/settings/google/disconnect")
+    if forbidden is not None:
+        return forbidden
+    if service in ("sheet", "calendar"):
+        await disconnect_service(db, business_id=biz.id, service=service)
+    return RedirectResponse(
+        url="/dashboard/settings?saved=1#google-connect", status_code=303)
 
 
 _LOGO_MAX_BYTES = 1 * 1024 * 1024

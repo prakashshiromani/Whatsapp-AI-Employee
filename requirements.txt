@@ -13,6 +13,8 @@ alembic
 pwdlib[argon2]
 tzdata
 httpx
+# M7 Step 7: Google refresh token encryption (Fernet)
+cryptography
 
 # M2 AI/LLM & LangGraph Pins (TRD §3.4)
 google-genai==3.9.0

@@ -42,6 +42,10 @@ from app.db.models import (
     Staff,
     notify_owners,
 )
+from app.services.google_connect import (
+    process_google_syncs,
+    queue_google_sync,
+)
 from app.services.delivery_core import (
     MAX_ATTEMPTS,
     MAX_LEAD_HOURS,
@@ -301,22 +305,21 @@ async def enqueue_n8n_booking_event(
     settings: Any = None,
     kick: bool = True,
 ) -> list[int]:
-    """Booking event n8n queue karo (part 2: IN-02/03/04).
+    """Booking event queue karo: Google sync + n8n owner alert.
 
-    booking_created do jagah jata hai: owner alert workflow
-    (part 1, N8N_WEBHOOK_URL) aur Sheets/Calendar sync workflow
-    (N8N_SYNC_WEBHOOK_URL). Cancel/reschedule sirf sync par.
-    Jo webhook env me band hai uski row hi nahi banti. Kabhi
-    raise nahi karta — booking/cancel ispar nahi rukega, retry
-    delivery queue se hoga, dedupe duplicate rokta hai.
+    M7 Step 7: Sheet/Calendar sync ab seedha Google se hota hai
+    (google_connect), n8n sync workflow band — n8n par sirf
+    owner alert bacha hai. Cancel/reschedule par Google mapping
+    wahi row/event update karti hai. Kabhi raise nahi karta —
+    booking/cancel ispar nahi rukega, retry peeche hoga,
+    dedupe/mapping duplicate rokta hai.
     """
     made: list[int] = []
     try:
         cfg = settings or get_settings()
-        routes = (
-            ["owner_alert", "sync"] if event == "booking_created"
-            else ["sync"]
-        )
+        google_queued = await queue_google_sync(
+            db, appointment_id, event=event)
+        routes = ["owner_alert"] if event == "booking_created" else []
         for route in routes:
             ok, _reason = validate_webhook_url(
                 webhook_url_for_route(cfg, route))
@@ -345,7 +348,7 @@ async def enqueue_n8n_booking_event(
             if row_id is not None:
                 made.append(row_id)
         await db.commit()
-        if kick and made:
+        if kick and (made or google_queued):
             kick_delivery()
         return made
     except Exception as exc:
@@ -599,12 +602,8 @@ async def sweep_n8n_backstop(
     """Booking hook chook gaya ho (doosra raasta/crash) to taaza
     bookings ka alert yahan se queue ho jata hai. Dedupe duplicate
     rokta hai."""
-    any_url = any(
-        validate_webhook_url(webhook_url_for_route(settings, r))[0]
-        for r in ("owner_alert", "sync")
-    )
-    if not any_url:
-        return 0
+    # M7 Step 7: n8n band ho tab bhi scan chalega — Google sync
+    # queue yahin se bhar jati hai (mapping duplicate rokta hai).
     made = 0
     ids = (
         await db.execute(
@@ -1239,6 +1238,9 @@ async def run_sweep_once(
                 if sum(counts.values()) < 20:
                     break
             summary["processed"] = total
+            summary["google_processed"] = await process_google_syncs(
+                db, now=moment, settings=cfg
+            )
     except Exception as exc:
         print(f"delivery sweep fail {type(exc).__name__}: {exc}", flush=True)
         summary["error"] = type(exc).__name__

@@ -58,7 +58,9 @@ interface SessionApi {
   ) => Promise<void>;
   signOut: () => Promise<void>;
   // Logo/naam badalne ke baad topbar turant taza ho (bina logout).
-  refreshBusiness: () => Promise<void>;
+  // Upload ka jawab logo_url de to wo turant lag jata hai, /me uske
+  // baad poori jaankari taza karta hai.
+  refreshBusiness: (logoUrl?: string) => Promise<void>;
 }
 
 const SessionContext = createContext<SessionApi | null>(null);
@@ -165,7 +167,21 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     [],
   );
 
-  const refreshBusiness = useCallback(async () => {
+  const refreshBusiness = useCallback(async (logoUrl?: string) => {
+    if (logoUrl !== undefined) {
+      setState((prev) =>
+        prev.status === 'signedIn' && prev.business
+          ? {
+              ...prev,
+              business: {
+                ...prev.business,
+                logo_url: logoUrl,
+                has_logo: !!logoUrl,
+              },
+            }
+          : prev,
+      );
+    }
     try {
       const me = await api.me();
       setState((prev) =>

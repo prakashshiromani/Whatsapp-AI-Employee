@@ -1221,3 +1221,105 @@ class MobileSession(Base):
         Index("idx_mobile_sessions_admin", "admin_user_id"),
         Index("idx_mobile_sessions_push_token", "expo_push_token"),
     )
+
+
+class GoogleConnection(Base):
+    """M7 Step 7: ek business = ek Google connection.
+
+    Refresh token sirf Fernet-encrypted rehta hai, asal token DB/
+    response/log me kabhi nahi. Sheet aur Calendar alag-alag
+    chalu/band ho sakte hain (do button, ek hi OAuth grant).
+    status: connected / needs_reconnect / disconnected.
+    """
+
+    __tablename__ = "google_connections"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False, unique=True,
+    )
+    google_email: Mapped[str | None] = mapped_column(Text)
+    refresh_token_encrypted: Mapped[str | None] = mapped_column(Text)
+    spreadsheet_id: Mapped[str | None] = mapped_column(Text)
+    calendar_id: Mapped[str | None] = mapped_column(Text)
+    sheet_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+    calendar_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("false"))
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="connected")
+    last_error: Mapped[str | None] = mapped_column(Text)
+    connected_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('connected','needs_reconnect','disconnected')",
+            name="ck_google_connections_status",
+        ),
+    )
+
+
+class GoogleBookingSync(Base):
+    """M7 Step 7: ek booking = ek sync mapping + retry queue row.
+
+    Sheet row number aur Calendar event id yahin rehte hain, isliye
+    reschedule par wahi row/event update hota hai, duplicate kabhi
+    nahi. Sync fail ho to yahi row backoff se dobara chalti hai;
+    booking ispar kabhi nahi rukti.
+    """
+
+    __tablename__ = "google_booking_syncs"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    appointment_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("appointments.id", ondelete="CASCADE"),
+        nullable=False, unique=True,
+    )
+    calendar_event_id: Mapped[str | None] = mapped_column(Text)
+    sheet_row: Mapped[int | None] = mapped_column(Integer)
+    sheet_status: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="pending")
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0"))
+    next_retry_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    last_error: Mapped[str | None] = mapped_column(Text)
+    last_synced_status: Mapped[str | None] = mapped_column(Text)
+    last_synced_starts_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','processing','synced','failed',"
+            "'skipped')",
+            name="ck_google_booking_syncs_status",
+        ),
+        CheckConstraint(
+            "attempts >= 0", name="ck_google_booking_syncs_attempts"),
+        Index(
+            "idx_google_sync_due", "next_retry_at",
+            postgresql_where=text("status IN ('pending','failed')"),
+        ),
+        Index("idx_google_sync_business", "business_id", "status"),
+    )

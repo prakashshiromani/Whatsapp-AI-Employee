@@ -15,6 +15,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Image,
+  Linking,
   Modal,
   Pressable,
   RefreshControl,
@@ -69,6 +70,66 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hinglish": "WhatsApp Connection",
   "english": "WhatsApp Connection",
   "hindi": "WhatsApp कनेक्शन"
+ },
+ "settings.google_section": {
+  "hinglish": "Google Sheet + Calendar",
+  "english": "Google Sheet + Calendar",
+  "hindi": "Google Sheet + Calendar"
+ },
+ "settings.google_sub": {
+  "hinglish": "Booking apne aap Sheet aur Calendar me jayegi — sirf Gmail chunke Allow dabana hai",
+  "english": "Bookings go to your Sheet and Calendar automatically — just pick your Gmail and tap Allow",
+  "hindi": "बुकिंग अपने आप Sheet और Calendar में जाएगी — सिर्फ़ Gmail चुनकर Allow दबाना है"
+ },
+ "settings.google_sheet": {
+  "hinglish": "Google Sheet",
+  "english": "Google Sheet",
+  "hindi": "Google Sheet"
+ },
+ "settings.google_calendar": {
+  "hinglish": "Calendar",
+  "english": "Calendar",
+  "hindi": "Calendar"
+ },
+ "settings.google_connect_sheet": {
+  "hinglish": "Connect Google Sheet",
+  "english": "Connect Google Sheet",
+  "hindi": "Connect Google Sheet"
+ },
+ "settings.google_connect_calendar": {
+  "hinglish": "Connect Calendar",
+  "english": "Connect Calendar",
+  "hindi": "Connect Calendar"
+ },
+ "settings.google_connected": {
+  "hinglish": "Connected",
+  "english": "Connected",
+  "hindi": "जुड़ा हुआ"
+ },
+ "settings.google_not_connected": {
+  "hinglish": "Nahi juda",
+  "english": "Not connected",
+  "hindi": "जुड़ा नहीं"
+ },
+ "settings.google_disconnect": {
+  "hinglish": "Disconnect",
+  "english": "Disconnect",
+  "hindi": "Disconnect"
+ },
+ "settings.google_setup_pending": {
+  "hinglish": "Google connect ka setup abhi baki hai — ye chalu hote hi yahin button kaam karega.",
+  "english": "Google connect setup is still pending — this button will work as soon as it is ready.",
+  "hindi": "Google connect का setup अभी बाकी है — यह चालू होते ही यहीं button काम करेगा।"
+ },
+ "settings.google_reconnect": {
+  "hinglish": "Google connection khatam ho gaya hai — dobara connect karo, booking tab tak surakshit hai.",
+  "english": "Google connection has ended — connect again, your bookings are safe meanwhile.",
+  "hindi": "Google connection ख़त्म हो गया है — दोबारा connect करो, बुकिंग तब तक सुरक्षित है।"
+ },
+ "settings.google_failed": {
+  "hinglish": "{n} booking Google me nahi ja payi — peeche dobara try ho raha hai.",
+  "english": "{n} bookings could not reach Google — retrying in the background.",
+  "hindi": "{n} बुकिंग Google में नहीं जा पाई — पीछे दोबारा try हो रहा है।"
  },
  "settings.working_hours": {
   "hinglish": "Working Hours",
@@ -1122,6 +1183,9 @@ export function SettingsScreen({
     uri: string; name: string; mimeType: string; size: number;
   } | null>(null);
   const [logoBusy, setLogoBusy] = useState(false);
+  // Upload/remove ke turant baad wahi logo dikhe — settings query
+  // refetch ka intezaar nahi. null = server/session wala logo_url.
+  const [localLogoUrl, setLocalLogoUrl] = useState<string | null>(null);
 
   const inited = useRef(false);
   useEffect(() => {
@@ -1245,12 +1309,14 @@ export function SettingsScreen({
     }
     setLogoBusy(true);
     const ok = await run('logo', async () => {
-      await apiUpload('/settings/logo', async () => {
+      const res = await apiUpload<Obj>('/settings/logo', async () => {
         const form = new FormData();
         await appendFilePart(form, 'file', pendingLogo, pendingLogo.mimeType);
         return form;
       });
-      await refreshBusiness();
+      const uploadedLogoUrl = str(obj(res.business), 'logo_url');
+      setLocalLogoUrl(uploadedLogoUrl || pendingLogo.uri);
+      await refreshBusiness(uploadedLogoUrl || undefined);
     }, s('settings.logo_saved'));
     setLogoBusy(false);
     if (ok) setPendingLogo(null);
@@ -1262,9 +1328,47 @@ export function SettingsScreen({
       run: async () => {
         await run('logo-remove', async () => {
           await apiRequest('/settings/logo/remove', { method: 'POST', body: {} });
-          await refreshBusiness();
+          setLocalLogoUrl('');
+          await refreshBusiness('');
         }, s('settings.logo_removed'));
       },
+    });
+  };
+
+  // M7 Step 7 Google connect: button -> Google ka Allow page ->
+  // wapas aane par Settings khud taza (poll), Connected dikhega.
+  const googlePoll = useRef<ReturnType<typeof setInterval> | null>(null);
+  useEffect(() => () => {
+    if (googlePoll.current) clearInterval(googlePoll.current);
+  }, []);
+  const connectGoogle = (service: 'sheet' | 'calendar') => {
+    void run(`google-${service}`, async () => {
+      const res = await apiRequest<Obj>('/settings/google/connect-url', {
+        method: 'POST',
+        body: { service },
+      });
+      const url = str(res, 'url');
+      if (url) {
+        await Linking.openURL(url);
+        if (googlePoll.current) clearInterval(googlePoll.current);
+        let tries = 0;
+        googlePoll.current = setInterval(() => {
+          tries += 1;
+          void qc.invalidateQueries({ queryKey: ['settings'] });
+          if (tries >= 40 && googlePoll.current) {
+            clearInterval(googlePoll.current);
+            googlePoll.current = null;
+          }
+        }, 3000);
+      }
+    });
+  };
+  const disconnectGoogle = (service: 'sheet' | 'calendar') => {
+    void run(`google-off-${service}`, async () => {
+      await apiRequest('/settings/google/disconnect', {
+        method: 'POST',
+        body: { service },
+      });
     });
   };
 
@@ -1310,7 +1414,7 @@ export function SettingsScreen({
   const scrollRef = useRef<{ scrollTo: (o: { y: number; animated?: boolean }) => void } | null>(null);
   const sectionY = useRef<Record<string, number>>({});
   // Upar wale jump chips ke section, isi kram me.
-  const NAV_IDS = ['sec-profile', 'wa-connect', 'sec-hours', 'sec-ai', 'staff'];
+  const NAV_IDS = ['sec-profile', 'wa-connect', 'google-connect', 'sec-hours', 'sec-ai', 'staff'];
   const [activeNav, setActiveNav] = useState('sec-profile');
   // Anchor section ke BAHARI wrapper (FxSlide) par lagta hai.
   // Pehle andar wale View par tha — uska layout.y parent ke
@@ -1344,7 +1448,17 @@ export function SettingsScreen({
   const waMasked = str(whatsapp, 'number_masked', 'masked_number', 'phone_number_id_masked', 'number');
   const waWindowOpen = bool(whatsapp, 'window_open', 'is_window_open');
   const failedJobs = num(whatsapp, 'failed_jobs', 'failed_messages') ?? num(data, 'failed_jobs') ?? 0;
-  const logoUrl = str(profile, 'logo_url');
+  const google = obj(data.google);
+  const googleConfigured = bool(google, 'configured') ?? false;
+  const googleSheetOn = bool(google, 'sheet_enabled') ?? false;
+  const googleCalendarOn = bool(google, 'calendar_enabled') ?? false;
+  const googleEmail = str(google, 'email');
+  const googleReconnect = bool(google, 'needs_reconnect') ?? false;
+  const googleFailed = num(google, 'failed_syncs') ?? 0;
+  const sessionLogoUrl =
+    state.status === 'signedIn' ? state.business?.logo_url ?? '' : '';
+  const logoUrl =
+    localLogoUrl ?? (str(profile, 'logo_url') || sessionLogoUrl);
   const weeklyClosed = str(data, 'weekly_closed_label') || hours.filter((h) => h.closed).map((h) => h.label).join(', ');
 
   const saveBtn = (
@@ -1520,6 +1634,7 @@ export function SettingsScreen({
               {[
                 ['sec-profile', s('settings.business_profile')],
                 ['wa-connect', s('settings.wa_connection')],
+                ['google-connect', s('settings.google_section')],
                 ['sec-hours', s('settings.working_hours')],
                 ['sec-ai', s('settings.ai_section')],
                 ['staff', s('settings.staff_title')],
@@ -1744,6 +1859,82 @@ export function SettingsScreen({
                       </>
                     ) : null}
                     {errLine('wa-remove')}
+                  </View>
+                ) : (
+                  ownerNote
+                )}
+              </>
+            ))}
+
+            {section('google-connect', s('settings.google_section'), s('settings.google_sub'), idx++, (
+              <>
+                {googleReconnect ? (
+                  <View style={styles.row}>
+                    <View style={styles.main}>
+                      <Text style={styles.rowTitle}>{s('settings.google_reconnect')}</Text>
+                    </View>
+                    <Badge kind="bad" label="!" />
+                  </View>
+                ) : null}
+                {googleFailed ? (
+                  <View style={[styles.row, googleReconnect && styles.rowBorderTop]}>
+                    <View style={styles.main}>
+                      <Text style={styles.rowSub}>
+                        {boldPart(s('settings.google_failed'), '{n}', String(googleFailed))}
+                      </Text>
+                    </View>
+                    <Badge kind="warm" label={String(googleFailed)} />
+                  </View>
+                ) : null}
+                <View style={[styles.row, (googleReconnect || googleFailed > 0) && styles.rowBorderTop]}>
+                  <View style={styles.iconBox}><Ionicons name="logo-google" size={19} color={colors.accentDeep} /></View>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.google_sheet')}</Text>
+                    <Text style={styles.rowSub}>
+                      {googleSheetOn
+                        ? <><Text style={styles.boldInk}>{s('settings.google_connected')}</Text>{googleEmail ? ` · ${googleEmail}` : ''}</>
+                        : s('settings.google_not_connected')}
+                    </Text>
+                  </View>
+                  <Badge kind={googleSheetOn ? 'ok' : 'cold'} label={googleSheetOn ? s('settings.google_connected') : s('settings.google_not_connected')} />
+                </View>
+                <View style={[styles.row, styles.rowBorderTop]}>
+                  <View style={styles.iconBox}><Ionicons name="calendar-outline" size={19} color={colors.accentDeep} /></View>
+                  <View style={styles.main}>
+                    <Text style={styles.rowTitle}>{s('settings.google_calendar')}</Text>
+                    <Text style={styles.rowSub}>
+                      {googleCalendarOn
+                        ? <><Text style={styles.boldInk}>{s('settings.google_connected')}</Text>{googleEmail ? ` · ${googleEmail}` : ''}</>
+                        : s('settings.google_not_connected')}
+                    </Text>
+                  </View>
+                  <Badge kind={googleCalendarOn ? 'ok' : 'cold'} label={googleCalendarOn ? s('settings.google_connected') : s('settings.google_not_connected')} />
+                </View>
+                {isOwner ? (
+                  <View style={[styles.formBlock, styles.rowBorderTop]}>
+                    {!googleConfigured ? <Text style={styles.rowSub}>{s('settings.google_setup_pending')}</Text> : null}
+                    <View style={styles.waBtnRow}>
+                      {googleSheetOn ? (
+                        <Pressable onPress={() => disconnectGoogle('sheet')} accessibilityRole="button" accessibilityLabel={`${s('settings.google_disconnect')} ${s('settings.google_sheet')}`} style={styles.waBtn}>
+                          <Text style={styles.waBtnText}>{s('settings.google_disconnect')} · {s('settings.google_sheet')}</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable onPress={() => connectGoogle('sheet')} accessibilityRole="button" accessibilityLabel={s('settings.google_connect_sheet')} style={styles.waBtn}>
+                          <Text style={styles.waBtnText}>{s('settings.google_connect_sheet')}</Text>
+                        </Pressable>
+                      )}
+                      {googleCalendarOn ? (
+                        <Pressable onPress={() => disconnectGoogle('calendar')} accessibilityRole="button" accessibilityLabel={`${s('settings.google_disconnect')} ${s('settings.google_calendar')}`} style={styles.waBtn}>
+                          <Text style={styles.waBtnText}>{s('settings.google_disconnect')} · {s('settings.google_calendar')}</Text>
+                        </Pressable>
+                      ) : (
+                        <Pressable onPress={() => connectGoogle('calendar')} accessibilityRole="button" accessibilityLabel={s('settings.google_connect_calendar')} style={styles.waBtn}>
+                          <Text style={styles.waBtnText}>{s('settings.google_connect_calendar')}</Text>
+                        </Pressable>
+                      )}
+                    </View>
+                    {errLine('google-sheet')}
+                    {errLine('google-calendar')}
                   </View>
                 ) : (
                   ownerNote

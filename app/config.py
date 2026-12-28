@@ -137,6 +137,19 @@ class Settings(BaseSettings):
     wa_flow_id: str = ""
     wa_flow_mode: str = "draft"
     wa_flow_private_key_pem: str = ""
+    # M7 Step 7 Google connect: OAuth client ek baar ka hamara
+    # setup hai (Google Cloud), admin sirf Allow dabata hai.
+    # Client id/secret khaali = Settings me saaf "setup baki hai",
+    # jhootha Connect vaada nahi. Redirect URI Google Cloud me
+    # hu-bahu yahi dalegi. Encryption key khaali ho to refresh
+    # token ki key JWT_SECRET se banti hai (ek secret kam
+    # sambhalna pade; JWT secret badle to dobara connect hoga).
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = (
+        "https://whatsapp-ai-employee.onrender.com/api/google/callback"
+    )
+    google_token_encryption_key: str = ""
     n8n_webhook_secret: str = ""
 
     @field_validator("database_url", mode="before")

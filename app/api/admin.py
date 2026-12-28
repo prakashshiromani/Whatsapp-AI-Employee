@@ -308,6 +308,17 @@ async def update_appointment(
             raise HTTPException(status_code=409, detail="Requested slot is already booked") from exc
         raise
     await db.refresh(appt)
+    # Step 7: admin PATCH se reschedule/status badle to Google
+    # Sheet/Calendar bhi wahi row/event update kare. Best-effort.
+    try:
+        from app.services.delivery import kick_delivery
+        from app.services.google_connect import queue_google_sync
+
+        if await queue_google_sync(db, int(appt.id)):
+            kick_delivery()
+    except Exception as exc:
+        print(f"google sync hook fail admin patch "
+              f"{type(exc).__name__}", flush=True)
     return {
         "id": appt.id,
         "status": appt.status,

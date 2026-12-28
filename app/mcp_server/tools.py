@@ -234,6 +234,11 @@ async def create_booking(db: AsyncSession, identity: Identity,
                        "Ye slot bhara hai ya ye request pehle ho chuki hai.")
     await _audit(db, identity, "create_booking", True,
                  {"appointment_id": appt.id, "service_id": svc.id})
+    # Step 7: MCP booking bhi Google sync queue me, usi
+    # transaction me (commit caller ka hai).
+    from app.services.google_connect import queue_google_sync
+
+    await queue_google_sync(db, int(appt.id), commit=False)
     return {"appointment_id": appt.id, "service": clean_output_text(svc.name),
             "starts_at_ist": starts_at.astimezone(IST).isoformat(),
             "price": _money(price), "status": "confirmed"}
@@ -253,6 +258,10 @@ async def cancel_booking(db: AsyncSession, identity: Identity,
     appt.status = "cancelled"
     await _audit(db, identity, "cancel_booking", True,
                  {"appointment_id": appt.id})
+    from app.services.google_connect import queue_google_sync
+
+    await queue_google_sync(db, int(appt.id),
+                            event="booking_cancelled", commit=False)
     return {"appointment_id": appt.id, "status": "cancelled"}
 
 

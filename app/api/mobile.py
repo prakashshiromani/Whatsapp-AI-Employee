@@ -1607,6 +1607,16 @@ async def mobile_booking_status(
         )
     appt.status = status
     await db.commit()
+    if status != "cancelled":
+        try:
+            from app.services.delivery import kick_delivery
+            from app.services.google_connect import queue_google_sync
+
+            if await queue_google_sync(db, int(appt.id)):
+                kick_delivery()
+        except Exception as exc:
+            print(f"google sync hook fail mobile status "
+                  f"{type(exc).__name__}", flush=True)
     if status == "cancelled":
         # Dashboard cancel wala hi Sheet/Calendar sync hook.
         # Best-effort — cancel pakka hai, sync retry queue se hoga.
@@ -1641,6 +1651,15 @@ async def mobile_booking_undo_complete(
             409, "undo_expired", "Undo ka samay beet gaya (15 minute).")
     appt.status = "confirmed"
     await db.commit()
+    try:
+        from app.services.delivery import kick_delivery
+        from app.services.google_connect import queue_google_sync
+
+        if await queue_google_sync(db, int(appt.id)):
+            kick_delivery()
+    except Exception as exc:
+        print(f"google sync hook fail mobile undo "
+              f"{type(exc).__name__}", flush=True)
     item = await _booking_item(db, ctx.biz.id, booking_id)
     return ok_body({"booking": item})
 
@@ -3704,6 +3723,12 @@ async def mobile_test_chat_resend_failed(
 # settings JSON me device pasand save karta hai taaki app me
 # wahi chale; koi schema badlav nahi.
 
+async def _google_payload(db: AsyncSession, business_id: int) -> dict:
+    from app.services.google_connect import google_settings_payload
+
+    return await google_settings_payload(db, business_id)
+
+
 async def _settings_payload(
     db: AsyncSession, ctx: MobileContext
 ) -> dict[str, Any]:
@@ -3935,6 +3960,7 @@ async def _settings_payload(
             "template_needed": not wa_window_open,
             "failed_jobs": await dash._failed_jobs_count(db, biz.id),
         },
+        "google": await _google_payload(db, biz.id),
         "staff": staff,
         "services_all": services_all,
         "unmapped_services": [
@@ -3955,6 +3981,65 @@ async def mobile_settings(
 ) -> Any:
     """Web Settings page ka poora data (owner-only, web gate)."""
     return ok_body(await _settings_payload(db, ctx))
+
+
+class GoogleConnectBody(BaseModel):
+    service: str = Field(default="sheet", max_length=20)
+
+
+@router.post("/settings/google/connect-url")
+async def mobile_google_connect_url(
+    body: GoogleConnectBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """M7 Step 7: app Google ka Allow wala page kholega.
+
+    Pehle se connected ho to doosri service bina OAuth chalu —
+    jawab me connected sach jata hai, URL nahi. Setup na ho to
+    saaf error, jhootha vaada nahi. business_id token se.
+    """
+    from app.services.google_connect import (
+        GoogleClient,
+        enable_existing_service,
+        google_configured,
+        make_oauth_state,
+    )
+
+    if body.service not in ("sheet", "calendar"):
+        raise MobileError(422, "validation_error", "Galat Google service.")
+    settings = get_settings()
+    if not google_configured(settings):
+        raise MobileError(
+            503, "google_setup_pending",
+            "Google connect ka setup abhi baki hai.")
+    enabled = await enable_existing_service(
+        db, biz=ctx.biz, service=body.service, settings=settings)
+    if enabled is not None:
+        return ok_body({"connected": True, "url": "", "google": enabled})
+    state = make_oauth_state(
+        business_id=ctx.biz.id, admin_id=ctx.admin.id,
+        return_to="mobile", service=body.service, settings=settings)
+    return ok_body({
+        "connected": False,
+        "url": GoogleClient(settings).auth_url(state),
+        "google": await _google_payload(db, ctx.biz.id),
+    })
+
+
+@router.post("/settings/google/disconnect")
+async def mobile_google_disconnect(
+    body: GoogleConnectBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    from app.services.google_connect import disconnect_service
+
+    if body.service not in ("sheet", "calendar"):
+        raise MobileError(422, "validation_error", "Galat Google service.")
+    payload = await disconnect_service(
+        db, business_id=ctx.biz.id, service=body.service)
+    return ok_body({"google": payload})
 
 
 class SettingsProfileBody(BaseModel):

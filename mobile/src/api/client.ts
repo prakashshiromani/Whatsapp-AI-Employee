@@ -59,17 +59,59 @@ export interface BusinessInfo {
   logo_url?: string;
 }
 
-// Logo image ke liye poora URL + Authorization header (Image
-// source me jata hai). Token yahin rehta hai, log kabhi nahi.
+// Logo image app khud Authorization ke saath laakar data URI bana
+// kar deta hai. Wajah asal phone proof se mili (28 Dec): logo upload
+// ho gaya, lekin Image ko sirf URL + header dene par logo kahin dikha
+// nahi. Ab bytes pehle yahin verified aate hain (token expire ho to
+// ek refresh + dobara try), phir Image ko taiyaar image milti hai.
+// Token yahin rehta hai, log/cache me kabhi nahi; cache me sirf
+// logo ki data URI hai, hash wala URL badalte hi nayi image aayegi.
+const logoDataCache = new Map<string, string>();
+
+function bytesToBase64(bytes: Uint8Array): string {
+  const chars =
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const b = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const c = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += chars[a >> 2];
+    out += chars[((a & 3) << 4) | (b >> 4)];
+    out += i + 1 < bytes.length ? chars[((b & 15) << 2) | (c >> 6)] : '=';
+    out += i + 2 < bytes.length ? chars[c & 63] : '=';
+  }
+  return out;
+}
+
 export async function logoImageSource(
   logoUrl: string,
-): Promise<{ uri: string; headers: Record<string, string> } | null> {
+): Promise<{ uri: string } | null> {
   if (!logoUrl) return null;
-  const token = await getAccess();
-  return {
-    uri: logoUrl.startsWith('http') ? logoUrl : `${MOBILE_API}${logoUrl}`,
-    headers: token ? { Authorization: `Bearer ${token}` } : {},
-  };
+  const cached = logoDataCache.get(logoUrl);
+  if (cached) return { uri: cached };
+  const url = logoUrl.startsWith('http') ? logoUrl : `${MOBILE_API}${logoUrl}`;
+  const fetchLogo = (token: string | null) =>
+    fetch(url, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  let res = await fetchLogo(await getAccess());
+  if (res.status === 401) {
+    try {
+      const pair = await refreshTokens();
+      res = await fetchLogo(pair.access_token);
+    } catch {
+      return null;
+    }
+  }
+  if (!res.ok) return null;
+  const mime =
+    res.headers.get('content-type')?.split(';')[0]?.trim() || 'image/png';
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (!bytes.length) return null;
+  const uri = `data:${mime};base64,${bytesToBase64(bytes)}`;
+  logoDataCache.set(logoUrl, uri);
+  return { uri };
 }
 
 export interface TokenPair {
@@ -216,22 +258,29 @@ export async function apiRequest<T>(
   }
 }
 
-// Multipart upload (Documents PDF, Settings logo) — wahi token,
-// wahi token_expired par ek refresh + dobara try. FormData dobara
-// banana padta hai isliye factory milti hai.
-// Expo SDK 58 ka fetch purana RN {uri,name,type} FormData part nahi
-// leta ("Unsupported FormDataPart implementation") — request phone se
-// nikalti hi nahi thi. File ko Blob bana kar bhejo, naam saath me.
+// Multipart upload (Documents PDF, Settings logo, ek-PDF onboarding)
+// — wahi token, wahi token_expired par ek refresh + dobara try.
+// FormData dobara banana padta hai isliye factory milti hai.
+//
+// Upload fetch se NAHI, XMLHttpRequest se jata hai. Wajah asal phone
+// proof se mili (28 Dec): Expo fetch file ko Blob bana kar bhejta tha
+// aur server tak asal PNG bytes pahunche hi nahi — backend ne magic
+// bytes check karke sahi PNG ko bhi "Sirf PNG, JPG ya WebP" bolkar
+// rok diya. RN ka native networking {uri,name,type} part ko seedha
+// file se padhkar multipart banata hai, beech me Blob copy nahi hai,
+// isliye bytes hu-bahu jate hain. Expo fetch ye uri part leta nahi
+// ("Unsupported FormDataPart implementation"), isliye XHR lazmi hai.
 export async function appendFilePart(
   form: FormData,
   field: string,
   file: { uri: string; name: string; mimeType?: string | null },
   fallbackType: string,
 ): Promise<void> {
-  const res = await fetch(file.uri);
-  const blob = await res.blob();
-  const type = file.mimeType ?? (blob.type || fallbackType);
-  form.append(field, new Blob([blob], { type }), file.name);
+  form.append(field, {
+    uri: file.uri,
+    name: file.name,
+    type: file.mimeType ?? fallbackType,
+  } as unknown as Blob);
 }
 
 export async function apiUpload<T>(
@@ -239,20 +288,40 @@ export async function apiUpload<T>(
   makeForm: () => FormData | Promise<FormData>,
 ): Promise<T> {
   const send = async (token: string | null): Promise<Json> => {
-    let res: Response;
-    try {
-      res = await fetch(`${MOBILE_API}${path}`, {
-        method: 'POST',
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        body: await makeForm(),
-      });
-    } catch (err) {
-      const why = err instanceof Error ? err.message : String(err);
-      throw new ApiError('network_error', `Upload network error: ${why}`, 0);
-    }
-    const body = await parseBody(res);
-    if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
-    return (body.data ?? {}) as Json;
+    const form = await makeForm();
+    return new Promise<Json>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${MOBILE_API}${path}`);
+      if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      xhr.onload = () => {
+        let body: Json = {};
+        try {
+          body = JSON.parse(xhr.responseText) as Json;
+        } catch {
+          body = {};
+        }
+        if (xhr.status < 200 || xhr.status >= 300 || body.ok !== true) {
+          reject(toApiError(xhr.status, body));
+          return;
+        }
+        resolve((body.data ?? {}) as Json);
+      };
+      xhr.onerror = () => {
+        reject(
+          new ApiError(
+            'network_error',
+            'Upload network error: connection failed',
+            0,
+          ),
+        );
+      };
+      xhr.ontimeout = () => {
+        reject(
+          new ApiError('network_error', 'Upload network error: timeout', 0),
+        );
+      };
+      xhr.send(form);
+    });
   };
   try {
     return (await send(await getAccess())) as T;

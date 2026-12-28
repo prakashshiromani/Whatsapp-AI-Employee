@@ -1,8 +1,8 @@
 // Business logo avatar — logo ho to wahi image (gol, web topbar
 // jaisa), na ho ya load fail ho to naam ke pehle akshar.
 // Logo URL me hash hai, isliye naya logo upload hote hi purani
-// cached image nahi dikhti. Image Authorization header ke saath
-// aati hai (logo sirf apne business ko milta hai).
+// cached image nahi dikhti. Image client Authorization ke saath
+// laakar data URI deta hai (logo sirf apne business ko milta hai).
 import { useEffect, useState } from 'react';
 import { Image, StyleSheet, View } from 'react-native';
 
@@ -21,10 +21,7 @@ export function BusinessLogo({
   size?: number;
   square?: boolean;
 }) {
-  const [source, setSource] = useState<{
-    uri: string;
-    headers: Record<string, string>;
-  } | null>(null);
+  const [source, setSource] = useState<{ uri: string } | null>(null);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
