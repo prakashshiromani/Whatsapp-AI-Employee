@@ -1323,3 +1323,114 @@ class GoogleBookingSync(Base):
         ),
         Index("idx_google_sync_business", "business_id", "status"),
     )
+
+
+class HelpBotDraft(Base):
+    """M7 Step 7 Help Bot: owner ke bole change ka draft card.
+
+    Bot seedha change nahi karta — draft pending rehta hai, owner
+    confirm kare tabhi apply. Expiry ke baad confirm 410 deta hai
+    (purana draft nayi haalat par andha apply nahi hoga).
+    actions whitelist shape me hain (app/services/help_bot.py),
+    changes draft card ke purana -> naya rows hain.
+    """
+
+    __tablename__ = "help_bot_drafts"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    actions: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    changes: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    source_text: Mapped[str | None] = mapped_column(Text)
+    language: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="hinglish")
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="pending")
+    expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    applied_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending','applied','expired','discarded')",
+            name="ck_help_bot_drafts_status",
+        ),
+        CheckConstraint(
+            "language IN ('hinglish','english','hindi')",
+            name="ck_help_bot_drafts_language",
+        ),
+        Index("idx_help_bot_drafts_business", "business_id",
+              text("created_at DESC")),
+    )
+
+
+class HelpBotChange(Base):
+    """M7 Step 7 Help Bot: apply hue change ka record + Undo.
+
+    before_snapshot se Undo purani haalat wapas lata hai;
+    after_snapshot audit ke liye hai (kisne/kab/kya badla).
+    """
+
+    __tablename__ = "help_bot_changes"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    draft_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("help_bot_drafts.id", ondelete="SET NULL"),
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    actions: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    changes: Mapped[list] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    before_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    after_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    status: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="applied")
+    undone_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
+    undone_by_admin_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="SET NULL"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('applied','undone')",
+            name="ck_help_bot_changes_status",
+        ),
+        Index("idx_help_bot_changes_business", "business_id",
+              text("created_at DESC")),
+    )

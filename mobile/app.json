@@ -37,7 +37,12 @@
           "backgroundColor": "#F5FAFF"
         }
       ],
-      "expo-audio",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow WhatsApp AI OS to use the microphone so you can speak to the Help Bot instead of typing."
+        }
+      ],
       [
         "expo-notifications",
         {
@@ -49,8 +54,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow WhatsApp AI OS to access your photos to set your business logo.",
-          "cameraPermission": false,
+          "photosPermission": "Allow WhatsApp AI OS to access your photos to set your business logo and send a photo to the Help Bot.",
+          "cameraPermission": "Allow WhatsApp AI OS to use the camera to send a photo to the Help Bot.",
           "microphonePermission": false,
           "colors": {
             "cropToolbarColor": "#14509E",

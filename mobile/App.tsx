@@ -28,6 +28,7 @@ import {
   ActivityIndicator,
   Animated,
   BackHandler,
+  Keyboard,
   Pressable,
   StyleSheet,
   Text,
@@ -43,6 +44,7 @@ import { api, type BookingItem } from './src/api/client';
 import { persister, queryClient, queryKeys } from './src/cache/queryClient';
 import { Gradient, GRADIENTS } from './src/components/Gradient';
 import { BusinessLogo } from './src/components/BusinessLogo';
+import { HelpBotLogo } from './src/components/HelpBotLogo';
 import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
 import { I18nProvider, useI18n } from './src/i18n';
 import { LoginScreen } from './src/screens/LoginScreen';
@@ -53,6 +55,7 @@ import { HomeScreen } from './src/screens/HomeScreen';
 import { DocumentsScreen } from './src/screens/more/DocumentsScreen';
 import { EvalsScreen } from './src/screens/more/EvalsScreen';
 import { HandoffsScreen } from './src/screens/more/HandoffsScreen';
+import { HelpBotScreen } from './src/screens/more/HelpBotScreen';
 import { ReportScreen } from './src/screens/more/ReportScreen';
 import { SecurityScreen } from './src/screens/more/SecurityScreen';
 import { ServicesScreen } from './src/screens/more/ServicesScreen';
@@ -338,9 +341,10 @@ function LightningTabBar({
 }
 
 type MoreKey =
-  | 'handoffs' | 'services' | 'documents' | 'report' | 'evals'
+  | 'helpbot' | 'handoffs' | 'services' | 'documents' | 'report' | 'evals'
   | 'security' | 'testchat' | 'settings' | 'setup';
 const MORE_TITLE_KEYS: Record<MoreKey, string> = {
+  helpbot: 'help.title',
   handoffs: 'more.handoffs',
   services: 'nav.services',
   documents: 'more.documents',
@@ -410,10 +414,12 @@ function HeaderIconButton({
 }: {
   icon: IconName;
   label: string;
-  kind: 'gear' | 'bell';
+  kind: 'gear' | 'bell' | 'help';
   badge?: number;
   onPress: () => void;
 }) {
+  // Help entry par sada sparkles nahi — wahi AI robot logo jo
+  // floating button aur chat avatar par hai, ek hi pehchan.
   const v = useRef(new Animated.Value(0)).current;
   const press = () => {
     v.setValue(0);
@@ -425,7 +431,8 @@ function HeaderIconButton({
   };
   const rotate = v.interpolate({
     inputRange: [0, 1],
-    outputRange: kind === 'gear' ? ['0deg', '70deg'] : ['0deg', '18deg'],
+    outputRange:
+      kind === 'gear' ? ['0deg', '70deg'] : kind === 'help' ? ['0deg', '-14deg'] : ['0deg', '18deg'],
   });
   const scale = v.interpolate({ inputRange: [0, 1], outputRange: [1, 0.92] });
   return (
@@ -443,7 +450,11 @@ function HeaderIconButton({
         style={[styles.iconBtnWash, { opacity: v }]}
       />
       <Animated.View style={{ transform: [{ rotate }, { scale }] }}>
-        <Ionicons name={icon} size={20} color="#1D6FD1" />
+        {kind === 'help' ? (
+          <HelpBotLogo size={24} variant="plain" />
+        ) : (
+          <Ionicons name={icon} size={20} color="#1D6FD1" />
+        )}
       </Animated.View>
       {badge && badge > 0 ? (
         <View style={styles.bellBadge}>
@@ -451,6 +462,55 @@ function HeaderIconButton({
         </View>
       ) : null}
     </Pressable>
+  );
+}
+
+// Help Bot floating button (Prakash, 28 Dec 2026) — har screen
+// par bottom-right, tab bar ke upar, tap karte hi chat khule.
+// Gradient gol button, safed AI robot logo, halki shadow,
+// dabne par scale. Login par Shell hai hi nahi, help bot screen
+// aur keyboard khule par ye khud chhup jata hai (Shell me gate).
+function HelpFab({
+  label,
+  bottom,
+  onPress,
+}: {
+  label: string;
+  bottom: number;
+  onPress: () => void;
+}) {
+  const scale = useRef(new Animated.Value(1)).current;
+  const pressIn = () =>
+    Animated.spring(scale, {
+      toValue: 0.92,
+      friction: 6,
+      tension: 220,
+      useNativeDriver: true,
+    }).start();
+  const pressOut = () =>
+    Animated.spring(scale, {
+      toValue: 1,
+      friction: 5,
+      tension: 180,
+      useNativeDriver: true,
+    }).start();
+  return (
+    <Animated.View
+      style={[styles.helpFabWrap, { bottom, transform: [{ scale }] }]}
+    >
+      <Pressable
+        onPress={onPress}
+        onPressIn={pressIn}
+        onPressOut={pressOut}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        hitSlop={6}
+      >
+        <Gradient colors={GRADIENTS.primary} style={styles.helpFab}>
+          <HelpBotLogo size={36} variant="white" />
+        </Gradient>
+      </Pressable>
+    </Animated.View>
   );
 }
 
@@ -548,6 +608,24 @@ function Shell() {
   }, [detailStack.length]);
   const insets = useSafeAreaInsets();
   const navRef = useRef<{ navigate: (name: string) => void } | null>(null);
+  // Floating help button keyboard khulne par chhup jaye, taaki
+  // typing bar / input kabhi na dhake.
+  const [keyboardOpen, setKeyboardOpen] = useState(false);
+  useEffect(() => {
+    const show = Keyboard.addListener('keyboardDidShow', () =>
+      setKeyboardOpen(true),
+    );
+    const hide = Keyboard.addListener('keyboardDidHide', () =>
+      setKeyboardOpen(false),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+  const isOwner =
+    state.status === 'signedIn' && state.user?.role === 'owner';
+  const helpBotOpen = detail?.kind === 'more' && detail.moreKey === 'helpbot';
 
   // Bell badge — halka endpoint, 30 second me taza (web poll jaisa).
   const badgeQ = useQuery({
@@ -672,6 +750,7 @@ function Shell() {
     if (link.includes('/approvals')) openTab('Approvals');
     else if (link.includes('/bookings')) openTab('Bookings');
     else if (link.includes('/leads')) openTab('Leads');
+    else if (link.includes('/help-bot')) openMore('helpbot');
     else if (link.includes('/handoffs')) openMore('more.handoffs');
     else if (link.includes('/documents')) openMore('more.documents');
     else if (link.includes('/services')) openMore('nav.services');
@@ -768,6 +847,12 @@ function Shell() {
                   </View>
                   <View style={styles.headerActions}>
                     <HeaderIconButton
+                      icon="sparkles-outline"
+                      kind="help"
+                      label={t('help.title')}
+                      onPress={() => openMore('helpbot')}
+                    />
+                    <HeaderIconButton
                       icon="settings-outline"
                       kind="gear"
                       label={t('nav.settings')}
@@ -859,6 +944,8 @@ function Shell() {
                   <NotificationsScreen onOpenLink={openNotifLink} />
                 ) : detail.kind === 'booking' ? (
                   <BookingDetailScreen bookingId={detail.bookingId} />
+                ) : detail.moreKey === 'helpbot' ? (
+                  <HelpBotScreen />
                 ) : detail.moreKey === 'handoffs' ? (
                   <HandoffsScreen />
                 ) : detail.moreKey === 'services' ? (
@@ -889,6 +976,13 @@ function Shell() {
               </FxScreen>
             </View>
           )}
+          {isOwner && !helpBotOpen && !keyboardOpen ? (
+            <HelpFab
+              label={t('help.title')}
+              bottom={TAB_BAR_HEIGHT + insets.bottom + 16}
+              onPress={() => openMore('helpbot')}
+            />
+          ) : null}
         </NavigationContainer>
   );
 }
@@ -934,7 +1028,8 @@ const styles = StyleSheet.create({
   freshDotStale: { backgroundColor: '#D97706' },
   freshText: { fontFamily: fonts.bodyBold, fontSize: 12, color: '#45698C' },
   freshTextStale: { color: '#92400E' },
-  brandWrap: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  // Help Bot button judne par lamba business naam sikude, button na dabe.
+  brandWrap: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatar: {
     width: 42,
     height: 42,
@@ -968,7 +1063,7 @@ const styles = StyleSheet.create({
   },
   aiDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#15803D' },
   aiPillText: { fontFamily: fonts.bodyBold, fontSize: 11.5, color: '#15803D' },
-  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   iconBtn: {
     width: 42,
     height: 42,
@@ -1027,6 +1122,25 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     backgroundColor: colors.bg,
+  },
+  helpFabWrap: {
+    position: 'absolute',
+    right: 16,
+    zIndex: 30,
+    elevation: 8,
+    shadowColor: '#1D7FE0',
+    shadowOpacity: 0.35,
+    shadowRadius: 12,
+    shadowOffset: { width: 0, height: 6 },
+  },
+  helpFab: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.55)',
   },
   detailHeader: {
     flexDirection: 'row',

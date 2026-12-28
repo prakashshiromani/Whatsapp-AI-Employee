@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 
 import { Gradient, GRADIENTS } from '../components/Gradient';
+import { HelpBotLogo } from '../components/HelpBotLogo';
 import { FxSlide } from '../components/fx';
 import { useToast } from '../components/Toast';
 import { useSession } from '../auth/session';
@@ -23,6 +24,7 @@ const GROUPS: { labelKey: string; items: MoreRow[] }[] = [
   {
     labelKey: 'more.group_daily',
     items: [
+      { key: 'helpbot', titleKey: 'help.title', subKey: 'help.more_sub', icon: 'sparkles-outline', tint: '#E0F2FE', tintInk: '#0369A1' },
       { key: 'handoffs', titleKey: 'more.handoffs', subKey: 'more.handoffs_sub', icon: 'people-outline', tint: '#FCE7F3', tintInk: '#9D174D' },
       { key: 'services', titleKey: 'nav.services', subKey: 'more.services_sub', icon: 'pricetag-outline', tint: '#FEF3C7', tintInk: '#92400E' },
       { key: 'documents', titleKey: 'more.documents', subKey: 'more.documents_sub', icon: 'document-text-outline', tint: '#E0F2FE', tintInk: '#075985' },
@@ -88,7 +90,11 @@ export function MoreScreen({
                   style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                 >
                   <View style={[styles.iconBox, { backgroundColor: item.tint }]}>
-                    <Ionicons name={item.icon} size={icon.md} color={item.tintInk} />
+                    {item.key === 'helpbot' ? (
+                      <HelpBotLogo size={26} variant="plain" />
+                    ) : (
+                      <Ionicons name={item.icon} size={icon.md} color={item.tintInk} />
+                    )}
                   </View>
                   <View style={styles.main}>
                     <Text style={styles.title}>{t(item.titleKey)}</Text>
@@ -201,7 +207,7 @@ const styles = StyleSheet.create({
   // wali badi safed sheet thi, jo doosri screens se alag lagti thi.
   sheet: {
     padding: 16,
-    paddingBottom: 32,
+    paddingBottom: 96,
     width: '100%',
     maxWidth: 560,
     alignSelf: 'center',

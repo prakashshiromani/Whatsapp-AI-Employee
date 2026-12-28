@@ -193,7 +193,12 @@ async function rawRequest(
   }
   const body = await parseBody(res);
   if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
-  return (body.data ?? {}) as Json;
+  // Aam shape {ok:true,data:{...}} hai. Kuch naye endpoint (Help
+  // Bot) {ok:true,reply:...} flat bhi bhej sakte hain — data na ho
+  // to ok ke alawa wala hissa hi jawab hai, dono shape chalenge.
+  if (body.data !== undefined) return body.data as Json;
+  const { ok: _ok, ...rest } = body;
+  return rest as Json;
 }
 
 // Refresh ek samay par ek hi chalega — kai request ek saath expire hon
@@ -304,7 +309,12 @@ export async function apiUpload<T>(
           reject(toApiError(xhr.status, body));
           return;
         }
-        resolve((body.data ?? {}) as Json);
+        if (body.data !== undefined) {
+          resolve(body.data as Json);
+          return;
+        }
+        const { ok: _ok, ...rest } = body;
+        resolve(rest as Json);
       };
       xhr.onerror = () => {
         reject(
@@ -558,6 +568,36 @@ export interface SetupDraft {
   warnings: string[];
 }
 
+// Help Bot (Step 7) — owner app ke andar bolkar change karwaye ya
+// sawaal poochhe. Bot seedha change nahi karta: pehle draft card,
+// owner ke Haan par hi confirm endpoint change lagata hai, phir
+// Undo ka raasta rehta hai. business_id server session se leta hai,
+// client kabhi nahi bhejta.
+export interface HelpBotChange {
+  label: string;
+  old: string | number | null;
+  new: string | number | null;
+}
+
+export interface HelpBotDraft {
+  id: number | string;
+  title: string;
+  changes: HelpBotChange[];
+  status?: string;
+}
+
+export interface HelpBotReply {
+  reply: string;
+  kind: 'answer' | 'draft' | 'clarify' | 'unsupported';
+  draft: HelpBotDraft | null;
+  transcript?: string;
+}
+
+export interface HelpBotQaItem {
+  q: string;
+  a: string;
+}
+
 export const api = {
   me: () => apiRequest<{ user: UserInfo; business: BusinessInfo }>('/me'),
   home: () => apiRequest<HomeData>('/home'),
@@ -664,4 +704,51 @@ export const api = {
     apiRequest<{ push_registered: boolean }>('/push-token', {
       method: 'DELETE',
     }),
+  // Help Bot — saare endpoint wahi auth/refresh wale raste se.
+  helpBotQa: () =>
+    apiRequest<{ items: HelpBotQaItem[] }>('/help-bot/qa'),
+  helpBotMessage: (text: string, language: string) =>
+    apiRequest<HelpBotReply>('/help-bot/message', {
+      method: 'POST',
+      body: { text, language },
+    }),
+  // Voice/photo multipart XHR wale upload raste se (Blob copy nahi,
+  // asal bytes jate hain — logo wala sabak). File field ka naam
+  // backend contract me pakka nahi tha, isliye wahi file 'audio'/
+  // 'image' aur 'file' dono naam se jati hai; backend jo naam
+  // padhta hai wahi uthayega, dusra ignore ho jayega.
+  helpBotVoice: (
+    file: { uri: string; name: string; mimeType?: string | null },
+    language: string,
+  ) =>
+    apiUpload<HelpBotReply>('/help-bot/voice', async () => {
+      const form = new FormData();
+      await appendFilePart(form, 'audio', file, 'audio/m4a');
+      await appendFilePart(form, 'file', file, 'audio/m4a');
+      form.append('language', language);
+      return form;
+    }),
+  helpBotPhoto: (
+    file: { uri: string; name: string; mimeType?: string | null },
+    caption: string,
+    language: string,
+  ) =>
+    apiUpload<HelpBotReply>('/help-bot/photo', async () => {
+      const form = new FormData();
+      await appendFilePart(form, 'image', file, 'image/jpeg');
+      await appendFilePart(form, 'file', file, 'image/jpeg');
+      form.append('caption', caption);
+      form.append('language', language);
+      return form;
+    }),
+  helpBotDraftConfirm: (draftId: number | string) =>
+    apiRequest<{ reply: string; change_id: number | string; can_undo: boolean }>(
+      `/help-bot/drafts/${encodeURIComponent(String(draftId))}/confirm`,
+      { method: 'POST', body: {} },
+    ),
+  helpBotChangeUndo: (changeId: number | string) =>
+    apiRequest<{ reply: string }>(
+      `/help-bot/changes/${encodeURIComponent(String(changeId))}/undo`,
+      { method: 'POST', body: {} },
+    ),
 };

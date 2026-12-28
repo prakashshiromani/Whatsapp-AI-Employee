@@ -22,6 +22,7 @@ from fastapi.exceptions import RequestValidationError
 
 from app.api.mobile import MobileError, mobile_error_handler, mobile_validation_handler
 from app.api.google import router as google_router
+from app.api.help_bot import router as help_bot_router
 from app.api.mobile import router as mobile_router
 from app.api.report_api import router as report_router
 from app.api.webhook import router as webhook_router
@@ -111,6 +112,8 @@ app.include_router(flows_router)
 app.include_router(mobile_router)
 # M7 Step 7: Google OAuth callback (web + mobile ek hi raasta).
 app.include_router(google_router)
+# M7 Step 7 Help Bot: mobile + web ek hi router/service.
+app.include_router(help_bot_router)
 # Mobile error handler app par register hote hain (APIRouter par
 # exception_handler hota hi nahi). Validation handler ke andar path
 # check hai — /api/mobile/ ke bahar website ka default jawab hi jata hai.

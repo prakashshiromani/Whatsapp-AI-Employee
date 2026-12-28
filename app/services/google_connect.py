@@ -445,20 +445,37 @@ def connection_payload(conn: GoogleConnection | None, *,
 
 async def google_settings_payload(db: AsyncSession, business_id: int,
                                   settings: Any = None) -> dict[str, Any]:
+    """Settings ka Google hissa — kabhi poori Settings na giraye.
+
+    Migration abhi live DB par na lagi ho (google_connections table
+    na ho) ya DB ki koi aur gadbad ho, to bhi baaki Settings khulni
+    chahiye; Google section honest not-connected/unavailable dikhaye.
+    """
     cfg = settings or get_settings()
-    conn = await get_connection(db, business_id)
-    failed = 0
-    if conn is not None:
-        failed = len((
-            await db.execute(
-                select(GoogleBookingSync.id).where(
-                    GoogleBookingSync.business_id == int(business_id),
-                    GoogleBookingSync.status == "failed",
-                ).limit(100)
-            )
-        ).scalars().all())
-    return connection_payload(
+    try:
+        conn = await get_connection(db, business_id)
+        failed = 0
+        if conn is not None:
+            failed = len((
+                await db.execute(
+                    select(GoogleBookingSync.id).where(
+                        GoogleBookingSync.business_id == int(business_id),
+                        GoogleBookingSync.status == "failed",
+                    ).limit(100)
+                )
+            ).scalars().all())
+    except Exception as exc:  # noqa: BLE001 — Settings resilient rahe
+        await db.rollback()
+        print(f"google settings payload fail biz={business_id}: "
+              f"{type(exc).__name__}: {exc}")
+        payload = connection_payload(
+            None, configured=google_configured(cfg))
+        payload["unavailable"] = True
+        return payload
+    payload = connection_payload(
         conn, configured=google_configured(cfg), failed_syncs=failed)
+    payload["unavailable"] = False
+    return payload
 
 
 async def _ensure_spreadsheet(db: AsyncSession, conn: GoogleConnection,

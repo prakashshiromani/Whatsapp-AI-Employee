@@ -73,7 +73,7 @@ export function LoadingCard() {
   );
 }
 
-export function ErrorCard({ onRetry }: { onRetry: () => void }) {
+export function ErrorCard({ onRetry, message }: { onRetry: () => void; message?: string }) {
   const { t } = useI18n();
   return (
     <View style={[styles.rows, styles.centerCard]}>
@@ -81,7 +81,7 @@ export function ErrorCard({ onRetry }: { onRetry: () => void }) {
         <Ionicons name="alert-circle-outline" size={icon.lg} color={colors.bad} />
       </View>
       <Text style={styles.emptyBig}>{t('common.something_wrong')}</Text>
-      <Text style={styles.mutedText}>{t('app.load_error')}</Text>
+      <Text style={styles.mutedText}>{message || t('app.load_error')}</Text>
       <Pressable
         onPress={onRetry}
         accessibilityRole="button"
@@ -249,13 +249,13 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   content: {
     padding: 16,
-    paddingBottom: 32,
+    paddingBottom: 96,
     gap: 12,
     width: '100%',
     maxWidth: 560,
     alignSelf: 'center',
   },
-  contentSmall: { padding: 12, paddingBottom: 24 },
+  contentSmall: { padding: 12, paddingBottom: 88 },
   h1: { fontFamily: fonts.heading, fontSize: type.h1, color: colors.brandInk, letterSpacing: -0.2 },
   date: { fontFamily: fonts.bodyMedium, fontSize: type.small, color: colors.ink3, marginTop: 3 },
   rows: {

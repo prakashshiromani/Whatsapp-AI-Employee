@@ -1,0 +1,456 @@
+"""Help Bot API — mobile + web, ek hi service (M7 Step 7).
+
+Mobile (owner-only, business_id token se):
+  GET  /api/mobile/v1/help-bot/qa
+  POST /api/mobile/v1/help-bot/message {text, language?}
+  POST /api/mobile/v1/help-bot/voice   (multipart audio)
+  POST /api/mobile/v1/help-bot/photo   (multipart image + caption?)
+  POST /api/mobile/v1/help-bot/drafts/{id}/confirm
+  POST /api/mobile/v1/help-bot/changes/{id}/undo
+Web (session owner-only):
+  GET  /dashboard/help-bot           (page; template UI wala hissa)
+  GET  /dashboard/help-bot/qa
+  POST /dashboard/help-bot/message
+  POST /dashboard/help-bot/photo     (multipart image + caption?)
+  POST /dashboard/help-bot/drafts/{id}/confirm
+  POST /dashboard/help-bot/changes/{id}/undo
+
+Jawab shape contract wala hai: {ok:true, reply, kind, draft} /
+{ok:false, error:{code,message}}. Mobile auth maujooda
+require_mobile_owner (401 token_invalid / 403 staff) reuse hota
+hai; web auth dashboard ka cookie session + _owner_gate.
+business_id client se kabhi nahi — token/session ke biz se.
+
+Voice: maujooda Sarvam STT (app/providers/voice.py) reuse.
+Photo: maujooda LLM provider sirf text bhejta hai, vision backend
+hai hi nahi — photo padhne ka daava nahi; caption/manual details
+se draft, warna saaf clarify.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import (
+    APIRouter,
+    Cookie,
+    Depends,
+    File,
+    Form,
+    Request,
+    UploadFile,
+)
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.mobile import (
+    MobileContext,
+    MobileError,
+    _counter_hit,
+    require_mobile_owner,
+)
+from app.config import get_settings
+from app.db.connection import get_db
+from app.services import help_bot as hb
+
+router = APIRouter(tags=["help-bot"])
+
+MESSAGE_RATE_LIMIT = 30  # message / minute / admin
+MEDIA_RATE_LIMIT = 10  # voice/photo / minute / admin
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_PHOTO_BYTES = 5 * 1024 * 1024
+
+
+class HelpBotMessageBody(BaseModel):
+    text: str = Field(default="", max_length=hb.MAX_TEXT_CHARS)
+    language: str | None = Field(default=None, max_length=20)
+    # Client business_id bheje bhi to ignore — field hai hi nahi,
+    # pydantic extra ko chupchaap gira deta hai, server biz token
+    # /session se hi aata hai.
+
+
+def _error_response(exc: hb.HelpBotError) -> JSONResponse:
+    return JSONResponse(
+        {"ok": False,
+         "error": {"code": exc.code, "message": exc.message}},
+        status_code=exc.status_code,
+    )
+
+
+async def _rate_gate(db: AsyncSession, admin_id: int, *,
+                     media: bool = False) -> None:
+    """Maujooda fixed-window counter pattern (rate_limit_counters)."""
+    limit = MEDIA_RATE_LIMIT if media else MESSAGE_RATE_LIMIT
+    key = (f"help_bot_media:{admin_id}" if media
+           else f"help_bot:{admin_id}")
+    retry_after = await _counter_hit(
+        db, key, limit=limit, window_seconds=60)
+    if retry_after:
+        raise MobileError(
+            429, "rate_limited",
+            "Bahut zyada message ho gaye. Thodi der baad try karo.",
+            retry_after=retry_after)
+
+
+def _photo_mime(data: bytes) -> str | None:
+    """Magic bytes se asal image type (logo wala hi niyam)."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if len(data) >= 12 and data[:4] == b"RIFF" \
+            and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+# ------------------------------------------------------------- mobile
+
+@router.get("/api/mobile/v1/help-bot/qa")
+async def mobile_help_bot_qa(
+    language: str | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+) -> Any:
+    lang = hb.normalize_language(language)
+    return {"ok": True, "items": hb.qa_items(ctx.biz, lang)}
+
+
+@router.post("/api/mobile/v1/help-bot/message")
+async def mobile_help_bot_message(
+    body: HelpBotMessageBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    await _rate_gate(db, ctx.admin.id)
+    try:
+        return await hb.handle_message(
+            db, ctx.biz, ctx.admin.id, body.text,
+            language=body.language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+
+
+@router.post("/api/mobile/v1/help-bot/voice")
+async def mobile_help_bot_voice(
+    file: UploadFile = File(...),
+    language: str | None = Form(default=None),
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Voice note -> Sarvam STT -> wahi message wala raasta."""
+    await _rate_gate(db, ctx.admin.id, media=True)
+    data = await file.read(MAX_AUDIO_BYTES + 1)
+    if len(data) > MAX_AUDIO_BYTES:
+        raise MobileError(422, "validation_error",
+                          "Voice file bahut badi hai, chhoti "
+                          "recording bhejo.")
+    if not data:
+        raise MobileError(422, "validation_error",
+                          "Voice file khaali hai.")
+    settings = get_settings()
+    if not settings.sarvam_api_key:
+        # STT server par configured nahi — honest error, jhootha
+        # transcript kabhi nahi.
+        raise MobileError(
+            503, "voice_unavailable",
+            "Voice abhi chalu nahi hai. Type karke bata do.")
+    from app.providers.voice import get_voice_client
+
+    mime = file.content_type or "audio/ogg"
+    try:
+        result = await get_voice_client().transcribe(
+            data, mime_type=mime)
+    except Exception:
+        raise MobileError(
+            503, "voice_unavailable",
+            "Voice samajh nahi aayi. Type karke bata do.") from None
+    transcript = (result.text or "").strip()
+    if result.status != "ok" or not transcript:
+        raise MobileError(
+            422, "voice_unclear",
+            "Awaaz saaf samajh nahi aayi. Dobara bolo ya type "
+            "karke bata do.")
+    try:
+        payload = await hb.handle_message(
+            db, ctx.biz, ctx.admin.id, transcript,
+            language=language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+    payload["transcript"] = transcript
+    return payload
+
+
+@router.post("/api/mobile/v1/help-bot/photo")
+async def mobile_help_bot_photo(
+    file: UploadFile = File(...),
+    caption: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Photo + caption. Vision backend hai hi nahi (LLM provider
+    sirf text bhejta hai) — photo padhne ka daava nahi hoga.
+    Caption me details hon to unse draft, warna saaf clarify."""
+    await _rate_gate(db, ctx.admin.id, media=True)
+    data = await file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        raise MobileError(422, "validation_error",
+                          "Photo bahut badi hai, chhoti photo "
+                          "bhejo.")
+    if _photo_mime(data) is None:
+        raise MobileError(422, "validation_error",
+                          "Sirf PNG, JPG ya WebP photo chalegi.")
+    lang = hb.normalize_language(language, caption or "")
+    prefix = hb.photo_reply_prefix(lang)
+    details = " ".join(str(caption or "").split())
+    if not details:
+        return {"ok": True, "kind": "clarify", "reply": prefix,
+                "draft": None}
+    try:
+        payload = await hb.handle_message(
+            db, ctx.biz, ctx.admin.id, caption or "",
+            language=language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+    payload["reply"] = prefix + " " + str(payload.get("reply") or "")
+    return payload
+
+
+@router.post("/api/mobile/v1/help-bot/drafts/{draft_id}/confirm")
+async def mobile_help_bot_confirm(
+    draft_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    await _rate_gate(db, ctx.admin.id)
+    try:
+        return await hb.confirm_draft(
+            db, ctx.biz, ctx.admin.id, draft_id)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+
+
+@router.post("/api/mobile/v1/help-bot/changes/{change_id}/undo")
+async def mobile_help_bot_undo(
+    change_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    await _rate_gate(db, ctx.admin.id)
+    try:
+        return await hb.undo_change(
+            db, ctx.biz, ctx.admin.id, change_id)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+
+
+# ---------------------------------------------------------------- web
+
+async def _web_owner(db: AsyncSession, request: Request,
+                     access_token: str | None):
+    """Cookie session + owner gate (dashboard wala hi sach).
+
+    Return (admin, biz) ya ready-made response (redirect/403).
+    JSON endpoints par bina login 401 JSON milega, page par login
+    redirect — dashboard ke baaki routes jaisa hi vyavhaar.
+    """
+    from app.api import dashboard as dash
+
+    admin, biz = await dash._get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        if request.url.path == "/dashboard/help-bot" and \
+                request.method == "GET":
+            return dash._login_redirect(request)
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": "unauthenticated",
+                       "message": "Login zaroori hai."}},
+            status_code=401)
+    gate = await dash._owner_gate(
+        db, request, admin, biz, request.url.path)
+    if gate is not None:
+        # _owner_gate JSON maangne par {ok,message} deta hai;
+        # contract shape yahan pakka karo.
+        if isinstance(gate, JSONResponse):
+            return JSONResponse(
+                {"ok": False,
+                 "error": {"code": "forbidden",
+                           "message": dash._OWNER_ONLY_MESSAGE}},
+                status_code=403)
+        return gate
+    return admin, biz
+
+
+@router.get("/dashboard/help-bot")
+async def dashboard_help_bot_page(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Page route — template (help_bot.html) UI wala hissa dega.
+
+    Template na ho to saaf fallback page (500 kabhi nahi); UI
+    template aate hi wahi render hoga, context dashboard wala hi
+    hai (_ctx: bell badge, language, tpl labels).
+    """
+    from app.api import dashboard as dash
+
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    lang = hb.normalize_language(getattr(admin, "ui_language", None))
+    try:
+        dash._templates.get_template("help_bot.html")
+    except Exception:
+        return HTMLResponse(
+            "<!doctype html><html lang=\"hi\"><head>"
+            "<meta charset=\"utf-8\"><title>Help Bot</title></head>"
+            "<body style=\"font-family:sans-serif;padding:24px\">"
+            "<h1>Help Bot</h1>"
+            "<p>Help Bot ka page abhi taiyaar ho raha hai. "
+            "Tab tak app se ya dashboard ke baaki screens se "
+            "kaam karo.</p>"
+            "<p><a href=\"/dashboard\">Dashboard par wapas jao</a>"
+            "</p></body></html>")
+    ctx = await dash._ctx(
+        db, admin, biz, title="Help Bot", nav="help_bot",
+        extra={"qa_items": hb.qa_items(biz, lang),
+               "help_bot_lang": lang})
+    return dash._templates.TemplateResponse(
+        request, "help_bot.html", ctx)
+
+
+@router.get("/dashboard/help-bot/qa")
+async def dashboard_help_bot_qa(
+    request: Request,
+    language: str | None = None,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    lang = hb.normalize_language(
+        language or getattr(admin, "ui_language", None))
+    return {"ok": True, "items": hb.qa_items(biz, lang)}
+
+
+@router.post("/dashboard/help-bot/message")
+async def dashboard_help_bot_message(
+    body: HelpBotMessageBody,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    try:
+        await _rate_gate(db, admin.id)
+    except MobileError as exc:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": exc.code, "message": exc.message}},
+            status_code=exc.status_code)
+    try:
+        return await hb.handle_message(
+            db, biz, admin.id, body.text, language=body.language)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
+
+
+@router.post("/dashboard/help-bot/photo")
+async def dashboard_help_bot_photo(
+    request: Request,
+    file: UploadFile = File(...),
+    caption: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web photo + caption — mobile wala hi honest raasta.
+
+    Vision backend hai hi nahi; caption me details hon to unse
+    draft, warna saaf clarify. Photo padhne ka daava nahi.
+    """
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    try:
+        await _rate_gate(db, admin.id, media=True)
+    except MobileError as exc:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": exc.code, "message": exc.message}},
+            status_code=exc.status_code)
+    data = await file.read(MAX_PHOTO_BYTES + 1)
+    if len(data) > MAX_PHOTO_BYTES:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": "validation_error",
+                       "message": "Photo bahut badi hai, chhoti "
+                                  "photo bhejo."}},
+            status_code=422)
+    if _photo_mime(data) is None:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": "validation_error",
+                       "message": "Sirf PNG, JPG ya WebP photo "
+                                  "chalegi."}},
+            status_code=422)
+    lang = hb.normalize_language(language, caption or "")
+    prefix = hb.photo_reply_prefix(lang)
+    details = " ".join(str(caption or "").split())
+    if not details:
+        return {"ok": True, "kind": "clarify", "reply": prefix,
+                "draft": None}
+    try:
+        payload = await hb.handle_message(
+            db, biz, admin.id, caption or "", language=language)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
+    payload["reply"] = prefix + " " + str(payload.get("reply") or "")
+    return payload
+
+
+@router.post("/dashboard/help-bot/drafts/{draft_id}/confirm")
+async def dashboard_help_bot_confirm(
+    draft_id: int,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    try:
+        return await hb.confirm_draft(db, biz, admin.id, draft_id)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
+
+
+@router.post("/dashboard/help-bot/changes/{change_id}/undo")
+async def dashboard_help_bot_undo(
+    change_id: int,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    try:
+        return await hb.undo_change(db, biz, admin.id, change_id)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)

@@ -129,6 +129,32 @@ def test_connection_payload_never_leaks_token():
     assert payload["failed_syncs"] == 2
 
 
+def test_google_payload_db_fail_settings_not_stopped():
+    """Google table/setup fail ho to Settings ka Google hissa honest
+    unavailable de, exception upar na jaye (poori Settings retry par
+    atakti thi)."""
+    from app.services.google_connect import google_settings_payload
+
+    class _BrokenDb:
+        def __init__(self):
+            self.rolled_back = False
+
+        async def execute(self, *args, **kwargs):
+            raise RuntimeError(
+                'relation "google_connections" does not exist')
+
+        async def rollback(self):
+            self.rolled_back = True
+
+    db = _BrokenDb()
+    payload = asyncio.run(
+        google_settings_payload(db, 1, settings=_settings()))
+    assert payload["connected"] is False
+    assert payload["status"] == "not_connected"
+    assert payload["unavailable"] is True
+    assert db.rolled_back is True
+
+
 def test_auth_url_has_scopes_and_offline():
     from app.services.google_connect import GoogleClient
 

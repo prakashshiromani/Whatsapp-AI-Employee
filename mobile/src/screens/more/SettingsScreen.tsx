@@ -116,6 +116,21 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "english": "Disconnect",
   "hindi": "Disconnect"
  },
+ "settings.google_connect": {
+  "hinglish": "Connect",
+  "english": "Connect",
+  "hindi": "जोड़ें"
+ },
+ "settings.google_reconnect_btn": {
+  "hinglish": "Reconnect",
+  "english": "Reconnect",
+  "hindi": "फिर जोड़ें"
+ },
+ "settings.google_reconnect_status": {
+  "hinglish": "Dobara connect karo",
+  "english": "Reconnect needed",
+  "hindi": "फिर जोड़ना होगा"
+ },
  "settings.google_setup_pending": {
   "hinglish": "Google connect ka setup abhi baki hai — ye chalu hote hi yahin button kaam karega.",
   "english": "Google connect setup is still pending — this button will work as soon as it is ready.",
@@ -1501,6 +1516,95 @@ export function SettingsScreen({
     ) : null;
   const ownerNote = !isOwner ? <NoteLine icon="lock-closed-outline" text={s('owner_only')} /> : null;
 
+  // Google row (Prakash 28 Dec): status title ke neeche dot ke saath,
+  // Connect/Disconnect/Reconnect button row ke right side — neeche
+  // bade button nahi. Handler wahi purane connectGoogle/disconnectGoogle.
+  const googleRow = (service: 'sheet' | 'calendar', on: boolean, borderTop: boolean) => {
+    const title = s(service === 'sheet' ? 'settings.google_sheet' : 'settings.google_calendar');
+    const busyKey = on && !googleReconnect ? `google-off-${service}` : `google-${service}`;
+    const busy = btnState[busyKey] === 'busy';
+    // Status pill (Prakash 28 Dec): purane right-side badge jaisa —
+    // halka rang-bhara pill, dot, small akshar. Not connected = red,
+    // Connected = green, Reconnect = amber (app ke status chip rang).
+    const pill = googleReconnect
+      ? { bg: colors.warnBg, fg: colors.warn, dot: '#D97706' }
+      : on
+        ? { bg: colors.okBg, fg: colors.ok, dot: '#16A34A' }
+        : { bg: colors.badBg, fg: colors.bad, dot: '#DC2626' };
+    const statusText = googleReconnect
+      ? s('settings.google_reconnect_status')
+      : on
+        ? s('settings.google_connected')
+        : s('settings.google_not_connected');
+    const btnLabel = googleReconnect
+      ? s('settings.google_reconnect_btn')
+      : on
+        ? s('settings.google_disconnect')
+        : s('settings.google_connect');
+    const btnA11y = googleReconnect
+      ? `${s('settings.google_reconnect_btn')} ${title}`
+      : on
+        ? `${s('settings.google_disconnect')} ${title}`
+        : s(service === 'sheet' ? 'settings.google_connect_sheet' : 'settings.google_connect_calendar');
+    return (
+      <View style={[styles.row, borderTop && styles.rowBorderTop]}>
+        <View style={styles.iconBox}>
+          <Ionicons name={service === 'sheet' ? 'logo-google' : 'calendar-outline'} size={19} color={colors.accentDeep} />
+        </View>
+        <View style={[styles.main, styles.googleMain]}>
+          <Text style={styles.rowTitle} numberOfLines={1}>{title}</Text>
+          <View style={[styles.googlePill, { backgroundColor: pill.bg }]}>
+            <View style={[styles.googleDot, { backgroundColor: pill.dot }]} />
+            <Text style={[styles.googlePillText, { color: pill.fg }]} numberOfLines={1} ellipsizeMode="tail">
+              {statusText}
+              {on && googleEmail ? ` · ${googleEmail}` : ''}
+            </Text>
+          </View>
+        </View>
+        {isOwner ? (
+          <Pressable
+            onPress={() => (on && !googleReconnect ? disconnectGoogle(service) : connectGoogle(service))}
+            disabled={busy}
+            accessibilityRole="button"
+            accessibilityLabel={btnA11y}
+            accessibilityState={{ disabled: busy, busy }}
+            style={({ pressed }) => [
+              styles.googleBtn,
+              on && !googleReconnect && styles.googleBtnDanger,
+              googleReconnect && styles.googleBtnWarn,
+              pressed && !busy && styles.googleBtnPressed,
+              busy && styles.googleBtnBusy,
+            ]}
+          >
+            {on && !googleReconnect ? null : (
+              <Gradient
+                colors={googleReconnect ? ['#D97706', '#B45309'] : GRADIENTS.primary}
+                style={styles.googleBtnBg}
+              />
+            )}
+            {busy ? (
+              <ActivityIndicator size="small" color={on && !googleReconnect ? '#DC2626' : '#fff'} />
+            ) : (
+              <View style={styles.googleBtnInner}>
+                <Ionicons
+                  name={googleReconnect ? 'refresh-outline' : on ? 'unlink-outline' : 'link-outline'}
+                  size={16}
+                  color={on && !googleReconnect ? '#DC2626' : '#fff'}
+                />
+                <Text
+                  style={[styles.googleBtnText, on && !googleReconnect && styles.googleBtnTextDanger]}
+                  numberOfLines={1}
+                >
+                  {btnLabel}
+                </Text>
+              </View>
+            )}
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  };
+
   const toggleRow = (
     icon: keyof typeof Ionicons.glyphMap,
     title: string,
@@ -1626,7 +1730,12 @@ export function SettingsScreen({
         />
         {!isOwner ? <NoteLine icon="lock-closed-outline" text={s('settings.staff_note')} /> : null}
         {!q.data && q.isPending ? <LoadingCard /> : null}
-        {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
+        {!q.data && q.isError ? (
+          <ErrorCard
+            onRetry={() => void q.refetch()}
+            message={q.error instanceof Error ? q.error.message : undefined}
+          />
+        ) : null}
 
         {q.data ? (
           <>
@@ -1886,56 +1995,18 @@ export function SettingsScreen({
                     <Badge kind="warm" label={String(googleFailed)} />
                   </View>
                 ) : null}
-                <View style={[styles.row, (googleReconnect || googleFailed > 0) && styles.rowBorderTop]}>
-                  <View style={styles.iconBox}><Ionicons name="logo-google" size={19} color={colors.accentDeep} /></View>
-                  <View style={styles.main}>
-                    <Text style={styles.rowTitle}>{s('settings.google_sheet')}</Text>
-                    <Text style={styles.rowSub}>
-                      {googleSheetOn
-                        ? <><Text style={styles.boldInk}>{s('settings.google_connected')}</Text>{googleEmail ? ` · ${googleEmail}` : ''}</>
-                        : s('settings.google_not_connected')}
-                    </Text>
-                  </View>
-                  <Badge kind={googleSheetOn ? 'ok' : 'cold'} label={googleSheetOn ? s('settings.google_connected') : s('settings.google_not_connected')} />
-                </View>
-                <View style={[styles.row, styles.rowBorderTop]}>
-                  <View style={styles.iconBox}><Ionicons name="calendar-outline" size={19} color={colors.accentDeep} /></View>
-                  <View style={styles.main}>
-                    <Text style={styles.rowTitle}>{s('settings.google_calendar')}</Text>
-                    <Text style={styles.rowSub}>
-                      {googleCalendarOn
-                        ? <><Text style={styles.boldInk}>{s('settings.google_connected')}</Text>{googleEmail ? ` · ${googleEmail}` : ''}</>
-                        : s('settings.google_not_connected')}
-                    </Text>
-                  </View>
-                  <Badge kind={googleCalendarOn ? 'ok' : 'cold'} label={googleCalendarOn ? s('settings.google_connected') : s('settings.google_not_connected')} />
-                </View>
+                {googleRow('sheet', googleSheetOn, googleReconnect || googleFailed > 0)}
+                {googleRow('calendar', googleCalendarOn, true)}
                 {isOwner ? (
-                  <View style={[styles.formBlock, styles.rowBorderTop]}>
-                    {!googleConfigured ? <Text style={styles.rowSub}>{s('settings.google_setup_pending')}</Text> : null}
-                    <View style={styles.waBtnRow}>
-                      {googleSheetOn ? (
-                        <Pressable onPress={() => disconnectGoogle('sheet')} accessibilityRole="button" accessibilityLabel={`${s('settings.google_disconnect')} ${s('settings.google_sheet')}`} style={styles.waBtn}>
-                          <Text style={styles.waBtnText}>{s('settings.google_disconnect')} · {s('settings.google_sheet')}</Text>
-                        </Pressable>
-                      ) : (
-                        <Pressable onPress={() => connectGoogle('sheet')} accessibilityRole="button" accessibilityLabel={s('settings.google_connect_sheet')} style={styles.waBtn}>
-                          <Text style={styles.waBtnText}>{s('settings.google_connect_sheet')}</Text>
-                        </Pressable>
-                      )}
-                      {googleCalendarOn ? (
-                        <Pressable onPress={() => disconnectGoogle('calendar')} accessibilityRole="button" accessibilityLabel={`${s('settings.google_disconnect')} ${s('settings.google_calendar')}`} style={styles.waBtn}>
-                          <Text style={styles.waBtnText}>{s('settings.google_disconnect')} · {s('settings.google_calendar')}</Text>
-                        </Pressable>
-                      ) : (
-                        <Pressable onPress={() => connectGoogle('calendar')} accessibilityRole="button" accessibilityLabel={s('settings.google_connect_calendar')} style={styles.waBtn}>
-                          <Text style={styles.waBtnText}>{s('settings.google_connect_calendar')}</Text>
-                        </Pressable>
-                      )}
-                    </View>
+                  <>
+                    {!googleConfigured ? (
+                      <View style={[styles.formBlock, styles.rowBorderTop]}>
+                        <Text style={styles.rowSub}>{s('settings.google_setup_pending')}</Text>
+                      </View>
+                    ) : null}
                     {errLine('google-sheet')}
                     {errLine('google-calendar')}
-                  </View>
+                  </>
                 ) : (
                   ownerNote
                 )}
@@ -2874,6 +2945,24 @@ const styles = StyleSheet.create({
   waBtnRow: { flexDirection: 'row', gap: 10 },
   waBtn: { minHeight: 50, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   waBtnText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
+  googleMain: { minWidth: 0 },
+  // Status pill: app ke Badge chip jaisa (radius 999, padding 4/9,
+  // 11.5 bold, 6px dot) — rang state se inline aata hai.
+  googlePill: { alignSelf: 'flex-start', maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 999, paddingVertical: 4, paddingHorizontal: 9, marginTop: 3 },
+  googlePillText: { fontFamily: fonts.bodyBold, fontSize: 11.5, letterSpacing: 0.2, flexShrink: 1 },
+  googleDot: { width: 6, height: 6, borderRadius: 3, flexShrink: 0 },
+  // Connect button (Prakash 28 Dec, professional redesign): filled
+  // gradient blue (Login/Done wali bhasha), white bold + icon, halki
+  // shadow. Teeno state ek size (132x46) taaki row jump na kare.
+  googleBtn: { minWidth: 132, height: 46, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, borderRadius: 14, backgroundColor: '#fff', flexShrink: 0, shadowColor: '#1D7FE0', shadowOpacity: 0.28, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
+  googleBtnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: 14 },
+  googleBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  googleBtnDanger: { borderWidth: 1.5, borderColor: '#FECACA', shadowColor: '#DC2626', shadowOpacity: 0.12, elevation: 2 },
+  googleBtnWarn: { shadowColor: '#D97706', shadowOpacity: 0.3 },
+  googleBtnPressed: { transform: [{ scale: 0.97 }], opacity: 0.92 },
+  googleBtnBusy: { opacity: 0.65 },
+  googleBtnText: { fontFamily: fonts.bodyBold, fontSize: 14.5, letterSpacing: 0.2, color: '#fff' },
+  googleBtnTextDanger: { color: '#DC2626' },
   hoursField: { flex: 1, minWidth: 0 },
   soundChip: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   holidayEmpty: { alignItems: 'center', paddingHorizontal: 13, paddingVertical: 22, gap: 4 },
