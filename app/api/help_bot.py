@@ -60,6 +60,7 @@ MESSAGE_RATE_LIMIT = 30  # message / minute / admin
 MEDIA_RATE_LIMIT = 10  # voice/photo / minute / admin
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 MAX_PHOTO_BYTES = 5 * 1024 * 1024
+MAX_PDF_BYTES = 10 * 1024 * 1024  # onboarding wala hi cap
 
 
 class HelpBotLangBody(BaseModel):
@@ -107,6 +108,65 @@ def _photo_mime(data: bytes) -> str | None:
             and data[8:12] == b"WEBP":
         return "image/webp"
     return None
+
+
+def extract_pdf_text(data: bytes, filename: str, lang: str) -> str:
+    """PDF bytes -> text (business_pdf wala hi extraction reuse).
+
+    Asal bytes se type check (%PDF magic), 10 MB cap. Scanned PDF
+    me text na nikle to saaf error — jhootha success nahi, owner
+    ko caption me details likhne ko bolo.
+    """
+    if len(data) > MAX_PDF_BYTES:
+        raise hb.HelpBotError(422, "validation_error", hb.pick_text(
+            lang, "PDF 10 MB se badi hai, chhoti file bhejo.",
+            "The PDF is bigger than 10 MB, send a smaller file.",
+            "PDF 10 MB से बड़ी है, छोटी फ़ाइल भेजें।"))
+    if not data.startswith(b"%PDF-"):
+        raise hb.HelpBotError(422, "validation_error", hb.pick_text(
+            lang, "Sirf PDF file chalegi.",
+            "Only a PDF file will work.",
+            "सिर्फ़ PDF फ़ाइल चलेगी।"))
+    from app.rag.ingest import (
+        DocumentValidationError, validate_and_extract_text)
+
+    name = filename or "upload.pdf"
+    if not name.lower().endswith(".pdf"):
+        name = "upload.pdf"
+    try:
+        _safe, text = validate_and_extract_text(name, data)
+    except DocumentValidationError:
+        text = ""
+    text = (text or "").strip()
+    if not text:
+        raise hb.HelpBotError(422, "pdf_no_text", hb.pick_text(
+            lang,
+            "PDF me likha text nahi mila (photo/scan wali PDF "
+            "nahi padh sakta). Details caption me likhkar bhejo.",
+            "No written text was found in the PDF (a scanned or "
+            "photo PDF cannot be read). Write the details in "
+            "the caption instead.",
+            "PDF में लिखा टेक्स्ट नहीं मिला (स्कैन/फ़ोटो वाली PDF "
+            "नहीं पढ़ सकता)। जानकारी कैप्शन में लिखकर भेजें।"))
+    return text
+
+
+async def _handle_pdf(db, biz, admin_id, file, caption, language):
+    """PDF + caption -> draft raasta. Bina Haan kuch apply nahi."""
+    lang = hb.normalize_language(language, caption or "")
+    data = await file.read(MAX_PDF_BYTES + 1)
+    text = extract_pdf_text(data, getattr(file, "filename", ""), lang)
+    cap = " ".join(str(caption or "").split())
+    combined = (cap + "\n" + text).strip() if cap else text
+    # handle_message ka cap; lamba PDF pehla hissa hi jayega.
+    combined = combined[:hb.MAX_TEXT_CHARS]
+    payload = await hb.handle_message(
+        db, biz, admin_id, combined, language=language)
+    prefix = hb.pick_text(
+        lang, "PDF padh liya hai.",
+        "I have read the PDF.", "PDF पढ़ लिया है।")
+    payload["reply"] = prefix + " " + str(payload.get("reply") or "")
+    return payload
 
 
 # ------------------------------------------------------------- mobile
@@ -245,6 +305,25 @@ async def mobile_help_bot_photo(
                           exc.message) from None
     payload["reply"] = prefix + " " + str(payload.get("reply") or "")
     return payload
+
+
+@router.post("/api/mobile/v1/help-bot/pdf")
+async def mobile_help_bot_pdf(
+    file: UploadFile = File(...),
+    caption: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """PDF attachment (Muse jaisa, Prakash 28 Dec): text nikalkar
+    draft banta hai, Haan dabane par hi apply hota hai."""
+    await _rate_gate(db, ctx.admin.id, media=True)
+    try:
+        return await _handle_pdf(
+            db, ctx.biz, ctx.admin.id, file, caption, language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
 
 
 @router.post("/api/mobile/v1/help-bot/drafts/{draft_id}/confirm")
@@ -454,6 +533,35 @@ async def dashboard_help_bot_photo(
         return _error_response(exc)
     payload["reply"] = prefix + " " + str(payload.get("reply") or "")
     return payload
+
+
+@router.post("/dashboard/help-bot/pdf")
+async def dashboard_help_bot_pdf(
+    request: Request,
+    file: UploadFile = File(...),
+    caption: str | None = Form(default=None),
+    language: str | None = Form(default=None),
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Web PDF attachment — mobile wala hi draft raasta."""
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    try:
+        await _rate_gate(db, admin.id, media=True)
+    except MobileError as exc:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": exc.code, "message": exc.message}},
+            status_code=exc.status_code)
+    try:
+        return await _handle_pdf(
+            db, biz, admin.id, file, caption,
+            language or getattr(admin, "ui_language", None))
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
 
 
 @router.post("/dashboard/help-bot/drafts/{draft_id}/confirm")

@@ -512,6 +512,11 @@ def test_mobile_unauthenticated_401_and_qa_shape():
     assert resp.status_code == 401
     resp = client.get("/dashboard/help-bot/qa")
     assert resp.status_code == 401
+    resp = client.post(
+        "/api/mobile/v1/help-bot/pdf",
+        files={"file": ("list.pdf", b"%PDF-1.4 fake",
+                        "application/pdf")})
+    assert resp.status_code == 401
 
 
 def test_voice_transcribe_mode_sirf_text_deta_hai(monkeypatch):
@@ -572,3 +577,101 @@ def test_jawab_ki_bhasha_app_language_se():
     assert en[0]["q"] != hi[0]["q"]
     assert any("How" in item["q"] or "What" in item["q"]
                for item in en)
+
+
+def _make_pdf(lines):
+    """Chhota asal PDF (text stream ke saath) test ke liye."""
+    text_ops = []
+    y = 800
+    for line in lines:
+        esc = line.replace("\\", "\\\\").replace(
+            "(", "\\(").replace(")", "\\)")
+        text_ops.append(f"BT /F1 14 Tf 40 {y} Td ({esc}) Tj ET")
+        y -= 24
+    stream = "\n".join(text_ops).encode()
+    objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 842] "
+        b"/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n"
+        + stream + b"\nendstream",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    ]
+    out = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for i, obj in enumerate(objs, 1):
+        offsets.append(len(out))
+        out += f"{i} 0 obj\n".encode() + obj + b"\nendobj\n"
+    xref = len(out)
+    out += f"xref\n0 {len(objs) + 1}\n".encode()
+    out += b"0000000000 65535 f \n"
+    for off in offsets:
+        out += f"{off:010d} 00000 n \n".encode()
+    out += (f"trailer\n<< /Size {len(objs) + 1} /Root 1 0 R >>\n"
+            f"startxref\n{xref}\n%%EOF").encode()
+    return bytes(out)
+
+
+def test_pdf_galat_file_reject_aur_scan_par_saaf_error():
+    import app.api.help_bot as api_hb
+    from app.services.help_bot import HelpBotError
+
+    # PDF magic nahi -> reject.
+    with pytest.raises(HelpBotError):
+        api_hb.extract_pdf_text(b"not a pdf", "x.pdf", "english")
+    # Asal PDF par text nahi (scan jaisa) -> caption wala error.
+    with pytest.raises(HelpBotError) as exc:
+        api_hb.extract_pdf_text(
+            _make_pdf([]), "scan.pdf", "english")
+    assert "caption" in exc.value.message
+    # Text wala PDF padha jata hai.
+    text = api_hb.extract_pdf_text(
+        _make_pdf(["Haircut - 600"]), "list.pdf", "english")
+    assert "Haircut" in text
+
+
+@db_only
+def test_pdf_se_draft_banta_hai_apply_nahi(monkeypatch):
+    """PDF bhejne par draft card, bina Haan price nahi badalta."""
+    import app.api.help_bot as api_hb
+    from app.db.models import Business
+
+    async def _no_rate(db, admin_id, **kw):
+        return None
+
+    monkeypatch.setattr(api_hb, "_rate_gate", _no_rate)
+    ids = _seed()
+    try:
+        async def _main():
+            engine, session_local = _db()
+            async with session_local() as db:
+                biz = await db.get(Business, ids["biz_id"])
+                pdf = _make_pdf([
+                    "Haircut - 600 - 30 min",
+                    "Beard - 200",
+                    "Staff: Ravi, Sana",
+                ])
+
+                class _FakeFile:
+                    filename = "price-list.pdf"
+                    content_type = "application/pdf"
+
+                    async def read(self, n=-1):
+                        return pdf
+
+                ctx = SimpleNamespace(
+                    admin=SimpleNamespace(id=ids["admin_id"]),
+                    biz=biz)
+                out = await api_hb.mobile_help_bot_pdf(
+                    file=_FakeFile(), caption="",
+                    language="english", ctx=ctx, db=db)
+                assert out["draft"] is not None
+                # Bina Haan kuch apply nahi hua.
+                assert await _live_price(
+                    db, ids["biz_id"]) == Decimal("300")
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _cleanup(ids)

@@ -32,6 +32,9 @@
     'photo_note': 'I can\'t read photos yet — **write the details in the caption** below.',
     'photo_msg': 'Photo sent',
     'photo_bad': 'Please choose an image file (PNG, JPG or WebP) under 5 MB.',
+    'pdf_msg': 'PDF sent',
+    'pdf_note': 'I will read the PDF text and make a **draft** — it applies only when you tap Yes.',
+    'pdf_bad': 'Please choose a PDF under 10 MB, or an image (PNG, JPG or WebP) under 5 MB.',
     'voice_note': 'Voice works in the mobile app — on the web, type or send a photo for now.',
     'typing': 'Thinking…',
     'draft_label': 'Draft — please check',
@@ -71,6 +74,9 @@
     'photo_note': 'Photo main abhi padh nahi sakta — **details neeche caption me likh do**.',
     'photo_msg': 'Photo bheji',
     'photo_bad': 'Image file chuno (PNG, JPG ya WebP), 5 MB se chhoti.',
+    'pdf_msg': 'PDF bheji',
+    'pdf_note': 'PDF ka text padhkar **draft** banaunga — Haan dabane par hi lagega.',
+    'pdf_bad': 'PDF chuno (10 MB se chhoti), ya image (PNG, JPG ya WebP, 5 MB se chhoti).',
     'voice_note': 'Voice mobile app me chalega — web par abhi type karo ya photo bhejo.',
     'typing': 'Soch raha hoon…',
     'draft_label': 'Draft — check karo',
@@ -110,6 +116,9 @@
     'photo_note': 'मैं अभी फ़ोटो पढ़ नहीं सकता — **जानकारी नीचे कैप्शन में लिख दें**।',
     'photo_msg': 'फ़ोटो भेजी',
     'photo_bad': 'इमेज फ़ाइल चुनें (PNG, JPG या WebP), 5 MB से छोटी।',
+    'pdf_msg': 'PDF भेजी',
+    'pdf_note': 'PDF का टेक्स्ट पढ़कर **ड्राफ्ट** बनाऊँगा — हाँ दबाने पर ही लगेगा।',
+    'pdf_bad': 'PDF चुनें (10 MB से छोटी), या इमेज (PNG, JPG या WebP, 5 MB से छोटी)।',
     'voice_note': 'आवाज़ मोबाइल ऐप में चलेगी — वेब पर अभी लिखें या फ़ोटो भेजें।',
     'typing': 'सोच रहा हूँ…',
     'draft_label': 'ड्राफ़्ट — जाँच करें',
@@ -270,7 +279,7 @@
     <label class="hb-photo-btn" for="hb-file" aria-label="{{ S.photo }}" title="{{ S.photo }}">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.4-4.4a2 2 0 0 0-2.8 0L6 18"/></svg>
     </label>
-    <input type="file" id="hb-file" accept="image/png,image/jpeg,image/webp" hidden>
+    <input type="file" id="hb-file" accept="image/png,image/jpeg,image/webp,application/pdf" hidden>
     <textarea class="hb-text" id="hb-text" rows="1" maxlength="2000" placeholder="{{ S.input_ph }}" aria-label="{{ S.input_ph }}"></textarea>
     <button type="submit" class="hb-send" id="hb-send" aria-label="{{ S.send }}" title="{{ S.send }}">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
@@ -492,7 +501,8 @@
     var caption = input.value.trim();
     var file = photoFile;
     var url = photoUrl;
-    addOwner(caption || S.photo_msg, url);
+    var isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    addOwner(caption || (isPdf ? S.pdf_msg + ': ' + file.name : S.photo_msg), url);
     clearPhoto(false);
     input.value = '';
     autoGrow();
@@ -503,7 +513,7 @@
         fd.append('file', file);
         fd.append('caption', caption);
         fd.append('language', LANG);
-        var res = await fetch('/dashboard/help-bot/photo', { method: 'POST', body: fd });
+        var res = await fetch(isPdf ? '/dashboard/help-bot/pdf' : '/dashboard/help-bot/photo', { method: 'POST', body: fd });
         var body = {};
         try { body = await res.json(); } catch (e) { body = {}; }
         if (!res.ok || body.ok === false) throw new Error(errorOf(body, res.status));
@@ -725,19 +735,35 @@
   fileInput.addEventListener('change', function () {
     var file = fileInput.files && fileInput.files[0];
     if (!file) return;
-    if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 10 * 1024 * 1024) {
-      showFail(S.photo_bad, null);
+    var isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+    if (isPdf) {
+      if (file.size > 10 * 1024 * 1024) {
+        showFail(S.pdf_bad, null);
+        fileInput.value = '';
+        return;
+      }
+    } else if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 5 * 1024 * 1024) {
+      showFail(S.pdf_bad, null);
       fileInput.value = '';
       return;
     }
     hideFail();
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     photoFile = file;
-    photoUrl = URL.createObjectURL(file);
-    photoImg.src = photoUrl;
+    photoUrl = isPdf ? null : URL.createObjectURL(file);
+    photoImg.style.display = isPdf ? 'none' : '';
+    if (!isPdf) photoImg.src = photoUrl;
     var note = document.getElementById('hb-photo-note');
     note.innerHTML = '';
-    boldInto(note, S.photo_note);
+    if (isPdf) {
+      var nameEl = document.createElement('b');
+      nameEl.textContent = file.name + ' · ' + Math.max(1, Math.round(file.size / 1024)) + ' KB';
+      note.appendChild(nameEl);
+      note.appendChild(document.createElement('br'));
+      boldInto(note, S.pdf_note);
+    } else {
+      boldInto(note, S.photo_note);
+    }
     photoBar.hidden = false;
     input.placeholder = S.caption_ph;
     updateSendState();

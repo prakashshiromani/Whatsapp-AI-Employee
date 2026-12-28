@@ -12,6 +12,7 @@ import {
   setAudioModeAsync,
   useAudioRecorder,
 } from 'expo-audio';
+import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import {
   useCallback,
@@ -74,6 +75,8 @@ interface PendingPhoto {
   uri: string;
   name: string;
   mimeType: string;
+  kind: 'photo' | 'pdf';
+  size?: number;
 }
 
 // Screen band karke wapas kholo to baat wahi se chale — sirf
@@ -160,6 +163,14 @@ export function HelpBotScreen() {
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
+  // Waveform bars (Muse app jaisa mic, Prakash 28 Dec): bolne par
+  // bars awaaz ke saath hilti hain. Expo Go me live speech-to-text
+  // nahi chalta (native module, dev build lagega) — isliye recording
+  // ke baad suna text typewriter se bar me aata hai, jhootha
+  // "live likh raha hoon" claim screen par nahi hai.
+  const [levels, setLevels] = useState<number[]>(() =>
+    Array.from({ length: 28 }, () => 0.06),
+  );
   const [failed, setFailed] = useState<{
     message: string;
     retry: () => void;
@@ -167,9 +178,17 @@ export function HelpBotScreen() {
   const scrollRef = useRef<{ scrollToEnd: (o?: { animated?: boolean }) => void } | null>(null);
   const busyRef = useRef(false);
   const recordTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const meterTimer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const typeTimer = useRef<ReturnType<typeof setInterval> | null>(null);
   const recordStartedAt = useRef(0);
+  const lastLoudAt = useRef(0);
+  const heardSpeech = useRef(false);
+  const recordingRef = useRef(false);
   const inputRef = useRef<ElementRef<typeof TextInput> | null>(null);
-  const recorder = useAudioRecorder(RecordingPresets.HIGH_QUALITY);
+  const recorder = useAudioRecorder({
+    ...RecordingPresets.HIGH_QUALITY,
+    isMeteringEnabled: true,
+  });
 
   useEffect(() => {
     savedMessages = messages;
@@ -184,6 +203,8 @@ export function HelpBotScreen() {
   useEffect(
     () => () => {
       if (recordTimer.current) clearInterval(recordTimer.current);
+      if (meterTimer.current) clearInterval(meterTimer.current);
+      if (typeTimer.current) clearInterval(typeTimer.current);
       if (recorder.isRecording) void recorder.stop().catch(() => undefined);
     },
     [recorder],
@@ -273,8 +294,12 @@ export function HelpBotScreen() {
       {
         id: newId(),
         role: 'owner',
-        text: caption || t('help.photo_msg'),
-        photoUri: sending.uri,
+        text:
+          caption ||
+          (sending.kind === 'pdf'
+            ? `${t('help.pdf_msg')}: ${sending.name}`
+            : t('help.photo_msg')),
+        photoUri: sending.kind === 'photo' ? sending.uri : undefined,
       },
     ]);
     setPhoto(null);
@@ -282,7 +307,11 @@ export function HelpBotScreen() {
     const attempt = () =>
       runBusy(
         async () =>
-          addBotReply(await api.helpBotPhoto(sending, caption, lang)),
+          addBotReply(
+            sending.kind === 'pdf'
+              ? await api.helpBotPdf(sending, caption, lang)
+              : await api.helpBotPhoto(sending, caption, lang),
+          ),
         (msg) => setFailed({ message: msg, retry: () => void attempt() }),
       );
     void attempt();
@@ -322,6 +351,7 @@ export function HelpBotScreen() {
           uri: asset.uri,
           name: asset.fileName ?? `help-photo.${ext}`,
           mimeType: mime,
+          kind: 'photo',
         });
       } catch (e) {
         showToast(errText(e), 'error');
@@ -346,11 +376,42 @@ export function HelpBotScreen() {
     setTimeout(() => void pickPhoto(fromCamera), 260);
   };
 
+  // PDF attachment (Muse jaisa, Prakash 28 Dec): price list /
+  // setup wali PDF, server text padhkar draft banata hai.
+  const pickPdf = useCallback(async () => {
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        type: 'application/pdf',
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (picked.canceled || !picked.assets?.length) return;
+      const asset = picked.assets[0];
+      setPhoto({
+        uri: asset.uri,
+        name: asset.name || 'document.pdf',
+        mimeType: 'application/pdf',
+        kind: 'pdf',
+        size: asset.size,
+      });
+    } catch (e) {
+      showToast(errText(e), 'error');
+    }
+  }, [errText, showToast]);
+
+  const choosePdf = () => {
+    setPhotoSheet(false);
+    setTimeout(() => void pickPdf(), 260);
+  };
+
   // Mic = dictation (Prakash 28 Dec): bolne par suna hua text
   // typing bar me aata hai, user padhkar theek karke khud send
   // dabata hai. Voice message seedha kabhi nahi jata.
   const stopAndTranscribe = useCallback(async () => {
+    if (!recordingRef.current) return;
+    recordingRef.current = false;
     if (recordTimer.current) clearInterval(recordTimer.current);
+    if (meterTimer.current) clearInterval(meterTimer.current);
     setRecording(false);
     const secs = (Date.now() - recordStartedAt.current) / 1000;
     let uri: string | null = null;
@@ -379,9 +440,25 @@ export function HelpBotScreen() {
         showToast(t('help.mic_too_short'), 'error');
         return;
       }
-      // Pehle se text hai to aage jud jaye, purana na ude.
-      setInput((prev) => (prev.trim() ? `${prev.trim()} ${heard}` : heard));
-      setTimeout(() => inputRef.current?.focus(), 60);
+      // Suna text shabd-shabd type hokar bar me aaye (Muse jaisa).
+      // Pehle se text hai to aage jud jaye, purana na ude. User
+      // beech me type kare to typewriter ruk jata hai.
+      const words = heard.split(/\s+/).filter(Boolean);
+      setInput((prev) => {
+        const base = prev.trim() ? `${prev.trim()} ` : '';
+        let i = 0;
+        if (typeTimer.current) clearInterval(typeTimer.current);
+        typeTimer.current = setInterval(() => {
+          i += 1;
+          setInput(base + words.slice(0, i).join(' '));
+          if (i >= words.length && typeTimer.current) {
+            clearInterval(typeTimer.current);
+            typeTimer.current = null;
+            inputRef.current?.focus();
+          }
+        }, 55);
+        return base;
+      });
     } catch (e) {
       // Fail par asal wajah toast me, bar ka text jaisa tha waisa.
       showToast(errText(e), 'error');
@@ -389,6 +466,19 @@ export function HelpBotScreen() {
       setTranscribing(false);
     }
   }, [errText, lang, recorder, showToast, t]);
+
+  // Recording beech me radd — kuch send/transcribe nahi hota.
+  const cancelRecording = useCallback(async () => {
+    recordingRef.current = false;
+    if (recordTimer.current) clearInterval(recordTimer.current);
+    if (meterTimer.current) clearInterval(meterTimer.current);
+    setRecording(false);
+    try {
+      await recorder.stop();
+    } catch {
+      // Radd karna hai, error dikhane ki zaroorat nahi.
+    }
+  }, [recorder]);
 
   const toggleMic = useCallback(async () => {
     if (recording) {
@@ -409,7 +499,11 @@ export function HelpBotScreen() {
       await recorder.prepareToRecordAsync();
       recorder.record();
       recordStartedAt.current = Date.now();
+      lastLoudAt.current = Date.now();
+      heardSpeech.current = false;
+      recordingRef.current = true;
       setRecordSecs(0);
+      setLevels(Array.from({ length: 28 }, () => 0.06));
       setRecording(true);
       recordTimer.current = setInterval(
         () =>
@@ -418,6 +512,26 @@ export function HelpBotScreen() {
           ),
         500,
       );
+      // Waveform + chup hone par khud rukna: awaaz aayi ho aur
+      // phir 2.2 second chup rahe to recording band, text bar me.
+      meterTimer.current = setInterval(() => {
+        const db = recorder.getStatus().metering;
+        const level =
+          typeof db === 'number'
+            ? Math.max(0.06, Math.min(1, Math.pow(10, db / 45)))
+            : 0.06;
+        setLevels((prev) => [...prev.slice(1), level]);
+        if (level > 0.32) {
+          heardSpeech.current = true;
+          lastLoudAt.current = Date.now();
+        } else if (
+          heardSpeech.current &&
+          Date.now() - recordStartedAt.current > 2000 &&
+          Date.now() - lastLoudAt.current > 2200
+        ) {
+          void stopAndTranscribe();
+        }
+      }, 90);
     } catch (e) {
       showToast(errText(e), 'error');
     }
@@ -843,14 +957,36 @@ export function HelpBotScreen() {
       {/* Photo preview + honest caption note */}
       {photo ? (
         <View style={styles.photoBar}>
-          <Image
-            source={{ uri: photo.uri }}
-            style={styles.photoThumb}
-            resizeMode="cover"
-            accessibilityLabel={t('help.photo_msg')}
-          />
+          {photo.kind === 'pdf' ? (
+            <View style={styles.pdfThumb}>
+              <Ionicons
+                name="document-text-outline"
+                size={26}
+                color={colors.brandDeep}
+              />
+            </View>
+          ) : (
+            <Image
+              source={{ uri: photo.uri }}
+              style={styles.photoThumb}
+              resizeMode="cover"
+              accessibilityLabel={t('help.photo_msg')}
+            />
+          )}
           <View style={styles.photoMain}>
-            <BoldText text={t('help.photo_note')} style={styles.photoNote} />
+            {photo.kind === 'pdf' ? (
+              <>
+                <Text style={styles.pdfName} numberOfLines={1}>
+                  {photo.name}
+                  {photo.size
+                    ? ` · ${(photo.size / 1024).toFixed(0)} KB`
+                    : ''}
+                </Text>
+                <BoldText text={t('help.pdf_note')} style={styles.photoNote} />
+              </>
+            ) : (
+              <BoldText text={t('help.photo_note')} style={styles.photoNote} />
+            )}
           </View>
           <Pressable
             onPress={() => setPhoto(null)}
@@ -871,19 +1007,33 @@ export function HelpBotScreen() {
           andar hi timer + rokne ka button dikhta hai. */}
       <View style={styles.inputBar}>
         <View style={[styles.composer, recording && styles.composerRecording]}>
-          <Pressable
-            onPress={askPhotoSource}
-            disabled={busy || recording || transcribing}
-            accessibilityRole="button"
-            accessibilityLabel={t('help.photo')}
-            style={({ pressed }) => [
-              styles.composerIconBtn,
-              (busy || recording || transcribing) && styles.composerBtnOff,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Ionicons name="image-outline" size={21} color={colors.brandDeep} />
-          </Pressable>
+          {recording ? (
+            <Pressable
+              onPress={() => void cancelRecording()}
+              accessibilityRole="button"
+              accessibilityLabel={t('help.mic_cancel')}
+              style={({ pressed }) => [
+                styles.composerIconBtn,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons name="close" size={22} color={colors.bad} />
+            </Pressable>
+          ) : (
+            <Pressable
+              onPress={askPhotoSource}
+              disabled={busy || transcribing}
+              accessibilityRole="button"
+              accessibilityLabel={t('help.attach')}
+              style={({ pressed }) => [
+                styles.composerIconBtn,
+                (busy || transcribing) && styles.composerBtnOff,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Ionicons name="attach-outline" size={22} color={colors.brandDeep} />
+            </Pressable>
+          )}
           {transcribing ? (
             <View style={styles.recordingBox} accessibilityRole="text">
               <ActivityIndicator color={colors.brandDeep} size="small" />
@@ -894,15 +1044,34 @@ export function HelpBotScreen() {
           ) : recording ? (
             <View style={styles.recordingBox} accessibilityRole="text">
               <View style={styles.recordingDot} />
-              <Text style={styles.recordingText}>
-                {t('help.recording')} · {recordSecs}s
+              <Text style={styles.recordTimer}>
+                {Math.floor(recordSecs / 60)}:
+                {String(recordSecs % 60).padStart(2, '0')}
               </Text>
+              <View style={styles.waveform}>
+                {levels.map((lv, i) => (
+                  <View
+                    key={i}
+                    style={[
+                      styles.waveBar,
+                      { height: 4 + lv * 26 },
+                      lv > 0.32 && styles.waveBarLoud,
+                    ]}
+                  />
+                ))}
+              </View>
             </View>
           ) : (
             <TextInput
               ref={inputRef}
               value={input}
-              onChangeText={setInput}
+              onChangeText={(v) => {
+                if (typeTimer.current) {
+                  clearInterval(typeTimer.current);
+                  typeTimer.current = null;
+                }
+                setInput(v);
+              }}
               placeholder={photo ? t('help.caption_ph') : t('help.input_ph')}
               placeholderTextColor={colors.faint}
               multiline
@@ -919,14 +1088,13 @@ export function HelpBotScreen() {
             accessibilityLabel={recording ? t('help.mic_stop') : t('help.mic')}
             accessibilityState={{ selected: recording }}
             style={({ pressed }) => [
-              styles.composerIconBtn,
-              recording && styles.micRecording,
+              recording ? styles.stopBtn : styles.composerIconBtn,
               pressed && styles.pressed,
             ]}
           >
             <Ionicons
               name={recording ? 'stop' : 'mic-outline'}
-              size={21}
+              size={recording ? 18 : 21}
               color={recording ? '#fff' : colors.brandDeep}
             />
           </Pressable>
@@ -980,7 +1148,7 @@ export function HelpBotScreen() {
             accessibilityViewIsModal
           >
             <View style={styles.grabHandle} />
-            <Text style={styles.sheetTitle}>{t('help.photo')}</Text>
+            <Text style={styles.sheetTitle}>{t('help.attach')}</Text>
             <Pressable
               onPress={() => choosePhotoSource(false)}
               accessibilityRole="button"
@@ -1014,6 +1182,24 @@ export function HelpBotScreen() {
               <View style={styles.sheetRowMain}>
                 <Text style={styles.sheetRowTitle}>{t('help.camera')}</Text>
                 <Text style={styles.sheetRowSub}>{t('help.photo_camera_sub')}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color={colors.faint} />
+            </Pressable>
+            <Pressable
+              onPress={choosePdf}
+              accessibilityRole="button"
+              accessibilityLabel={t('help.pdf')}
+              style={({ pressed }) => [
+                styles.sheetRow,
+                pressed && styles.sheetRowPressed,
+              ]}
+            >
+              <Gradient colors={GRADIENTS.primary} style={styles.sheetIconTile}>
+                <Ionicons name="document-text-outline" size={23} color="#fff" />
+              </Gradient>
+              <View style={styles.sheetRowMain}>
+                <Text style={styles.sheetRowTitle}>{t('help.pdf')}</Text>
+                <Text style={styles.sheetRowSub}>{t('help.pdf_sub')}</Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={colors.faint} />
             </Pressable>
@@ -1311,6 +1497,20 @@ const styles = StyleSheet.create({
     padding: 10,
   },
   photoThumb: { width: 52, height: 52, borderRadius: radius.sm },
+  pdfThumb: {
+    width: 52,
+    height: 52,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.accentSoft ?? '#EAF3FE',
+  },
+  pdfName: {
+    fontFamily: fonts.bodySemi,
+    fontSize: type.small,
+    color: colors.ink2,
+    marginBottom: 2,
+  },
   photoMain: { flex: 1 },
   photoNote: { fontFamily: fonts.body, fontSize: type.caption, lineHeight: 17, color: colors.muted },
   photoRemove: {
@@ -1359,7 +1559,39 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   composerBtnOff: { opacity: 0.35 },
-  micRecording: { backgroundColor: colors.badSolid },
+  stopBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.badSolid,
+    shadowColor: colors.badSolid,
+    shadowOpacity: 0.35,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 3,
+  },
+  recordTimer: {
+    fontFamily: fonts.bodySemi,
+    fontSize: type.small,
+    color: colors.bad,
+    minWidth: 34,
+  },
+  waveform: {
+    flex: 1,
+    height: 34,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 2,
+  },
+  waveBar: {
+    width: 3,
+    borderRadius: 2,
+    backgroundColor: '#F0A8A8',
+  },
+  waveBarLoud: { backgroundColor: colors.badSolid },
   recordingBox: {
     flex: 1,
     minHeight: 40,

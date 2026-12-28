@@ -746,6 +746,20 @@ export const api = {
       form.append('language', language);
       return form;
     }),
+  // PDF attachment: text server par nikalta hai, draft banta hai,
+  // Haan dabane par hi apply hota hai.
+  helpBotPdf: (
+    file: { uri: string; name: string; mimeType?: string | null },
+    caption: string,
+    language: string,
+  ) =>
+    apiUpload<HelpBotReply>('/help-bot/pdf', async () => {
+      const form = new FormData();
+      await appendFilePart(form, 'file', file, 'application/pdf');
+      form.append('caption', caption);
+      form.append('language', language);
+      return form;
+    }),
   helpBotDraftConfirm: (draftId: number | string, language: string) =>
     apiRequest<{ reply: string; change_id: number | string; can_undo: boolean }>(
       `/help-bot/drafts/${encodeURIComponent(String(draftId))}/confirm`,
