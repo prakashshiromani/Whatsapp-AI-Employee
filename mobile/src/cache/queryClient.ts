@@ -24,9 +24,13 @@ export const queryClient = new QueryClient({
   },
 });
 
+// v2: v1 cache me kuch infinite-query keys ke neeche purana
+// non-infinite data shape pada tha (pages undefined) — usse
+// Bookings screen crash hoti thi. Nayi key = purana cache
+// apne aap chhoot gaya, fresh data aayega.
 export const persister = createAsyncStoragePersister({
   storage: AsyncStorage,
-  key: 'm7.query-cache.v1',
+  key: 'm7.query-cache.v2',
 });
 
 // Har tab ki query key ek jagah — Step 3 me screens inhi se data lengi.

@@ -29,7 +29,10 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { queryClient } from '../cache/queryClient';
-import { clearHelpBotChat } from '../helpBotState';
+import {
+  clearHelpBotChat,
+  registerHelpBotSessionExpired,
+} from '../helpBotState';
 import { useI18n } from '../i18n';
 import { unregisterPushToken } from '../push';
 
@@ -122,7 +125,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         toSignedOut('Your session has ended. Please log in again.');
       }
     });
-    return () => setAuthLostHandler(null);
+    // Help Bot ko 401 mile to wahi login raasta (H14).
+    registerHelpBotSessionExpired(() => {
+      toSignedOut('Your session has ended. Please log in again.');
+    });
+    return () => {
+      setAuthLostHandler(null);
+      registerHelpBotSessionExpired(null);
+    };
   }, [toSignedOut]);
 
   useEffect(() => {

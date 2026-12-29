@@ -127,7 +127,7 @@ export function BookingsScreen({
     queryFn: ({ pageParam }) => api.bookings(sel, undefined, 50, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last) =>
-      last.has_more ? last.offset + last.items.length : undefined,
+      last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
   });
   const pages = q.data?.pages ?? [];
   const items = pages.flatMap((pg) => pg.items ?? []);

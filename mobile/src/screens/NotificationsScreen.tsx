@@ -63,7 +63,7 @@ export function NotificationsScreen({
     queryFn: ({ pageParam }) => api.notifications(30, pageParam),
     initialPageParam: 0,
     getNextPageParam: (last) =>
-      last.has_more ? last.offset + last.items.length : undefined,
+      last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
   });
   // Step 6: har render par poori list dobara na bante — sirf
   // naya data aane par groups bante hain.

@@ -3,42 +3,66 @@
 {# Help Bot — owner bolkar/likhkar change karwaye ya sawaal
    poochhe. Bot seedha change nahi karta: draft card, Haan par hi
    confirm, galti par Undo. Photo par jhootha "photo padh lunga"
-   claim nahi — caption me details ki honest line hai.
-   Strings yahin teeno bhasha me hain taaki template akele chale;
-   coordinator chahe to inhe app/i18n.py me help.* key bana kar
-   le jaye (mobile i18n me wahi shabd help.* se hain).
-   CSS bhi scoped .hb-* hai — dashboard.css chhua nahi gaya. #}
+   claim nahi — caption me details ki honest line hai. Web par
+   voice nahi hai, isliye mic ka koi raasta nahi dikhaya gaya.
+   Bhasha ka ek hi source: route ka help_bot_lang (purana lang
+   sirf fallback). Wahi bhasha UI, Q&A aur har request me jati hai.
+   Strings yahin teeno bhasha me hain taaki template akele chale.
+   CSS scoped .hb-* hai — dashboard.css chhua nahi gaya. #}
 {% set HB_STR = {
   'english': {
     'sub': 'Price, staff, timing — just say it. Nothing changes until you tap Yes.',
     'online': 'Online — tell me what to do',
+    'checking': 'Checking connection…',
+    'busy_status': 'Working on it…',
+    'offline': 'No connection — check the internet and try again',
     'welcome': 'Hello! I am your **Help Bot**. Want to **change a price**, **add staff**, **set a holiday**, or **ask a question** — just say it. I will show a **draft** first, and nothing changes until you tap **Yes**.',
     'try_these': 'Try one of these:',
-    'chip_price': 'Change the Haircut price',
-    'chip_closed': 'Keep tomorrow closed',
-    'chip_staff': 'Add a staff member',
+    'chip_price': 'Set the Haircut price to 600',
+    'chip_closed': 'Keep the shop closed tomorrow',
+    'chip_staff': 'Add Ravi as a staff member',
+    'chip_timing': 'Set shop timing from 10 to 7',
     'chip_reminder': 'How do I turn on reminders?',
-    'qa': 'Q&A',
+    'qa': 'Questions',
     'qa_title': 'Questions & Answers',
     'qa_hint': 'Tap a question and the answer appears in the chat',
     'qa_loading': 'Loading questions…',
     'qa_empty': 'No questions yet. Type your question below.',
     'input_ph': 'Type here…',
-    'caption_ph': 'Write the details with the photo…',
+    'caption_ph': 'Write the details with the file…',
     'send': 'Send',
     'sending': 'Sending…',
-    'photo': 'Send a photo',
-    'photo_remove': 'Remove photo',
+    'attach': 'Send a photo or PDF',
+    'attach_short': 'Photo/PDF',
+    'photo_remove': 'Remove file',
     'photo_note': 'I can\'t read photos yet — **write the details in the caption** below.',
     'photo_msg': 'Photo sent',
     'photo_bad': 'Please choose an image file (PNG, JPG or WebP) under 5 MB.',
     'pdf_msg': 'PDF sent',
     'pdf_note': 'I will read the PDF text and make a **draft** — it applies only when you tap Yes.',
     'pdf_bad': 'Please choose a PDF under 10 MB, or an image (PNG, JPG or WebP) under 5 MB.',
-    'voice_note': 'Voice works in the mobile app — on the web, type or send a photo for now.',
+    'voice_note': 'Voice works in the mobile app — on the web, type or send a photo/PDF for now.',
     'typing': 'Thinking…',
     'draft_label': 'Draft — please check',
     'draft_note': 'This change happens only if you tap **Yes**. If anything looks wrong, tap **No** and nothing will change.',
+    'removed_services': 'Services that will be removed',
+    'profile_changes': 'Profile changes',
+    'audience_change': 'Audience change',
+    'faqs_title': 'Questions & answers that will be set',
+    'faq_answer': 'Answer',
+    'hours_title': 'Timing changes',
+    'closed_days': 'Days that will become closed',
+    'warnings_title': 'Please check these warnings',
+    'old_word': 'Old',
+    'new_word': 'New',
+    'expires': 'This draft works until {time}. After that, please say it again.',
+    'expired': 'This draft has expired, so it was not applied. Please say it again and I will make a fresh draft.',
+    'say_again': 'Say it again',
+    'empty_reply': 'I could not make a reply for that. Please say it once more, in a slightly different way.',
+    'empty_draft': 'This draft has no changes to check, so Yes is off. Tap No and say it again.',
+    'restored_draft': 'Your earlier **pending draft** is back — check it and tap **Yes** or **No**.',
+    'restored_change': 'Your **last change** is here — you can still undo it.',
+    'last_change': 'Last change',
     'haan': 'Yes, do it',
     'nahi': 'No',
     'rejected': 'Okay, nothing was changed. Tell me if you want something else.',
@@ -48,113 +72,181 @@
     'busy': 'Working on it…',
     'retry': 'Try again',
     'close': 'Close',
+    'cancel': 'Cancel',
     'new_chat': 'Start a new chat',
+    'new_chat_short': 'New chat',
+    'new_chat_title': 'Start a new chat?',
+    'new_chat_body': 'This chat will be cleared from the screen. A pending draft stays saved on the server and will come back if you refresh the page.',
+    'session_expired': 'Your session has expired. Taking you to the login page…',
+    'char_full': 'Message is full (2000 characters).',
     'error': 'Something went wrong. Please try again.'
   },
   'hinglish': {
     'sub': 'Price, staff, timing — bas bol do. Haan bolne par hi change hoga.',
     'online': 'Online hai — bolo, main sun raha hoon',
+    'checking': 'Connection check kar raha hoon…',
+    'busy_status': 'Kaam kar raha hoon…',
+    'offline': 'Connection nahi hai — internet check karke dobara try karo',
     'welcome': 'Namaste! Main aapka **Help Bot** hoon. **Price badalna** ho, **staff add** karna ho, **chhutti** lagani ho ya koi **sawaal** ho — bas bol do. Main pehle **draft** dikhaunga, **Haan** bolne par hi change hoga.',
     'try_these': 'Try karke dekho:',
-    'chip_price': 'Haircut ka price badlo',
-    'chip_closed': 'Kal band rakho',
-    'chip_staff': 'Staff add karo',
+    'chip_price': 'Haircut ka price 600 kar do',
+    'chip_closed': 'Kal dukaan band rakho',
+    'chip_staff': 'Ravi ko staff me add karo',
+    'chip_timing': 'Dukaan ki timing 10 se 7 kar do',
     'chip_reminder': 'Reminder kaise chalu karun',
-    'qa': 'Q&A',
+    'qa': 'Sawaal',
     'qa_title': 'Sawaal-Jawaab',
     'qa_hint': 'Sawaal par tap karo, jawab chat me aa jayega',
     'qa_loading': 'Sawaal la raha hoon…',
     'qa_empty': 'Abhi koi sawaal-jawaab nahi hai. Apna sawaal neeche likh do.',
     'input_ph': 'Yahan likho…',
-    'caption_ph': 'Photo ke saath details likho…',
+    'caption_ph': 'File ke saath details likho…',
     'send': 'Bhejo',
     'sending': 'Bhej raha hoon…',
-    'photo': 'Photo bhejo',
-    'photo_remove': 'Photo hatao',
+    'attach': 'Photo ya PDF bhejo',
+    'attach_short': 'Photo/PDF',
+    'photo_remove': 'File hatao',
     'photo_note': 'Photo main abhi padh nahi sakta — **details neeche caption me likh do**.',
     'photo_msg': 'Photo bheji',
     'photo_bad': 'Image file chuno (PNG, JPG ya WebP), 5 MB se chhoti.',
     'pdf_msg': 'PDF bheji',
     'pdf_note': 'PDF ka text padhkar **draft** banaunga — Haan dabane par hi lagega.',
     'pdf_bad': 'PDF chuno (10 MB se chhoti), ya image (PNG, JPG ya WebP, 5 MB se chhoti).',
-    'voice_note': 'Voice mobile app me chalega — web par abhi type karo ya photo bhejo.',
+    'voice_note': 'Voice mobile app me chalega — web par abhi type karo ya photo/PDF bhejo.',
     'typing': 'Soch raha hoon…',
     'draft_label': 'Draft — check karo',
     'draft_note': '**Haan** bolne par hi ye change hoga. Galti lage to **Nahi** dabao, kuch nahi badlega.',
+    'removed_services': 'Hatne wali services',
+    'profile_changes': 'Profile me badlav',
+    'audience_change': 'Audience badlav',
+    'faqs_title': 'Lagne wale sawaal-jawaab',
+    'faq_answer': 'Jawaab',
+    'hours_title': 'Timing me badlav',
+    'closed_days': 'Band hone wale din',
+    'warnings_title': 'Ye chetaavni dhyaan se padho',
+    'old_word': 'Purana',
+    'new_word': 'Naya',
+    'expires': 'Ye draft {time} tak chalega. Uske baad dobara bolna hoga.',
+    'expired': 'Is draft ka samay khatam ho gaya, isliye ye laga nahi. Dobara bolo, main naya draft bana dunga.',
+    'say_again': 'Dobara bolo',
+    'empty_reply': 'Is par main jawab nahi bana paya. Ek baar thoda alag shabdon me dobara bolo.',
+    'empty_draft': 'Is draft me check karne layak koi change nahi hai, isliye Haan band hai. Nahi dabakar dobara bolo.',
+    'restored_draft': 'Aapka pehle wala **pending draft** wapas aa gaya hai — check karke **Haan** ya **Nahi** dabao.',
+    'restored_change': 'Aapka **aakhri change** yahan hai — chaaho to abhi bhi wapas le sakte ho.',
+    'last_change': 'Aakhri change',
     'haan': 'Haan, kar do',
     'nahi': 'Nahi',
     'rejected': 'Theek hai, kuch nahi badla. Kuch aur bolna ho to batao.',
     'confirmed': 'Ho gaya — change save ho gaya hai.',
-    'undo': 'Undo',
-    'undone': 'Undo ho gaya — purani setting wapas aa gayi.',
+    'undo': 'Wapas lo',
+    'undone': 'Wapas le liya — purani setting wapas aa gayi.',
     'busy': 'Kar raha hoon…',
     'retry': 'Dobara try karo',
     'close': 'Band karo',
+    'cancel': 'Cancel',
     'new_chat': 'Nayi baat shuru karo',
+    'new_chat_short': 'Nayi baat',
+    'new_chat_title': 'Nayi baat shuru karein?',
+    'new_chat_body': 'Ye chat screen se saaf ho jayegi. Pending draft server par saved rahega aur page refresh karne par wapas dikhega.',
+    'session_expired': 'Session ka samay khatam ho gaya hai. Login page par le ja raha hoon…',
+    'char_full': 'Message poora bhar gaya hai (2000 akshar).',
     'error': 'Kuch dikkat aayi, dobara try karo.'
   },
   'hindi': {
     'sub': 'कीमत, स्टाफ़, समय — बस बता दीजिए। हाँ कहने पर ही बदलाव होगा।',
     'online': 'ऑनलाइन है — बताइए, मैं सुन रहा हूँ',
+    'checking': 'कनेक्शन जाँच रहा हूँ…',
+    'busy_status': 'काम कर रहा हूँ…',
+    'offline': 'कनेक्शन नहीं है — इंटरनेट जाँचकर फिर कोशिश करें',
     'welcome': 'नमस्ते! मैं आपका **Help Bot** हूँ। **कीमत बदलनी** हो, **स्टाफ़ जोड़ना** हो, **छुट्टी** लगानी हो या कोई **सवाल** हो — बस बता दीजिए। मैं पहले **ड्राफ़्ट** दिखाऊँगा, **हाँ** कहने पर ही बदलाव होगा।',
     'try_these': 'इनमें से एक आज़माएँ:',
-    'chip_price': 'हेयरकट की कीमत बदलें',
-    'chip_closed': 'कल बंद रखें',
-    'chip_staff': 'स्टाफ़ जोड़ें',
+    'chip_price': 'हेयरकट की कीमत 600 कर दें',
+    'chip_closed': 'कल दुकान बंद रखें',
+    'chip_staff': 'रवि को स्टाफ़ में जोड़ें',
+    'chip_timing': 'दुकान का समय 10 से 7 कर दें',
     'chip_reminder': 'रिमाइंडर कैसे चालू करूँ?',
-    'qa': 'Q&A',
+    'qa': 'सवाल',
     'qa_title': 'सवाल-जवाब',
     'qa_hint': 'सवाल पर टैप करें, जवाब चैट में आ जाएगा',
     'qa_loading': 'सवाल ला रहा हूँ…',
     'qa_empty': 'अभी कोई सवाल-जवाब नहीं है। अपना सवाल नीचे लिख दीजिए।',
     'input_ph': 'यहाँ लिखें…',
-    'caption_ph': 'फ़ोटो के साथ जानकारी लिखें…',
+    'caption_ph': 'फ़ाइल के साथ जानकारी लिखें…',
     'send': 'भेजें',
     'sending': 'भेज रहा हूँ…',
-    'photo': 'फ़ोटो भेजें',
-    'photo_remove': 'फ़ोटो हटाएँ',
+    'attach': 'फ़ोटो या PDF भेजें',
+    'attach_short': 'Photo/PDF',
+    'photo_remove': 'फ़ाइल हटाएँ',
     'photo_note': 'मैं अभी फ़ोटो पढ़ नहीं सकता — **जानकारी नीचे कैप्शन में लिख दें**।',
     'photo_msg': 'फ़ोटो भेजी',
     'photo_bad': 'इमेज फ़ाइल चुनें (PNG, JPG या WebP), 5 MB से छोटी।',
     'pdf_msg': 'PDF भेजी',
     'pdf_note': 'PDF का टेक्स्ट पढ़कर **ड्राफ्ट** बनाऊँगा — हाँ दबाने पर ही लगेगा।',
     'pdf_bad': 'PDF चुनें (10 MB से छोटी), या इमेज (PNG, JPG या WebP, 5 MB से छोटी)।',
-    'voice_note': 'आवाज़ मोबाइल ऐप में चलेगी — वेब पर अभी लिखें या फ़ोटो भेजें।',
+    'voice_note': 'आवाज़ मोबाइल ऐप में चलेगी — वेब पर अभी लिखें या फ़ोटो/PDF भेजें।',
     'typing': 'सोच रहा हूँ…',
     'draft_label': 'ड्राफ़्ट — जाँच करें',
     'draft_note': '**हाँ** कहने पर ही यह बदलाव होगा। कुछ ग़लत लगे तो **नहीं** दबाएँ, कुछ नहीं बदलेगा।',
+    'removed_services': 'हटने वाली सेवाएँ',
+    'profile_changes': 'प्रोफ़ाइल में बदलाव',
+    'audience_change': 'दर्शक बदलाव',
+    'faqs_title': 'लगने वाले सवाल-जवाब',
+    'faq_answer': 'जवाब',
+    'hours_title': 'समय में बदलाव',
+    'closed_days': 'बंद होने वाले दिन',
+    'warnings_title': 'ये चेतावनी ध्यान से पढ़ें',
+    'old_word': 'पुराना',
+    'new_word': 'नया',
+    'expires': 'यह ड्राफ़्ट {time} तक चलेगा। उसके बाद फिर बताना होगा।',
+    'expired': 'इस ड्राफ़्ट का समय ख़त्म हो गया, इसलिए यह लगा नहीं। फिर बताइए, मैं नया ड्राफ़्ट बना दूँगा।',
+    'say_again': 'फिर बताइए',
+    'empty_reply': 'इस पर मैं जवाब नहीं बना पाया। एक बार थोड़े अलग शब्दों में फिर बताइए।',
+    'empty_draft': 'इस ड्राफ़्ट में जाँचने लायक कोई बदलाव नहीं है, इसलिए हाँ बंद है। नहीं दबाकर फिर बताइए।',
+    'restored_draft': 'आपका पहले वाला **pending ड्राफ़्ट** वापस आ गया है — जाँचकर **हाँ** या **नहीं** दबाएँ।',
+    'restored_change': 'आपका **आख़िरी बदलाव** यहाँ है — चाहें तो अभी भी वापस ले सकते हैं।',
+    'last_change': 'आख़िरी बदलाव',
     'haan': 'हाँ, कर दो',
     'nahi': 'नहीं',
     'rejected': 'ठीक है, कुछ नहीं बदला। कुछ और चाहिए तो बताइए।',
     'confirmed': 'हो गया — बदलाव सेव हो गया है।',
-    'undo': 'Undo',
-    'undone': 'Undo हो गया — पुरानी सेटिंग वापस आ गई।',
+    'undo': 'वापस लें',
+    'undone': 'वापस ले लिया — पुरानी सेटिंग वापस आ गई।',
     'busy': 'कर रहा हूँ…',
     'retry': 'फिर कोशिश करें',
     'close': 'बंद करें',
+    'cancel': 'रद्द करें',
     'new_chat': 'नई बात शुरू करें',
+    'new_chat_short': 'नई बात',
+    'new_chat_title': 'नई बात शुरू करें?',
+    'new_chat_body': 'यह चैट स्क्रीन से साफ़ हो जाएगी। Pending ड्राफ़्ट सर्वर पर सेव रहेगा और पेज refresh करने पर वापस दिखेगा।',
+    'session_expired': 'Session का समय ख़त्म हो गया है। Login पेज पर ले जा रहा हूँ…',
+    'char_full': 'संदेश पूरा भर गया है (2000 अक्षर)।',
     'error': 'कुछ दिक्कत आई, फिर कोशिश करें।'
   }
 } %}
-{% set HB_LANG = lang if lang is defined and lang in HB_STR else 'hinglish' %}
+{% set HB_LANG = help_bot_lang if help_bot_lang is defined and help_bot_lang in HB_STR else (lang if lang is defined and lang in HB_STR else 'hinglish') %}
 {% set S = HB_STR[HB_LANG] %}
 <style>
   .hb-card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; box-shadow: var(--shadow-card); }
-  .hb-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .hb-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
   .hb-avatar-wrap { position: relative; flex: 0 0 auto; }
   .hb-avatar { width: 42px; height: 42px; border-radius: 50%; background: linear-gradient(135deg, #1d7fe0, #1668c4); display: flex; align-items: center; justify-content: center; }
   .hb-avatar img { width: 42px; height: 42px; border-radius: 50%; display: block; }
-  .hb-online-dot { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 50%; background: #22c55e; border: 2.5px solid #fff; }
-  .hb-head-main { flex: 1; min-width: 0; }
+  .hb-online-dot { position: absolute; right: 0; bottom: 0; width: 12px; height: 12px; border-radius: 50%; background: #9aa7b4; border: 2.5px solid #fff; }
+  .hb-online-dot.on { background: #22c55e; }
+  .hb-online-dot.busy { background: #f59e0b; }
+  .hb-online-dot.off { background: #dc2626; }
+  .hb-head-main { flex: 1; min-width: 120px; }
   .hb-name { font-weight: 700; font-size: 16px; color: var(--brand-ink); line-height: 1.25; }
-  .hb-online { font-size: 12.5px; font-weight: 600; color: var(--ok); }
-  .hb-qa-btn { display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; }
-  .hb-qa-btn svg { width: 17px; height: 17px; stroke: currentColor; }
+  .hb-online { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+  .hb-online.on { color: var(--ok); }
+  .hb-online.off { color: var(--bad); }
+  .hb-qa-btn, .hb-new-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; cursor: pointer; }
+  .hb-qa-btn svg, .hb-new-btn svg { width: 17px; height: 17px; stroke: currentColor; flex: 0 0 auto; }
   .hb-qa-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; }
-  .hb-icon-btn { width: 42px; height: 42px; border-radius: 13px; border: 1px solid var(--line); background: #fff; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
-  .hb-icon-btn svg { width: 19px; height: 19px; stroke: #1d6fd1; }
-  .hb-icon-btn:hover, .hb-qa-btn:hover { background: var(--accent-soft); }
+  .hb-qa-btn:hover, .hb-new-btn:hover { background: var(--accent-soft); }
   .hb-qa-btn.on:hover { background: var(--brand-deep); }
+  .hb-card button:focus-visible, .hb-card label:focus-visible { outline: 3px solid rgba(29,127,224,.45); outline-offset: 2px; }
   .hb-msgs { padding: 18px 16px; display: flex; flex-direction: column; gap: 12px; min-height: 300px; max-height: 58vh; overflow-y: auto; background: var(--surface-2); }
   .hb-row { display: flex; align-items: flex-end; gap: 8px; max-width: 92%; }
   .hb-row.owner { align-self: flex-end; justify-content: flex-end; }
@@ -167,69 +259,91 @@
   .hb-bubble.owner { background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; border-bottom-right-radius: 5px; font-weight: 500; }
   .hb-bubble img.hb-photo { display: block; width: 200px; max-width: 100%; height: 150px; object-fit: cover; border-radius: 12px; margin-bottom: 8px; }
   .hb-chips-wrap { margin-left: 34px; }
-  .hb-chips-label { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
+  .hb-chips-label { font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 8px; }
   .hb-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .hb-chip { min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 600; font-size: 13.5px; }
+  .hb-chip { min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 600; font-size: 13.5px; cursor: pointer; }
   .hb-chip:hover { background: var(--accent-soft); }
   .hb-typing { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-weight: 500; font-size: 13.5px; }
   .hb-draft { background: #fff; border: 1.5px solid var(--line-strong); border-radius: 16px; padding: 14px; box-shadow: var(--shadow-card); }
   .hb-draft.done { border-color: #bbe3c6; background: #fbfefc; }
+  .hb-draft.expired { border-color: #f5c6c6; background: #fffafa; }
   .hb-draft-head { display: flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--brand-deep); }
   .hb-draft-head svg { width: 18px; height: 18px; stroke: currentColor; }
   .hb-draft.done .hb-draft-head { color: var(--ok); }
+  .hb-draft.expired .hb-draft-head { color: var(--bad); }
   .hb-draft-title { font-weight: 700; font-size: 16px; color: var(--brand-ink); margin-top: 6px; }
   .hb-change { background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-top: 10px; }
   .hb-change-label { font-weight: 600; font-size: 13.5px; color: var(--ink-2); }
   .hb-change-values { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 3px; font-size: 14.5px; }
-  .hb-old { color: var(--faint); text-decoration: line-through; font-weight: 500; }
-  .hb-arrow { color: var(--faint); font-weight: 700; }
-  .hb-new { color: var(--ok); font-weight: 700; }
-  .hb-draft-note { font-size: 13.5px; line-height: 1.55; color: var(--muted); margin: 12px 0 0; }
+  .hb-old { color: var(--muted); text-decoration: line-through; font-weight: 500; }
+  .hb-arrow { color: var(--muted); font-weight: 700; }
+  .hb-new { color: var(--brand-deep); font-weight: 700; }
+  .hb-removed { color: var(--bad); font-weight: 700; font-size: 14.5px; margin-top: 3px; }
+  .hb-faq-a { color: var(--ink-2); font-size: 14px; margin-top: 3px; }
+  .hb-warnings { background: #fff8e6; border: 1.5px solid #f0d48a; border-radius: 12px; padding: 10px 12px; margin-top: 10px; }
+  .hb-warnings-title { font-weight: 700; font-size: 13.5px; color: #7a5a00; }
+  .hb-warnings ul { margin: 6px 0 0; padding-left: 18px; }
+  .hb-warnings li { font-size: 13.5px; line-height: 1.55; color: #5c4500; margin-top: 3px; }
+  .hb-expires { font-size: 13px; font-weight: 600; color: var(--ink-2); margin-top: 10px; }
+  .hb-draft-note { font-size: 13.5px; line-height: 1.55; color: var(--ink-2); margin: 12px 0 0; }
   .hb-draft-note b { color: var(--brand-ink); }
-  .hb-draft-btns { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-  .hb-haan { flex: 1; min-width: 150px; min-height: 50px; border: 0; border-radius: 12px; background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; font-weight: 700; font-size: 15px; box-shadow: 0 6px 16px rgba(29,127,224,.22); display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; }
+  .hb-draft-btns { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
+  .hb-haan, .hb-nahi { flex: 1 1 140px; min-height: 50px; border-radius: 12px; font-weight: 700; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; cursor: pointer; }
+  .hb-haan { border: 1.5px solid #1d7fe0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; box-shadow: 0 6px 16px rgba(29,127,224,.22); }
   .hb-haan:hover { background: linear-gradient(135deg, #38a5e8, #1973cc); }
-  .hb-haan[disabled], .hb-nahi[disabled], .hb-undo[disabled] { opacity: .6; cursor: wait; }
-  .hb-nahi { min-height: 50px; min-width: 92px; border-radius: 12px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 15px; padding: 0 16px; }
+  .hb-nahi { border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); }
   .hb-nahi:hover, .hb-undo:hover { background: var(--brand-soft); }
-  .hb-done-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--ok-bg); color: var(--ok); font-weight: 700; font-size: 13.5px; border-radius: 999px; padding: 8px 12px; }
-  .hb-undo { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; border-radius: 12px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 14px; }
-  .hb-state-text { font-size: 13.5px; font-weight: 500; color: var(--muted); margin-top: 10px; }
+  .hb-haan[disabled], .hb-nahi[disabled], .hb-undo[disabled] { opacity: .55; cursor: not-allowed; }
+  .hb-done-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--ok-bg); color: var(--ok); font-weight: 700; font-size: 13.5px; border-radius: 999px; padding: 8px 12px; min-height: 44px; }
+  .hb-undo { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; border-radius: 12px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 14px; cursor: pointer; }
+  .hb-state-text { font-size: 13.5px; font-weight: 500; color: var(--ink-2); margin-top: 10px; line-height: 1.55; }
   .hb-spin { width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid rgba(255,255,255,.45); border-top-color: #fff; animation: hbSpin .7s linear infinite; flex: 0 0 auto; }
-  .hb-undo .hb-spin { border-color: var(--line-strong); border-top-color: var(--brand-deep); }
+  .hb-nahi .hb-spin, .hb-undo .hb-spin { border-color: var(--line-strong); border-top-color: var(--brand-deep); }
   @keyframes hbSpin { to { transform: rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .hb-spin { animation: none; } }
   .hb-qa-panel { border-top: 1px solid var(--line); background: #fff; padding: 12px 16px 8px; max-height: 320px; overflow-y: auto; }
   .hb-qa-title { font-weight: 700; font-size: 16px; color: var(--brand-ink); }
-  .hb-qa-hint { font-size: 12.5px; font-weight: 500; color: var(--muted); margin-top: 2px; }
-  .hb-qa-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; min-height: 52px; padding: 10px 6px; border: 0; border-top: 1px solid var(--line); background: none; font-weight: 600; font-size: 14.5px; color: var(--ink-2); }
+  .hb-qa-hint { font-size: 13px; font-weight: 500; color: var(--ink-2); margin-top: 2px; }
+  .hb-qa-row { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; min-height: 52px; padding: 10px 6px; border: 0; border-top: 1px solid var(--line); background: none; font-weight: 600; font-size: 14.5px; color: var(--ink-2); cursor: pointer; }
   .hb-qa-row:hover { background: var(--surface-2); }
   .hb-qa-row svg { width: 18px; height: 18px; stroke: var(--accent-deep); flex: 0 0 auto; }
   .hb-qa-row .hb-chev { margin-left: auto; stroke: var(--faint); width: 16px; height: 16px; }
   .hb-fail { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; background: var(--bad-bg); border: 1px solid #f5c6c6; border-radius: 12px; padding: 9px 12px; }
   .hb-fail-text { flex: 1; font-weight: 600; font-size: 13.5px; color: var(--bad); }
-  .hb-retry { min-height: 38px; border-radius: 10px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 12px; }
-  .hb-fail-close { border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; padding: 6px; }
+  .hb-retry { min-height: 44px; border-radius: 10px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 12px; cursor: pointer; }
+  .hb-fail-close { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; flex: 0 0 auto; }
   .hb-photo-bar { display: flex; align-items: center; gap: 11px; margin: 10px 12px 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
   .hb-photo-bar img { width: 52px; height: 52px; object-fit: cover; border-radius: 10px; }
-  .hb-photo-note { flex: 1; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+  .hb-photo-note { flex: 1; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
   .hb-photo-note b { color: var(--brand-ink); }
-  .hb-photo-remove { width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--bad-bg); color: var(--bad); font-size: 17px; flex: 0 0 auto; }
+  .hb-photo-remove { width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--bad-bg); color: var(--bad); font-size: 18px; flex: 0 0 auto; cursor: pointer; }
   .hb-input { padding: 12px; border-top: 1px solid var(--line); background: #fff; }
-  /* Typing bar (Antigravity style): ek bada rounded pill, andar
-     photo left, badhta text beech me, right side gol send. */
-  .hb-composer { display: flex; align-items: center; gap: 2px; min-height: 56px; background: #fff; border: 1px solid var(--line-strong); border-radius: 28px; padding: 7px; box-shadow: 0 3px 10px rgba(15,45,90,.08); }
+  /* Typing bar: ek bada rounded pill, andar Photo/PDF left,
+     badhta text beech me, right side gol send. */
+  .hb-composer { display: flex; align-items: center; gap: 2px; min-height: 56px; background: #fff; border: 1px solid var(--line-strong); border-radius: 28px; padding: 6px; box-shadow: 0 3px 10px rgba(15,45,90,.08); }
   .hb-composer:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(29,127,224,.16); }
-  .hb-photo-btn { width: 40px; height: 40px; border-radius: 50%; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 auto; }
-  .hb-photo-btn svg { width: 22px; height: 22px; stroke: var(--brand-deep); }
+  .hb-photo-btn { min-width: 76px; min-height: 44px; border-radius: 999px; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; flex: 0 0 auto; color: var(--brand-deep); font-weight: 700; font-size: 12px; padding: 0 8px; }
+  .hb-photo-btn svg { width: 20px; height: 20px; stroke: var(--brand-deep); flex: 0 0 auto; }
   .hb-photo-btn:hover { background: var(--accent-soft); }
-  .hb-text { flex: 1; min-width: 0; min-height: 40px; max-height: 104px; resize: none; border: 0; padding: 8px 6px; font: inherit; font-size: 15px; line-height: 21px; color: var(--ink-2); background: transparent; }
+  .hb-text { flex: 1; min-width: 0; min-height: 44px; max-height: 104px; resize: none; border: 0; padding: 10px 6px; font: inherit; font-size: 15px; line-height: 21px; color: var(--ink-2); background: transparent; }
   .hb-text:focus { outline: none; }
-  .hb-send { width: 40px; height: 40px; border-radius: 50%; border: 0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; box-shadow: 0 6px 16px rgba(29,127,224,.22); }
+  .hb-send { width: 44px; height: 44px; border-radius: 50%; border: 0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; box-shadow: 0 6px 16px rgba(29,127,224,.22); cursor: pointer; }
   .hb-send svg { width: 19px; height: 19px; stroke: #fff; fill: #fff; }
   .hb-send[disabled] { background: #b9cfe8; cursor: default; box-shadow: none; }
-  .hb-voice-note { display: flex; gap: 8px; align-items: center; font-size: 12.5px; font-weight: 500; color: var(--muted); margin: 10px 2px 0; }
+  .hb-counter { text-align: right; font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 5px; min-height: 16px; }
+  .hb-counter.warn { color: #b45309; }
+  .hb-counter.full { color: var(--bad); }
+  .hb-voice-note { display: flex; gap: 8px; align-items: center; font-size: 13px; font-weight: 500; color: var(--ink-2); margin: 10px 2px 0; }
   .hb-voice-note svg { width: 16px; height: 16px; stroke: var(--accent-deep); flex: 0 0 auto; }
+  .hb-modal-back { position: fixed; inset: 0; background: rgba(10,30,60,.45); display: flex; align-items: center; justify-content: center; padding: 18px; z-index: 60; }
+  .hb-modal-back[hidden] { display: none; }
+  .hb-modal { background: #fff; border-radius: 16px; padding: 20px; max-width: 400px; width: 100%; box-shadow: 0 18px 44px rgba(10,30,60,.28); }
+  .hb-modal-title { font-weight: 700; font-size: 17px; color: var(--brand-ink); }
+  .hb-modal-body { font-size: 14px; line-height: 1.6; color: var(--ink-2); margin-top: 8px; }
+  .hb-modal-btns { display: flex; gap: 10px; margin-top: 16px; }
+  .hb-modal-btns button { flex: 1; min-height: 48px; border-radius: 12px; font-weight: 700; font-size: 14.5px; cursor: pointer; }
+  .hb-modal-cancel { border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); }
+  .hb-modal-yes { border: 1.5px solid #1d7fe0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; }
 </style>
 
 <h1>Help Bot</h1>
@@ -239,18 +353,19 @@
   <div class="hb-head">
     <span class="hb-avatar-wrap">
       <span class="hb-avatar"><img class="help-logo-img" src="/static/help-bot-logo.png" alt="" aria-hidden="true"></span>
-      <span class="hb-online-dot" aria-hidden="true"></span>
+      <span class="hb-online-dot" id="hb-dot" aria-hidden="true"></span>
     </span>
     <div class="hb-head-main">
       <div class="hb-name">Help Bot</div>
-      <div class="hb-online">{{ S.online }}</div>
+      <div class="hb-online" id="hb-status" role="status">{{ S.checking }}</div>
     </div>
     <button type="button" class="hb-qa-btn" id="hb-qa-btn" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
       {{ S.qa }}
     </button>
-    <button type="button" class="hb-icon-btn" id="hb-new" aria-label="{{ S.new_chat }}" title="{{ S.new_chat }}">
+    <button type="button" class="hb-new-btn" id="hb-new" aria-label="{{ S.new_chat }}" title="{{ S.new_chat }}">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
+      {{ S.new_chat_short }}
     </button>
   </div>
 
@@ -276,15 +391,17 @@
 
   <form class="hb-input" id="hb-form" data-no-guard>
    <div class="hb-composer">
-    <label class="hb-photo-btn" for="hb-file" aria-label="{{ S.photo }}" title="{{ S.photo }}">
-      <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.4-4.4a2 2 0 0 0-2.8 0L6 18"/></svg>
-    </label>
-    <input type="file" id="hb-file" accept="image/png,image/jpeg,image/webp,application/pdf" hidden>
+    <button type="button" class="hb-photo-btn" id="hb-attach" aria-label="{{ S.attach }}" title="{{ S.attach }}">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.4 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+      <span>{{ S.attach_short }}</span>
+    </button>
+    <input type="file" id="hb-file" accept="image/png,image/jpeg,image/webp,application/pdf" hidden aria-label="{{ S.attach }}">
     <textarea class="hb-text" id="hb-text" rows="1" maxlength="2000" placeholder="{{ S.input_ph }}" aria-label="{{ S.input_ph }}"></textarea>
     <button type="submit" class="hb-send" id="hb-send" aria-label="{{ S.send }}" title="{{ S.send }}">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m5 12 7-7 7 7"/></svg>
     </button>
    </div>
+   <div class="hb-counter" id="hb-counter" aria-live="polite"></div>
   </form>
 </div>
 
@@ -293,10 +410,22 @@
   <span>{{ S.voice_note }}</span>
 </p>
 
+<div class="hb-modal-back" id="hb-modal-back" hidden>
+  <div class="hb-modal" role="dialog" aria-modal="true" aria-labelledby="hb-modal-title" aria-describedby="hb-modal-body">
+    <div class="hb-modal-title" id="hb-modal-title">{{ S.new_chat_title }}</div>
+    <div class="hb-modal-body" id="hb-modal-body">{{ S.new_chat_body }}</div>
+    <div class="hb-modal-btns">
+      <button type="button" class="hb-modal-cancel" id="hb-modal-cancel">{{ S.cancel }}</button>
+      <button type="button" class="hb-modal-yes" id="hb-modal-yes">{{ S.new_chat_short }}</button>
+    </div>
+  </div>
+</div>
+
 <script>
 (function () {
   var S = {{ S|tojson }};
   var LANG = {{ HB_LANG|tojson }};
+  var MAX_CHARS = 2000;
   var box = document.getElementById('hb-msgs');
   var form = document.getElementById('hb-form');
   var input = document.getElementById('hb-text');
@@ -309,14 +438,32 @@
   var qaBtn = document.getElementById('hb-qa-btn');
   var qaPanel = document.getElementById('hb-qa-panel');
   var qaList = document.getElementById('hb-qa-list');
+  var dot = document.getElementById('hb-dot');
+  var statusEl = document.getElementById('hb-status');
+  var counter = document.getElementById('hb-counter');
   var busy = false;
   var photoFile = null;
   var photoUrl = null;
   var qaItems = null;
   var retryFn = null;
   var started = false;
+  var restored = false;
+  var generation = 0;
+  var sessionExpired = false;
+  var lastOk = null;
 
   function scrollEnd() { box.scrollTop = box.scrollHeight; }
+
+  // Hara dot sachcha: sirf tab hara jab aakhri server baat
+  // safal hui ho aur browser online ho. Busy = peela,
+  // fail/offline = laal, shuruaat = grey (check ho raha hai).
+  function setStatus(state) {
+    dot.className = 'hb-online-dot' + (state === 'on' ? ' on' : state === 'busy' ? ' busy' : state === 'off' ? ' off' : '');
+    statusEl.className = 'hb-online' + (state === 'on' ? ' on' : state === 'off' ? ' off' : '');
+    statusEl.textContent = state === 'on' ? S.online : state === 'busy' ? S.busy_status : state === 'off' ? S.offline : S.checking;
+  }
+  window.addEventListener('offline', function () { lastOk = false; setStatus('off'); });
+  window.addEventListener('online', function () { if (lastOk) setStatus('on'); else setStatus('checking'); });
 
   // *shabd* / **shabd** bold — text node se, innerHTML bina (XSS safe).
   function boldInto(el, text) {
@@ -335,7 +482,12 @@
   function miniAvatar() {
     var m = document.createElement('span');
     m.className = 'hb-mini';
-    m.innerHTML = '<img class="help-logo-img" src="/static/help-bot-logo.png" alt="" aria-hidden="true">';
+    var img = document.createElement('img');
+    img.className = 'help-logo-img';
+    img.src = '/static/help-bot-logo.png';
+    img.alt = '';
+    img.setAttribute('aria-hidden', 'true');
+    m.appendChild(img);
     return m;
   }
 
@@ -355,11 +507,10 @@
     bubble.appendChild(document.createTextNode(text));
     row.appendChild(bubble);
     box.appendChild(row);
-    hideChips();
     scrollEnd();
   }
 
-  function addBot(text, draft) {
+  function addBot(text, draft, extraWarnings, sourceText) {
     var row = document.createElement('div');
     row.className = 'hb-row';
     row.appendChild(miniAvatar());
@@ -371,7 +522,7 @@
       boldInto(bubble, text);
       col.appendChild(bubble);
     }
-    if (draft) col.appendChild(draftCard(draft));
+    if (draft) col.appendChild(draftCard(draft, extraWarnings, sourceText));
     row.appendChild(col);
     box.appendChild(row);
     scrollEnd();
@@ -379,7 +530,6 @@
   }
 
   var chipsWrap = null;
-  function hideChips() { if (chipsWrap) { chipsWrap.remove(); chipsWrap = null; } }
   function showWelcome() {
     addBot(S.welcome, null);
     chipsWrap = document.createElement('div');
@@ -390,7 +540,10 @@
     chipsWrap.appendChild(label);
     var chips = document.createElement('div');
     chips.className = 'hb-chips';
-    [S.chip_price, S.chip_closed, S.chip_staff, S.chip_reminder].forEach(function (chipText) {
+    // Chips poori baat wale hain (daam/naam saath) taaki tap
+    // karte hi draft bane, ulta sawaal na aaye. Chips pehle
+    // message ke baad bhi rehte hain.
+    [S.chip_price, S.chip_closed, S.chip_staff, S.chip_timing, S.chip_reminder].forEach(function (chipText) {
       var chip = document.createElement('button');
       chip.type = 'button';
       chip.className = 'hb-chip';
@@ -437,67 +590,129 @@
     if (body && body.data && typeof body.data === 'object') return body.data;
     return body || {};
   }
-  function errorOf(body, status) {
-    if (body && body.error && body.error.message) return body.error.message;
-    if (body && body.detail) return typeof body.detail === 'string' ? body.detail : S.error;
-    if (body && body.message) return body.message;
-    return S.error + ' (' + status + ')';
+  function apiError(status, code, message) {
+    var e = new Error(message || S.error);
+    e.status = status;
+    e.code = code || '';
+    return e;
   }
-  async function postJson(url, payload) {
-    var res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload || {})
-    });
+  // Owner ko error code (500) kabhi nahi dikhega — sirf server
+  // ka dostana sandesh ya aam line.
+  function errorOf(body) {
+    if (body && body.error && body.error.message) return body.error.message;
+    if (body && typeof body.detail === 'string' && body.detail) return body.detail;
+    if (body && body.message) return body.message;
+    return S.error;
+  }
+  function codeOf(body) {
+    if (body && body.error && body.error.code) return String(body.error.code);
+    if (body && body.code) return String(body.code);
+    return '';
+  }
+  function goLogin() {
+    if (sessionExpired) return;
+    sessionExpired = true;
+    retryFn = null;
+    lastOk = false;
+    setStatus('off');
+    showFail(S.session_expired, null);
+    updateSendState();
+    window.location.href = '/dashboard/login?next=' + encodeURIComponent('/dashboard/help-bot') + '&expired=1';
+  }
+  function newKey() {
+    if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+    return 'hb-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + Math.random().toString(36).slice(2);
+  }
+  async function request(url, options) {
+    var res;
+    try {
+      res = await fetch(url, options);
+    } catch (e) {
+      lastOk = false;
+      throw apiError(0, 'network', S.offline);
+    }
     var body = {};
     try { body = await res.json(); } catch (e) { body = {}; }
-    if (!res.ok || body.ok === false) throw new Error(errorOf(body, res.status));
+    var code = codeOf(body);
+    if (res.status === 401 || code === 'session_expired' || code === 'unauthenticated') {
+      goLogin();
+      throw apiError(401, 'session_expired', S.session_expired);
+    }
+    if (!res.ok || body.ok === false) {
+      lastOk = false;
+      throw apiError(res.status, code, errorOf(body));
+    }
+    lastOk = true;
     return unwrap(body);
+  }
+  function postJson(url, payload, idemKey) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (idemKey) headers['X-Idempotency-Key'] = idemKey;
+    return request(url, { method: 'POST', headers: headers, body: JSON.stringify(payload || {}) });
+  }
+  function getJson(url) {
+    return request(url, { method: 'GET' });
   }
 
   // Ek samay par ek kaam — double-tap/double-submit lock.
   function updateSendState() {
-    sendBtn.disabled = busy || (!photoFile && !input.value.trim());
+    sendBtn.disabled = busy || sessionExpired || (!photoFile && !input.value.trim());
+    var len = input.value.length;
+    counter.textContent = len ? (len + '/' + MAX_CHARS + (len >= MAX_CHARS ? ' — ' + S.char_full : '')) : '';
+    counter.className = 'hb-counter' + (len >= MAX_CHARS ? ' full' : len >= MAX_CHARS - 200 ? ' warn' : '');
   }
-  async function runBusy(work, retry) {
-    if (busy) return;
+  async function runBusy(work, retry, showTyping) {
+    if (busy || sessionExpired) return;
     busy = true;
     updateSendState();
     hideFail();
-    var typing = typingRow();
+    setStatus('busy');
+    var typing = showTyping === false ? null : typingRow();
     try {
       await work();
+      if (!sessionExpired) setStatus(lastOk === false ? 'off' : 'on');
     } catch (e) {
-      var msg = (e && e.message) ? e.message : S.error;
-      showFail(msg, retry);
+      if (sessionExpired || (e && e.code === 'session_expired')) {
+        // Login par ja rahe hain — retry loop band.
+      } else {
+        setStatus('off');
+        showFail((e && e.message) ? e.message : S.error, retry);
+      }
     } finally {
-      typing.remove();
+      if (typing) typing.remove();
       busy = false;
       updateSendState();
       scrollEnd();
     }
   }
 
-  function botReply(res) {
-    addBot((res.reply || '').trim(), res.draft || null);
+  function botReply(res, sourceText) {
+    var reply = (res.reply || '').trim();
+    var draft = res.draft || null;
+    if (!reply && !draft) reply = S.empty_reply;
+    addBot(reply, draft, res.warnings || null, sourceText || '');
   }
 
   function sendText(text) {
     text = String(text || '').trim();
-    if (!text || busy) return;
+    if (!text || busy || sessionExpired) return;
     addOwner(text, null);
     input.value = '';
     autoGrow();
+    updateSendState();
+    // Ek koshish = ek idempotency key; retry par wahi key,
+    // taaki jawab raste me kho jaye to duplicate na bane.
+    var key = newKey();
     var attempt = function () {
       return runBusy(async function () {
-        botReply(await postJson('/dashboard/help-bot/message', { text: text, language: LANG }));
+        botReply(await postJson('/dashboard/help-bot/message', { text: text, language: LANG }, key), text);
       }, attempt);
     };
     attempt();
   }
 
   function sendPhoto() {
-    if (!photoFile || busy) return;
+    if (!photoFile || busy || sessionExpired) return;
     var caption = input.value.trim();
     var file = photoFile;
     var url = photoUrl;
@@ -506,6 +721,8 @@
     clearPhoto(false);
     input.value = '';
     autoGrow();
+    updateSendState();
+    var key = newKey();
     var attempt = function () {
       return runBusy(async function () {
         var fd = new FormData();
@@ -513,19 +730,123 @@
         fd.append('file', file);
         fd.append('caption', caption);
         fd.append('language', LANG);
-        var res = await fetch(isPdf ? '/dashboard/help-bot/pdf' : '/dashboard/help-bot/photo', { method: 'POST', body: fd });
-        var body = {};
-        try { body = await res.json(); } catch (e) { body = {}; }
-        if (!res.ok || body.ok === false) throw new Error(errorOf(body, res.status));
-        botReply(unwrap(body));
+        var res = await request(isPdf ? '/dashboard/help-bot/pdf' : '/dashboard/help-bot/photo', {
+          method: 'POST',
+          headers: { 'X-Idempotency-Key': key },
+          body: fd
+        });
+        botReply(res, caption);
       }, attempt);
     };
     attempt();
   }
 
-  function draftCard(draft) {
+  function fmtVal(v) {
+    return (v === null || v === undefined || v === '') ? '—' : String(v);
+  }
+  // Purana -> naya row; screen-reader ko "Purana/Naya" shabd
+  // bhi sunega, sirf rang/kaat par nirbhar nahi.
+  function changeRow(label, oldV, newV) {
+    var row = document.createElement('div');
+    row.className = 'hb-change';
+    var labelEl = document.createElement('div');
+    labelEl.className = 'hb-change-label';
+    labelEl.textContent = label || '';
+    row.appendChild(labelEl);
+    var values = document.createElement('div');
+    values.className = 'hb-change-values';
+    var oldEl = document.createElement('span');
+    oldEl.className = 'hb-old';
+    oldEl.textContent = fmtVal(oldV);
+    oldEl.setAttribute('aria-label', S.old_word + ': ' + fmtVal(oldV));
+    var arrow = document.createElement('span');
+    arrow.className = 'hb-arrow';
+    arrow.textContent = '→';
+    arrow.setAttribute('aria-hidden', 'true');
+    var newEl = document.createElement('span');
+    newEl.className = 'hb-new';
+    newEl.textContent = fmtVal(newV);
+    newEl.setAttribute('aria-label', S.new_word + ': ' + fmtVal(newV));
+    values.appendChild(oldEl);
+    values.appendChild(arrow);
+    values.appendChild(newEl);
+    row.appendChild(values);
+    return row;
+  }
+  function sectionRow(label, valueText, valueClass) {
+    var row = document.createElement('div');
+    row.className = 'hb-change';
+    var labelEl = document.createElement('div');
+    labelEl.className = 'hb-change-label';
+    labelEl.textContent = label || '';
+    row.appendChild(labelEl);
+    var val = document.createElement('div');
+    val.className = valueClass || 'hb-new';
+    val.textContent = valueText;
+    row.appendChild(val);
+    return row;
+  }
+  function mergeWarnings(draft, extra) {
+    var seen = {};
+    var out = [];
+    [].concat((draft && draft.warnings) || [], extra || []).forEach(function (w) {
+      var text = String(w || '').trim();
+      if (text && !seen[text]) { seen[text] = true; out.push(text); }
+    });
+    return out;
+  }
+  function draftHasContent(draft, warnings) {
+    if (!draft) return false;
+    if ((draft.changes || []).length) return true;
+    if ((draft.removed_services || []).length) return true;
+    if (Array.isArray(draft.profile_changes) ? draft.profile_changes.length : draft.profile_changes) return true;
+    var aud = draft.audience_change;
+    if (aud && (typeof aud === 'string' || aud.changed || fmtVal(aud.old_label || aud.old) !== fmtVal(aud.new_label || aud.new))) return true;
+    if ((draft.faqs || []).length) return true;
+    if ((draft.closed_days || []).length) return true;
+    if ((draft.hours || []).some(function (h) { return h && fmtVal(h.old) !== fmtVal(h.new); })) return true;
+    // Sirf warnings hon, change ek bhi na ho = khaali draft.
+    return false;
+  }
+
+  function makeUndo(changeId, pill) {
+    var undo = document.createElement('button');
+    undo.type = 'button';
+    undo.className = 'hb-undo';
+    undo.textContent = '↩ ' + S.undo;
+    undo.addEventListener('click', function () {
+      if (busy || undo.disabled || sessionExpired) return;
+      var key = newKey();
+      var attempt = function () {
+        undo.disabled = true;
+        undo.innerHTML = '';
+        var spin = document.createElement('span');
+        spin.className = 'hb-spin';
+        undo.appendChild(spin);
+        undo.appendChild(document.createTextNode(S.busy));
+        return runBusy(async function () {
+          var ures = await postJson('/dashboard/help-bot/changes/' + encodeURIComponent(String(changeId)) + '/undo', { language: LANG }, key);
+          undo.remove();
+          if (pill) pill.textContent = '✓ ' + S.undone;
+          addBot((ures.reply || '').trim() || S.undone, null);
+        }, attempt, false).then(function () {
+          if (undo.isConnected) {
+            undo.disabled = false;
+            undo.textContent = '↩ ' + S.undo;
+          }
+        });
+      };
+      attempt();
+    });
+    return undo;
+  }
+
+  function draftCard(draft, extraWarnings, sourceText) {
+    var warnings = mergeWarnings(draft, extraWarnings);
     var card = document.createElement('div');
     card.className = 'hb-draft';
+    card.setAttribute('role', 'group');
+    card.setAttribute('aria-label', S.draft_label);
     var head = document.createElement('div');
     head.className = 'hb-draft-head';
     head.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>';
@@ -537,33 +858,94 @@
       title.textContent = draft.title;
       card.appendChild(title);
     }
+    // C4: saari warnings ki patti, Haan se pehle.
+    if (warnings.length) {
+      var warnBox = document.createElement('div');
+      warnBox.className = 'hb-warnings';
+      warnBox.setAttribute('role', 'note');
+      var warnTitle = document.createElement('div');
+      warnTitle.className = 'hb-warnings-title';
+      warnTitle.textContent = '⚠ ' + S.warnings_title;
+      warnBox.appendChild(warnTitle);
+      var ul = document.createElement('ul');
+      warnings.forEach(function (w) {
+        var li = document.createElement('li');
+        boldInto(li, w);
+        ul.appendChild(li);
+      });
+      warnBox.appendChild(ul);
+      card.appendChild(warnBox);
+    }
     (draft.changes || []).forEach(function (change) {
+      card.appendChild(changeRow(change.label || '', change.old, change.new));
+    });
+    // C2: mobile wale chaaron section web par bhi — andha
+    // Haan band. Removed services, profile, audience, FAQs.
+    if ((draft.removed_services || []).length) {
+      var removedText = (draft.removed_services || []).map(function (r) {
+        if (typeof r === 'string') return r;
+        var name = r.name || '—';
+        var price = r.old_price || r.price;
+        return price ? name + ' (' + price + ')' : name;
+      }).join(', ');
+      card.appendChild(sectionRow(S.removed_services, removedText, 'hb-removed'));
+    }
+    if (Array.isArray(draft.profile_changes)) {
+      draft.profile_changes.forEach(function (change) {
+        card.appendChild(changeRow(S.profile_changes + ': ' + (change.label || change.field || ''), change.old, change.new));
+      });
+    } else if (draft.profile_changes) {
+      Object.keys(draft.profile_changes).forEach(function (k) {
+        card.appendChild(sectionRow(S.profile_changes + ': ' + k, fmtVal(draft.profile_changes[k]), 'hb-new'));
+      });
+    }
+    var aud = draft.audience_change;
+    if (aud && (typeof aud === 'string' || aud.changed || fmtVal(aud.old_label || aud.old) !== fmtVal(aud.new_label || aud.new))) {
+      if (typeof aud === 'string') {
+        card.appendChild(sectionRow(S.audience_change, aud, 'hb-new'));
+      } else {
+        card.appendChild(changeRow(S.audience_change, aud.old_label || aud.old, aud.new_label || aud.new));
+      }
+    }
+    (draft.faqs || []).forEach(function (faq) {
       var row = document.createElement('div');
       row.className = 'hb-change';
-      var label = document.createElement('div');
-      label.className = 'hb-change-label';
-      label.textContent = change.label || '';
-      row.appendChild(label);
-      var values = document.createElement('div');
-      values.className = 'hb-change-values';
-      var oldEl = document.createElement('span');
-      oldEl.className = 'hb-old';
-      oldEl.textContent = (change.old === null || change.old === undefined || change.old === '') ? '—' : String(change.old);
-      var arrow = document.createElement('span');
-      arrow.className = 'hb-arrow';
-      arrow.textContent = '→';
-      var newEl = document.createElement('span');
-      newEl.className = 'hb-new';
-      newEl.textContent = (change.new === null || change.new === undefined || change.new === '') ? '—' : String(change.new);
-      values.appendChild(oldEl);
-      values.appendChild(arrow);
-      values.appendChild(newEl);
-      row.appendChild(values);
+      var q = document.createElement('div');
+      q.className = 'hb-change-label';
+      q.textContent = S.faqs_title + ': ' + (faq.q || faq.question || 'FAQ');
+      row.appendChild(q);
+      var a = document.createElement('div');
+      a.className = 'hb-faq-a';
+      a.textContent = S.faq_answer + ': ' + fmtVal(faq.answer || faq.a);
+      row.appendChild(a);
       card.appendChild(row);
     });
+    var changedHours = (draft.hours || []).filter(function (h) { return h && fmtVal(h.old) !== fmtVal(h.new); });
+    changedHours.forEach(function (h) {
+      card.appendChild(changeRow(S.hours_title + ': ' + (h.label || h.day || ''), h.old, h.new));
+    });
+    if ((draft.closed_days || []).length) {
+      var closedText = (draft.closed_days || []).map(function (d) {
+        return typeof d === 'string' ? d : (d.label || d.day || '—');
+      }).join(', ');
+      card.appendChild(sectionRow(S.closed_days, closedText, 'hb-removed'));
+    }
+
+    var expiresAt = draft.expires_at ? new Date(draft.expires_at) : null;
+    var expiresValid = expiresAt && !isNaN(expiresAt.getTime());
+    if (expiresValid) {
+      var expLine = document.createElement('div');
+      expLine.className = 'hb-expires';
+      var locale = LANG === 'english' ? 'en-IN' : 'hi-IN';
+      var when = expiresAt.toLocaleString(locale, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+      expLine.textContent = S.expires.replace('{time}', when);
+      card.appendChild(expLine);
+    }
+
+    var hasContent = draftHasContent(draft, warnings);
     var note = document.createElement('p');
     note.className = 'hb-draft-note';
-    boldInto(note, S.draft_note);
+    boldInto(note, hasContent ? S.draft_note : S.empty_draft);
     card.appendChild(note);
 
     var btns = document.createElement('div');
@@ -572,6 +954,8 @@
     haan.type = 'button';
     haan.className = 'hb-haan';
     haan.textContent = S.haan;
+    // Khaali draft / id na ho to Haan band.
+    if (!hasContent || draft.id === undefined || draft.id === null) haan.disabled = true;
     var nahi = document.createElement('button');
     nahi.type = 'button';
     nahi.className = 'hb-nahi';
@@ -580,77 +964,189 @@
     btns.appendChild(nahi);
     card.appendChild(btns);
 
-    function setBtnBusy(isBusy, label) {
-      haan.disabled = isBusy;
+    var settled = false;
+    var expireTimer = null;
+    function clearExpireTimer() {
+      if (expireTimer) { clearTimeout(expireTimer); expireTimer = null; }
+    }
+    function setBtnBusy(btn, isBusy, label) {
+      haan.disabled = isBusy || !hasContent || draft.id === undefined || draft.id === null;
       nahi.disabled = isBusy;
-      haan.innerHTML = '';
+      btn.innerHTML = '';
       if (isBusy) {
         var spin = document.createElement('span');
         spin.className = 'hb-spin';
-        haan.appendChild(spin);
+        btn.appendChild(spin);
       }
-      haan.appendChild(document.createTextNode(label));
+      btn.appendChild(document.createTextNode(label));
+    }
+    function setExpired() {
+      if (settled) return;
+      settled = true;
+      clearExpireTimer();
+      card.classList.add('expired');
+      note.remove();
+      btns.innerHTML = '';
+      var state = document.createElement('div');
+      state.className = 'hb-state-text';
+      state.textContent = S.expired;
+      btns.appendChild(state);
+      var again = document.createElement('button');
+      again.type = 'button';
+      again.className = 'hb-undo';
+      again.textContent = S.say_again;
+      again.addEventListener('click', function () {
+        if (sourceText && !input.value.trim()) {
+          input.value = sourceText;
+          autoGrow();
+          updateSendState();
+        }
+        input.focus();
+        scrollEnd();
+      });
+      btns.appendChild(again);
+      addBot(S.expired, null);
+    }
+    if (expiresValid) {
+      var msLeft = expiresAt.getTime() - Date.now();
+      if (msLeft <= 0) {
+        // Card bante hi expire — Haan ka mauka hi nahi.
+        setTimeout(setExpired, 0);
+      } else if (msLeft < 2147483647) {
+        expireTimer = setTimeout(setExpired, msLeft);
+      }
     }
 
     haan.addEventListener('click', function () {
-      if (busy || haan.disabled) return;
-      setBtnBusy(true, S.busy);
-      runBusy(async function () {
-        var res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/confirm', {});
-        // Success sirf backend success par.
-        card.classList.add('done');
+      if (busy || haan.disabled || settled || sessionExpired) return;
+      var key = newKey();
+      var attempt = function () {
+        setBtnBusy(haan, true, S.busy);
+        return runBusy(async function () {
+          var res;
+          try {
+            res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/confirm', { language: LANG }, key);
+          } catch (e) {
+            if (e && (e.code === 'draft_expired' || e.status === 410)) {
+              setExpired();
+              return;
+            }
+            throw e;
+          }
+          settled = true;
+          clearExpireTimer();
+          card.classList.add('done');
+          note.remove();
+          btns.innerHTML = '';
+          var pill = document.createElement('span');
+          pill.className = 'hb-done-pill';
+          pill.textContent = '✓ ' + S.confirmed;
+          btns.appendChild(pill);
+          if (res.can_undo !== false && res.change_id !== undefined && res.change_id !== null) {
+            btns.appendChild(makeUndo(res.change_id, pill));
+          }
+          addBot((res.reply || '').trim() || S.confirmed, null);
+        }, attempt, false).then(function () {
+          if (!settled && haan.isConnected) setBtnBusy(haan, false, S.haan);
+        });
+      };
+      attempt();
+    });
+
+    nahi.addEventListener('click', function () {
+      if (busy || nahi.disabled || settled || sessionExpired) return;
+      // Nahi server par bhi reject — draft dusri jagah confirm
+      // nahi ho sakega. Id na ho to sirf screen par band.
+      if (draft.id === undefined || draft.id === null) {
+        settled = true;
+        clearExpireTimer();
         note.remove();
-        btns.innerHTML = '';
+        btns.remove();
+        var st0 = document.createElement('div');
+        st0.className = 'hb-state-text';
+        st0.textContent = S.rejected;
+        card.appendChild(st0);
+        addBot(S.rejected, null);
+        return;
+      }
+      var key = newKey();
+      var attempt = function () {
+        setBtnBusy(nahi, true, S.busy);
+        return runBusy(async function () {
+          var res;
+          try {
+            res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/reject', { language: LANG }, key);
+          } catch (e) {
+            if (e && (e.code === 'draft_expired' || e.status === 410)) {
+              setExpired();
+              return;
+            }
+            throw e;
+          }
+          settled = true;
+          clearExpireTimer();
+          note.remove();
+          btns.remove();
+          var state = document.createElement('div');
+          state.className = 'hb-state-text';
+          state.textContent = S.rejected;
+          card.appendChild(state);
+          addBot((res.reply || '').trim() || S.rejected, null);
+        }, attempt, false).then(function () {
+          if (!settled && nahi.isConnected) setBtnBusy(nahi, false, S.nahi);
+        });
+      };
+      attempt();
+    });
+
+    return card;
+  }
+
+  // Refresh par pending draft + aakhri change (Undo) wapas.
+  async function loadState() {
+    var gen = generation;
+    try {
+      var state = await getJson('/dashboard/help-bot/state?language=' + encodeURIComponent(LANG));
+      if (gen !== generation || sessionExpired) return;
+      setStatus('on');
+      var last = state.last_change || null;
+      if (last && last.can_undo !== false && (last.change_id !== undefined && last.change_id !== null || last.id !== undefined && last.id !== null)) {
+        restored = true;
+        var col = addBot(S.restored_change, null);
+        var card = document.createElement('div');
+        card.className = 'hb-draft done';
+        var head = document.createElement('div');
+        head.className = 'hb-draft-head';
+        head.textContent = S.last_change;
+        card.appendChild(head);
+        var titleText = last.title || last.label || last.summary || last.reply || '';
+        if (titleText) {
+          var t = document.createElement('div');
+          t.className = 'hb-draft-title';
+          t.textContent = titleText;
+          card.appendChild(t);
+        }
+        var btns = document.createElement('div');
+        btns.className = 'hb-draft-btns';
         var pill = document.createElement('span');
         pill.className = 'hb-done-pill';
         pill.textContent = '✓ ' + S.confirmed;
         btns.appendChild(pill);
-        if (res.can_undo !== false && res.change_id !== undefined && res.change_id !== null) {
-          var undo = document.createElement('button');
-          undo.type = 'button';
-          undo.className = 'hb-undo';
-          undo.textContent = '↩ ' + S.undo;
-          undo.addEventListener('click', function () {
-            if (busy || undo.disabled) return;
-            undo.disabled = true;
-            undo.innerHTML = '';
-            var spin = document.createElement('span');
-            spin.className = 'hb-spin';
-            undo.appendChild(spin);
-            undo.appendChild(document.createTextNode(S.busy));
-            runBusy(async function () {
-              var ures = await postJson('/dashboard/help-bot/changes/' + encodeURIComponent(String(res.change_id)) + '/undo', {});
-              undo.remove();
-              pill.textContent = '✓ ' + S.undone;
-              addBot((ures.reply || '').trim() || S.undone, null);
-            }, null).then(function () {
-              if (undo.isConnected) {
-                undo.disabled = false;
-                undo.textContent = '↩ ' + S.undo;
-              }
-            });
-          });
-          btns.appendChild(undo);
-        }
-        addBot((res.reply || '').trim() || S.confirmed, null);
-      }, null).then(function () {
-        if (haan.isConnected) setBtnBusy(false, S.haan);
-      });
-    });
-
-    nahi.addEventListener('click', function () {
-      if (busy || nahi.disabled) return;
-      // Nahi = kuch apply nahi hua, draft yahin band.
-      note.remove();
-      btns.remove();
-      var state = document.createElement('div');
-      state.className = 'hb-state-text';
-      state.textContent = S.rejected;
-      card.appendChild(state);
-      addBot(S.rejected, null);
-    });
-
-    return card;
+        btns.appendChild(makeUndo(last.change_id !== undefined && last.change_id !== null ? last.change_id : last.id, pill));
+        card.appendChild(btns);
+        col.appendChild(card);
+      }
+      var pending = state.pending_draft || null;
+      if (pending) {
+        restored = true;
+        addBot(S.restored_draft, pending, state.warnings || pending.warnings || null, pending.source_text || '');
+      }
+      scrollEnd();
+    } catch (e) {
+      if (gen !== generation || sessionExpired) return;
+      // State na mile to chat phir bhi chalegi; dot sach bolega.
+      setStatus('off');
+    }
   }
 
   // Q&A — sawaal tap, jawab chat me (list se hu-bahu).
@@ -662,14 +1158,13 @@
     loading.textContent = S.qa_loading;
     qaList.appendChild(loading);
     try {
-      var res = await fetch('/dashboard/help-bot/qa');
-      var body = {};
-      try { body = await res.json(); } catch (e) { body = {}; }
-      if (!res.ok || body.ok === false) throw new Error(errorOf(body, res.status));
-      var data = unwrap(body);
+      var data = await getJson('/dashboard/help-bot/qa?language=' + encodeURIComponent(LANG));
       qaItems = Array.isArray(data.items) ? data.items : [];
+      setStatus('on');
       renderQa();
     } catch (e) {
+      if (sessionExpired) return;
+      setStatus('off');
       qaList.innerHTML = '';
       var err = document.createElement('div');
       err.className = 'hb-qa-hint';
@@ -699,17 +1194,21 @@
       var row = document.createElement('button');
       row.type = 'button';
       row.className = 'hb-qa-row';
-      row.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
+      var icon = document.createElement('span');
+      icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>';
+      row.appendChild(icon);
       var q = document.createElement('span');
       q.textContent = item.q || '';
       row.appendChild(q);
-      row.innerHTML += '<svg class="hb-chev" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+      var chev = document.createElement('span');
+      chev.innerHTML = '<svg class="hb-chev" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+      row.appendChild(chev);
       row.addEventListener('click', function () {
         qaPanel.hidden = true;
         qaBtn.classList.remove('on');
         qaBtn.setAttribute('aria-expanded', 'false');
         addOwner(item.q || '', null);
-        addBot(item.a || '', null);
+        addBot((item.a || '').trim() || S.empty_reply, null);
       });
       qaList.appendChild(row);
     });
@@ -722,7 +1221,7 @@
     if (open && qaItems === null) loadQa();
   });
 
-  // Photo preview + honest caption note.
+  // Photo/PDF preview + honest caption note.
   function clearPhoto(revoke) {
     photoFile = null;
     if (revoke && photoUrl) URL.revokeObjectURL(photoUrl);
@@ -732,6 +1231,9 @@
     input.placeholder = S.input_ph;
     updateSendState();
   }
+  document.getElementById('hb-attach').addEventListener('click', function () {
+    if (!sessionExpired) fileInput.click();
+  });
   fileInput.addEventListener('change', function () {
     var file = fileInput.files && fileInput.files[0];
     if (!file) return;
@@ -776,7 +1278,6 @@
     input.style.height = Math.min(input.scrollHeight, 120) + 'px';
   }
   input.addEventListener('input', function () { autoGrow(); updateSendState(); });
-  updateSendState();
   input.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -786,24 +1287,56 @@
 
   form.addEventListener('submit', function (e) {
     e.preventDefault();
-    if (busy) return;
+    if (busy || sessionExpired) return;
     if (photoFile) sendPhoto();
     else sendText(input.value);
   });
 
-  document.getElementById('hb-new').addEventListener('click', function () {
-    if (busy) return;
+  // Nayi baat: pehle confirm popup, galti se tap par chat
+  // gayab nahi hogi.
+  var modalBack = document.getElementById('hb-modal-back');
+  var modalCancel = document.getElementById('hb-modal-cancel');
+  var modalYes = document.getElementById('hb-modal-yes');
+  function closeModal() {
+    modalBack.hidden = true;
+    document.getElementById('hb-new').focus();
+  }
+  function clearChat() {
+    generation += 1;
     box.innerHTML = '';
     started = false;
+    restored = false;
     hideFail();
     clearPhoto(true);
     input.value = '';
     autoGrow();
+    updateSendState();
     showWelcome();
+  }
+  document.getElementById('hb-new').addEventListener('click', function () {
+    if (busy || sessionExpired) return;
+    if (!started && !restored) { clearChat(); return; }
+    modalBack.hidden = false;
+    modalCancel.focus();
+  });
+  modalCancel.addEventListener('click', closeModal);
+  modalYes.addEventListener('click', function () {
+    modalBack.hidden = true;
+    clearChat();
+  });
+  modalBack.addEventListener('click', function (e) {
+    if (e.target === modalBack) closeModal();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !modalBack.hidden) closeModal();
   });
 
+  // Page khulte hi keyboard nahi khulega — focus owner ke
+  // tap par hi jayega.
   showWelcome();
-  input.focus();
+  updateSendState();
+  setStatus(navigator.onLine === false ? 'off' : 'checking');
+  loadState();
 })();
 </script>
 {% endblock %}

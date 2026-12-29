@@ -35,10 +35,12 @@ export type ApiErrorCode =
 export class ApiError extends Error {
   code: ApiErrorCode;
   status: number;
-  constructor(code: ApiErrorCode, message: string, status: number) {
+  retry_after_seconds?: number;
+  constructor(code: ApiErrorCode, message: string, status: number, retryAfter?: number) {
     super(message);
     this.code = code;
     this.status = status;
+    this.retry_after_seconds = retryAfter;
   }
 }
 
@@ -191,26 +193,42 @@ async function parseBody(res: Response): Promise<Json> {
 }
 
 function toApiError(status: number, body: Json): ApiError {
-  const err = (body.error ?? {}) as { code?: string; message?: string };
+  const err = (body.error ?? {}) as {
+    code?: string; message?: string;
+    retry_after?: number; retry_after_seconds?: number;
+  };
   const code = (err.code ?? 'server_error') as ApiErrorCode;
-  return new ApiError(code, err.message ?? 'Something went wrong. Please try again.', status);
+  return new ApiError(
+    code,
+    err.message ?? 'Something went wrong. Please try again.',
+    status,
+    err.retry_after_seconds ?? err.retry_after,
+  );
 }
 
 async function rawRequest(
   path: string,
-  init: { method?: string; body?: unknown; token?: string | null } = {},
+  init: {
+    method?: string; body?: unknown; token?: string | null;
+    headers?: Record<string, string>; signal?: AbortSignal;
+  } = {},
 ): Promise<Json> {
   let res: Response;
   // Har request par timeout (audit 14) — Render cold start par
   // screen/button hamesha atke nahi; 45s ke baad saaf error.
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 45000);
+  if (init.signal) {
+    if (init.signal.aborted) ctrl.abort();
+    else init.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+  }
   try {
     res = await fetch(`${MOBILE_API}${path}`, {
       method: init.method ?? 'GET',
       headers: {
         'Content-Type': 'application/json',
         ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
+        ...(init.headers ?? {}),
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       signal: ctrl.signal,
@@ -275,7 +293,10 @@ export async function refreshTokens(): Promise<TokenPair> {
 // refresh karke wahi request dobara chalao.
 export async function apiRequest<T>(
   path: string,
-  init: { method?: string; body?: unknown } = {},
+  init: {
+    method?: string; body?: unknown;
+    headers?: Record<string, string>; signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const token = await getAccess();
   try {
@@ -329,6 +350,7 @@ export async function apiUpload<T>(
   path: string,
   makeForm: () => FormData | Promise<FormData>,
   timeoutMs = 60000,
+  opts?: { idempotencyKey?: string; signal?: AbortSignal },
 ): Promise<T> {
   const send = async (token: string | null): Promise<Json> => {
     const form = await makeForm();
@@ -340,6 +362,13 @@ export async function apiUpload<T>(
       xhr.timeout = timeoutMs;
       xhr.open('POST', `${MOBILE_API}${path}`);
       if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+      if (opts?.idempotencyKey) {
+        xhr.setRequestHeader('X-Idempotency-Key', opts.idempotencyKey);
+      }
+      if (opts?.signal) {
+        if (opts.signal.aborted) xhr.abort();
+        else opts.signal.addEventListener('abort', () => xhr.abort(), { once: true });
+      }
       xhr.onload = () => {
         let body: Json = {};
         try {
@@ -634,6 +663,8 @@ export interface HelpBotDraft {
   title: string;
   changes: HelpBotChange[];
   status?: string;
+  warnings?: string[];
+  expires_at?: string;
   // Backend contract (audit-fix): draft card me ye bhi dikhenge —
   // hatne wali services, profile/audience badlav, FAQ jawab.
   removed_services?: (string | { name?: string })[];
@@ -644,10 +675,23 @@ export interface HelpBotDraft {
 
 export interface HelpBotReply {
   reply: string;
-  kind: 'answer' | 'draft' | 'clarify' | 'unsupported';
+  kind: 'answer' | 'draft' | 'clarify' | 'unsupported' | 'rejected';
   draft: HelpBotDraft | null;
   transcript?: string;
+  warnings?: string[];
+  change_id?: number | string;
+  can_undo?: boolean;
 }
+
+export interface HelpBotCallOpts {
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}
+
+const hbHeaders = (opts?: HelpBotCallOpts): Record<string, string> =>
+  opts?.idempotencyKey
+    ? { 'X-Idempotency-Key': opts.idempotencyKey }
+    : {};
 
 export interface HelpBotQaItem {
   q: string;
@@ -773,10 +817,23 @@ export const api = {
   helpBotQa: (language: string) =>
     apiRequest<{ items: HelpBotQaItem[] }>(
       `/help-bot/qa?language=${encodeURIComponent(language)}`),
-  helpBotMessage: (text: string, language: string) =>
+  helpBotState: (language: string, opts?: HelpBotCallOpts) =>
+    apiRequest<{
+      pending_draft: HelpBotDraft | null;
+      last_change: {
+        id: number | string; title?: string; can_undo?: boolean;
+        changes?: HelpBotChange[];
+      } | null;
+    }>(`/help-bot/state?language=${encodeURIComponent(language)}`, {
+      headers: hbHeaders(opts),
+      signal: opts?.signal,
+    }),
+  helpBotMessage: (text: string, language: string, opts?: HelpBotCallOpts) =>
     apiRequest<HelpBotReply>('/help-bot/message', {
       method: 'POST',
       body: { text, language },
+      headers: hbHeaders(opts),
+      signal: opts?.signal,
     }),
   // Voice/photo multipart XHR wale upload raste se (Blob copy nahi,
   // asal bytes jate hain — logo wala sabak). File field ka naam
@@ -807,6 +864,7 @@ export const api = {
     file: { uri: string; name: string; mimeType?: string | null },
     caption: string,
     language: string,
+    opts?: HelpBotCallOpts,
   ) =>
     apiUpload<HelpBotReply>('/help-bot/photo', async () => {
       const form = new FormData();
@@ -815,13 +873,14 @@ export const api = {
       form.append('caption', caption);
       form.append('language', language);
       return form;
-    }),
+    }, 60000, opts),
   // PDF attachment: text server par nikalta hai, draft banta hai,
   // Haan dabane par hi apply hota hai.
   helpBotPdf: (
     file: { uri: string; name: string; mimeType?: string | null },
     caption: string,
     language: string,
+    opts?: HelpBotCallOpts,
   ) =>
     apiUpload<HelpBotReply>('/help-bot/pdf', async () => {
       const form = new FormData();
@@ -829,15 +888,35 @@ export const api = {
       form.append('caption', caption);
       form.append('language', language);
       return form;
-    }),
-  helpBotDraftConfirm: (draftId: number | string, language: string) =>
-    apiRequest<{ reply: string; change_id: number | string; can_undo: boolean }>(
+    }, 60000, opts),
+  helpBotDraftConfirm: (
+    draftId: number | string, language: string, opts?: HelpBotCallOpts,
+  ) =>
+    apiRequest<HelpBotReply>(
       `/help-bot/drafts/${encodeURIComponent(String(draftId))}/confirm`,
-      { method: 'POST', body: { language } },
+      {
+        method: 'POST', body: { language },
+        headers: hbHeaders(opts), signal: opts?.signal,
+      },
     ),
-  helpBotChangeUndo: (changeId: number | string, language: string) =>
-    apiRequest<{ reply: string }>(
+  helpBotDraftReject: (
+    draftId: number | string, language: string, opts?: HelpBotCallOpts,
+  ) =>
+    apiRequest<HelpBotReply>(
+      `/help-bot/drafts/${encodeURIComponent(String(draftId))}/reject`,
+      {
+        method: 'POST', body: { language },
+        headers: hbHeaders(opts), signal: opts?.signal,
+      },
+    ),
+  helpBotChangeUndo: (
+    changeId: number | string, language: string, opts?: HelpBotCallOpts,
+  ) =>
+    apiRequest<HelpBotReply>(
       `/help-bot/changes/${encodeURIComponent(String(changeId))}/undo`,
-      { method: 'POST', body: { language } },
+      {
+        method: 'POST', body: { language },
+        headers: hbHeaders(opts), signal: opts?.signal,
+      },
     ),
 };

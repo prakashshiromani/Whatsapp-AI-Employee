@@ -820,18 +820,36 @@ function Shell() {
         api.notifications(30, pageParam),
       initialPageParam: 0,
       getNextPageParam: (last) =>
-        last.has_more ? last.offset + last.items.length : undefined,
+        last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
     });
     void queryClient.prefetchQuery({ queryKey: queryKeys.home, queryFn: api.home });
-    void queryClient.prefetchQuery({
+    // Bookings/Approvals/Leads screens useInfiniteQuery hain —
+    // prefetch bhi infinite shape me hi hoga. Plain prefetchQuery
+    // same key ke neeche non-infinite data daal deta tha, phir
+    // screen khulte hi pages undefined par crash (29 Dec).
+    void queryClient.prefetchInfiniteQuery({
       queryKey: queryKeys.bookings(todayInTz(business?.timezone)),
-      queryFn: () => api.bookings(),
+      queryFn: ({ pageParam }: { pageParam: number }) =>
+        api.bookings(todayInTz(business?.timezone), undefined, 50, pageParam),
+      initialPageParam: 0,
+      getNextPageParam: (last) =>
+        last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
     });
-    void queryClient.prefetchQuery({
+    void queryClient.prefetchInfiniteQuery({
       queryKey: queryKeys.approvals,
-      queryFn: () => api.approvals(),
+      queryFn: ({ pageParam }: { pageParam: number }) =>
+        api.approvals(50, pageParam),
+      initialPageParam: 0,
+      getNextPageParam: (last) =>
+        last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
     });
-    void queryClient.prefetchQuery({ queryKey: queryKeys.leads, queryFn: () => api.leads() });
+    void queryClient.prefetchInfiniteQuery({
+      queryKey: queryKeys.leads,
+      queryFn: ({ pageParam }: { pageParam: number }) => api.leads(50, pageParam),
+      initialPageParam: 0,
+      getNextPageParam: (last) =>
+        last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
+    });
   }, []);
   // Naya notification aaye to uske type ki awaaz — refetch par naye
   // id ka pata lagakar, purane par dobara kabhi nahi. Pehli list

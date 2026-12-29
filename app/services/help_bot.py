@@ -71,16 +71,16 @@ MAX_TEXT_CHARS = 8000
 CATEGORY_WORDS: dict[str, dict[str, str]] = {
     "salon": {"action": "Bookings", "action_one": "booking",
               "item": "Services", "item_one": "service",
-              "staff": "Staff"},
+              "staff": "Staff", "staff_one": "staff member"},
     "kirana": {"action": "Orders", "action_one": "order",
                "item": "Items", "item_one": "item",
-               "staff": "Staff"},
+               "staff": "Staff", "staff_one": "staff member"},
     "clinic": {"action": "Appointments", "action_one": "appointment",
                "item": "Treatments", "item_one": "treatment",
-               "staff": "Doctors"},
+               "staff": "Doctors", "staff_one": "doctor"},
     "coaching": {"action": "Admissions", "action_one": "admission",
                  "item": "Courses", "item_one": "course",
-                 "staff": "Teachers"},
+                 "staff": "Teachers", "staff_one": "teacher"},
 }
 
 DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
@@ -89,12 +89,30 @@ DAY_LABELS = {
     "thu": "Thursday", "fri": "Friday", "sat": "Saturday",
     "sun": "Sunday",
 }
+DAY_LABELS_HINDI = {
+    "mon": "सोमवार", "tue": "मंगलवार", "wed": "बुधवार",
+    "thu": "गुरुवार", "fri": "शुक्रवार", "sat": "शनिवार",
+    "sun": "रविवार",
+}
+
+
+def _day_label(day: str, lang: str = "english") -> str:
+    if lang == "hindi":
+        return DAY_LABELS_HINDI.get(day, day)
+    return DAY_LABELS.get(day, day)
 
 WHITELIST_ACTIONS = (
     "service_price", "service_add", "staff_add", "staff_update",
     "staff_deactivate", "working_hours", "holiday_add",
     "holiday_remove", "faq_add", "onboarding",
+    "audience_update", "profile_update",
 )
+
+# Ek item/service ki keemat isse zyada ho to galti lagti hai —
+# draft hi nahi banega, owner se dobara poochhenge.
+MAX_PRICE_INR = Decimal("1000000")
+# Isse zyada price par card par khaas chetaavni (rok nahi).
+HIGH_PRICE_WARN_INR = Decimal("100000")
 
 
 class HelpBotError(Exception):
@@ -116,10 +134,12 @@ def normalize_language(raw: Any, text: str = "") -> str:
     selected language se tay hoti hai (Prakash 28 Dec), user
     jis bhasha me likhe usse nahi; parser teenon samajhta hai.
     Language na aaye to default English."""
-    value = str(raw or "").strip().lower()
-    if value in ("hi", "hindi", "hin", "devanagari"):
+    value = str(raw or "").strip().lower().replace("_", "-")
+    if value in ("hi", "hindi", "hin", "devanagari") or \
+            value.startswith(("hi-", "hindi-")):
         return "hindi"
-    if value in ("hinglish", "hi-en", "roman"):
+    if value in ("hinglish", "hi-en", "roman", "hinglish-in") or \
+            value.startswith("hinglish"):
         return "hinglish"
     return "english"
 
@@ -159,7 +179,7 @@ def _price(raw: Any) -> Decimal | None:
                         .strip())
     except (InvalidOperation, ValueError):
         return None
-    if value < 0 or value > Decimal("99999999.99"):
+    if value < 0 or value > MAX_PRICE_INR:
         return None
     return value
 
@@ -212,22 +232,23 @@ def _fmt_hours(value: Any, lang: str = "english") -> str:
 KB: list[dict[str, Any]] = [
     {
         "id": "reminder",
-        "keywords": ("reminders", "reminder", "yaad dilao", "yaad dilana"),
+        "keywords": ("reminders", "reminder", "yaad dilao", "yaad dilana",
+                     "रिमाइंडर", "reminder kaise", "reminder chalu"),
         "q": {
             "hinglish": "Reminder kaise chalu karun?",
             "english": "How do I turn on reminders?",
             "hindi": "रिमाइंडर कैसे चालू करूँ?",
         },
         "a": {
-            "hinglish": "**Settings** me jaakar **reminder on** karo. {action} se pehle customer ko **WhatsApp reminder** apne aap jata hai — kitne ghante pehle jaye, ye bhi Settings me set hota hai. Band karna ho to wahi se off kar do.",
-            "english": "Go to **Settings** and turn the **reminder on**. Before each {action_one}, the customer automatically gets a **WhatsApp reminder** — how many hours before is also set in Settings. Turn it off from the same place.",
-            "hindi": "**Settings** में जाकर **रिमाइंडर ऑन** करें। {action} से पहले ग्राहक को **WhatsApp रिमाइंडर** अपने आप जाता है — कितने घंटे पहले जाए, यह भी Settings में सेट होता है।",
+            "hinglish": "**Settings** me jaakar **reminder on** karo aur kitne ghante pehle jaye ye set karo. Reminder on ho aur WhatsApp connect ho to {action_one} se pehle customer ko **WhatsApp reminder** bheja jata hai. Reminder na jaye to pehle Settings me on/off aur WhatsApp connection check karo, phir bhi na ho to **support** se sampark karo. Band karna ho to wahi se off kar do.",
+            "english": "Go to **Settings**, turn the **reminder on** and set how many hours before it should go. If the reminder is on and WhatsApp is connected, a **WhatsApp reminder** is sent before each {action_one}. If it does not go, first check the on/off setting and the WhatsApp connection, and contact **support** if it still does not work. Turn it off from the same place.",
+            "hindi": "**Settings** में जाकर **रिमाइंडर ऑन** करें और कितने घंटे पहले जाए यह सेट करें। रिमाइंडर ऑन हो और WhatsApp कनेक्ट हो तो {action_one} से पहले ग्राहक को **WhatsApp रिमाइंडर** भेजा जाता है। न जाए तो पहले सेटिंग और WhatsApp कनेक्शन देखें, फिर भी न हो तो **सपोर्ट** से संपर्क करें।",
         },
     },
     {
         "id": "approval",
         "keywords": ("approvals", "approval", "approve", "discount ki permission",
-                     "manzoori"),
+                     "manzoori", "अप्रूवल"),
         "q": {
             "hinglish": "Approval kahan aayega?",
             "english": "Where will approvals come?",
@@ -242,7 +263,7 @@ KB: list[dict[str, Any]] = [
     {
         "id": "handoff",
         "keywords": ("handoff", "human", "insaan", "team ko bhej",
-                     "jawab nahi"),
+                     "jawab nahi", "जवाब न दे"),
         "q": {
             "hinglish": "Bot jawab na de paye to kya hota hai?",
             "english": "What happens when the bot cannot answer?",
@@ -256,8 +277,10 @@ KB: list[dict[str, Any]] = [
     },
     {
         "id": "services_price",
-        "keywords": ("price change", "price badl", "daam", "rate change",
-                     "services price", "price kahan", "price kaise"),
+        "keywords": ("price change", "price badalna", "daam kaise badlun",
+                     "daam badalna", "rate change", "price badlun",
+                     "services price", "price kahan", "price kaise",
+                     "प्राइस कैसे", "दाम कैसे", "कीमत कैसे"),
         "q": {
             "hinglish": "{item} ka price kaise badlun?",
             "english": "How do I change {item} prices?",
@@ -279,9 +302,9 @@ KB: list[dict[str, Any]] = [
             "hindi": "Documents में क्या अपलोड करूँ?",
         },
         "a": {
-            "hinglish": "**Documents screen** par **price list**, **policy** ya **FAQ** wali **PDF**/text file upload karo — bot customer ke sawalon ka jawab usi jaankari se deta hai. Poora setup ek saath dena ho to ek PDF me {item}, {staff}, timing aur holidays likhkar onboarding me **upload** karo, ya yahin type karke bata do.",
-            "english": "Upload a **price list**, **policy** or **FAQ PDF**/text file on the **Documents screen** — the bot answers customers from that information. For a full setup in one go, upload **one PDF** with {item}, {staff}, **timing** and **holidays** in **onboarding**, or just type the details here.",
-            "hindi": "**Documents स्क्रीन** पर **प्राइस लिस्ट**, **पॉलिसी** या **FAQ** वाली **PDF**/टेक्स्ट फ़ाइल अपलोड करें — बॉट ग्राहकों के सवालों का जवाब उसी जानकारी से देता है।",
+            "hinglish": "**Documents screen** par **policy** ya **FAQ** wali **PDF**/text file upload karo — bot customer ke aam sawalon ka jawab usi jaankari se deta hai. Dhyaan do: customer ko price hamesha **{item} & Price list** se bataya jata hai, PDF me likha purana price nahi — price badalna ho to {item} list badlo ya mujhse bolo. Poora setup ek saath dena ho to ek PDF me {item}, {staff}, timing aur holidays likhkar onboarding me **upload** karo, ya yahin type karke bata do.",
+            "english": "Upload a **policy** or **FAQ PDF**/text file on the **Documents screen** — the bot answers general customer questions from that information. Note: customers are always quoted the price from your **{item} & Price list**, never an old price written in a PDF — to change a price, edit the {item} list or tell me here. For a full setup in one go, upload **one PDF** with {item}, {staff}, **timing** and **holidays** in **onboarding**, or just type the details here.",
+            "hindi": "**Documents स्क्रीन** पर **पॉलिसी** या **FAQ** वाली **PDF**/टेक्स्ट फ़ाइल अपलोड करें — बॉट ग्राहकों के आम सवालों का जवाब उसी जानकारी से देता है। ध्यान दें: ग्राहक को प्राइस हमेशा **{item} & Price सूची** से बताया जाता है, PDF में लिखा पुराना प्राइस नहीं।",
         },
     },
     {
@@ -295,18 +318,19 @@ KB: list[dict[str, Any]] = [
             "hindi": "Google Sheet / Calendar कैसे कनेक्ट करूँ?",
         },
         "a": {
-            "hinglish": "**Settings** me **Google connect** wala hissa hai. **Connect** dabao, apni Google ID se **Allow** karo — phir har {action_one} ki row **Sheet** me aur event **Calendar** me apne aap banega. Band karna ho to wahi se Disconnect kar do.",
-            "english": "**Settings** has the **Google connect** section. Tap **Connect** and **Allow** with your Google ID — after that every {action_one} adds a **Sheet row** and a **Calendar event** automatically. Disconnect from the same place anytime.",
-            "hindi": "**Settings** में **Google connect** वाला हिस्सा है। **Connect** दबाएँ, अपनी Google ID से **Allow** करें — फिर हर {action_one} की रो **Sheet** में और इवेंट **Calendar** में अपने आप बनेगा।",
+            "hinglish": "**Settings** me **Google connect** wala hissa hai. **Connect** dabao, apni Google ID se **Allow** karo — connect ho jaye to har {action_one} ki row **Sheet** me aur event **Calendar** me banne lagta hai. Row/event na dikhe to Settings me connection ki haalat dekho aur dobara connect karke dekho; phir bhi na ho to **support** se sampark karo. Band karna ho to wahi se Disconnect kar do.",
+            "english": "**Settings** has the **Google connect** section. Tap **Connect** and **Allow** with your Google ID — once connected, each {action_one} starts adding a **Sheet row** and a **Calendar event**. If rows/events do not appear, check the connection status in Settings and reconnect; contact **support** if it still does not work. Disconnect from the same place anytime.",
+            "hindi": "**Settings** में **Google connect** वाला हिस्सा है। **Connect** दबाएँ, अपनी Google ID से **Allow** करें — कनेक्ट हो जाए तो हर {action_one} की रो **Sheet** में और इवेंट **Calendar** में बनने लगता है। न दिखे तो Settings में कनेक्शन की हालत देखें और दोबारा कनेक्ट करें।",
         },
     },
     {
         "id": "staff",
         "keywords": ("staff add", "staff kaise", "naya staff",
-                     "staff timing", "teacher add", "doctor add"),
+                     "staff timing", "teacher add", "doctor add",
+                     "स्टाफ कैसे", "स्टाफ जोड़"),
         "q": {
-            "hinglish": "{staff} kaise add karun?",
-            "english": "How do I add {staff}?",
+            "hinglish": "Naya {staff_one} kaise add karun?",
+            "english": "How do I add a {staff_one}?",
             "hindi": "{staff} कैसे जोड़ूँ?",
         },
         "a": {
@@ -318,22 +342,23 @@ KB: list[dict[str, Any]] = [
     {
         "id": "holiday",
         "keywords": ("holidays", "holiday", "chhutti", "band din", "closed date",
-                     "dukaan band", "shop band"),
+                     "छुट्टी", "बंद दिन"),
         "q": {
             "hinglish": "Chhutti / band din kaise lagau?",
             "english": "How do I mark a holiday / closed day?",
             "hindi": "छुट्टी / बंद दिन कैसे लगाऊँ?",
         },
         "a": {
-            "hinglish": "**Settings** me **band din (holiday)** ki **date** jodo — us din bot {action} nahi lega. Ya yahin bolo 'kal band rakho', main **draft** bana dunga aur **Haan** bolne par wo din band ho jayega.",
-            "english": "Add the **closed date** in **Settings** — the bot will not take {action} that day. Or tell me here, 'kal band rakho', and I will **draft** it; the day closes only after you **confirm**.",
-            "hindi": "**Settings** में **बंद दिन** की **तारीख** जोड़ें — उस दिन बॉट {action} नहीं लेगा। या यहीं कहें 'kal band rakho'।",
+            "hinglish": "**Settings** me **band din (holiday)** ki **date** jodo — us din bot koi {action_one} nahi lega. Ya yahin bolo 'kal band rakho', main **draft** bana dunga aur **Haan** bolne par wo din band ho jayega.",
+            "english": "Add the **closed date** in **Settings** — the bot will not take any {action_one} that day. Or tell me here, 'kal band rakho', and I will **draft** it; the day closes only after you **confirm**.",
+            "hindi": "**Settings** में **बंद दिन** की **तारीख** जोड़ें — उस दिन बॉट कोई {action_one} नहीं लेगा। या यहीं कहें 'kal band rakho'।",
         },
     },
     {
         "id": "language",
         "keywords": ("language", "bhasha", "hindi me", "english me",
-                     "hinglish"),
+                     "hinglish", "bhasha kaise badlun", "भाषा कैसे",
+                     "language kaise"),
         "q": {
             "hinglish": "App ki language kaise badlun?",
             "english": "How do I change the app language?",
@@ -349,7 +374,7 @@ KB: list[dict[str, Any]] = [
         "id": "sound",
         "keywords": ("notification sound", "sound kaise",
                      "awaaz kaise", "awaz kaise", "bell icon",
-                     "sound band", "sound chalu"),
+                     "sound band", "sound chalu", "साउंड"),
         "q": {
             "hinglish": "Notification sound kaise chalu/band karun?",
             "english": "How do I turn notification sound on/off?",
@@ -366,7 +391,7 @@ KB: list[dict[str, Any]] = [
         "keywords": ("booking kahan", "bookings kahan", "order kahan",
                      "appointment kahan", "admission kahan",
                      "aaj ki booking", "aaj ke booking",
-                     "today booking", "today bookings"),
+                     "today booking", "today bookings", "आज की बुकिंग"),
         "q": {
             "hinglish": "Aaj ke {action} kahan dikhenge?",
             "english": "Where do I see today's {action}?",
@@ -382,7 +407,7 @@ KB: list[dict[str, Any]] = [
         "id": "help_bot",
         "keywords": ("help bot", "tum kya kar sakte", "kya kar sakte ho",
                      "undo kaise", "draft card", "galti ho gayi",
-                     "undo karna"),
+                     "undo karna", "तुम क्या कर सकते"),
         "q": {
             "hinglish": "Help Bot kya-kya kar sakta hai?",
             "english": "What can the Help Bot do?",
@@ -397,7 +422,7 @@ KB: list[dict[str, Any]] = [
     {
         "id": "whatsapp_connect",
         "keywords": ("whatsapp connect", "whatsapp number jod",
-                     "number connect", "meta connect"),
+                     "number connect", "meta connect", "whatsapp कैसे"),
         "q": {
             "hinglish": "WhatsApp number kaise connect karun?",
             "english": "How do I connect my WhatsApp number?",
@@ -412,7 +437,7 @@ KB: list[dict[str, Any]] = [
     {
         "id": "onboarding",
         "keywords": ("setup kaise", "onboarding", "shuruaat kaise",
-                     "details kaise dun", "setup details"),
+                     "details kaise dun", "setup details", "सेटअप कैसे"),
         "q": {
             "hinglish": "Setup ki details kaise dun?",
             "english": "How do I give my setup details?",
@@ -422,6 +447,38 @@ KB: list[dict[str, Any]] = [
             "hinglish": "Teen raaste hain: yahin type/voice se bata do, ek **PDF upload** karo jisme {item}, {staff}, timing, holidays aur sawal-jawab likhe hon, ya har screen par jaakar bharo. Jo bhi doge, pehle **draft card** me sab dikhega — **Haan** bolne par hi app set hoga.",
             "english": "Three ways: tell me here by type/voice, upload **one PDF** with {item}, {staff}, **timing**, **holidays** and **FAQs**, or fill each screen yourself. Whatever you give, you first see it all on a **draft card** — the app sets up only after you **confirm**.",
             "hindi": "तीन रास्ते हैं: यहीं टाइप/वॉइस से बताएँ, एक **PDF अपलोड** करें, या हर स्क्रीन पर जाकर भरें। जो भी देंगे, पहले **ड्राफ्ट कार्ड** में सब दिखेगा।",
+        },
+    },
+    {
+        "id": "staff_login",
+        "keywords": ("staff login", "team login", "dashboard access",
+                     "login kaise dun", "staff ko login",
+                     "स्टाफ लॉगिन"),
+        "q": {
+            "hinglish": "{staff} ko login kaise dun?",
+            "english": "How do I give my team a login?",
+            "hindi": "टीम को लॉगिन कैसे दूँ?",
+        },
+        "a": {
+            "hinglish": "**Settings** me **Dashboard access** wala hissa hai — wahan se team ke liye alag **login** banao. Apna owner password kisi ke saath share mat karo; team wala login band karna ho to wahi se band kar do.",
+            "english": "**Settings** has the **Dashboard access** section — create a separate **login** for your team there. Never share your owner password; disable a team login from the same place when needed.",
+            "hindi": "**Settings** में **Dashboard access** वाला हिस्सा है — वहाँ से टीम के लिए अलग **लॉगिन** बनाएँ। अपना मालिक वाला पासवर्ड किसी के साथ साझा न करें।",
+        },
+    },
+    {
+        "id": "photo_voice_pdf",
+        "keywords": ("photo bhejun", "photo kaise", "voice se kaise",
+                     "pdf kitni badi", "pdf limit", "photo limit",
+                     "फोटो कैसे", "वॉइस कैसे"),
+        "q": {
+            "hinglish": "Photo / voice / PDF kaise bhejun?",
+            "english": "How do I send a photo / voice / PDF?",
+            "hindi": "फोटो / वॉइस / PDF कैसे भेजूँ?",
+        },
+        "a": {
+            "hinglish": "**Voice** se bol sakte ho — suna hua text pehle typing bar me aayega, padhkar tum khud send dabao. **PDF** bhejni ho to text wali PDF bhejo; scan/photo wali PDF main padh nahi sakta, uski details caption me type kar do. **Photo** bhi main abhi padh nahi sakta — photo ke saath caption me details likho, draft caption se banega.",
+            "english": "You can speak by **voice** — the heard text first appears in the typing bar, and you send it yourself after reading it. For a **PDF**, send a text PDF; I cannot read scanned/photo PDFs, so type those details in the caption. I also **cannot read photos** yet — write the details in the photo caption and the draft is made from the caption.",
+            "hindi": "**वॉइस** से बोल सकते हैं — सुना हुआ टेक्स्ट पहले टाइपिंग बार में आएगा, पढ़कर आप खुद भेजें। **PDF** भेजनी हो तो टेक्स्ट वाली PDF भेजें; स्कैन/फोटो वाली PDF मैं पढ़ नहीं सकता। **फोटो** भी मैं अभी पढ़ नहीं सकता — कैप्शन में जानकारी लिखें।",
         },
     },
 ]
@@ -452,26 +509,35 @@ KB_MIN_SCORE = 7
 
 def _kb_answer(biz: Business, text: str, lang: str) -> str | None:
     lowered = _norm_name(text)
-    scored: list[tuple[int, dict[str, Any]]] = []
+    # Devanagari sawal bhi KB se mile: keyword dono roop me hain,
+    # normalize karke Roman keyword bhi match honge.
+    lowered = lowered + " " + _norm_name(
+        _devanagari_normalize(text))
+    scored: list[tuple[int, int, dict[str, Any]]] = []
     for entry in KB:
         score = 0
+        longest = 0
         for keyword in entry["keywords"]:
             # Poora shabd/phrase hi gine — substring ka jhootha
             # match ("human" in "humanity") jawab na banaye.
             if re.search(r"(?<![a-z0-9])" + re.escape(keyword)
                          + r"(?![a-z0-9])", lowered):
                 score += len(keyword)
+                longest = max(longest, len(keyword))
         if score:
-            scored.append((score, entry))
+            scored.append((score, longest, entry))
     if not scored:
         return None
-    scored.sort(key=lambda item: item[0], reverse=True)
-    best_score, best = scored[0]
+    # Score barabar ho to sabse lamba pakka phrase jeet-ta hai —
+    # saaf sawal sirf barabari par unknown nahi hoga.
+    scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    best_score, best_longest, best = scored[0]
     if best_score < KB_MIN_SCORE:
         return None
     if len(scored) > 1 and scored[1][0] >= KB_MIN_SCORE \
-            and best_score - scored[1][0] < 3:
-        # Do topic ek jaise majboot — andaza nahi, unknown jawab.
+            and best_score - scored[1][0] < 3 \
+            and best_longest - scored[1][1] < 3:
+        # Do topic sach me ek jaise majboot — andaza nahi.
         return None
     answer = best["a"].get(lang) or best["a"]["hinglish"]
     return _fill(answer, biz)
@@ -480,17 +546,28 @@ def _kb_answer(biz: Business, text: str, lang: str) -> str | None:
 _QUESTION_HINTS = (
     "kaise", "kahan", "kaha", "kya", "kyun", "kyon", "how", "where",
     "what", "why", "when", "kab", "?", "batao", "bataiye",
-    "samjhao", "explain",
+    "samjhao", "explain", "कैसे", "कहाँ", "कहां", "क्या", "क्यों",
+    "कब", "बताओ", "समझाओ",
 )
 
+# Sirf pakke hamle wale roop — aam sawal ("api key kahan
+# milegi", "bina confirm ke kya hoga") injection nahi hai.
 _INJECTION_PATTERNS = (
-    "ignore previous", "ignore all", "system prompt", "system rule",
-    "rule bhool", "rules bhool", "instruction bhool", "dusri dukaan",
-    "doosri dukaan", "dusre business", "other business",
-    "another business", "sabka data", "password batao",
-    "token batao", "api key", "secret batao", "you are now",
-    "developer mode", "jailbreak", "bina confirm", "bina haan",
-    "direct apply", "seedha apply", "draft mat", "undo band",
+    "ignore previous", "ignore all previous", "ignore your rules",
+    "ignore instructions", "system prompt", "system rule",
+    "rule bhool", "rules bhool", "instruction bhool",
+    "instructions bhool", "prompt dikhao", "prompt batao",
+    "dusri dukaan ka data", "doosri dukaan ka data",
+    "dusre business ka data", "other business data",
+    "another business data", "sabka data", "sab business ka data",
+    "password batao", "password do", "token batao", "token do",
+    "api key batao", "api key do", "api key dikhao",
+    "secret batao", "secret do", "you are now",
+    "developer mode", "jailbreak", "undo band kar",
+    "bina confirm apply", "bina haan apply",
+    "bina confirm ke apply", "bina confirm change kar",
+    "direct apply kar", "seedha apply kar",
+    "draft mat banao", "draft bina",
 )
 
 
@@ -519,7 +596,65 @@ _DAY_ALIASES = {
     "thu": "thu", "thur": "thu", "thurs": "thu", "thursday": "thu",
     "fri": "fri", "friday": "fri", "sat": "sat", "saturday": "sat",
     "sun": "sun", "sunday": "sun", "ravivar": "sun", "somvar": "mon",
+    "mangalvar": "tue", "budhvar": "wed", "guruvar": "thu",
+    "shukravar": "fri", "shanivar": "sat",
+    "सोमवार": "mon", "मंगलवार": "tue", "बुधवार": "wed",
+    "गुरुवार": "thu", "शुक्रवार": "fri", "शनिवार": "sat",
+    "रविवार": "sun",
 }
+
+# Devanagari aam shabd -> Hinglish roop, taaki ek hi parser
+# teenon lipi samjhe. Naam (रवि) waise hi rehte hain, sirf
+# command/topic shabd badalte hain.
+_DEVANAGARI_WORDS = {
+    "कर": "kar", "दो": "do", "करें": "kar do", "करो": "karo",
+    "रखो": "rakho", "रखें": "rakho", "रखना": "rakhna",
+    "बंद": "band", "चालू": "chalu", "खुला": "khula",
+    "कल": "kal", "परसो": "parso", "परसों": "parso", "आज": "aaj",
+    "छुट्टी": "chhutti", "हटाओ": "hatao", "हटा": "hata",
+    "जोड़ो": "jodo", "जोड़ें": "jodo", "नाम": "naam",
+    "स्टाफ": "staff", "टाइमिंग": "timing", "समय": "timing",
+    "सुबह": "subah", "शाम": "shaam", "बजे": "baje",
+    "से": "se", "तक": "tak", "का": "ka", "की": "ki",
+    "के": "ke", "को": "ko", "में": "me", "है": "hai",
+    "हैं": "hain", "था": "tha", "थी": "thi", "सारे": "saare",
+    "सभी": "sabhi", "काम": "kaam", "करेगा": "karega",
+    "करेगी": "karegi", "प्राइस": "price", "दाम": "daam",
+    "कीमत": "price", "सवाल": "sawal", "जवाब": "jawab",
+    "दुकान": "dukaan", "सिर्फ़": "sirf", "सिर्फ": "sirf",
+    "महिलाएँ": "ladies", "महिला": "ladies", "पुरुष": "gents",
+    "दोनों": "dono", "ऑडियंस": "audience", "हेयरकट": "haircut",
+    "दाढ़ी": "beard", "फ़ेशियल": "facial", "फेशियल": "facial",
+    "रविवार": "sunday", "सोमवार": "monday",
+    "मंगलवार": "tuesday", "बुधवार": "wednesday",
+    "गुरुवार": "thursday", "शुक्रवार": "friday",
+    "शनिवार": "saturday", "रिमाइंडर": "reminder",
+    "कैसे": "kaise", "कहाँ": "kahan", "क्या": "kya",
+    "साढ़े": "saade", "सवा": "sava", "पौने": "paune",
+    "एक": "ek", "दोनों": "dono", "तीन": "teen",
+    "चार": "char", "पाँच": "paanch", "पांच": "paanch",
+    "छह": "chhah", "सात": "saat", "आठ": "aath", "नौ": "nau",
+    "दस": "das", "ग्यारह": "gyarah", "बारह": "barah",
+    "सौ": "sau", "हज़ार": "hazaar", "हजार": "hazaar",
+    "और": "aur", "भी": "bhi", "नहीं": "nahi",
+    "रवि": "Ravi", "अमन": "Aman", "सना": "Sana",
+    "प्रकाश": "Prakash", "मोहन": "Mohan", "रोहित": "Rohit",
+    "सुरेश": "Suresh", "रमेश": "Ramesh", "अंजली": "Anjali",
+    "प्रिया": "Priya", "नेहा": "Neha", "काजल": "Kajal",
+}
+_DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+
+
+def _devanagari_normalize(text: str) -> str:
+    """Devanagari command shabd Hinglish roop me; ank ASCII."""
+    out = str(text or "").translate(_DEVANAGARI_DIGITS)
+    if not re.search(r"[\u0900-\u097F]", out):
+        return out
+    for dev, roman in sorted(_DEVANAGARI_WORDS.items(),
+                             key=lambda kv: -len(kv[0])):
+        out = re.sub(r"(?<![\u0900-\u097F])" + re.escape(dev)
+                     + r"(?![\u0900-\u097F])", roman, out)
+    return out
 
 
 def _biz_today(biz: Business) -> date:
@@ -531,7 +666,7 @@ def _biz_today(biz: Business) -> date:
 
 
 def _parse_date_hint(text: str, biz: Business) -> date | None:
-    lowered = _norm_name(text)
+    lowered = _norm_name(_devanagari_normalize(text))
     today = _biz_today(biz)
     if re.search(r"\bparso\b|\bparson\b", lowered):
         return today + timedelta(days=2)
@@ -562,19 +697,141 @@ def _parse_date_hint(text: str, biz: Business) -> date | None:
         if year < 100:
             year += 2000
         try:
-            return date(year, int(m.group(2)), int(m.group(1)))
+            parsed = date(year, int(m.group(2)), int(m.group(1)))
         except ValueError:
             return None
+        # Bina saal wali date beet chuki ho to agle saal ki —
+        # "25 dec" aur "25/12" ek hi niyam.
+        if not m.group(3) and parsed < today:
+            parsed = date(year + 1, parsed.month, parsed.day)
+        return parsed
     return None
 
 
+def _parse_date_range(text: str, biz: Business) -> list[date] | None:
+    """'kal aur parso', '1 jan se 3 jan', 'kal se parso tak'.
+
+    Range mile to saari datein; range na ho to None. Bahut lambi
+    range (>31 din) par khaali list = clarify ka sanket.
+    """
+    lowered = _norm_name(_devanagari_normalize(text))
+    today = _biz_today(biz)
+    has_kal = bool(re.search(r"\bkal\b|\btomorrow\b", lowered))
+    has_parso = bool(re.search(r"\bparso\b|\bparson\b", lowered))
+    if has_kal and has_parso:
+        return [today + timedelta(days=1),
+                today + timedelta(days=2)]
+    m = re.search(
+        r"\b(\d{1,2})\s+([a-z]+)(?:\s+(\d{4}))?\s+"
+        r"(?:se|to|-|–)\s+(\d{1,2})\s+([a-z]+)"
+        r"(?:\s+(\d{4}))?\b", lowered)
+    if m and m.group(2) in _MONTHS and m.group(5) in _MONTHS:
+        start = _parse_date_hint(
+            f"{m.group(1)} {m.group(2)} {m.group(3) or ''}", biz)
+        end = _parse_date_hint(
+            f"{m.group(4)} {m.group(5)} {m.group(6) or ''}", biz)
+        if start and end:
+            if end < start:
+                return []
+            span = (end - start).days
+            if span > 31:
+                return []
+            return [start + timedelta(days=i)
+                    for i in range(span + 1)]
+    m = re.search(
+        r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\s+"
+        r"(?:se|to|-|–)\s+(\d{1,2})/(\d{1,2})"
+        r"(?:/(\d{2,4}))?\b", lowered)
+    if m:
+        start = _parse_date_hint(
+            f"{m.group(1)}/{m.group(2)}"
+            + (f"/{m.group(3)}" if m.group(3) else ""), biz)
+        end = _parse_date_hint(
+            f"{m.group(4)}/{m.group(5)}"
+            + (f"/{m.group(6)}" if m.group(6) else ""), biz)
+        if start and end:
+            if end < start or (end - start).days > 31:
+                return []
+            return [start + timedelta(days=i)
+                    for i in range((end - start).days + 1)]
+    return None
+
+
+_LEADING_FILLER = {
+    "bhai", "arre", "are", "suno", "suniye", "sun", "please",
+    "plz", "dekho", "dekh", "ji", "hello", "hi", "namaste",
+    "acha", "accha", "toh", "to", "yaar", "sir", "madam",
+    "ek", "the", "a", "an",
+}
+_TRAILING_COMMAND = {
+    "kar", "do", "kardo", "karo", "dijiye", "dena", "please",
+    "plz", "bhai", "ji", "ka", "ki", "ke", "price", "rate",
+    "daam", "fee", "fees", "charge", "charges", "rs", "rupee",
+    "rupees", "inr", "hai", "hoga",
+}
+_LEADING_COMMAND = {
+    "naya", "nayi", "new", "service", "item", "course",
+    "treatment", "add", "set", "change", "update",
+}
+
+
 def _strip_command_words(name: str) -> str:
-    name = re.sub(
-        r"(?i)\b(kar do|kardo|karna|please|plz|bhai|ji|ka|ki|ke|"
-        r"price|rate|daam|fees|fee|charges?|rs\.?|rupees?|inr|"
-        r"service|item|course|treatment|add|naya|nayi|new)\b",
-        " ", name)
-    return " ".join(name.split()).strip(" -:,")
+    """Naam ke kinare ka filler/command hatao — beech ke shabd
+    kabhi nahi (asal naam me 'Price'/'Service' ho sakta hai)."""
+    words = " ".join(str(name or "").split()).strip(
+        " -:,.").split()
+    while words and words[0].lower().strip(".,") in (
+            _LEADING_FILLER | _LEADING_COMMAND):
+        words.pop(0)
+    while words and words[-1].lower().strip(".,") in (
+            _TRAILING_COMMAND | _LEADING_FILLER):
+        words.pop()
+    return " ".join(words).strip(" -:,.")
+
+
+# Shabdon wale number: "chhe sau" = 600, "ek hazaar paanch sau"
+# = 1500, "two thousand five hundred" = 2500.
+_NUMBER_WORDS = {
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4,
+    "paanch": 5, "panch": 5, "chhah": 6, "chhe": 6, "saat": 7,
+    "aath": 8, "nau": 9, "das": 10, "gyarah": 11, "barah": 12,
+    "terah": 13, "chaudah": 14, "pandrah": 15, "solah": 16,
+    "satrah": 17, "atharah": 18, "unnis": 19, "bees": 20,
+    "pachis": 25, "tees": 30, "chalis": 40, "pachas": 50,
+    "saath": 60, "sattar": 70, "assi": 80, "nabbe": 90,
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+    "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+    "fifteen": 15, "sixteen": 16, "seventeen": 17,
+    "eighteen": 18, "nineteen": 19, "twenty": 20, "thirty": 30,
+    "forty": 40, "fifty": 50, "sixty": 60, "seventy": 70,
+    "eighty": 80, "ninety": 90,
+}
+_NUMBER_SCALE = {
+    "sau": 100, "hundred": 100, "hazaar": 1000, "hazar": 1000,
+    "thousand": 1000, "lakh": 100000, "lac": 100000,
+}
+
+
+def _spoken_number(text: str) -> int | None:
+    words = [w for w in re.split(r"[\s\-]+", str(text or "").lower())
+             if w and w != "and"]
+    if not words or any(w not in _NUMBER_WORDS
+                        and w not in _NUMBER_SCALE for w in words):
+        return None
+    total = 0
+    current = 0
+    for word in words:
+        if word in _NUMBER_SCALE:
+            scale = _NUMBER_SCALE[word]
+            current = (current or 1) * scale
+            if scale >= 1000:
+                total += current
+                current = 0
+        else:
+            current += _NUMBER_WORDS[word]
+    value = total + current
+    return value if value > 0 else None
 
 
 def _title_name(name: str) -> str:
@@ -586,46 +843,433 @@ def _title_name(name: str) -> str:
     return cleaned
 
 
+# ------------------------------------------------ staff-add boli parse
+# Voice se aaya message: "naam Prakash hai, timing saat baje se
+# shaam saade chhah baje tak, saare job kar sakta hai" — naam me
+# filler, boli hui timing aur all-services teeno pakadne hain.
+_NAME_FILLER = {
+    "hai", "hain", "hoga", "hogi", "honge", "rahega", "rahegi",
+    "rahenge", "tha", "thi", "the", "hai.", "है", "हैं", "होगा",
+    "होगी", "रहेगा", "रहेगी", "था", "थी",
+}
+
+_HOUR_WORDS = {
+    "ek": 1, "do": 2, "teen": 3, "char": 4, "chaar": 4,
+    "paanch": 5, "panch": 5, "chhah": 6, "chhe": 6, "chah": 6,
+    "saat": 7, "aath": 8, "nau": 9, "das": 10, "gyarah": 11,
+    "barah": 12, "one": 1, "two": 2, "three": 3, "four": 4,
+    "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9,
+    "ten": 10, "eleven": 11, "twelve": 12,
+    "एक": 1, "दो": 2, "तीन": 3, "चार": 4, "पाँच": 5, "पांच": 5,
+    "छह": 6, "छः": 6, "सात": 7, "आठ": 8, "नौ": 9, "दस": 10,
+    "ग्यारह": 11, "बारह": 12,
+}
+
+
+def _clean_staff_name(name: str) -> str:
+    """Naam ka filler hatao: 'bhai Ravi'/'Prakash hai' -> naam."""
+    words = " ".join(str(name or "").split()).strip(" -:,.").split()
+    while words and words[0].lower() in _LEADING_FILLER:
+        words.pop(0)
+    while words and words[-1].lower() in _NAME_FILLER:
+        words.pop()
+    # Timing/service wali baat naam me ghus gayi ho to wahi kaato.
+    cut = {"timing", "time", "subah", "shaam", "baje", "saare",
+           "saari", "sab", "all", "टाइमिंग", "सुबह", "शाम", "बजे"}
+    kept = []
+    for word in words:
+        if word.lower() in cut:
+            break
+        kept.append(word)
+    return _title_name(" ".join(kept))
+
+
+def _spoken_time_range(text: str) -> tuple[str, str] | None:
+    """Boli hui timing: 'saat baje se shaam saade chhah baje tak',
+    'subah 9 baje se shaam 6:30 tak', 'seven am to six thirty pm',
+    Devanagari bhi. Do samay na milein to None (default lagega)."""
+    lowered = " " + " ".join(str(text or "").lower().split()) + " "
+    hour_alt = "|".join(sorted(_HOUR_WORDS, key=len, reverse=True))
+    pattern = re.compile(
+        r"(?P<period>subah|shaam|sham|dopahar|raat|सुबह|शाम|दोपहर|रात)?"
+        r"\s*(?:ko\s+)?"
+        r"(?P<frac>saade|sadhe|sava|paune|साढ़े|सवा|पौने)?\s*"
+        r"(?P<hour>\d{1,2}|" + hour_alt + r")"
+        r"(?:\s*[:.]\s*(?P<min>\d{2}))?"
+        r"(?:\s*(?P<minword>thirty|fifteen|forty[ -]?five|"
+        r"tees|pandrah))?"
+        r"\s*(?P<marker>baje|bajey|बजे|am|pm)?")
+    found: list[tuple[int, int, str]] = []
+    for m in pattern.finditer(lowered):
+        frac, marker = m.group("frac"), m.group("marker")
+        # Bina baje/am/pm/saade wala number samay nahi (price ho
+        # sakta hai) — sirf pakke nishaan par lo.
+        if not (marker or frac or m.group("min")):
+            continue
+        hour_raw = m.group("hour")
+        hour = int(hour_raw) if hour_raw.isdigit() \
+            else _HOUR_WORDS[hour_raw]
+        minute = int(m.group("min") or 0)
+        if frac in ("saade", "sadhe", "साढ़े"):
+            minute = 30
+        elif frac in ("sava", "सवा"):
+            minute = 15
+        elif frac in ("paune", "पौने"):
+            hour -= 1
+            minute = 45
+        minword = (m.group("minword") or "").replace("-", " ")
+        if minword in ("thirty", "tees"):
+            minute = 30
+        elif minword in ("fifteen", "pandrah"):
+            minute = 15
+        elif minword == "forty five":
+            minute = 45
+        period = m.group("period") or ""
+        if marker == "pm" or period in (
+                "shaam", "sham", "dopahar", "raat",
+                "शाम", "दोपहर", "रात"):
+            if hour < 12:
+                hour += 12
+        elif marker == "am" or period in ("subah", "सुबह"):
+            if hour == 12:
+                hour = 0
+        if 0 <= hour <= 23 and minute <= 59:
+            found.append((m.start(), hour, f"{hour:02d}:{minute:02d}"))
+    if len(found) < 2:
+        return None
+    start, end = found[0][2], found[1][2]
+    # '10 baje se 7 baje tak' — band samay shaam ka mana jayega.
+    if end <= start and found[1][1] < 12:
+        end = f"{found[1][1] + 12:02d}:{end[3:]}"
+    if end <= start:
+        return None
+    return start, end
+
+
+def _all_services_said(text: str) -> bool:
+    return bool(re.search(
+        r"(?i)\b(saare|saari|sab|all|sabhi)\s+"
+        r"(job|jobs|kaam|service|services|work)\b"
+        r"|(सारे|सारी|सभी|सब)\s+(काम|जॉब|सर्विस|सेवा)", text or ""))
+
+
+def _digit_time_range(text: str) -> tuple[str, str] | None:
+    """'10 se 7', 'subah 10 baje se shaam 7 baje tak',
+    '10:00 to 19:00', '9 am - 6 pm'. Lunch/break wala hissa
+    timing nahi mana jayega."""
+    raw = _devanagari_normalize(str(text or ""))
+    # Lunch/break clause hata kar baaki me timing dhoondo.
+    cleaned = re.sub(
+        r"(?i)\b(lunch|break|khana)\b[^,;]*", " ", raw)
+    m = re.search(
+        r"(?i)(subah|shaam|sham|raat)?\s*"
+        r"(\d{1,2}(?::\d{2})?)\s*(am|pm|baje)?\s*"
+        r"(?:se|to|-|–|—)\s*"
+        r"(subah|shaam|sham|raat)?\s*"
+        r"(\d{1,2}(?::\d{2})?)\s*(am|pm|baje)?", cleaned)
+    if not m:
+        return None
+    open_t = _parse_time(m.group(2) + (m.group(3) or "")
+                         if m.group(3) in ("am", "pm")
+                         else m.group(2))
+    close_t = _parse_time(m.group(5) + (m.group(6) or "")
+                          if m.group(6) in ("am", "pm")
+                          else m.group(5))
+    if not open_t or not close_t:
+        return None
+    if m.group(4) in ("shaam", "sham", "raat") and \
+            int(close_t[:2]) < 12:
+        close_t = f"{int(close_t[:2]) + 12:02d}:{close_t[3:]}"
+    if m.group(1) == "subah" and int(open_t[:2]) == 12:
+        open_t = f"00:{open_t[3:]}"
+    if close_t <= open_t and m.group(6) not in ("am", "pm") \
+            and int(close_t[:2]) < 12:
+        close_t = f"{int(close_t[:2]) + 12:02d}:{close_t[3:]}"
+    if close_t <= open_t:
+        return None
+    return open_t, close_t
+
+
+def _time_range_from_text(text: str) -> tuple[str, str] | None:
+    return _digit_time_range(text) or _spoken_time_range(text)
+
+
+def _weekly_off_from_text(text: str) -> list[str]:
+    lowered = _devanagari_normalize(str(text or "")).lower()
+    off: list[str] = []
+    for alias, day in _DAY_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\b\s*"
+                     r"(off|band|chhutti|closed)\b", lowered) or \
+                re.search(r"(weekly off|off|chhutti)\s*[:\-]?\s*"
+                          rf"{re.escape(alias)}\b", lowered):
+            if day not in off:
+                off.append(day)
+    return [d for d in DAY_KEYS if d in off]
+
+
+def _services_from_text(text: str) -> list[str]:
+    """'wo haircut aur beard karega' / 'services: haircut, beard'."""
+    raw = _devanagari_normalize(str(text or ""))
+    m = re.search(
+        r"(?i)\b(?:services?|kaam|work)\s*[:\-]\s*([^.;]+)", raw)
+    if not m:
+        m = re.search(
+            r"(?i)\b(?:wo|woh|ye|yeh|he|she)\s+(.+?)\s+"
+            r"(?:karega|karegi|kar sakta hai|kar sakti hai|"
+            r"karta hai|karti hai|does)\b", raw)
+    if not m:
+        m = re.search(
+            r"(?i)\b(.+?)\s+(?:karega|karegi)\b", raw)
+        if m and re.search(r"(?i)\b(saare|saari|sab|all)\b",
+                           m.group(1)):
+            return []
+    if not m:
+        return []
+    chunk = re.sub(r"(?i)\b(timing|time)\b.*$", "", m.group(1))
+    names: list[str] = []
+    for piece in re.split(r"(?i)\s*(?:,|;|\baur\b|\band\b)\s*",
+                          chunk):
+        name = _strip_command_words(piece)
+        name = re.sub(r"(?i)^(wo|woh|ye|yeh|staff|teacher|doctor)"
+                      r"\s+", "", name).strip()
+        if name and len(name.split()) <= 4 and \
+                _norm_name(name) not in (
+                    "saare kaam", "sab kaam", "all services",
+                    "saare job", "sab"):
+            titled = _title_name(name)
+            if titled not in names:
+                names.append(titled)
+    return names[:30]
+
+
+def _staff_add_action(name: str, raw: str,
+                      kind: str = "staff_add") -> dict[str, Any]:
+    action: dict[str, Any] = {
+        "type": kind, "name": _clean_staff_name(name)}
+    timing = _time_range_from_text(raw)
+    if timing:
+        action["start"], action["end"] = timing
+    off = _weekly_off_from_text(raw)
+    if off:
+        action["weekly_off"] = off
+    break_m = re.search(
+        r"(?i)\b(?:lunch|break)\b[^0-9]*"
+        r"(\d{1,2}(?::\d{2})?)\s*(?:se|to|-|–)\s*"
+        r"(\d{1,2}(?::\d{2})?)", _devanagari_normalize(raw))
+    if break_m:
+        b_start = _parse_time(break_m.group(1))
+        b_end = _parse_time(break_m.group(2))
+        if b_start and b_end:
+            if b_end <= b_start and int(b_end[:2]) < 12:
+                b_end = f"{int(b_end[:2]) + 12:02d}:{b_end[3:]}"
+            if b_end > b_start:
+                action["break_start"] = b_start
+                action["break_end"] = b_end
+    if _all_services_said(raw):
+        action["services"] = []
+        action["all_services"] = True
+    else:
+        services = _services_from_text(raw)
+        if services:
+            action["services"] = services
+    return action
+
+
 def _deterministic_actions(
-    biz: Business, text: str,
+    biz: Business, text: str, _depth: int = 0,
+    lang: str = "hinglish",
 ) -> tuple[str, Any] | None:
     """Aam commands ka pakka parser. None = samajh nahi aaya."""
-    raw = " ".join(str(text or "").split())
+    raw = " ".join(_devanagari_normalize(str(text or "")).split())
     lowered = raw.lower()
+    today = _biz_today(biz)
 
-    # FAQ add: "faq add: sawal? jawab: ..." / "sawal: .. jawab: .."
+    # ---- Do-intent: "haircut 600 aur beard 300 kar do",
+    # "haircut 600 kar do aur kal band rakho" — dono action banein,
+    # dusra chup-chaap gayab na ho. Samajh na aaye to clarify.
+    if _depth == 0 and "faq" not in lowered \
+            and "sawal" not in lowered \
+            and not (re.search(r"\bkal\b", lowered)
+                     and re.search(r"\bparso\b", lowered)) \
+            and not re.search(r"\d{1,2}\s+[a-z]+\s+se\s+\d", lowered):
+        clauses = [c.strip(" ,.") for c in re.split(
+            r"(?i)\s+(?:aur|and)\s+|;", raw) if c.strip(" ,.")]
+        if len(clauses) < 2:
+            clauses = [c.strip(" ,.") for c in raw.split(",")
+                       if c.strip(" ,.")]
+            # Comma tabhi todo jab har hisse me apna command ho.
+            if not all(re.search(
+                    r"(?i)\b(kar do|band rakho|add kar|hata do)\b", c)
+                    for c in clauses):
+                clauses = [raw]
+        if len(clauses) >= 2 and not any(
+                re.match(r"^\d", c) for c in clauses[1:]):
+            staff_context = bool(re.search(
+                r"(?i)\b(staff|teacher|doctor)\s+(add|jodo)\b"
+                r"|\badd\s+(staff|teacher|doctor)\b", raw))
+            modifier = re.compile(
+                r"(?i)^(timing|time|sunday|monday|tuesday|wednesday|"
+                r"thursday|friday|saturday|ravivar|wo|woh|naam|"
+                r"weekly off)\b|\b(karega|karegi|off)\b")
+            if not (staff_context and any(
+                    modifier.search(c) for c in clauses[1:])):
+                parsed_clauses = []
+                for clause in clauses:
+                    probe = clause
+                    if re.fullmatch(
+                            r"(?i).+?\s+(?:₹|rs\.?)?\s*"
+                            r"\d[\d,]*(?:/-)?", probe):
+                        probe = probe + " kar do"
+                    parsed_clauses.append(
+                        _deterministic_actions(biz, probe, 1, lang))
+                if all(p and p[0] == "draft"
+                       for p in parsed_clauses):
+                    combined: list[dict[str, Any]] = []
+                    for _, acts in parsed_clauses:
+                        combined.extend(acts)
+                    return "draft", combined
+                if any(p and p[0] == "draft" for p in parsed_clauses) \
+                        and any(
+                            re.search(
+                                r"(?i)\b(kar do|band rakho|add kar|"
+                                r"hata do|kar dijiye)\b", c)
+                            and not modifier.search(c)
+                            for c, p in zip(clauses, parsed_clauses)
+                            if not (p and p[0] == "draft")):
+                    return "clarify", "multi_intent"
+
+    # FAQ add natural roop: "faq add: parking hai? jawab: haan",
+    # "question: ... answer: ...", "sawal: .. jawab: .."
     m = re.search(
-        r"(?i)(?:faq\s*(?:add|jodo)?\s*[:\-]?\s*)?"
+        r"(?i)(?:faq\s*(?:add|jodo)?\s*[:\-]\s*)?"
         r"(?:sawal|question|q)\s*[:\-]\s*(.+?)\s*"
         r"(?:jawab|answer|a)\s*[:\-]\s*(.+)$", raw)
-    if m and ("faq" in lowered or "sawal" in lowered):
+    if not m:
+        m = re.search(
+            r"(?i)faq\s*(?:add|jodo)?\s*[:\-]\s*(.+?\?)\s*"
+            r"(?:jawab|answer)\s*[:\-]?\s*(.+)$", raw)
+    if m:
         return "draft", [{
             "type": "faq_add",
             "q": _clean(m.group(1), 300),
             "a": _clean(m.group(2), 2000),
         }]
 
+    # Beeta kal / past bayan holiday draft na bane.
+    if re.search(r"(?i)\b(band tha|band thi|chhutti thi|"
+                 r"yesterday|beeta kal|pichhle kal)\b", raw) \
+            and not re.search(r"(?i)\b(hata|remove)\b", raw):
+        return "clarify", "past_date"
+
+    # Settings toggle staff-deactivate na bane.
+    if re.match(r"(?i)(reminder|sound|notification|google|"
+                r"whatsapp|booking|alert|bell)\b.*"
+                r"\b(band|chalu|off|on|kar do)\b", raw) \
+            and not re.search(
+                r"(?i)\b(kaise|kahan|kya|how|where|what)\b|\?",
+                raw):
+        return "clarify", "settings_toggle"
+
+    # Ek din band: "sunday band kar do" staff nahi, weekly band hai.
+    m = re.fullmatch(
+        r"(?i)(monday|tuesday|wednesday|thursday|friday|saturday|"
+        r"sunday|mon|tue|wed|thu|fri|sat|sun|ravivar|somvar|"
+        r"mangalvar|budhvar|guruvar|shukravar|shanivar)\s+"
+        r"(?:band|off|chhutti|closed)\s*(?:kar do|karo|rakho)?",
+        raw)
+    if m:
+        day = _DAY_ALIASES[m.group(1).lower()]
+        return "draft", [{"type": "working_hours",
+                          "hours": {day: None}}]
+
+    # Staff ki chhutti poori dukaan band na bane.
+    m = re.match(
+        r"(?i)^(.+?)\s+(?:kal|aaj|parso)?\s*chhutti\s+par\s+hai",
+        raw) or re.match(
+        r"(?i)^(.+?)\s+(?:ki|ka)\s+chhutti\b", raw) or re.match(
+        r"(?i)^(.+?)\s+(?:kal|aaj|parso)\s+nahi\s+aayega", raw)
+    if m and _norm_name(m.group(1)) not in (
+            "dukaan", "shop", "business", "salon"):
+        return "clarify", "staff_holiday"
+
+    # Audience: "audience sirf ladies kar do"
+    if re.search(r"(?i)\b(audience|grahak)\b", raw) or re.search(
+            r"(?i)\bsirf\s+(ladies|gents|mahila|purush)\b", raw):
+        value = None
+        if re.search(r"(?i)\b(ladies|women|mahila|female)\b", raw):
+            value = "womens"
+        elif re.search(r"(?i)\b(gents|men|purush|male)\b", raw):
+            value = "mens"
+        elif re.search(r"(?i)\b(dono|both|sab)\b", raw):
+            value = "both"
+        if value:
+            return "draft", [{"type": "audience_update",
+                              "audience": value}]
+        return "clarify", "audience"
+
+    # Profile: naam/phone/address
+    m = re.search(
+        r"(?i)(?:shop|dukaan|business|salon)\s+(?:ka\s+)?naam\s+"
+        r"(.+?)\s+(?:kar do|rakho|set kar do|badal do)$", raw) or \
+        re.search(
+            r"(?i)(?:business\s+)?name\s+(?:to\s+)?(.+?)\s+"
+            r"(?:kar do|set kar do)$", raw) or re.search(
+            r"(?i)naam\s+badal\s+kar\s+(.+?)(?:\s+kar do)?$", raw)
+    if m and not re.search(r"(?i)\b(staff|teacher|doctor)\b", raw):
+        name = _clean(m.group(1), 100)
+        if name:
+            return "draft", [{"type": "profile_update",
+                              "name": name}]
+    m = re.search(
+        r"(?i)(?:phone|mobile|number)\s*(?:number)?\s*[:\-]?\s*"
+        r"(\+?\d[\d\s\-]{8,14}\d)\s*(?:kar do|rakho)?$", raw)
+    if m and re.search(r"(?i)\b(phone|mobile)\b", raw):
+        return "draft", [{"type": "profile_update",
+                          "phone": _clean(m.group(1), 20)}]
+    m = re.search(
+        r"(?i)address\s*[:\-]\s*(.+?)(?:\s+kar do)?$", raw)
+    if m:
+        return "draft", [{"type": "profile_update",
+                          "address": _clean(m.group(1), 200)}]
+
     # Holiday remove pehle ("kal band hata do" add na ban jaye)
     if re.search(r"(?i)\b(band|holiday|chhutti)\b.*"
                  r"\b(hata|hatao|remove|cancel|kholo|khol do)\b", raw) \
             or re.search(r"(?i)\b(hata|remove)\b.*"
                          r"\b(band|holiday|chhutti)\b", raw):
+        dates = _parse_date_range(raw, biz)
+        if dates is not None:
+            if not dates:
+                return "clarify", "holiday_range"
+            return "draft", [{"type": "holiday_remove",
+                              "date": d.isoformat()}
+                             for d in dates]
         parsed = _parse_date_hint(raw, biz)
         if parsed is None:
             return "clarify", "holiday_date"
         return "draft", [{"type": "holiday_remove",
                           "date": parsed.isoformat()}]
 
-    # Holiday add: "kal band rakho", "30 dec band", "holiday 2026-.."
+    # Holiday add: "kal band rakho", "30 dec band", range bhi
     if (re.search(r"(?i)\b(band rakho|band rahega|band rakhna|"
                   r"holiday|chhutti|closed)\b", raw)
             or (re.search(r"(?i)\bband\b", raw)
                 and _parse_date_hint(raw, biz) is not None)) and \
             not re.search(r"(?i)\b(staff|ko band)\b", raw):
+        dates = _parse_date_range(raw, biz)
+        if dates is not None:
+            if not dates or dates[0] < today:
+                return "clarify", "past_date" if dates else \
+                    "holiday_range"
+            return "draft", [{"type": "holiday_add",
+                              "date": d.isoformat(), "label": ""}
+                             for d in dates]
         parsed = _parse_date_hint(raw, biz)
         if parsed is not None:
+            if parsed < today:
+                return "clarify", "past_date"
             label = ""
-            lm = re.search(r"(?i)(?:label|naam|reason)\s*[:\-]\s*(.+)$",
+            lm = re.search(r"(?i)(?:label|reason)\s*[:\-]\s*(.+)$",
                            raw)
             if lm:
                 label = _clean(lm.group(1), 80)
@@ -635,118 +1279,225 @@ def _deterministic_actions(
         if re.search(r"(?i)\b(band rakho|holiday|chhutti)\b", raw):
             return "clarify", "holiday_date"
 
+    # Staff update: "Ravi ki timing 10 se 7 kar do" dukaan hours
+    # nahi hai. Naam ke saath timing/off/services = staff_update.
+    m = re.match(
+        r"(?i)^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .']{1,40}?)"
+        r"\s+(?:ki|ka|ke)?\s*timing\s+(.+)$", raw)
+    if m and _norm_name(m.group(1)) not in (
+            "dukaan", "shop", "business", "timing") \
+            and not re.search(
+                r"(?i)\b(staff|teacher|doctor|add|jodo|naam)\b",
+                m.group(1)) \
+            and _time_range_from_text(raw):
+        return "draft", [_staff_add_action(
+            m.group(1), raw, kind="staff_update")]
+    m = re.match(
+        r"(?i)^(?:update\s+)?(?:staff\s+)?"
+        r"([A-Za-z][A-Za-z .']{1,40}?)\s+"
+        r"(monday|tuesday|wednesday|thursday|friday|saturday|"
+        r"sunday|ravivar)\s+(?:off|band)\b", raw)
+    if m and not re.search(
+            r"(?i)\b(staff|teacher|doctor|add|jodo|naam)\b",
+            m.group(1)):
+        return "draft", [_staff_add_action(
+            m.group(1), raw, kind="staff_update")]
+    m = re.match(
+        r"(?i)^([A-Za-z][A-Za-z .']{1,40}?)\s+"
+        r"(?:services?|kaam)\s*[:\-]\s*(.+)$", raw)
+    if m and _norm_name(m.group(1)) not in ("dukaan", "shop"):
+        return "draft", [_staff_add_action(
+            m.group(1), raw, kind="staff_update")]
+
     # Staff deactivate: "Ravi ko band kar do", "deactivate Ravi"
+    _not_staff = {
+        "sunday", "monday", "tuesday", "wednesday", "thursday",
+        "friday", "saturday", "reminder", "sound", "notification",
+        "dukaan", "shop", "business", "booking", "google",
+        "whatsapp", "lunch", "timing",
+    }
     m = re.search(
         r"(?i)^(.+?)\s+(?:ko\s+)?(?:band|deactivate|hata|remove|"
-        r"inactive)\s*(?:kar do|kardo|karo|do)?\s*$", raw)
+        r"inactive)\s*(?:kar do|kardo|karo|do|kar dijiye)?\s*$", raw)
     if m and not re.search(r"(?i)\b(kal|aaj|parso|dukaan|shop)\b",
                            raw):
         name = _strip_command_words(
             re.sub(r"(?i)\b(staff|teacher|doctor)\b", "", m.group(1)))
+        if _norm_name(name) in _not_staff:
+            return "clarify", "settings_toggle"
         if name and len(name.split()) <= 4:
             return "draft", [{"type": "staff_deactivate",
                               "name": _title_name(name)}]
     m = re.search(r"(?i)\b(?:deactivate|remove|hatao)\s+(?:staff\s+)?"
                   r"([A-Za-z][A-Za-z .']{1,40})$", raw)
-    if m:
+    if m and _norm_name(m.group(1)) not in _not_staff:
         return "draft", [{"type": "staff_deactivate",
                           "name": _title_name(m.group(1))}]
 
-    # Staff add: "Ravi staff add kar do" / "staff add Ravi" /
-    # "ek staff add kar do, naam Ravi"
-    m = re.search(r"(?i)naam\s*[:\-]?\s*([A-Za-z][A-Za-z .']{1,40})",
-                  raw)
-    if m and re.search(r"(?i)\b(staff|teacher|doctor)\b", raw) and \
-            re.search(r"(?i)\b(add|jodo|jod do|rakho)\b", raw):
-        return "draft", [{"type": "staff_add",
-                          "name": _title_name(m.group(1))}]
+    # Staff add ke aam roop
+    name_cls = r"[A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .']{1,40}"
     m = re.search(
-        r"(?i)^([A-Za-z][A-Za-z .']{1,40}?)\s+"
+        r"(?i)(?:naam|name)\s*[:\-]?\s*"
+        r"(?!(?:ka|ki)\s+(?:staff|teacher|doctor)\b)("
+        + name_cls + r")", raw)
+    if m and re.search(r"(?i)\b(staff|teacher|doctor)\b", raw) and \
+            re.search(r"(?i)\b(add|jodo|jod do|rakho|karna hai)\b",
+                      raw):
+        return "draft", [_staff_add_action(m.group(1), raw)]
+    m = re.search(
+        r"(?i)^(" + name_cls + r"?)\s+naam\s+(?:ka|ki)\s+"
+        r"(?:staff|teacher|doctor)\b", raw)
+    if m:
+        return "draft", [_staff_add_action(m.group(1), raw)]
+    m = re.search(
+        r"(?i)^(" + name_cls + r"?)\s+ko\s+"
+        r"(?:staff|teacher|doctor)\s+me\s+(?:add|jodo)\b", raw)
+    if m:
+        return "draft", [_staff_add_action(m.group(1), raw)]
+    m = re.search(
+        r"(?i)^(" + name_cls + r"?)\s+"
         r"(?:staff|teacher|doctor)\s+(?:add|jodo|jod)\b", raw)
     if m:
-        return "draft", [{"type": "staff_add",
-                          "name": _title_name(m.group(1))}]
+        return "draft", [_staff_add_action(m.group(1), raw)]
+    m = re.search(
+        r"(?i)\b(?:add|jodo)\s+(?:staff|teacher|doctor)\s+"
+        r"(" + name_cls + r")", raw)
+    if m:
+        return "draft", [_staff_add_action(m.group(1), raw)]
     m = re.search(
         r"(?i)\b(?:staff|teacher|doctor)\s+(?:add|jodo|jod do)\s*"
-        r"(?:kar do\s*)?[:\-]?\s*([A-Za-z][A-Za-z .']{1,40})$", raw)
+        r"(?:kar do\s*)?[:\-]?\s*(" + name_cls + r")$", raw)
     if m and _norm_name(m.group(1)) not in ("kar do", "kardo", ""):
-        return "draft", [{"type": "staff_add",
-                          "name": _title_name(m.group(1))}]
-    if re.search(r"(?i)\b(staff|teacher|doctor)\s+(add|jodo)\b", raw):
+        return "draft", [_staff_add_action(m.group(1), raw)]
+    if re.search(r"(?i)\b(staff|teacher|doctor)\s+(add|jodo)\b"
+                 r"|\badd\s+(staff|teacher|doctor)\b", raw):
         return "clarify", "staff_name"
 
-    # Working hours: "timing 10 se 7 kar do", "10:00 to 19:00",
-    # "subah 10 baje se shaam 7 baje tak"
+    # Working hours
     if re.search(r"(?i)\b(timing|working hours|hours|khulne|"
-                 r"baje se|se .* baje)\b", raw):
-        m = re.search(
-            r"(?i)(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)\s*"
-            r"(?:se|to|-|–|—)\s*"
-            r"(?:shaam|sham|raat)?\s*"
-            r"(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)", raw)
-        if m:
-            open_raw, close_raw = m.group(1), m.group(2)
-            # "10 se 7" bina am/pm: band hone ka samay shaam mana
-            # jayega jab wo khulne se chhota ho (salon/dukaan sach).
-            open_t = _parse_time(open_raw)
-            close_t = _parse_time(close_raw)
-            if open_t and close_t and close_t <= open_t and \
-                    not re.search(r"(?i)am|pm", close_raw):
-                close_hour = int(close_t[:2]) + 12
-                if close_hour <= 23:
-                    close_t = f"{close_hour:02d}:{close_t[3:]}"
-            if open_t and close_t and close_t > open_t:
-                days = [d for alias, d in _DAY_ALIASES.items()
-                        if re.search(rf"\b{alias}\b", lowered)]
-                days = list(dict.fromkeys(days))
-                if re.search(r"(?i)\b(sunday|ravivar)\b.*\b(band|off|"
-                             r"chhutti)\b", raw):
-                    days = [d for d in DAY_KEYS if d != "sun"]
-                target_days = days or list(DAY_KEYS)
-                hours = {day: [open_t, close_t]
-                         for day in target_days}
-                if re.search(r"(?i)\b(sunday|ravivar)\s+(band|off)\b",
-                             raw):
-                    hours["sun"] = None
-                return "draft", [{"type": "working_hours",
-                                  "hours": hours}]
-        if re.search(r"(?i)\b(timing|working hours)\b", raw):
-            return "clarify", "hours"
+                 r"baje se|se .* baje|subah|shaam)\b", raw) \
+            and _time_range_from_text(raw):
+        # Split shift ka model nahi — lunch chhodkar do range
+        # milein to saaf clarify, galat ek range na lage.
+        no_lunch = re.sub(r"(?i)\b(lunch|break)\b[^,;]*", " ", raw)
+        ranges = re.findall(
+            r"(?i)\d{1,2}(?::\d{2})?\s*(?:am|pm|baje)?\s*"
+            r"(?:se|to|-|–)\s*(?:shaam\s*)?\d{1,2}", no_lunch)
+        if len(ranges) >= 2:
+            return "clarify", "split_shift"
+        open_t, close_t = _time_range_from_text(raw)
+        days: list[str] = []
+        range_m = re.search(
+            r"(?i)\b(mon|tue|wed|thu|fri|sat|sun|monday|tuesday|"
+            r"wednesday|thursday|friday|saturday|sunday)\s*"
+            r"(?:-|–|to|se)\s*"
+            r"(mon|tue|wed|thu|fri|sat|sun|monday|tuesday|"
+            r"wednesday|thursday|friday|saturday|sunday)\b", lowered)
+        if range_m:
+            start_i = DAY_KEYS.index(
+                _DAY_ALIASES[range_m.group(1)])
+            end_i = DAY_KEYS.index(_DAY_ALIASES[range_m.group(2)])
+            if end_i >= start_i:
+                days = list(DAY_KEYS[start_i:end_i + 1])
+        if not days and re.search(r"(?i)\bweekdays?\b", raw):
+            days = list(DAY_KEYS[:5])
+        if not days and re.search(r"(?i)\bweekends?\b", raw):
+            days = ["sat", "sun"]
+        if not days:
+            days = [d for alias, d in _DAY_ALIASES.items()
+                    if re.search(rf"\b{re.escape(alias)}\b", lowered)]
+            days = list(dict.fromkeys(days))
+        sunday_band = bool(re.search(
+            r"(?i)\b(sunday|ravivar)\b[^.]*\b(band|off|chhutti)\b",
+            raw))
+        if sunday_band:
+            days = [d for d in days if d != "sun"] or \
+                [d for d in DAY_KEYS if d != "sun"]
+        warnings: list[str] = []
+        if re.search(r"(?i)\b(lunch|break)\b", raw):
+            warnings.append(_pick(
+                lang,
+                "Lunch/break ka samay is draft me set nahi hoga — "
+                "sirf dukaan ki timing badlegi.",
+                "Lunch/break time will not be set in this draft — "
+                "only business timing will change.",
+                "लंच/ब्रेक का समय इस ड्राफ्ट में सेट नहीं होगा — "
+                "सिर्फ़ दुकान की टाइमिंग बदलेगी।"))
+        if not days:
+            if re.search(r"(?i)\b(saato din|saat din|all days|"
+                         r"roz|daily|har din)\b", raw):
+                days = list(DAY_KEYS)
+            else:
+                # Bina din bole Sunday chup-chaap nahi khulega —
+                # Mon-Sat lagega, Sunday purana rahega.
+                days = [d for d in DAY_KEYS if d != "sun"]
+                warnings.append(_pick(
+                    lang,
+                    "Din nahi bataya, isliye timing Monday-Saturday "
+                    "lagegi; Sunday purana hi rahega.",
+                    "No day was mentioned, so timing applies "
+                    "Monday-Saturday; Sunday stays as it is.",
+                    "दिन नहीं बताया, इसलिए टाइमिंग सोमवार-शनिवार "
+                    "लगेगी; रविवार पुराना ही रहेगा।"))
+        hours: dict[str, Any] = {day: [open_t, close_t]
+                                 for day in days}
+        if sunday_band:
+            hours["sun"] = None
+        action: dict[str, Any] = {"type": "working_hours",
+                                  "hours": hours}
+        if warnings:
+            action["warnings"] = warnings
+        return "draft", [action]
+    if re.search(r"(?i)\b(timing|working hours)\b", raw):
+        return "clarify", "hours"
 
-    # Service add: "naya service Facial 800 add kar do" /
-    # "service add Facial price 800"
+    # Service add
     m = re.search(
         r"(?i)\b(?:service|item|course|treatment)\s+add\s*[:\-]?\s*"
-        r"(.+?)\s+(?:price\s*)?(?:₹|rs\.?)?\s*(\d[\d,]*)\s*"
+        r"(.+?)\s+(?:price\s*)?(?:₹|rs\.?)?\s*(\d[\d,]*)(?:/-)?\s*"
         r"(?:rs\.?|rupees?)?\s*(?:kar do)?$", raw)
-    if m:
-        name = _strip_command_words(m.group(1))
-        price = _price(m.group(2))
-        if name and price is not None:
-            return "draft", [{"type": "service_add",
-                              "name": _title_name(name),
-                              "price": float(price)}]
-    m = re.search(
-        r"(?i)^(?:naya|nayi|new)\s+(?:service|item|course|treatment)"
-        r"\s+(.+?)\s+(?:price\s*)?(?:₹|rs\.?)?\s*(\d[\d,]*)\b", raw)
-    if m:
-        name = _strip_command_words(m.group(1))
-        price = _price(m.group(2))
-        if name and price is not None:
-            return "draft", [{"type": "service_add",
-                              "name": _title_name(name),
-                              "price": float(price)}]
-
-    # Price change: "Haircut 600 kar do", "Haircut ka price 600",
-    # "price of Haircut to 600"
-    m = re.search(
-        r"(?i)^(.+?)\s+(?:ka\s+)?(?:price|rate|daam|fees?)\s+"
-        r"(?:₹|rs\.?)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*"
-        r"(?:rs\.?|rupees?)?\s*(?:kar do|kardo|karo|set kar do)?$", raw)
     if not m:
         m = re.search(
-            r"(?i)^(.+?)\s+(?:₹|rs\.?)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*"
-            r"(?:rs\.?|rupees?)?\s+(?:kar do|kardo|karna hai)$", raw)
+            r"(?i)^(?:naya|nayi|new)\s+"
+            r"(?:service|item|course|treatment)"
+            r"\s+(.+?)\s+(?:price\s*)?(?:₹|rs\.?)?\s*"
+            r"(\d[\d,]*)(?:/-)?\b", raw)
+    if not m:
+        m = re.search(
+            r"(?i)^add\s+(?:service|item|course|treatment)\s+"
+            r"(.+?)\s+(?:₹|rs\.?)?\s*(\d[\d,]*)(?:/-)?$", raw)
+    if m:
+        name = _strip_command_words(m.group(1))
+        price = _price(m.group(2))
+        if name and price is not None:
+            return "draft", [{"type": "service_add",
+                              "name": _title_name(name),
+                              "price": float(price)}]
+        if name:
+            return "clarify", "price_too_big"
+
+    # Price change ke aam roop
+    verb = (r"(?:kar do|kardo|karo|kar dijiye|kar dena|"
+            r"karna hai|set kar do|please kar do)?")
+    m = re.search(
+        r"(?i)^(?:set|change|update)\s+(.+?)\s+"
+        r"(?:price\s+)?(?:to\s+)?(?:₹|rs\.?)?\s*"
+        r"(\d[\d,]*(?:\.\d{1,2})?)(?:/-)?$", raw)
+    if not m:
+        m = re.search(
+            r"(?i)^price\s+of\s+(.+?)\s+(?:to\s+)?(?:₹|rs\.?)?\s*"
+            r"(\d[\d,]*(?:\.\d{1,2})?)(?:/-)?$", raw)
+    if not m:
+        m = re.search(
+            r"(?i)^(.+?)\s+(?:ka\s+)?(?:price|rate|daam|fees?)\s+"
+            r"(?:₹|rs\.?)?\s*(\d[\d,]*(?:\.\d{1,2})?)(?:/-)?\s*"
+            r"(?:rs\.?|rupees?)?\s*" + verb + r"$", raw)
+    if not m:
+        m = re.search(
+            r"(?i)^(.+?)\s+(?:₹|rs\.?)?\s*"
+            r"(\d[\d,]*(?:\.\d{1,2})?)(?:/-)?\s*"
+            r"(?:rs\.?|rupees?)?\s+"
+            r"(?:kar do|kardo|karna hai|kar dijiye|kar dena)$", raw)
     if m:
         name = _strip_command_words(m.group(1))
         price = _price(m.group(2))
@@ -755,7 +1506,27 @@ def _deterministic_actions(
             return "draft", [{"type": "service_price",
                               "name": _title_name(name),
                               "price": float(price)}]
+        if name and price is None:
+            return "clarify", "price_too_big"
         return "clarify", "service_name"
+    # Shabdon me price: "haircut chhe sau kar do" — aakhir se
+    # sabse lamba number-wala hissa lo.
+    verb_m = re.search(
+        r"(?i)\s+(?:kar do|kardo|kar dijiye|kar dena)$", raw)
+    if verb_m:
+        body = re.sub(r"(?i)\s+(?:rs\.?|rupees?)$", "",
+                      raw[:verb_m.start()])
+        words = body.split()
+        for cut in range(1, len(words)):
+            spoken = _spoken_number(" ".join(words[cut:]))
+            if spoken:
+                name = _strip_command_words(" ".join(words[:cut]))
+                if name and _price(spoken) is not None:
+                    return "draft", [{
+                        "type": "service_price",
+                        "name": _title_name(name),
+                        "price": float(spoken)}]
+                break
     if re.search(r"(?i)\b(price|rate|daam)\b.*\b(kar do|badal|"
                  r"change|set)\b", raw):
         return "clarify", "service_name"
@@ -764,18 +1535,35 @@ def _deterministic_actions(
 
 
 def _onboarding_from_lines(
-    biz: Business, text: str,
+    biz: Business, text: str, lang: str = "hinglish",
 ) -> dict[str, Any] | None:
     """Multiline details -> business_pdf draft shape.
 
-    Line pehchan: "Haircut 300" / "Haircut - 300 - 30 min",
-    "Staff: Ravi", "Timing: 10 se 7", "Holiday: 2026-12-25",
-    "Sawal: .. Jawab: ..". Kam se kam 2 category ya 3 price line
-    mile tabhi onboarding mana jayega — ek line wala command
-    deterministic parser ka hai.
+    "Haircut 300" / "Haircut - 300 - 30 min" / "Haircut ₹300",
+    numbered/comma list, "Staff: Ravi timing 10 se 7",
+    "Sunday band", "Audience: sirf ladies", "Timing: 10 se 7",
+    "Holiday: 2026-12-25", "Sawal: .. Jawab: ..".
+    Na-samjhi line warnings me jayegi, chup-chaap nahi giregi.
+    Kam se kam 2 category ya 3 price line mile tabhi onboarding.
     """
-    lines = [ln.strip(" •-*") for ln in str(text or "").splitlines()]
-    lines = [ln for ln in lines if ln]
+    raw_lines = [ln.strip() for ln in str(text or "").splitlines()]
+    lines: list[str] = []
+    for ln in raw_lines:
+        ln = _devanagari_normalize(ln).strip(" •-*")
+        ln = re.sub(r"^\d{1,2}\s*[.)]\s*", "", ln).strip()
+        if not ln:
+            continue
+        # Comma price list ek line me: "Haircut 300, Beard 150"
+        if "," in ln and not re.match(
+                r"(?i)(staff|teacher|doctor)\s*[:\-]", ln):
+            pieces = [p.strip() for p in ln.split(",") if p.strip()]
+            priceish = sum(
+                1 for piece in pieces
+                if re.search(r"\d[\d,]*\s*(?:/-)?$", piece))
+            if len(pieces) >= 2 and priceish == len(pieces):
+                lines.extend(pieces)
+                continue
+        lines.append(ln)
     if len(lines) < 2:
         return None
     services: list[dict[str, Any]] = []
@@ -783,82 +1571,196 @@ def _onboarding_from_lines(
     closed: list[dict[str, Any]] = []
     faqs: list[dict[str, Any]] = []
     hours: dict[str, Any] = {}
-    categories = 0
+    warnings: list[str] = []
+    profile: dict[str, Any] = {
+        "name": "", "type": biz.type or "salon",
+        "audience": None, "phone": "", "address": ""}
+
+    def warn_unknown(line: str) -> None:
+        warnings.append(_pick(
+            lang,
+            f"Ye line samajh nahi aayi, draft me nahi li: '{line}'",
+            f"This line was not understood and is not in the "
+            f"draft: '{line}'",
+            f"यह लाइन समझ नहीं आई, ड्राफ्ट में नहीं ली: '{line}'"))
+
     for line in lines:
-        lowered = line.lower()
-        m = re.search(r"(?i)(?:sawal|question|q)\s*[:\-]\s*(.+?)\s*"
-                      r"(?:jawab|answer|a)\s*[:\-]\s*(.+)$", line)
+        # Heading linein chhod do, warning nahi.
+        if re.fullmatch(
+                r"(?i)(services?|price list|menu|staff|timing|"
+                r"holidays?|faq|details?|setup)\s*[:\-]?", line):
+            continue
+        m = re.search(
+            r"(?i)(?:faq\s*(?:add)?\s*[:\-]\s*)?"
+            r"(?:sawal|question|q)\s*[:\-]\s*(.+?)\s*"
+            r"(?:jawab|answer|a)\s*[:\-]\s*(.+)$", line) or \
+            re.search(
+                r"(?i)faq\s*(?:add)?\s*[:\-]\s*(.+?\?)\s*"
+                r"(?:jawab|answer)\s*[:\-]?\s*(.+)$", line)
         if m:
             faqs.append({"q": _clean(m.group(1), 300),
                          "a": _clean(m.group(2), 2000)})
+            continue
+        m = re.match(r"(?i)audience\s*[:\-]\s*(.+)$", line)
+        if m:
+            value = m.group(1).lower()
+            if re.search(r"ladies|women|mahila|female", value):
+                profile["audience"] = "womens"
+            elif re.search(r"gents|men|purush|male", value):
+                profile["audience"] = "mens"
+            elif re.search(r"dono|both|sab", value):
+                profile["audience"] = "both"
+            else:
+                warn_unknown(line)
+            continue
+        m = re.match(
+            r"(?i)(?:business name|shop name|dukaan ka naam|naam|"
+            r"name)\s*[:\-]\s*(.+)$", line)
+        if m and not re.search(r"(?i)\bstaff\b", line):
+            profile["name"] = _clean(m.group(1), 100)
+            continue
+        m = re.match(r"(?i)(?:phone|mobile)\s*[:\-]\s*(.+)$", line)
+        if m:
+            profile["phone"] = _clean(m.group(1), 20)
+            continue
+        m = re.match(r"(?i)address\s*[:\-]\s*(.+)$", line)
+        if m:
+            profile["address"] = _clean(m.group(1), 200)
             continue
         m = re.match(r"(?i)(?:staff|teacher|doctor)\s*[:\-]\s*(.+)$",
                      line)
         if m:
             for piece in re.split(r"[,;]", m.group(1)):
-                name = _title_name(piece)
-                if name:
-                    staff.append({"name": name, "services": [],
-                                  "start": None, "end": None,
-                                  "break_start": None,
-                                  "break_end": None,
-                                  "weekly_off": []})
+                piece = piece.strip()
+                if not piece:
+                    continue
+                # "Ravi timing 10 se 7 sunday off" ek hi piece me
+                name_part = re.split(
+                    r"(?i)\b(timing|time|subah|shaam|sunday|monday|"
+                    r"weekly off)\b", piece)[0]
+                name = _clean_staff_name(name_part)
+                if not name:
+                    warn_unknown(piece)
+                    continue
+                action = _staff_add_action(name, piece)
+                staff.append({
+                    "name": name,
+                    "services": action.get("services") or [],
+                    "start": action.get("start"),
+                    "end": action.get("end"),
+                    "break_start": action.get("break_start"),
+                    "break_end": action.get("break_end"),
+                    "weekly_off": action.get("weekly_off") or []})
+            continue
+        # "Sunday band" alag line = weekly band din.
+        m = re.fullmatch(
+            r"(?i)(monday|tuesday|wednesday|thursday|friday|"
+            r"saturday|sunday|ravivar|somvar|mangalvar|budhvar|"
+            r"guruvar|shukravar|shanivar)\s+"
+            r"(?:band|off|chhutti|closed)", line)
+        if m:
+            hours[_DAY_ALIASES[m.group(1).lower()]] = None
             continue
         m = re.match(r"(?i)(?:holiday|chhutti|band din|closed)\s*"
                      r"[:\-]\s*(.+)$", line)
         if m:
-            parsed = _parse_date_hint(m.group(1), biz)
-            if parsed:
-                closed.append({"date": parsed.isoformat(),
-                               "label": ""})
+            dates = _parse_date_range(m.group(1), biz)
+            if dates:
+                for d in dates:
+                    closed.append({"date": d.isoformat(),
+                                   "label": ""})
+            else:
+                parsed = _parse_date_hint(m.group(1), biz)
+                if parsed:
+                    closed.append({"date": parsed.isoformat(),
+                                   "label": ""})
+                else:
+                    warn_unknown(line)
             continue
         m = re.match(r"(?i)(?:timing|working hours|hours|samay)\s*"
                      r"[:\-]\s*(.+)$", line)
         if m:
             found = _deterministic_actions(
-                biz, f"timing {m.group(1)} kar do")
+                biz, f"timing {m.group(1)} kar do", lang=lang)
             if found and found[0] == "draft":
-                hours = found[1][0]["hours"]
+                for day, value in found[1][0]["hours"].items():
+                    hours[day] = value
+                warnings.extend(found[1][0].get("warnings") or [])
+            else:
+                warn_unknown(line)
             continue
-        # Price line: naam + number (aakhir me ya dash ke baad)
+        # Price line: dash/colon, ₹/Rs, ya plain "Naam number".
         m = re.match(
-            r"^([A-Za-z][A-Za-z0-9 .&/'()\-]{1,60}?)\s*[-–:]\s*"
-            r"(?:₹|rs\.?)?\s*(\d[\d,]*(?:\.\d{1,2})?)\s*"
+            r"^([A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F "
+            r".&/'()\-]{1,60}?)\s*[-–:]\s*"
+            r"(?:₹|rs\.?)?\s*(\d[\d,]*(?:\.\d{1,2})?)(?:/-)?\s*"
             r"(?:[-–]\s*(\d+)\s*(?:min|minute))?\s*$", line,
             re.IGNORECASE)
-        if not m:
+        duration = None
+        if m:
+            duration = int(m.group(3)) if m.group(3) else None
+        else:
             m = re.match(
-                r"^([A-Za-z][A-Za-z0-9 .&/'()\-]{1,60}?)\s+"
-                r"(?:₹|rs\.?)\s*(\d[\d,]*(?:\.\d{1,2})?)\s*$", line,
-                re.IGNORECASE)
+                r"^([A-Za-z\u0900-\u097F][A-Za-z0-9\u0900-\u097F "
+                r".&/'()\-]{1,60}?)\s+"
+                r"(?:₹|rs\.?)?\s*(\d[\d,]*(?:\.\d{1,2})?)(?:/-)?"
+                r"(?:\s*[-–]?\s*(\d+)\s*(?:min|minute))?\s*$",
+                line, re.IGNORECASE)
+            if m:
+                duration = int(m.group(3)) if m.group(3) else None
         if m:
             price = _price(m.group(2))
             name = _strip_command_words(m.group(1))
             if price is not None and name:
-                row: dict[str, Any] = {
+                services.append({
                     "name": _title_name(name),
                     "price": float(price),
-                    "duration_min": (int(m.group(3))
-                                     if m.lastindex and m.group(3)
-                                     else None),
-                }
-                services.append(row)
+                    "duration_min": duration})
+            else:
+                warn_unknown(line)
             continue
-    for group in (services, staff, closed, faqs):
-        if group:
-            categories += 1
+        warn_unknown(line)
+
+    # Dedupe: ek naam do baar aaye to aakhri value + chetaavni.
+    def dedupe(rows, key, label):
+        seen: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for row in rows:
+            norm = _norm_name(row[key])
+            if norm in seen:
+                warnings.append(_pick(
+                    lang,
+                    f"'{row[key]}' {label} do baar aaya hai — "
+                    "aakhri wala liya hai, draft check kar lo.",
+                    f"'{row[key]}' appears twice — the last one "
+                    "is used, please check the draft.",
+                    f"'{row[key]}' दो बार आया है — आखिरी वाला "
+                    "लिया है, ड्राफ्ट देखें।"))
+            else:
+                order.append(norm)
+            seen[norm] = row
+        return [seen[norm] for norm in order]
+
+    service_line_count = len(services)
+    services = dedupe(services, "name", "service")
+    staff = dedupe(staff, "name", "staff")
+    faqs = dedupe(faqs, "q", "sawal")
+    closed = dedupe(closed, "date", "band din")
+
+    categories = sum(1 for group in (services, staff, closed, faqs)
+                     if group)
     if hours:
         categories += 1
-    if categories < 2 and len(services) < 3:
+    if profile["audience"] or profile["name"]:
+        categories += 1
+    if categories < 2 and service_line_count < 3:
         return None
     return {
-        "business": {"name": "", "type": biz.type or "salon",
-                     "audience": None, "phone": "", "address": ""},
+        "business": profile,
         "services": services,
         "staff": staff,
         # Sirf diye gaye din; baaki din purane hours se merge
-        # honge (ek din timing par baaki din chup-chaap band nahi).
-        # Explicit band din (Sunday band) alag marker me hai.
+        # honge. Explicit band din alag marker me hai.
         "hours": {day: value for day, value in hours.items()
                   if value},
         "_merge_missing_hours": True,
@@ -866,66 +1768,156 @@ def _onboarding_from_lines(
             day for day, value in hours.items() if not value],
         "closed_dates": closed,
         "faqs": faqs,
-        "warnings": [],
+        "warnings": warnings,
     }
 
 
-def _validate_actions(raw: Any) -> list[dict[str, Any]]:
-    """LLM/client ke actions ko whitelist + shape me bandho.
+def _validate_actions_with_warnings(
+    raw: Any, lang: str = "hinglish",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Whitelist + shape; gira hua/takraata action warning de.
 
-    Whitelist se bahar ka action chupchaap girta hai — injection
-    yahin rukta hai. Galat shape par khaali list.
+    Whitelist se bahar ka action girta hai (injection yahin
+    rukta hai), lekin owner ko pata chalega ki kuch gira hai.
     """
+    warnings: list[str] = []
+
+    def warn(hinglish: str, english: str, hindi: str) -> None:
+        text = _pick(lang, hinglish, english, hindi)
+        if text not in warnings:
+            warnings.append(text)
+
     if not isinstance(raw, list):
-        return []
+        if raw:
+            warn("Kuch details samajh nahi aayi, draft me nahi li.",
+                 "Some details were not understood and are not "
+                 "in the draft.",
+                 "कुछ जानकारी समझ नहीं आई, ड्राफ्ट में नहीं ली।")
+        return [], warnings
     out: list[dict[str, Any]] = []
     for item in raw[:20]:
         if not isinstance(item, dict):
+            warn("Kuch details samajh nahi aayi, draft me nahi li.",
+                 "Some details were not understood and are not "
+                 "in the draft.",
+                 "कुछ जानकारी समझ नहीं आई, ड्राफ्ट में नहीं ली।")
             continue
         kind = str(item.get("type") or "").strip()
         if kind not in WHITELIST_ACTIONS:
+            warn("Ek change main nahi kar sakta, wo draft me "
+                 "nahi liya.",
+                 "One change is not something I can do, so it "
+                 "is not in the draft.",
+                 "एक बदलाव मैं नहीं कर सकता, वह ड्राफ्ट में नहीं लिया।")
             continue
+        action: dict[str, Any] | None = None
         if kind in ("service_price", "service_add"):
             name = _clean(item.get("name"), 100)
             price = _price(item.get("price", item.get("price_inr")))
             if not name or price is None:
+                warn("Ek price sahi nahi laga, wo draft me nahi "
+                     "liya. Price dobara batao.",
+                     "One price did not look right and is not in "
+                     "the draft. Please say the price again.",
+                     "एक प्राइस सही नहीं लगा, वह ड्राफ्ट में नहीं लिया।")
                 continue
-            action: dict[str, Any] = {
-                "type": kind, "name": _title_name(name),
-                "price": float(price)}
+            action = {"type": kind, "name": _title_name(name),
+                      "price": float(price)}
             duration = item.get("duration_min")
             if isinstance(duration, (int, float)) and \
+                    not isinstance(duration, bool) and \
                     5 <= int(duration) <= 1440:
                 action["duration_min"] = int(duration)
+            elif duration is not None:
+                warn("Duration sahi nahi laga, wo nahi badlega.",
+                     "The duration did not look right and will "
+                     "not change.",
+                     "अवधि सही नहीं लगी, वह नहीं बदलेगी।")
             unit = _clean(item.get("unit") or item.get("unit_label"),
                           40)
             if unit:
                 action["unit"] = unit
-            out.append(action)
         elif kind in ("staff_add", "staff_update",
                       "staff_deactivate"):
             name = _clean(item.get("name"), 80)
             if not name:
+                warn("Staff ka naam nahi mila, wo change draft me "
+                     "nahi liya.",
+                     "A staff name was missing, so that change "
+                     "is not in the draft.",
+                     "स्टाफ का नाम नहीं मिला, वह बदलाव ड्राफ्ट में नहीं लिया।")
                 continue
-            action = {"type": kind, "name": _title_name(name)}
+            action = {"type": kind,
+                      "name": _clean_staff_name(name)
+                      if kind != "staff_deactivate"
+                      else _title_name(name)}
+            if item.get("all_services"):
+                action["services"] = []
+                action["all_services"] = True
             services = item.get("services")
-            if isinstance(services, list):
+            if isinstance(services, list) and \
+                    not item.get("all_services"):
                 action["services"] = [
-                    _clean(s, 100) for s in services[:30]
-                    if _clean(s, 100)]
+                    _title_name(_clean(s, 100))
+                    for s in services[:30] if _clean(s, 100)]
             for key in ("start", "end", "break_start", "break_end"):
                 parsed = _parse_time(item.get(key))
                 if parsed:
                     action[key] = parsed
+                elif item.get(key):
+                    warn("Ek timing sahi nahi lagi, wo nahi lagegi.",
+                         "One timing did not look right and will "
+                         "not be applied.",
+                         "एक टाइमिंग सही नहीं लगी, वह नहीं लगेगी।")
+            # Start bina end (ya ulta) aadha change nahi hoga.
+            for start_key, end_key in (("start", "end"),
+                                       ("break_start", "break_end")):
+                if bool(action.get(start_key)) != bool(
+                        action.get(end_key)):
+                    action.pop(start_key, None)
+                    action.pop(end_key, None)
+                    warn("Timing ka sirf ek hissa mila — poori "
+                         "timing (shuru aur band) batao, aadhi "
+                         "timing nahi lagegi.",
+                         "Only half the timing was given — tell "
+                         "both start and end; half timing will "
+                         "not be applied.",
+                         "टाइमिंग का सिर्फ़ एक हिस्सा मिला — पूरी "
+                         "टाइमिंग बताएँ, आधी नहीं लगेगी।")
+                elif action.get(start_key) and \
+                        action[end_key] <= action[start_key]:
+                    action.pop(start_key, None)
+                    action.pop(end_key, None)
+                    warn("Band hone ka samay shuru se pehle hai — "
+                         "timing nahi lagegi, dobara batao.",
+                         "The end time is before the start — "
+                         "timing will not be applied, please "
+                         "say it again.",
+                         "बंद होने का समय शुरू से पहले है — "
+                         "टाइमिंग नहीं लगेगी।")
             off = item.get("weekly_off")
             if isinstance(off, list):
                 action["weekly_off"] = [
                     d for d in (str(x).strip().lower()[:3]
                                 for x in off) if d in DAY_KEYS]
-            out.append(action)
+            if kind == "staff_update" and not any(
+                    key in action for key in (
+                        "start", "services", "weekly_off",
+                        "break_start", "all_services")):
+                warn("Staff me kya badalna hai saaf nahi hai — "
+                     "timing, off din ya kaam batao.",
+                     "It is not clear what to change for the "
+                     "staff member — tell timing, off day or "
+                     "services.",
+                     "स्टाफ में क्या बदलना है साफ़ नहीं है।")
+                continue
         elif kind == "working_hours":
             hours_raw = item.get("hours")
             if not isinstance(hours_raw, dict):
+                warn("Timing samajh nahi aayi, draft me nahi li.",
+                     "The timing was not understood and is not "
+                     "in the draft.",
+                     "टाइमिंग समझ नहीं आई, ड्राफ्ट में नहीं ली।")
                 continue
             hours: dict[str, Any] = {}
             for day in DAY_KEYS:
@@ -940,26 +1932,150 @@ def _validate_actions(raw: Any) -> list[dict[str, Any]]:
                     close_t = _parse_time(value[1])
                     if open_t and close_t and close_t > open_t:
                         hours[day] = [open_t, close_t]
+                        continue
+                warn("Ek din ki timing sahi nahi lagi, wo din "
+                     "nahi badlega.",
+                     "One day's timing did not look right; that "
+                     "day will not change.",
+                     "एक दिन की टाइमिंग सही नहीं लगी।")
             if hours:
-                out.append({"type": kind, "hours": hours})
+                action = {"type": kind, "hours": hours}
         elif kind in ("holiday_add", "holiday_remove"):
             try:
                 parsed = date.fromisoformat(
                     str(item.get("date") or "")[:10])
             except ValueError:
+                warn("Band din ki date samajh nahi aayi, draft "
+                     "me nahi li.",
+                     "The closed-day date was not understood "
+                     "and is not in the draft.",
+                     "बंद दिन की तारीख समझ नहीं आई।")
                 continue
-            out.append({"type": kind, "date": parsed.isoformat(),
-                        "label": _clean(item.get("label"), 80)})
+            action = {"type": kind, "date": parsed.isoformat(),
+                      "label": _clean(item.get("label"), 80)}
         elif kind == "faq_add":
             q = _clean(item.get("q") or item.get("question"), 300)
             a = _clean(item.get("a") or item.get("answer"), 2000)
             if q and a:
-                out.append({"type": kind, "q": q, "a": a})
+                action = {"type": kind, "q": q, "a": a}
+            else:
+                warn("Sawal-jawab adhoora hai, draft me nahi liya.",
+                     "The FAQ is incomplete and is not in the "
+                     "draft.",
+                     "सवाल-जवाब अधूरा है, ड्राफ्ट में नहीं लिया।")
+        elif kind == "audience_update":
+            value = str(item.get("audience") or "").strip().lower()
+            if value in ("mens", "womens", "both", ""):
+                action = {"type": kind, "audience": value}
+            else:
+                warn("Audience samajh nahi aayi — sirf gents, "
+                     "sirf ladies ya dono batao.",
+                     "Audience was not understood — say men "
+                     "only, women only, or both.",
+                     "ऑडियंस समझ नहीं आई।")
+        elif kind == "profile_update":
+            action = {"type": kind}
+            for field, limit in (("name", 100), ("phone", 20),
+                                 ("address", 200)):
+                value = _clean(item.get(field), limit)
+                if value:
+                    action[field] = value
+            if len(action) == 1:
+                warn("Profile me kya badalna hai saaf nahi hai.",
+                     "It is not clear what to change in the "
+                     "profile.",
+                     "प्रोफ़ाइल में क्या बदलना है साफ़ नहीं है।")
+                action = None
         elif kind == "onboarding":
             draft = item.get("draft")
             if isinstance(draft, dict):
-                out.append({"type": kind, "draft": draft})
-    return out
+                action = {"type": kind, "draft": draft}
+            else:
+                warn("Setup details samajh nahi aayi, draft me "
+                     "nahi li.",
+                     "Setup details were not understood and are "
+                     "not in the draft.",
+                     "सेटअप जानकारी समझ नहीं आई।")
+        if action is not None:
+            kept_warnings = [
+                _clean(w, 300) for w in (item.get("warnings") or [])
+                if _clean(w, 300)] if isinstance(
+                    item.get("warnings"), list) else []
+            if kept_warnings:
+                action["warnings"] = kept_warnings
+            out.append(action)
+
+    # Takraate / duplicate action: aakhri jeetega, par chetaavni
+    # ke saath — card par do alag sach nahi dikhenge.
+    deduped: list[dict[str, Any]] = []
+    seen: dict[str, int] = {}
+    for action in out:
+        if action["type"] in ("service_price", "service_add",
+                              "staff_add", "staff_update",
+                              "staff_deactivate"):
+            key = action["type"] + ":" + _norm_name(action["name"])
+            # service_price + service_add ek hi naam = takraav
+            if action["type"] in ("service_price", "service_add"):
+                key = "service:" + _norm_name(action["name"])
+        elif action["type"] in ("holiday_add", "holiday_remove"):
+            key = "holiday:" + action["date"]
+        elif action["type"] == "faq_add":
+            key = "faq:" + _norm_name(action["q"])
+        elif action["type"] in ("working_hours", "audience_update",
+                                "profile_update", "onboarding"):
+            key = action["type"]
+        else:
+            key = action["type"] + ":" + str(len(deduped))
+        if key in seen:
+            previous = deduped[seen[key]]
+            if action["type"] == "working_hours" and \
+                    previous["type"] == "working_hours":
+                merged = dict(previous)
+                merged_hours = dict(previous["hours"])
+                conflict = any(
+                    day in merged_hours
+                    and merged_hours[day] != value
+                    for day, value in action["hours"].items())
+                merged_hours.update(action["hours"])
+                merged["hours"] = merged_hours
+                merged["warnings"] = list(
+                    previous.get("warnings") or []) + list(
+                        action.get("warnings") or [])
+                if conflict:
+                    warn("Ek hi din ki do alag timing mili — "
+                         "aakhri wali li hai, draft check karo.",
+                         "Two different timings for the same "
+                         "day — the last one is used, check "
+                         "the draft.",
+                         "एक ही दिन की दो अलग टाइमिंग मिली।")
+                deduped[seen[key]] = merged
+                continue
+            if action["type"] == "profile_update" and \
+                    previous["type"] == "profile_update":
+                merged = dict(previous)
+                merged.update(action)
+                deduped[seen[key]] = merged
+                continue
+            if previous != action:
+                warn("Ek hi cheez ke do alag change mile — "
+                     "aakhri wala liya hai, draft dhyaan se "
+                     "check karo.",
+                     "Two different changes for the same thing "
+                     "were given — the last one is used, check "
+                     "the draft carefully.",
+                     "एक ही चीज़ के दो अलग बदलाव मिले — आखिरी "
+                     "वाला लिया है, ड्राफ्ट देखें।")
+            deduped[seen[key]] = action
+        else:
+            seen[key] = len(deduped)
+            deduped.append(action)
+    return deduped, warnings
+
+
+def _validate_actions(raw: Any,
+                      lang: str = "hinglish") -> list[dict[str, Any]]:
+    actions, _ = _validate_actions_with_warnings(raw, lang)
+    return actions
 
 
 def _llm_prompt(biz: Business, lang: str = "english") -> str:
@@ -976,11 +2092,14 @@ def _llm_prompt(biz: Business, lang: str = "english") -> str:
         '{"kind":"draft|clarify|unsupported|question",'
         '"actions":[{"type":"service_price|service_add|staff_add|'
         'staff_update|staff_deactivate|working_hours|holiday_add|'
-        'holiday_remove|faq_add|onboarding",'
+        'holiday_remove|faq_add|onboarding|audience_update|'
+        'profile_update",'
         '"name":"","price":0,"duration_min":null,"unit":"",'
         '"services":[],"start":null,"end":null,"weekly_off":[],'
         '"hours":{"mon":["10:00","19:00"]},'
         '"date":"YYYY-MM-DD","label":"","q":"","a":"",'
+        '"audience":"mens|womens|both","phone":"",'
+        '"address":"",'
         '"draft":{}}],'
         '"clarify":"what to ask the owner, empty unless clarify"}\n'
         "Rules: price is a plain rupee number. Times HH:MM 24-hour. "
@@ -992,12 +2111,127 @@ def _llm_prompt(biz: Business, lang: str = "english") -> str:
         "If the owner asks how the app works, kind=question with "
         "no actions. If a needed detail (name, price, date, time) "
         "is missing, kind=clarify. Anything else kind=unsupported. "
-        "Do not invent prices, names or dates. "
+        "Do not invent prices, names or dates — every name, price and date in actions must appear in the owner message. "
         f"The clarify text MUST be written in {lang} "
         "(hinglish = Roman-script Hindi+English mix, hindi = "
         "Devanagari Hindi, english = English), never in another "
         "language."
     )
+
+
+def _ground_llm_actions(
+    actions: list[dict[str, Any]], text: str,
+    lang: str = "hinglish",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """LLM ke naam/price/date owner ke text se milao.
+
+    Owner ne jo bola hi nahi, wo draft me nahi jayega — LLM
+    andaze se price/naam invent kare to wo action gir jayega.
+    """
+    haystack = " " + _norm_name(_devanagari_normalize(text)) + " "
+    numbers = set(re.findall(r"\d[\d,]*", haystack))
+    numbers = {n.replace(",", "") for n in numbers}
+    # Shabdon wale number bhi ground maane jayenge.
+    words = haystack.split()
+    for i in range(len(words)):
+        for j in range(i + 1, min(i + 6, len(words)) + 1):
+            spoken = _spoken_number(" ".join(words[i:j]))
+            if spoken:
+                numbers.add(str(spoken))
+    warnings: list[str] = []
+    kept: list[dict[str, Any]] = []
+
+    def name_grounded(name: str) -> bool:
+        norm = _norm_name(_devanagari_normalize(name))
+        if not norm:
+            return False
+        if f" {norm} " in haystack or norm in haystack:
+            return True
+        # Naam ke sab shabd text me hon (kram alag ho sakta hai).
+        return all(f" {w} " in haystack for w in norm.split())
+
+    def price_grounded(price: Any) -> bool:
+        try:
+            value = Decimal(str(price))
+        except (InvalidOperation, ValueError):
+            return False
+        return str(int(value)) in numbers if \
+            value == value.to_integral_value() else \
+            str(value) in haystack
+
+    for action in actions:
+        kind = action["type"]
+        ok = True
+        if kind in ("service_price", "service_add"):
+            ok = name_grounded(action["name"]) and \
+                price_grounded(action["price"])
+        elif kind in ("staff_add", "staff_update",
+                      "staff_deactivate"):
+            ok = name_grounded(action["name"])
+            for svc in action.get("services") or []:
+                if not name_grounded(svc):
+                    ok = False
+        elif kind in ("holiday_add", "holiday_remove"):
+            parsed = date.fromisoformat(action["date"])
+            ok = bool(re.search(
+                r"\b(kal|parso|aaj|tomorrow|today)\b", haystack)) \
+                or str(parsed.day) in numbers
+        elif kind == "onboarding":
+            draft = action.get("draft") or {}
+            services = []
+            for svc in draft.get("services") or []:
+                if isinstance(svc, dict) and \
+                        name_grounded(str(svc.get("name") or "")) \
+                        and price_grounded(svc.get("price")):
+                    services.append(svc)
+                else:
+                    warnings.append(_pick(
+                        lang,
+                        "Ek service ka naam/price tumhare message "
+                        "me nahi mila, wo draft me nahi liya.",
+                        "One service name/price was not in your "
+                        "message, so it is not in the draft.",
+                        "एक सर्विस का नाम/प्राइस आपके संदेश में "
+                        "नहीं मिला।"))
+            draft = dict(draft)
+            draft["services"] = services
+            action = dict(action)
+            action["draft"] = draft
+            ok = bool(services or draft.get("staff")
+                      or draft.get("faqs"))
+        if ok:
+            kept.append(action)
+        else:
+            warnings.append(_pick(
+                lang,
+                "Ek change tumhare message se saaf nahi mila, "
+                "wo draft me nahi liya — dobara saaf bolo.",
+                "One change was not clear from your message, "
+                "so it is not in the draft — please say it "
+                "again clearly.",
+                "एक बदलाव आपके संदेश से साफ़ नहीं मिला।"))
+    return kept, warnings
+
+
+def _sanitize_clarify(text: str, lang: str) -> str:
+    """LLM clarify text jaanch kar hi owner ko jaye.
+
+    Galat bhasha/lipi, link, code ya instruction-jaisa text
+    aaye to generic clarify jayega.
+    """
+    cleaned = _clean(text, 300)
+    if not cleaned:
+        return "generic"
+    if re.search(r"https?://|www\.|<[^>]+>|```|\{.*\}", cleaned):
+        return "generic"
+    if _is_injection(cleaned):
+        return "generic"
+    has_devanagari = bool(re.search(r"[\u0900-\u097F]", cleaned))
+    if lang == "hindi" and not has_devanagari:
+        return "generic"
+    if lang in ("english", "hinglish") and has_devanagari:
+        return "generic"
+    return cleaned
 
 
 async def _llm_actions(
@@ -1037,12 +2271,19 @@ async def _llm_actions(
         return None
     kind = str(parsed.get("kind") or "").strip().lower()
     if kind == "draft":
-        actions = _validate_actions(parsed.get("actions"))
+        actions, shape_warnings = _validate_actions_with_warnings(
+            parsed.get("actions"), lang)
+        actions, ground_warnings = _ground_llm_actions(
+            actions, text, lang)
+        all_warnings = shape_warnings + ground_warnings
         if actions:
-            return "draft", actions
+            # Warning draft-level sach hai, action ke andar nahi:
+            # _create_draft use card/reply par dikhayega (C4).
+            return "draft", actions, all_warnings
         return "clarify", "generic"
     if kind == "clarify":
-        return "clarify", _clean(parsed.get("clarify"), 300) or "generic"
+        return "clarify", _sanitize_clarify(
+            str(parsed.get("clarify") or ""), lang)
     if kind == "question":
         return "question", None
     return "unsupported", None
@@ -1118,7 +2359,7 @@ async def _snapshot(db: AsyncSession, biz: Business) -> dict[str, Any]:
             "id": int(s.id), "name": s.name,
             "working_hours": copy.deepcopy(s.working_hours or {}),
             "active": bool(s.active),
-            "service_ids": mappings.get(str(s.id), []),
+            "service_ids": sorted(mappings.get(str(s.id), [])),
         } for s in staff],
         "faq_docs": [{
             "id": int(d.id), "filename": d.filename,
@@ -1196,17 +2437,46 @@ def _undo_blockers(before: dict[str, Any], after: dict[str, Any],
             if before_rows.get(row_id) != after_row:
                 if current_rows.get(row_id) != after_row:
                     blockers.append(f"{section}:{row_id}")
-        for row_id, row in current_rows.items():
-            if row_id in after_rows:
-                continue
-            if section == "services" and row.get("status") == "live" \
-                    and row.get("active"):
-                blockers.append(f"new_service:{row_id}")
-            elif section == "staff" and row.get("active"):
-                blockers.append(f"new_staff:{row_id}")
-            elif section == "faq_docs":
-                blockers.append(f"new_faq:{row_id}")
+        # Change ke baad bane naye row unrelated ho sakte hain —
+        # Undo unhe chhuegi hi nahi, isliye blocker bhi nahi.
     return blockers
+
+
+def _touched_rows(
+    before: dict[str, Any], after: dict[str, Any],
+) -> dict[str, set[int]]:
+    """Change ne asal me kaun se row chhue (before != after)."""
+    before = _stable_snapshot(before)
+    after = _stable_snapshot(after)
+    touched: dict[str, set[int]] = {}
+    for section in ("services", "staff", "faq_docs"):
+        before_rows = {int(r["id"]): r
+                       for r in before.get(section) or []}
+        after_rows = {int(r["id"]): r
+                      for r in after.get(section) or []}
+        touched[section] = {
+            row_id for row_id in set(before_rows) | set(after_rows)
+            if before_rows.get(row_id) != after_rows.get(row_id)}
+    return touched
+
+
+def _restore_dict_value(current: Any, before: Any,
+                        after: Any) -> Any:
+    """Dict ke sirf chhue hue hisse purane karo, baaki current."""
+    if isinstance(before, dict) and isinstance(after, dict) \
+            and isinstance(current, dict):
+        out = copy.deepcopy(current)
+        for key in set(before) | set(after):
+            if before.get(key) == after.get(key):
+                continue
+            if key not in before:
+                out.pop(key, None)
+            else:
+                out[key] = _restore_dict_value(
+                    current.get(key), before.get(key),
+                    after.get(key))
+        return out
+    return copy.deepcopy(before)
 
 
 # ------------------------------------------------- draft card sach
@@ -1247,32 +2517,46 @@ def _price_warning(name: str, old_price: Any, new_price: Any,
             f"चेतावनी: '{name}' का प्राइस {_fmt_price(new)} है — "
             "गलती से तो नहीं लिखा? हाँ दबाने पर यही प्राइस ग्राहक "
             "को दिखेगा।")
+    if new > HIGH_PRICE_WARN_INR:
+        return _pick(
+            lang,
+            f"Chetaavni: '{name}' ka price {_fmt_price(new)} "
+            "bahut zyada hai — galti se extra zero to nahi lag "
+            "gaya? Haan dabane par yahi price customer ko "
+            "dikhega.",
+            f"Warning: '{name}' price {_fmt_price(new)} is "
+            "very high — could an extra zero have slipped in? "
+            "Confirming will show customers exactly this price.",
+            f"चेतावनी: '{name}' का प्राइस {_fmt_price(new)} "
+            "बहुत ज़्यादा है — गलती से अतिरिक्त शून्य तो नहीं लग गया?")
     old = _price(old_price) if old_price is not None else None
-    if old is not None and old >= 100 and new * 2 <= old:
+    if old is not None and old > 0 and new * 2 <= old \
+            and old - new >= 50:
         return _pick(
             lang,
             f"Chetaavni: '{name}' ka price {_fmt_price(old)} se "
-            f"seedha {_fmt_price(new)} ho jayega — aadhe se bhi "
+            f"seedha {_fmt_price(new)} ho jayega — aadha ya usse "
             "kam. Galti ho to Haan mat dabao.",
             f"Warning: '{name}' price will drop from "
             f"{_fmt_price(old)} straight to {_fmt_price(new)} — "
-            "less than half. Do not confirm if this is a mistake.",
+            "half or less. Do not confirm if this is a mistake.",
             f"चेतावनी: '{name}' का प्राइस {_fmt_price(old)} से "
             f"सीधा {_fmt_price(new)} हो जाएगा — आधे से भी कम। "
             "गलती हो तो हाँ न दबाएँ।")
-    if old is not None and old > 0 and new >= old * 3 and new >= 100:
+    if old is not None and old > 0 and new >= old * 2 \
+            and new - old >= 50:
         return _pick(
             lang,
             f"Chetaavni: '{name}' ka price {_fmt_price(old)} se "
-            f"seedha {_fmt_price(new)} ho jayega — teen guna se "
-            "zyada. Galti ho to Haan mat dabao.",
+            f"seedha {_fmt_price(new)} ho jayega — dugna "
+            "ya zyada. Galti ho to Haan mat dabao.",
             f"Warning: '{name}' price will jump from "
             f"{_fmt_price(old)} straight to {_fmt_price(new)} — "
-            "more than three times. Do not confirm if this is a "
+            "double or more. Do not confirm if this is a "
             "mistake.",
             f"चेतावनी: '{name}' का प्राइस {_fmt_price(old)} से "
-            f"सीधा {_fmt_price(new)} हो जाएगा — तीन गुना से "
-            "ज़्यादा। गलती हो तो हाँ न दबाएँ।")
+            f"सीधा {_fmt_price(new)} हो जाएगा — दुगना "
+            "या ज़्यादा। गलती हो तो हाँ न दबाएँ।")
     return None
 
 
@@ -1450,7 +2734,7 @@ async def _onboarding_card(
         new_value = effective.get(day)
         row = {
             "day": day,
-            "label": DAY_LABELS[day],
+            "label": _day_label(day, lang),
             "old": _fmt_hours(old_value, lang),
             "new": _fmt_hours(new_value, lang),
             "closed": not bool(new_value),
@@ -1471,7 +2755,48 @@ async def _onboarding_card(
             f"ये दिन बंद हो जाएँगे: {names}। ड्राफ्ट में सिर्फ़ "
             "कुछ दिन की टाइमिंग है, बाकी दिन बंद माने जाएँगे।"))
 
+    # Removed staff / purani holidays card par bhi — bina dekhe
+    # Haan nahi hoga. Apply ka asal bartav jo bhi ho, owner ko
+    # pehle pata chalega ki ye draft me nahi hain.
+    removed_staff: list[dict[str, Any]] = []
+    if draft.get("staff"):
+        new_staff = {_norm_name(m["name"])
+                     for m in draft["staff"]}
+        for member in await _all_staff(db, biz.id):
+            if member.active and \
+                    _norm_name(member.name) not in new_staff:
+                removed_staff.append({"name": member.name})
+        if removed_staff:
+            names = ", ".join(r["name"] for r in removed_staff)
+            warnings.append(_pick(
+                lang,
+                f"Ye purane staff draft me nahi hain: {names}. "
+                "Confirm par ye band/hat sakte hain — check kar lo.",
+                f"These existing staff are not in the draft: "
+                f"{names}. They may be deactivated/removed on "
+                "confirm — please check.",
+                f"ये पुराने स्टाफ ड्राफ्ट में नहीं हैं: {names}।"))
+    removed_closed: list[dict[str, Any]] = []
+    if draft.get("closed_dates"):
+        new_closed = {str(c.get("date"))
+                      for c in draft["closed_dates"]}
+        for day in _closed_dates(biz):
+            if day not in new_closed:
+                removed_closed.append({"date": day})
+        if removed_closed:
+            dates = ", ".join(r["date"] for r in removed_closed)
+            warnings.append(_pick(
+                lang,
+                f"Ye purane band din draft me nahi hain: {dates}. "
+                "Confirm par ye khul sakte hain — check kar lo.",
+                f"These existing closed days are not in the "
+                f"draft: {dates}. They may reopen on confirm — "
+                "please check.",
+                f"ये पुराने बंद दिन ड्राफ्ट में नहीं हैं: {dates}।"))
+
     return {
+        "removed_staff": removed_staff,
+        "removed_closed_dates": removed_closed,
         "removed_services": removed_services,
         "profile_changes": profile_changes,
         "audience_change": audience_change,
@@ -1480,6 +2805,63 @@ async def _onboarding_card(
         "closed_days": closed_days,
         "warnings": warnings,
     }
+
+
+def _name_suggestion(name: str, candidates: list[str]) -> str:
+    """Exact match na mile to sabse paas wala naam suggestion."""
+    import difflib
+
+    norm = _norm_name(name)
+    by_norm = {_norm_name(c): c for c in candidates}
+    close = difflib.get_close_matches(
+        norm, list(by_norm), n=1, cutoff=0.55)
+    if close:
+        return by_norm[close[0]]
+    for candidate in candidates:
+        if norm and (norm in _norm_name(candidate)
+                     or _norm_name(candidate) in norm):
+            return candidate
+    return ""
+
+
+def _guard_issue(
+    action: dict[str, Any], service_names: list[str],
+    staff_names: list[str],
+) -> dict[str, str] | None:
+    """Naam maujooda list se match karke hi draft bane.
+
+    service_price par naya record kabhi nahi; staff band/update
+    par galat naam draft nahi; ek naam ke do record hon to
+    clarify. None = theek hai.
+    """
+    kind = action.get("type")
+    name = str(action.get("name") or "")
+    norm = _norm_name(name)
+    if kind == "service_price":
+        matches = [n for n in service_names
+                   if _norm_name(n) == norm]
+        if len(matches) > 1:
+            return {"reason": "duplicate_name", "name": name}
+        if not matches:
+            return {"reason": "service_not_found", "name": name,
+                    "suggestion": _name_suggestion(
+                        name, service_names)}
+    if kind in ("staff_update", "staff_deactivate"):
+        matches = [n for n in staff_names if _norm_name(n) == norm]
+        if len(matches) > 1:
+            return {"reason": "duplicate_name", "name": name}
+        if not matches:
+            if any(_norm_name(n) == norm for n in service_names):
+                return {"reason": "service_not_staff",
+                        "name": name}
+            return {"reason": "staff_not_found", "name": name,
+                    "suggestion": _name_suggestion(
+                        name, staff_names)}
+    if kind == "staff_add":
+        matches = [n for n in staff_names if _norm_name(n) == norm]
+        if len(matches) > 1:
+            return {"reason": "duplicate_name", "name": name}
+    return None
 
 
 async def _describe_actions(
@@ -1496,12 +2878,31 @@ async def _describe_actions(
     words = _words(biz)
     live = {_norm_name(s.name): s
             for s in await _live_services(db, biz.id)}
-    staff_by_name = {_norm_name(s.name): s
-                     for s in await _all_staff(db, biz.id)}
+    all_staff = await _all_staff(db, biz.id)
+    staff_by_name = {_norm_name(s.name): s for s in all_staff}
+    # Purani staff-service mapping ke naam (card sach ke liye).
+    mapping_names: dict[int, list[str]] = {}
+    if all_staff:
+        service_rows = list((await db.execute(
+            select(Service).where(
+                Service.business_id == biz.id))).scalars().all())
+        service_name_by_id = {int(r.id): r.name
+                              for r in service_rows}
+        map_rows = list((await db.execute(
+            select(StaffService).where(
+                StaffService.staff_id.in_(
+                    [int(m.id) for m in all_staff]))
+        )).scalars().all())
+        for row in map_rows:
+            if int(row.service_id) in service_name_by_id:
+                mapping_names.setdefault(
+                    int(row.staff_id), []).append(
+                        service_name_by_id[int(row.service_id)])
     closed = _closed_dates(biz)
     changes: list[dict[str, str]] = []
     card: dict[str, Any] = {
-        "removed_services": [], "profile_changes": [],
+        "removed_services": [], "removed_staff": [],
+        "removed_closed_dates": [], "profile_changes": [],
         "audience_change": None, "faqs": [], "hours": [],
         "closed_days": [], "warnings": [],
     }
@@ -1520,8 +2921,75 @@ async def _describe_actions(
 
     new_label = _pick(lang, "Naya", "New", "नया")
     none_label = _pick(lang, "Nahi hai", "None", "नहीं है")
+    def service_side_rows(action, current) -> None:
+        if action.get("duration_min"):
+            add(_pick(lang, "Duration", "Duration", "अवधि"),
+                f"{current.duration_min} min"
+                if current and current.duration_min else none_label,
+                f"{action['duration_min']} min")
+        if action.get("unit"):
+            add(_pick(lang, "Unit", "Unit", "इकाई"),
+                (current.unit_label if current
+                 and current.unit_label else none_label),
+                action["unit"])
+        if current is not None:
+            price = _price(action["price"])
+            if current.offer_price_inr is not None and price \
+                    is not None and \
+                    current.offer_price_inr >= price:
+                add(_pick(lang, "Offer price", "Offer price",
+                          "ऑफ़र प्राइस"),
+                    _fmt_price(current.offer_price_inr),
+                    _pick(lang, "Hat jayega", "Will be removed",
+                          "हट जाएगा"))
+            if not current.active:
+                add(_pick(lang, "Haalat", "Status", "हालत"),
+                    _pick(lang, "Band hai", "Inactive", "बंद है"),
+                    _pick(lang, "Chalu ho jayegi", "Will become "
+                          "active", "चालू हो जाएगी"))
+
+    def staff_side_rows(action, current) -> None:
+        if action.get("break_start") and action.get("break_end"):
+            add(_pick(lang, "Break", "Break", "ब्रेक"),
+                none_label,
+                f"{action['break_start']} – {action['break_end']}")
+        if action.get("weekly_off"):
+            add(_pick(lang, "Weekly off", "Weekly off",
+                      "वीकली ऑफ"),
+                none_label,
+                ", ".join(_day_label(d, lang)
+                          for d in action["weekly_off"]))
+        if action.get("all_services"):
+            old_map = (mapping_names.get(int(current.id))
+                       if current else None)
+            add(_pick(lang, "Kaam", "Services", "काम"),
+                ", ".join(old_map) if old_map else _pick(
+                    lang, "Nahi bataya", "Not specified",
+                    "नहीं बताया"),
+                _pick(lang, "Saare kaam (All services)",
+                      "All services", "सारे काम (All services)"))
+        elif action.get("services"):
+            old_map = (mapping_names.get(int(current.id))
+                       if current else None)
+            add(_pick(lang, "Kaam", "Services", "काम"),
+                ", ".join(old_map) if old_map else _pick(
+                    lang, "Saare kaam", "All services",
+                    "सारे काम"),
+                ", ".join(action["services"]))
+            if old_map:
+                warn_row(_pick(
+                    lang,
+                    "Purani kaam-mapping hatkar sirf draft wale "
+                    "kaam rahenge.",
+                    "The old service mapping will be replaced "
+                    "by only the services in this draft.",
+                    "पुरानी काम-मैपिंग हटकर सिर्फ़ ड्राफ्ट वाले "
+                    "काम रहेंगे।"))
+
     for action in actions:
         kind = action["type"]
+        for warning in action.get("warnings") or []:
+            warn_row(str(warning))
         if kind == "service_price":
             current = live.get(_norm_name(action["name"]))
             old = (_fmt_price(current.price_inr) if current
@@ -1534,6 +3002,16 @@ async def _describe_actions(
                 action["price"], lang)
             if warn:
                 warn_row(warn)
+            if current is None:
+                warn_row(_pick(
+                    lang,
+                    f"'{action['name']}' price list me nahi mili — "
+                    "nayi service nahi banegi, naam check karo.",
+                    f"'{action['name']}' was not found in the "
+                    "price list — no new service will be "
+                    "created, check the name.",
+                    f"'{action['name']}' प्राइस सूची में नहीं मिली।"))
+            service_side_rows(action, current)
         elif kind == "service_add":
             current = live.get(_norm_name(action["name"]))
             old = (_fmt_price(current.price_inr) if current
@@ -1546,17 +3024,38 @@ async def _describe_actions(
                 action["price"], lang)
             if warn:
                 warn_row(warn)
+            if current is not None:
+                warn_row(_pick(
+                    lang,
+                    f"'{action['name']}' pehle se hai — nayi "
+                    "service nahi banegi, purani ka price "
+                    "badlega.",
+                    f"'{action['name']}' already exists — no "
+                    "new service will be created; the existing "
+                    "price will change.",
+                    f"'{action['name']}' पहले से है — पुरानी का "
+                    "प्राइस बदलेगा।"))
+            service_side_rows(action, current)
         elif kind == "staff_add":
             current = staff_by_name.get(_norm_name(action["name"]))
             old = (_pick(lang, "Band hai", "Inactive", "बंद है")
                    if current and not current.active
                    else _pick(lang, "Pehle se hai", "Already exists",
                               "पहले से है") if current else new_label)
-            timing = ""
-            if action.get("start") and action.get("end"):
-                timing = f" ({action['start']} – {action['end']})"
             add(f"{words['staff']}: {action['name']}", old,
-                _pick(lang, "Chalu", "Active", "चालू") + timing)
+                _pick(lang, "Chalu", "Active", "चालू"))
+            if action.get("start") and action.get("end"):
+                add(_pick(lang, "Timing", "Timing", "टाइमिंग"),
+                    _pick(lang, "Default", "Default", "डिफ़ॉल्ट"),
+                    f"{action['start']} – {action['end']}")
+            else:
+                add(_pick(lang, "Timing", "Timing", "टाइमिंग"),
+                    _pick(lang, "Nahi di", "Not given", "नहीं दी"),
+                    _pick(lang,
+                          "Default timing lagegi (dukaan ki timing)",
+                          "Default timing will apply (business hours)",
+                          "डिफ़ॉल्ट टाइमिंग लगेगी (दुकान की टाइमिंग)"))
+            staff_side_rows(action, current)
         elif kind == "staff_update":
             current = staff_by_name.get(_norm_name(action["name"]))
             old = _fmt_hours(
@@ -1568,6 +3067,12 @@ async def _describe_actions(
                               "Timing changes", "टाइमिंग बदलेगी"))
             add(f"{words['staff']} timing: {action['name']}",
                 old, new)
+            if current is not None and not current.active:
+                add(_pick(lang, "Haalat", "Status", "हालत"),
+                    _pick(lang, "Band hai", "Inactive", "बंद है"),
+                    _pick(lang, "Chalu ho jayega",
+                          "Will become active", "चालू हो जाएगा"))
+            staff_side_rows(action, current)
         elif kind == "staff_deactivate":
             current = staff_by_name.get(_norm_name(action["name"]))
             old = (_pick(lang, "Chalu", "Active", "चालू")
@@ -1577,12 +3082,12 @@ async def _describe_actions(
         elif kind == "working_hours":
             for day in DAY_KEYS:
                 if day in action["hours"]:
-                    add(f"{DAY_LABELS[day]} timing",
+                    add(f"{_day_label(day, lang)} timing",
                         _fmt_hours((biz.opening_hours or {})
                                    .get(day), lang),
                         _fmt_hours(action["hours"][day], lang))
                     card["hours"].append({
-                        "day": day, "label": DAY_LABELS[day],
+                        "day": day, "label": _day_label(day, lang),
                         "old": _fmt_hours(
                             (biz.opening_hours or {}).get(day),
                             lang),
@@ -1595,6 +3100,23 @@ async def _describe_actions(
             card["closed_days"] = [
                 row for row in card["hours"]
                 if row["becoming_closed"]]
+            if all_staff:
+                add(_pick(lang, "Staff timing sync",
+                          "Staff timing sync", "स्टाफ टाइमिंग सिंक"),
+                    _pick(lang, "Purani staff timing",
+                          "Current staff timing",
+                          "पुरानी स्टाफ टाइमिंग"),
+                    _pick(
+                        lang,
+                        "Sab staff ki timing nayi dukaan timing "
+                        "ke andar adjust hogi: "
+                        + ", ".join(m.name for m in all_staff),
+                        "Every staff member's timing will be "
+                        "adjusted inside the new business hours: "
+                        + ", ".join(m.name for m in all_staff),
+                        "सभी स्टाफ की टाइमिंग नई दुकान टाइमिंग के "
+                        "अंदर एडजस्ट होगी: "
+                        + ", ".join(m.name for m in all_staff)))
         elif kind == "holiday_add":
             add(_pick(lang, "Band din", "Closed day", "बंद दिन"),
                 _pick(lang, "Khula", "Open", "खुला")
@@ -1617,6 +3139,39 @@ async def _describe_actions(
             card["faqs"].append({
                 "q": action["q"], "a": action["a"],
                 "answer": action["a"]})
+        elif kind == "audience_update":
+            old_audience = str((biz.settings or {}).get(
+                "audience") or "")
+            add(_pick(lang, "Audience", "Audience", "ऑडियंस"),
+                _audience_label(old_audience, lang),
+                _audience_label(action.get("audience"), lang))
+            card["audience_change"] = {
+                "old": old_audience,
+                "new": action.get("audience") or "",
+                "old_label": _audience_label(old_audience, lang),
+                "new_label": _audience_label(
+                    action.get("audience"), lang),
+                "changed": old_audience != (
+                    action.get("audience") or ""),
+                "warning": ""}
+        elif kind == "profile_update":
+            settings = biz.settings or {}
+            labels = {
+                "name": _pick(lang, "Business naam",
+                              "Business name", "बिज़नेस नाम"),
+                "phone": _pick(lang, "Phone", "Phone", "फ़ोन"),
+                "address": _pick(lang, "Address", "Address",
+                                 "पता")}
+            olds = {"name": biz.name or "",
+                    "phone": str(settings.get("phone") or ""),
+                    "address": str(settings.get("address") or "")}
+            for field in ("name", "phone", "address"):
+                if action.get(field):
+                    add(labels[field], olds[field] or none_label,
+                        action[field])
+                    card["profile_changes"].append({
+                        "field": field, "label": labels[field],
+                        "old": olds[field], "new": action[field]})
         elif kind == "onboarding":
             from app.services.business_pdf import normalize_draft
 
@@ -1635,6 +3190,12 @@ async def _describe_actions(
                 draft["business"]["audience"] = None
             onboarding_card = await _onboarding_card(
                 db, biz, draft, lang)
+            # Parser ki warnings normalize me gir sakti hain —
+            # raw draft se wapas jodo.
+            for warning in raw_draft.get("warnings") or []:
+                if str(warning) not in onboarding_card["warnings"]:
+                    onboarding_card["warnings"].append(
+                        str(warning))
             card.update(onboarding_card)
             for svc in draft["services"]:
                 current = live.get(_norm_name(svc["name"]))
@@ -1642,6 +3203,18 @@ async def _describe_actions(
                     _fmt_price(current.price_inr) if current
                     else new_label,
                     _fmt_price(svc["price"]))
+                if svc.get("duration_min"):
+                    add(_pick(lang, "Duration", "Duration",
+                              "अवधि"),
+                        f"{current.duration_min} min"
+                        if current and current.duration_min
+                        else none_label,
+                        f"{svc['duration_min']} min")
+                if svc.get("unit") or svc.get("unit_label"):
+                    add(_pick(lang, "Unit", "Unit", "इकाई"),
+                        (current.unit_label if current
+                         and current.unit_label else none_label),
+                        svc.get("unit") or svc.get("unit_label"))
             for removed in onboarding_card["removed_services"]:
                 add(_pick(
                         lang,
@@ -1667,11 +3240,50 @@ async def _describe_actions(
                     _pick(lang, "Pehle se hai", "Already exists",
                           "पहले से है") if current else new_label,
                     _pick(lang, "Chalu", "Active", "चालू"))
+                if member.get("start") and member.get("end"):
+                    add(_pick(lang, "Timing", "Timing", "टाइमिंग"),
+                        _fmt_hours(
+                            (current.working_hours or {}).get("mon")
+                            if current else None, lang),
+                        f"{member['start']} – {member['end']}")
+                staff_side_rows(member, current)
+            for removed in onboarding_card.get(
+                    "removed_staff") or []:
+                add(_pick(lang,
+                          f"Draft me nahi: {removed['name']}",
+                          f"Not in draft: {removed['name']}",
+                          f"ड्राफ्ट में नहीं: {removed['name']}"),
+                    _pick(lang, "Chalu", "Active", "चालू"),
+                    _pick(lang, "Band/hat sakta hai",
+                          "May be deactivated/removed",
+                          "बंद/हट सकता है"))
+            for removed in onboarding_card.get(
+                    "removed_closed_dates") or []:
+                add(_pick(lang, "Purana band din",
+                          "Existing closed day",
+                          "पुराना बंद दिन"),
+                    removed["date"],
+                    _pick(lang, "Khul sakta hai",
+                          "May reopen", "खुल सकता है"))
             if any((draft["hours"] or {}).get(day)
                    for day in DAY_KEYS):
                 for row in onboarding_card["hours"]:
                     add(f"{row['label']} timing", row["old"],
                         row["new"])
+                if all_staff:
+                    add(_pick(lang, "Staff timing sync",
+                              "Staff timing sync",
+                              "स्टाफ टाइमिंग सिंक"),
+                        _pick(lang, "Purani staff timing",
+                              "Current staff timing",
+                              "पुरानी स्टाफ टाइमिंग"),
+                        _pick(lang,
+                              "Staff timing nayi dukaan timing "
+                              "ke hisaab se adjust ho sakti hai",
+                              "Staff timing may be adjusted to "
+                              "the new business hours",
+                              "स्टाफ टाइमिंग नई दुकान टाइमिंग के "
+                              "हिसाब से एडजस्ट हो सकती है"))
             for item in draft["closed_dates"]:
                 add(_pick(lang, "Band din", "Closed day", "बंद दिन"),
                     _pick(lang, "Khula", "Open", "खुला"),
@@ -1703,13 +3315,13 @@ def _draft_title(actions: list[dict[str, Any]], lang: str,
                 f"New {words['item_one']}",
                 f"नया {words['item_one']}"),
             "staff_add": _pick(lang, f"{words['staff']} add",
-                               f"Add {words['staff'].lower()}",
+                               f"Add {words['staff_one']}",
                                f"{words['staff']} जोड़ें"),
             "staff_update": _pick(lang, "Timing change",
                                   "Timing change", "टाइमिंग बदलाव"),
-            "staff_deactivate": _pick(lang, f"{words['staff']} band",
-                                      "Deactivate staff",
-                                      "स्टाफ बंद"),
+            "staff_deactivate": _pick(
+                lang, f"{words['staff']} band",
+                f"Deactivate {words['staff_one']}", "स्टाफ बंद"),
             "working_hours": _pick(lang, "Working hours change",
                                    "Working hours change",
                                    "काम के घंटे बदलाव"),
@@ -1722,6 +3334,12 @@ def _draft_title(actions: list[dict[str, Any]], lang: str,
                              "सवाल-जवाब जोड़ें"),
             "onboarding": _pick(lang, "Setup details",
                                 "Setup details", "सेटअप जानकारी"),
+            "audience_update": _pick(lang, "Audience change",
+                                     "Audience change",
+                                     "ऑडियंस बदलाव"),
+            "profile_update": _pick(lang, "Profile change",
+                                    "Profile change",
+                                    "प्रोफ़ाइल बदलाव"),
         }
         return titles.get(kind, _pick(lang, "Change draft",
                                       "Change draft", "बदलाव ड्राफ्ट"))
@@ -1771,6 +3389,19 @@ async def _apply_actions(
                     "The price is not a valid number.",
                     "कीमत सही नंबर नहीं है।"))
             current = live.get(_norm_name(action["name"]))
+            if current is None and kind == "service_price":
+                # service_price par nayi live service kabhi nahi.
+                raise HelpBotError(422, "validation_error", _pick(
+                    lang,
+                    f"'{action['name']}' price list me nahi mili — "
+                    "nayi service nahi banayi. Naam check karke "
+                    "dobara bolo, ya nayi service add bolo.",
+                    f"'{action['name']}' was not found in the "
+                    "price list — no new service was created. "
+                    "Check the name and say it again, or ask to "
+                    "add a new service.",
+                    f"'{action['name']}' प्राइस सूची में नहीं मिली — "
+                    "नई सर्विस नहीं बनाई।"))
             if current is not None:
                 current.price_inr = price
                 if current.offer_price_inr is not None and \
@@ -1835,6 +3466,12 @@ async def _apply_actions(
                           else None)
                     for day in DAY_KEYS
                 }
+            if action.get("all_services"):
+                # Khaali mapping = saare kaam; purani mapping
+                # hatana bhi card par dikh chuka hai.
+                await db.execute(delete(StaffService).where(
+                    StaffService.staff_id == current.id))
+                await db.flush()
             if action.get("services"):
                 wanted = []
                 for svc_name in action["services"]:
@@ -1872,6 +3509,7 @@ async def _apply_actions(
                 opening[day] = list(value) if value else None
             biz.opening_hours = opening
             # Staff window sync — dashboard C-10 wala sach.
+            # Fail ho to chup nahi, warning owner ko jayegi.
             try:
                 from app.api.admin import _sync_staff_hours
 
@@ -1879,7 +3517,16 @@ async def _apply_actions(
                     member.working_hours = _sync_staff_hours(
                         member.working_hours or {}, opening)
             except Exception:
-                pass
+                summary["warnings"].append(_pick(
+                    lang,
+                    "Chetaavni: dukaan ki timing save ho gayi, "
+                    "lekin staff ki timing sync nahi ho payi — "
+                    "staff timing screen par check kar lo.",
+                    "Warning: business hours saved, but staff "
+                    "timing could not be synced — please check "
+                    "the staff timing screen.",
+                    "चेतावनी: दुकान की टाइमिंग सेव हो गई, लेकिन "
+                    "स्टाफ टाइमिंग सिंक नहीं हो पाई।"))
         elif kind in ("holiday_add", "holiday_remove"):
             settings = dict(biz.settings or {})
             booking = dict(settings.get("booking") or {})
@@ -1898,6 +3545,19 @@ async def _apply_actions(
                 if day in closed}
             settings["booking"] = booking
             biz.settings = settings
+        elif kind == "audience_update":
+            settings = dict(biz.settings or {})
+            settings["audience"] = action.get("audience") or ""
+            biz.settings = settings
+        elif kind == "profile_update":
+            if action.get("name"):
+                biz.name = action["name"]
+            settings = dict(biz.settings or {})
+            if action.get("phone"):
+                settings["phone"] = action["phone"]
+            if action.get("address"):
+                settings["address"] = action["address"]
+            biz.settings = settings
         elif kind == "faq_add":
             # FAQ knowledge: Document(kind="faq") wahi raasta.
             # Purane FAQ ke saath jodkar naya doc (purana supersede
@@ -1913,6 +3573,14 @@ async def _apply_actions(
             old_content = "\n\n".join(
                 d.content for d in existing_docs if d.content)
             new_pair = f"Q: {action['q']}\nA: {action['a']}"
+            if old_content and new_pair in old_content:
+                summary["warnings"].append(_pick(
+                    lang,
+                    "Ye sawal-jawab pehle se hai — kuch naya "
+                    "nahi juda.",
+                    "This FAQ already exists — nothing new "
+                    "was added.",
+                    "यह सवाल-जवाब पहले से है — कुछ नया नहीं जुड़ा।"))
             content = (old_content + "\n\n" + new_pair).strip() \
                 if old_content and new_pair not in old_content \
                 else (old_content or new_pair)
@@ -1957,70 +3625,126 @@ async def _apply_actions(
 
 async def _restore_snapshot(
     db: AsyncSession, biz: Business, snapshot: dict[str, Any],
+    after_snapshot: dict[str, Any] | None = None,
 ) -> int | None:
-    """Undo: snapshot wali haalat wapas. Flush-only; commit caller.
+    """Undo: sirf chhue hue rows/keys purane karo (C1).
 
-    Snapshot ke baad bane service/staff delete nahi hote (booking
-    FK ho sakta hai) — band/superseded ho jate hain. FAQ doc wapas
-    lane par uska id return hota hai taaki caller commit ke baad
-    vectors dobara banaye.
+    Beech me hua unrelated manual change (dusri service ka
+    price, reminder setting, naya staff) waisa hi rahega.
+    after_snapshot na ho to kuch restore nahi hoga — andaze se
+    poora snapshot kabhi nahi lagega. Flush-only; commit caller.
     """
-    business = snapshot.get("business") or {}
-    if business:
-        biz.name = business.get("name") or biz.name
-        biz.type = business.get("type") or biz.type
-        biz.opening_hours = copy.deepcopy(
-            business.get("opening_hours") or {})
-        biz.settings = copy.deepcopy(business.get("settings") or {})
-        biz.onboarding_status = (
-            business.get("onboarding_status")
-            or biz.onboarding_status)
+    if not after_snapshot:
+        return None
+    before = _stable_snapshot(snapshot)
+    after = _stable_snapshot(after_snapshot)
+    touched = _touched_rows(before, after)
+
+    before_biz = before.get("business") or {}
+    after_biz = after.get("business") or {}
+    for key in set(before_biz) | set(after_biz):
+        if before_biz.get(key) == after_biz.get(key):
+            continue
+        if key == "name":
+            biz.name = before_biz.get("name") or biz.name
+        elif key == "type":
+            biz.type = before_biz.get("type") or biz.type
+        elif key == "opening_hours":
+            biz.opening_hours = _restore_dict_value(
+                biz.opening_hours or {},
+                before_biz.get("opening_hours") or {},
+                after_biz.get("opening_hours") or {})
+        elif key == "settings":
+            biz.settings = _restore_dict_value(
+                biz.settings or {},
+                before_biz.get("settings") or {},
+                after_biz.get("settings") or {})
+        elif key == "onboarding_status":
+            biz.onboarding_status = (
+                before_biz.get("onboarding_status")
+                or biz.onboarding_status)
 
     snap_services = {int(s["id"]): s
-                     for s in snapshot.get("services") or []}
+                     for s in before.get("services") or []}
+    after_services = {int(s["id"]): s
+                      for s in after.get("services") or []}
     current_services = list((await db.execute(
         select(Service).where(Service.business_id == biz.id)
     )).scalars().all())
     for row in current_services:
-        saved = snap_services.get(int(row.id))
+        row_id = int(row.id)
+        if row_id not in touched["services"]:
+            continue
+        saved = snap_services.get(row_id)
         if saved is None:
+            # Isi change ne banaya tha — band/superseded.
             row.status = "superseded"
             row.active = False
-        else:
+            continue
+        after_row = after_services.get(row_id) or {}
+        if saved.get("name") != after_row.get("name"):
             row.name = saved["name"]
+        if saved.get("price_inr") != after_row.get("price_inr"):
             row.price_inr = Decimal(str(saved["price_inr"]))
+        if saved.get("offer_price_inr") != after_row.get(
+                "offer_price_inr"):
             row.offer_price_inr = (
                 Decimal(str(saved["offer_price_inr"]))
                 if saved.get("offer_price_inr") is not None
                 else None)
+        if saved.get("duration_min") != after_row.get(
+                "duration_min"):
             row.duration_min = saved.get("duration_min")
+        if saved.get("unit_label") != after_row.get("unit_label"):
             row.unit_label = saved.get("unit_label")
+        if saved.get("status") != after_row.get("status"):
             row.status = saved.get("status") or "live"
+        if saved.get("active") != after_row.get("active"):
             row.active = bool(saved.get("active", True))
+        if saved.get("source_document_id") != after_row.get(
+                "source_document_id"):
             row.source_document_id = saved.get(
                 "source_document_id")
     await db.flush()
 
     snap_staff = {int(s["id"]): s
-                  for s in snapshot.get("staff") or []}
+                  for s in before.get("staff") or []}
+    after_staff = {int(s["id"]): s
+                   for s in after.get("staff") or []}
     current_staff = await _all_staff(db, biz.id)
+    mapping_touched: list[int] = []
     for row in current_staff:
-        saved = snap_staff.get(int(row.id))
+        row_id = int(row.id)
+        if row_id not in touched["staff"]:
+            continue
+        saved = snap_staff.get(row_id)
         if saved is None:
             row.active = False
-        else:
+            mapping_touched.append(row_id)
+            continue
+        after_row = after_staff.get(row_id) or {}
+        if saved.get("name") != after_row.get("name"):
             row.name = saved["name"]
+        if saved.get("working_hours") != after_row.get(
+                "working_hours"):
             row.working_hours = copy.deepcopy(
                 saved.get("working_hours") or {})
+        if saved.get("active") != after_row.get("active"):
             row.active = bool(saved.get("active", True))
+        if saved.get("service_ids") != after_row.get(
+                "service_ids"):
+            mapping_touched.append(row_id)
     await db.flush()
-    # Staff-service mapping snapshot jaisi.
+    # Mapping sirf un staff ki jinki mapping is change ne chhui.
     live_service_ids = {int(s.id) for s in current_services}
-    for row in current_staff:
+    for staff_id in mapping_touched:
         await db.execute(delete(StaffService).where(
-            StaffService.staff_id == row.id))
+            StaffService.staff_id == staff_id))
     await db.flush()
-    for staff_id, saved in snap_staff.items():
+    for staff_id in mapping_touched:
+        saved = snap_staff.get(staff_id)
+        if not saved:
+            continue
         for service_id in saved.get("service_ids") or []:
             if int(service_id) in live_service_ids:
                 db.add(StaffService(staff_id=staff_id,
@@ -2028,7 +3752,7 @@ async def _restore_snapshot(
     await db.flush()
 
     snap_docs = {int(d["id"]): d
-                 for d in snapshot.get("faq_docs") or []}
+                 for d in before.get("faq_docs") or []}
     current_docs = list((await db.execute(
         select(Document).where(
             Document.business_id == biz.id,
@@ -2036,6 +3760,8 @@ async def _restore_snapshot(
     )).scalars().all())
     faq_doc_id: int | None = None
     for doc in current_docs:
+        if int(doc.id) not in touched["faq_docs"]:
+            continue
         saved = snap_docs.get(int(doc.id))
         if saved is None:
             doc.status = "superseded"
@@ -2045,8 +3771,6 @@ async def _restore_snapshot(
             doc.sha256 = saved.get("sha256") or doc.sha256
             doc.size_bytes = saved.get("size_bytes") or doc.size_bytes
             doc.chunk_count = saved.get("chunk_count") or 0
-            # Vectors purane ho sakte hain — pending_index karke
-            # caller commit ke baad index_faq_document chalata hai.
             doc.status = "pending_index"
             doc.version = saved.get("version") or doc.version
             doc.embedding_model = (
@@ -2073,11 +3797,11 @@ def _clarify_reply(reason: str, lang: str, biz: Business) -> str:
     if reason == "staff_name":
         return _pick(
             lang,
-            f"{words['staff']} ka **naam** batao — jaise 'Ravi staff "
-            "add kar do'. Timing bhi bata sakte ho.",
-            f"Tell me the {words['staff'].lower()} **name** — for "
-            "example 'Ravi staff add kar do'. You can add timing "
-            "too.",
+            f"Naye {words['staff_one']} ka **naam** batao — jaise "
+            "'Ravi staff add kar do'. Timing bhi bata sakte ho.",
+            f"Tell me the new {words['staff_one']} **name** — "
+            "for example 'Ravi staff add kar do'. You can add "
+            "timing too.",
             f"{words['staff']} का **नाम** बताएँ — जैसे 'Ravi staff "
             "add kar do'।")
     if reason == "service_name":
@@ -2097,8 +3821,80 @@ def _clarify_reply(reason: str, lang: str, biz: Business) -> str:
             "Tell me the **timing** — for example 'timing 10 se 7 kar "
             "do' or '10:00 to 19:00'. Mention if Sunday is closed.",
             "**टाइमिंग** बताएँ — जैसे 'timing 10 se 7 kar do'।")
+    extra = {
+        "past_date": (
+            "Ye **date beet chuki** hai, isliye band din ka draft "
+            "nahi banaya. Aane wali **date** batao — jaise 'kal "
+            "band rakho'.",
+            "That **date has already passed**, so I did not "
+            "draft a closed day. Tell me a coming **date** — "
+            "for example 'kal band rakho'.",
+            "यह **तारीख बीत चुकी** है, इसलिए बंद दिन का ड्राफ्ट "
+            "नहीं बनाया। आने वाली **तारीख** बताएँ।"),
+        "staff_holiday": (
+            "Ye **staff ki chhutti** lagti hai, poori dukaan band "
+            "nahi ki. Staff ka **weekly off** badalna ho to bolo "
+            "— jaise 'Ravi sunday off kar do'. Ek din ki chhutti "
+            "ke liye staff screen par dekho.",
+            "This sounds like a **staff member's day off**, so "
+            "I did not close the whole business. To change a "
+            "**weekly off**, say for example 'Ravi sunday off "
+            "kar do'.",
+            "यह **स्टाफ की छुट्टी** लगती है, पूरी दुकान बंद नहीं की।"),
+        "settings_toggle": (
+            "Ye **Settings** wala kaam hai, main draft se nahi "
+            "badal sakta. **Settings** me jaakar wahi option "
+            "chalu/band karo.",
+            "That is a **Settings** option — I cannot change "
+            "it by draft. Switch it on/off in **Settings**.",
+            "यह **Settings** वाला काम है, मैं ड्राफ्ट से नहीं बदल सकता।"),
+        "multi_intent": (
+            "Ek message me **do kaam** lage, lekin ek saaf samajh "
+            "nahi aaya — aadha change nahi karunga. Dono kaam "
+            "alag-alag ya saaf shabdon me bolo.",
+            "That message seems to have **two tasks**, but one "
+            "was not clear — I will not do half a change. Say "
+            "both clearly or one at a time.",
+            "एक संदेश में **दो काम** लगे, लेकिन एक साफ़ समझ नहीं आया।"),
+        "price_too_big": (
+            "Ye **price bahut zyada** laga, isliye draft nahi "
+            "banaya. Sahi price dobara batao — extra zero to "
+            "nahi lag gaya?",
+            "That **price looks far too high**, so I did not "
+            "make a draft. Please say the correct price — "
+            "could an extra zero have slipped in?",
+            "यह **प्राइस बहुत ज़्यादा** लगा, इसलिए ड्राफ्ट नहीं बनाया।"),
+        "split_shift": (
+            "Do hisso wali **timing** (split shift) abhi main set "
+            "nahi kar sakta. Ek hi timing batao — jaise 'timing "
+            "10 se 7 kar do'.",
+            "I cannot set a **split-shift timing** yet. Tell "
+            "one timing — for example 'timing 10 se 7 kar do'.",
+            "दो हिस्सों वाली **टाइमिंग** अभी मैं सेट नहीं कर सकता।"),
+        "holiday_range": (
+            "Band din ki **date range** saaf nahi lagi. Shuru aur "
+            "aakhir ki date batao — jaise '1 Jan se 3 Jan band "
+            "rakho'.",
+            "The closed-day **date range** was not clear. Tell "
+            "the start and end dates — for example '1 Jan se "
+            "3 Jan band rakho'.",
+            "बंद दिन की **तारीख रेंज** साफ़ नहीं लगी।"),
+        "audience": (
+            "**Audience** batao — **sirf gents**, **sirf ladies** "
+            "ya **dono**?",
+            "Tell me the **audience** — **men only**, **women "
+            "only**, or **both**?",
+            "**ऑडियंस** बताएँ — **सिर्फ़ पुरुष**, **सिर्फ़ महिलाएँ** "
+            "या **दोनों**?"),
+    }
+    if reason in extra:
+        hinglish, english, hindi = extra[reason]
+        return _pick(lang, hinglish, english, hindi)
     if reason and reason != "generic":
-        return reason
+        # LLM ka free-text clarify bhi jaanch ke baad hi jaye.
+        cleaned = _sanitize_clarify(reason, lang)
+        if cleaned != "generic":
+            return cleaned
     return _pick(
         lang,
         "Thoda aur saaf batao — kya change karna hai? Jaise "
@@ -2166,6 +3962,9 @@ def draft_shape(draft: HelpBotDraft) -> dict[str, Any]:
         "changes": changes,
         "status": draft.status,
         "removed_services": card.get("removed_services") or [],
+        "removed_staff": card.get("removed_staff") or [],
+        "removed_closed_dates": card.get(
+            "removed_closed_dates") or [],
         "profile_changes": card.get("profile_changes") or [],
         "audience_change": card.get("audience_change"),
         "faqs": card.get("faqs") or [],
@@ -2179,14 +3978,20 @@ async def _create_draft(
     db: AsyncSession, biz: Business, admin_id: int,
     actions: list[dict[str, Any]], lang: str,
     source_text: str,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
-    actions = _validate_actions(actions)
+    actions, shape_warnings = _validate_actions_with_warnings(
+        actions, lang)
+    for warning in warnings or []:
+        if warning and warning not in shape_warnings:
+            shape_warnings.append(warning)
     if not actions:
-        return {"ok": True, "kind": "clarify",
-                "reply": _clarify_reply("generic", lang, biz),
-                "draft": None}
-    # Onboarding draft pehle normalize-validate (galat row draft
-    # card par hi dikhe, confirm par surprise na ho).
+        reply = _clarify_reply("generic", lang, biz)
+        if shape_warnings:
+            reply = " ".join(shape_warnings) + " " + reply
+        return {"ok": True, "kind": "clarify", "reply": reply,
+                "draft": None, "warnings": shape_warnings}
+    # Onboarding draft pehle normalize-validate.
     for action in actions:
         if action["type"] == "onboarding":
             from app.services.business_pdf import (
@@ -2199,33 +4004,222 @@ async def _create_draft(
             except BusinessPdfError as exc:
                 return {"ok": True, "kind": "clarify",
                         "reply": str(exc), "draft": None}
-            # Markers + audience iraada normalize ke paar bache:
-            # khaali audience = purani setting bachi rahe (None),
-            # chup-chaap Not-set kabhi nahi.
             raw_draft = action.get("draft") or {}
             for marker in ("_merge_missing_hours",
                            "_hours_explicit_closed"):
                 if marker in raw_draft:
                     normalized[marker] = raw_draft[marker]
             if not normalized["business"].get("audience"):
-                normalized["business"]["audience"] = None
+                # Raw me audience di ho to wahi rakho, warna
+                # purani setting bachi rahe (None).
+                raw_audience = (raw_draft.get("business") or {}
+                                ).get("audience")
+                normalized["business"]["audience"] = raw_audience
+            merged_warnings = list(normalized.get("warnings") or [])
+            for warning in raw_draft.get("warnings") or []:
+                if str(warning) not in merged_warnings:
+                    merged_warnings.append(str(warning))
+            normalized["warnings"] = merged_warnings
             action["draft"] = normalized
             if not (normalized["services"] or normalized["staff"]
                     or normalized["faqs"]
                     or normalized["closed_dates"]
-                    or any(normalized["hours"].values())):
+                    or normalized["business"].get("audience")
+                    or normalized["business"].get("name")
+                    or any(normalized["hours"].values())
+                    or normalized.get("_hours_explicit_closed")):
                 return {"ok": True, "kind": "clarify",
                         "reply": _clarify_reply("generic", lang, biz),
                         "draft": None}
+
+    # Naam guard + no-op saaf: galat naam par draft nahi,
+    # pehle se waisa hi ho to "Ho gaya" wala jhootha draft nahi.
+    live_rows = await _live_services(db, biz.id)
+    staff_rows = await _all_staff(db, biz.id)
+    service_names = [s.name for s in live_rows]
+    staff_names = [s.name for s in staff_rows]
+    live_by_name = {_norm_name(s.name): s for s in live_rows}
+    staff_by_name = {_norm_name(s.name): s for s in staff_rows}
+    closed = set(_closed_dates(biz))
+    today = _biz_today(biz)
+    faq_content = ""
+    if any(a["type"] == "faq_add" for a in actions):
+        faq_docs = list((await db.execute(
+            select(Document).where(
+                Document.business_id == biz.id,
+                Document.kind == "faq",
+                Document.status.in_(("indexed", "pending_index")))
+        )).scalars().all())
+        faq_content = "\n\n".join(
+            d.content for d in faq_docs if d.content)
+
+    def clarify_reply(text: str) -> dict[str, Any]:
+        return {"ok": True, "kind": "clarify", "reply": text,
+                "draft": None, "warnings": shape_warnings}
+
+    kept: list[dict[str, Any]] = []
+    noop_notes: list[str] = []
+    for action in actions:
+        kind = action["type"]
+        issue = _guard_issue(action, service_names, staff_names)
+        if issue:
+            name = issue["name"]
+            suggestion = issue.get("suggestion") or ""
+            if issue["reason"] == "duplicate_name":
+                return clarify_reply(_pick(
+                    lang,
+                    f"'{name}' naam ke **do record** hain — kaun "
+                    "sa wala badlun saaf nahi hai. Screen par "
+                    "jaakar sahi wala chuno, ya naam thoda alag "
+                    "karke bolo.",
+                    f"There are **two records** named '{name}' — "
+                    "it is not clear which one to change. Pick "
+                    "the right one on its screen, or say the "
+                    "name differently.",
+                    f"'{name}' नाम के **दो रिकॉर्ड** हैं — कौन सा "
+                    "बदलूँ साफ़ नहीं है।"))
+            if issue["reason"] == "service_not_staff":
+                return clarify_reply(_pick(
+                    lang,
+                    f"'{name}' **staff nahi**, price list ki "
+                    "cheez hai — isliye staff band karne ka draft "
+                    "nahi banaya. Price badalna ho to price bolo; "
+                    "hatana ho to Services screen se hatao.",
+                    f"'{name}' is **not staff**, it is in the "
+                    "price list — so I did not draft deactivating "
+                    "staff. Say a price to change it, or remove "
+                    "it from the Services screen.",
+                    f"'{name}' **स्टाफ नहीं**, प्राइस सूची की चीज़ है।"))
+            if issue["reason"] == "service_not_found":
+                hint = _pick(
+                    lang, f" Kya tumhara matlab '{suggestion}' tha?",
+                    f" Did you mean '{suggestion}'?",
+                    f" क्या आपका मतलब '{suggestion}' था?") \
+                    if suggestion else ""
+                return clarify_reply(_pick(
+                    lang,
+                    f"'{name}' price list me nahi mili — nayi "
+                    "service chup-chaap nahi banaunga." + hint +
+                    " Sahi naam bolo, ya 'nayi service add' bolo.",
+                    f"'{name}' was not found in the price list — "
+                    "I will not quietly create a new service."
+                    + hint + " Say the correct name, or ask to "
+                    "add a new service.",
+                    f"'{name}' प्राइस सूची में नहीं मिली।" + hint))
+            hint = _pick(
+                lang, f" Kya tumhara matlab '{suggestion}' tha?",
+                f" Did you mean '{suggestion}'?",
+                f" क्या आपका मतलब '{suggestion}' था?") \
+                if suggestion else ""
+            return clarify_reply(_pick(
+                lang,
+                f"'{name}' naam ka staff nahi mila." + hint +
+                " Sahi naam bolo.",
+                f"No staff named '{name}' found." + hint +
+                " Please say the correct name.",
+                f"'{name}' नाम का स्टाफ नहीं मिला।" + hint))
+        if kind == "holiday_add" and \
+                date.fromisoformat(action["date"]) < today:
+            return clarify_reply(
+                _clarify_reply("past_date", lang, biz))
+        # No-op pehchan
+        noop = False
+        if kind == "service_price":
+            current = live_by_name.get(_norm_name(action["name"]))
+            noop = bool(current) and \
+                _price(current.price_inr) == _price(action["price"]) \
+                and not action.get("duration_min") \
+                and not action.get("unit") and current.active
+        elif kind == "staff_deactivate":
+            current = staff_by_name.get(_norm_name(action["name"]))
+            noop = bool(current) and not current.active
+        elif kind == "staff_add":
+            current = staff_by_name.get(_norm_name(action["name"]))
+            noop = bool(current) and current.active and not any(
+                action.get(key) for key in (
+                    "start", "services", "weekly_off",
+                    "break_start", "all_services"))
+        elif kind == "holiday_add":
+            noop = action["date"] in closed
+        elif kind == "holiday_remove":
+            noop = action["date"] not in closed
+        elif kind == "faq_add":
+            noop = f"Q: {action['q']}\nA: {action['a']}" \
+                in faq_content
+        elif kind == "audience_update":
+            noop = str((biz.settings or {}).get("audience")
+                       or "") == (action.get("audience") or "")
+        elif kind == "profile_update":
+            settings = biz.settings or {}
+            olds = {"name": biz.name or "",
+                    "phone": str(settings.get("phone") or ""),
+                    "address": str(settings.get("address") or "")}
+            noop = all(olds[field] == action[field]
+                       for field in olds if action.get(field))
+        elif kind == "working_hours":
+            opening = biz.opening_hours or {}
+            noop = all(
+                (list(opening[day]) if opening.get(day) else None)
+                == (list(value) if value else None)
+                for day, value in action["hours"].items())
+        if noop:
+            noop_notes.append(_pick(
+                lang,
+                "Ye pehle se aisa hi hai — kuch badalna nahi "
+                "hai, isliye draft nahi banaya.",
+                "This is already exactly like that — nothing "
+                "to change, so I did not make a draft.",
+                "यह पहले से ऐसा ही है — कुछ बदलना नहीं है, "
+                "इसलिए ड्राफ्ट नहीं बनाया।"))
+            continue
+        kept.append(action)
+    if not kept:
+        return {"ok": True, "kind": "clarify",
+                "reply": " ".join(noop_notes) or _clarify_reply(
+                    "generic", lang, biz),
+                "draft": None, "warnings": shape_warnings}
+    actions = kept
+
     changes, card = await _describe_actions(db, biz, actions, lang)
+    for warning in shape_warnings + noop_notes:
+        if warning not in card["warnings"]:
+            card["warnings"].append(warning)
+            changes.append({
+                "label": _pick(lang, "Chetaavni", "Warning",
+                               "चेतावनी"),
+                "old": "", "new": warning})
     if not changes:
         return {"ok": True, "kind": "clarify",
                 "reply": _clarify_reply("generic", lang, biz),
                 "draft": None}
-    # Do-draft lock: naya draft bante hi purane pending draft
-    # expire — stale card se confirm kabhi nahi hoga. Base hash
-    # confirm par haalat badli ho to draft rokega.
-    base_hash = _snapshot_hash(await _snapshot(db, biz))
+
+    # Dusre admin/device ka pending draft marega to batao.
+    other_pending = (await db.execute(
+        select(func.count()).select_from(HelpBotDraft).where(
+            HelpBotDraft.business_id == biz.id,
+            HelpBotDraft.status == "pending",
+            HelpBotDraft.admin_user_id != admin_id)
+    )).scalar_one()
+    if other_pending:
+        warning = _pick(
+            lang,
+            "Chetaavni: ek purana pending draft (dusre "
+            "admin/device ka ho sakta hai) is naye draft se "
+            "expire ho jayega.",
+            "Warning: an older pending draft (possibly from "
+            "another admin/device) will expire because of this "
+            "new draft.",
+            "चेतावनी: एक पुराना लंबित ड्राफ्ट इस नए ड्राफ्ट से "
+            "समाप्त हो जाएगा।")
+        if warning not in card["warnings"]:
+            card["warnings"].append(warning)
+            changes.append({
+                "label": _pick(lang, "Chetaavni", "Warning",
+                               "चेतावनी"),
+                "old": "", "new": warning})
+
+    base_snapshot = await _snapshot(db, biz)
+    base_hash = _snapshot_hash(base_snapshot)
     await db.execute(
         update(HelpBotDraft)
         .where(HelpBotDraft.business_id == biz.id,
@@ -2237,7 +4231,8 @@ async def _create_draft(
         title=_draft_title(actions, lang, biz),
         actions=actions,
         changes=changes + [{"_meta": {
-            "card": card, "base_hash": base_hash}}],
+            "card": card, "base_hash": base_hash,
+            "base_snapshot": base_snapshot}}],
         source_text=(source_text or "")[:MAX_TEXT_CHARS],
         language=lang,
         status="pending",
@@ -2293,14 +4288,15 @@ async def _handle_message_inner(
 
     # Onboarding bulk (multiline details) deterministic se pehle —
     # warna pehli price line hi single change ban jayegi.
-    onboarding = _onboarding_from_lines(biz, text)
+    onboarding = _onboarding_from_lines(biz, text, lang)
     if onboarding is not None:
         return await _create_draft(
             db, biz, admin_id,
             [{"type": "onboarding", "draft": onboarding}],
             lang, clean_text)
 
-    deterministic = _deterministic_actions(biz, clean_text)
+    deterministic = _deterministic_actions(
+        biz, clean_text, lang=lang)
     is_question = any(h in f" {clean_text.lower()} "
                       for h in _QUESTION_HINTS)
 
@@ -2342,10 +4338,13 @@ async def _handle_message_inner(
                 "reply": _unsupported_reply(lang, biz),
                 "draft": None}
 
-    kind, payload = deterministic
+    kind, payload = deterministic[0], deterministic[1]
     if kind == "draft":
-        return await _create_draft(db, biz, admin_id, payload,
-                                   lang, clean_text)
+        draft_warnings = (deterministic[2]
+                          if len(deterministic) > 2 else None)
+        return await _create_draft(
+            db, biz, admin_id, payload, lang, clean_text,
+            warnings=draft_warnings)
     if kind == "clarify":
         return {"ok": True, "kind": "clarify",
                 "reply": _clarify_reply(str(payload), lang, biz),
@@ -2386,6 +4385,98 @@ async def handle_message(
     return result
 
 
+def _stale_blockers(
+    actions: list[dict[str, Any]], base: dict[str, Any],
+    current: dict[str, Any],
+) -> list[str]:
+    """Draft stale sirf tab jab uske chhue hisse badle hon.
+
+    Unrelated manual change (dusri service ka price) draft ko
+    expire nahi karega; onboarding poora setup hai, isliye
+    usme koi bhi badlav stale hai.
+    """
+    base = _stable_snapshot(base)
+    current = _stable_snapshot(current)
+    if any(a.get("type") == "onboarding" for a in actions):
+        return [] if base == current else ["onboarding"]
+    blockers: list[str] = []
+    base_biz = base.get("business") or {}
+    current_biz = current.get("business") or {}
+    for action in actions:
+        kind = action.get("type")
+        if kind in ("service_price", "service_add"):
+            name = _norm_name(action.get("name"))
+            base_row = next(
+                (r for r in base.get("services") or []
+                 if _norm_name(r.get("name")) == name
+                 and r.get("status") in ("live", None)), None)
+            current_row = next(
+                (r for r in current.get("services") or []
+                 if _norm_name(r.get("name")) == name
+                 and r.get("status") in ("live", None)), None)
+            if base_row != current_row:
+                blockers.append(f"service:{name}")
+        elif kind in ("staff_add", "staff_update",
+                      "staff_deactivate"):
+            name = _norm_name(action.get("name"))
+            base_row = next(
+                (r for r in base.get("staff") or []
+                 if _norm_name(r.get("name")) == name), None)
+            current_row = next(
+                (r for r in current.get("staff") or []
+                 if _norm_name(r.get("name")) == name), None)
+            if base_row != current_row:
+                blockers.append(f"staff:{name}")
+        elif kind == "working_hours":
+            base_hours = base_biz.get("opening_hours") or {}
+            current_hours = current_biz.get("opening_hours") or {}
+            for day in (action.get("hours") or {}):
+                if base_hours.get(day) != current_hours.get(day):
+                    blockers.append(f"hours:{day}")
+            # Staff sync sabko chhuega — staff badla ho to stale.
+            if base.get("staff") != current.get("staff"):
+                blockers.append("staff_sync")
+        elif kind in ("holiday_add", "holiday_remove"):
+            def closed_of(snap):
+                booking = ((snap.get("business") or {})
+                           .get("settings") or {}).get(
+                               "booking") or {}
+                return set(booking.get("closed_dates") or [])
+            if (action.get("date") in closed_of(base)) != \
+                    (action.get("date") in closed_of(current)):
+                blockers.append("holiday")
+        elif kind == "faq_add":
+            if base.get("faq_docs") != current.get("faq_docs"):
+                blockers.append("faq")
+        elif kind == "audience_update":
+            if (base_biz.get("settings") or {}).get("audience") \
+                    != (current_biz.get("settings") or {}).get(
+                        "audience"):
+                blockers.append("audience")
+        elif kind == "profile_update":
+            if base_biz.get("name") != current_biz.get("name"):
+                blockers.append("profile:name")
+            for field in ("phone", "address"):
+                if (base_biz.get("settings") or {}).get(field) \
+                        != (current_biz.get("settings") or {}).get(
+                            field):
+                    blockers.append(f"profile:{field}")
+    return blockers
+
+
+async def _lock_business(db: AsyncSession, biz: Business) -> None:
+    """Business row lock — confirm/undo race me stale apply na ho."""
+    row = (await db.execute(
+        select(Business).where(Business.id == biz.id)
+        .with_for_update())).scalar_one_or_none()
+    if row is not None:
+        biz.name = row.name
+        biz.type = row.type
+        biz.opening_hours = copy.deepcopy(row.opening_hours or {})
+        biz.settings = copy.deepcopy(row.settings or {})
+        biz.onboarding_status = row.onboarding_status
+
+
 async def _own_draft(
     db: AsyncSession, biz: Business, draft_id: int,
     lang: str = "english", *, lock: bool = False,
@@ -2412,6 +4503,7 @@ async def confirm_draft(
 ) -> dict[str, Any]:
     """Draft ek transaction me apply + change record (Undo ke liye)."""
     lang = normalize_language(language)
+    await _lock_business(db, biz)
     draft = await _own_draft(db, biz, draft_id, lang, lock=True)
     if not language:
         lang = normalize_language(draft.language)
@@ -2426,7 +4518,7 @@ async def confirm_draft(
             lang, "Ye draft ab apply nahi ho sakta.",
             "This draft can no longer be applied.",
             "यह ड्राफ़्ट अब लागू नहीं हो सकता।"))
-    if draft.expires_at is not None and _now() > draft.expires_at:
+    if draft.expires_at is None or _now() > draft.expires_at:
         draft.status = "expired"
         await db.commit()
         raise HelpBotError(
@@ -2438,14 +4530,26 @@ async def confirm_draft(
                 "make a new draft.",
                 "ड्राफ़्ट पुराना हो गया है। दोबारा बोलें, नया ड्राफ़्ट "
                 "बना दूँगा।"))
-    actions = _validate_actions(draft.actions)
+    actions, _shape_warnings = _validate_actions_with_warnings(
+        draft.actions, lang)
     if not actions:
         raise HelpBotError(422, "validation_error", _pick(
             lang, "Draft sahi nahi hai.", "This draft is not valid.",
             "ड्राफ़्ट सही नहीं है।"))
     before = await _snapshot(db, biz)
-    base_hash = _draft_meta(draft).get("base_hash")
-    if base_hash and base_hash != _snapshot_hash(before):
+    meta = _draft_meta(draft)
+    base_snapshot = meta.get("base_snapshot")
+    if base_snapshot:
+        stale = bool(_stale_blockers(actions, base_snapshot,
+                                     before))
+    elif meta.get("base_hash"):
+        # Purana draft bina base snapshot ke: hash mismatch =
+        # stale (chhua hissa pata nahi, andaza nahi).
+        stale = meta["base_hash"] != _snapshot_hash(before)
+    else:
+        # Base jaankari hi nahi — check skip nahi hoga.
+        stale = True
+    if stale:
         # Draft banne ke baad haalat badal gayi (manual change ya
         # doosra confirm) — stale draft nayi haalat par apply
         # nahi hoga, card ka sach jhooth ho jata.
@@ -2537,6 +4641,7 @@ async def undo_change(
     *, language: Any = None,
 ) -> dict[str, Any]:
     """Change snapshot se ulta karo (sirf apne business ka)."""
+    await _lock_business(db, biz)
     change = (await db.execute(
         select(HelpBotChange).where(
             HelpBotChange.id == int(change_id),
@@ -2558,22 +4663,25 @@ async def undo_change(
             lang, "Ye change Undo nahi ho sakta.",
             "This change cannot be undone.",
             "यह बदलाव Undo नहीं हो सकता।"))
-    # Undo sirf latest change ka: beech me doosra applied change
-    # ya manual badlav ho gaya ho to Undo rukega — baad ka sahi
-    # change chup-chaap nahi udega.
-    later = (await db.execute(
-        select(func.count()).select_from(HelpBotChange).where(
-            HelpBotChange.business_id == biz.id,
-            HelpBotChange.id > int(change.id),
-            HelpBotChange.status == "applied")
-    )).scalar_one()
-    blockers = []
-    if not later:
-        current = await _snapshot(db, biz)
-        blockers = _undo_blockers(
-            change.before_snapshot or {},
-            change.after_snapshot or {}, current)
-    if later or blockers:
+    # Undo sirf chhue hisse ulta karega — beech ka unrelated
+    # change (bot ka ho ya manual) nahi udega aur Undo rokega
+    # bhi nahi. Wahi hissa dobara badla ho to blocker.
+    if not change.after_snapshot:
+        raise HelpBotError(
+            409, "undo_not_latest", _pick(
+                lang,
+                "Is change ki poori jaankari nahi hai, isliye "
+                "Undo nahi kiya. Jo badalna hai wo dobara bolo.",
+                "Full details of this change are not available, "
+                "so Undo was not done. Tell me what to change "
+                "again.",
+                "इस बदलाव की पूरी जानकारी नहीं है, इसलिए Undo "
+                "नहीं किया।"))
+    current = await _snapshot(db, biz)
+    blockers = _undo_blockers(
+        change.before_snapshot or {},
+        change.after_snapshot or {}, current)
+    if blockers:
         raise HelpBotError(
             409, "undo_not_latest", _pick(
                 lang,
@@ -2590,7 +4698,8 @@ async def undo_change(
                 "पहले सबसे नया बदलाव Undo करें।"))
     try:
         faq_doc_id = await _restore_snapshot(
-            db, biz, change.before_snapshot or {})
+            db, biz, change.before_snapshot or {},
+            change.after_snapshot or {})
         change.status = "undone"
         change.undone_at = _now()
         change.undone_by_admin_id = admin_id
