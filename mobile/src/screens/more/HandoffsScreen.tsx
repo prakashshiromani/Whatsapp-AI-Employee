@@ -29,7 +29,10 @@ import {
   PageTitle,
   relTime,
   ScreenScroll,
+  dateInTz,
+  timeParts,
 } from '../../components/DataUi';
+import { useSession } from '../../auth/session';
 import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
@@ -91,14 +94,14 @@ export function HandoffsScreen() {
       .length;
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle
         title={t('more.handoffs')}
-        sub="The AI employee left a few things for you"
+        sub={t('hf.sub')}
       />
       {q.data ? (
         <Text style={styles.openLine}>
-          <Text style={styles.bold}>{openCount}</Text> open
+          {t('hf.open_count', { n: String(openCount) })}
         </Text>
       ) : null}
       {!q.data && q.isPending ? <LoadingCard /> : null}
@@ -106,10 +109,7 @@ export function HandoffsScreen() {
         <ErrorCard onRetry={() => void q.refetch()} />
       ) : null}
       {q.data && items.length === 0 ? (
-        <EmptyCard
-          big="No pending handoffs"
-          sub="The AI employee is handling everything on its own."
-        />
+        <EmptyCard big={t('hf.empty')} sub={t('hf.empty_sub')} />
       ) : null}
       {items.map((h, i) => (
         <FxSlide key={h.id} index={i}>
@@ -117,9 +117,9 @@ export function HandoffsScreen() {
         </FxSlide>
       ))}
       <BoldNote>
-        As soon as you resolve, the{' '}
-        <Text style={styles.bold}>AI employee takes over the chat again</Text> —
-        no need to message the customer again.
+        {t('hf.note_a')}
+        <Text style={styles.bold}>{t('hf.note_b')}</Text>
+        {t('hf.note_c')}
       </BoldNote>
     </ScreenScroll>
   );
@@ -139,15 +139,18 @@ function BoldNote({ icon = 'information-circle-outline', children }: {
   );
 }
 
-function waitChip(item: HandoffItem): { label: string; red: boolean } | null {
+function waitChip(
+  item: HandoffItem,
+  t: (k: string, v?: Record<string, string>) => string,
+): { label: string; red: boolean } | null {
   let mins = item.wait_minutes ?? null;
   if (mins === null && item.created_at) {
     mins = Math.floor((Date.now() - new Date(item.created_at).getTime()) / 60000);
   }
   if (mins === null || Number.isNaN(mins)) return null;
   if (mins >= 120)
-    return { label: `Waiting ${Math.floor(mins / 60)} hours`, red: true };
-  if (mins >= 30) return { label: `Waiting ${mins} min`, red: false };
+    return { label: t('hf.wait_h', { n: String(Math.floor(mins / 60)) }), red: true };
+  if (mins >= 30) return { label: t('hf.wait_m', { n: String(mins) }), red: false };
   return null;
 }
 
@@ -165,8 +168,10 @@ function HandoffCard({ item }: { item: HandoffItem }) {
 
   const name = displayName(item.customer_name ?? 'Customer');
   const phone = (item.customer_phone ?? item.phone ?? '').replace(/\D/g, '');
-  const wait = waitChip(item);
+  const wait = waitChip(item, t);
   const isOpen = !item.status || item.status === 'open' || item.status === 'pending';
+  const { state } = useSession();
+  const tz = state.status === 'signedIn' ? state.business?.timezone : undefined;
 
   // Thread list me aaye to wahi; na aaye to card khulne par detail
   // endpoint se asal baat-cheet aayegi.
@@ -189,7 +194,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
 
   async function sendReply() {
     const message = reply.trim();
-    if (!message || lock.current) return;
+    if (!message || lock.current || !isOpen) return;
     lock.current = true;
     setSendState('busy');
     try {
@@ -199,7 +204,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
       });
       setSendState('success');
       setReply('');
-      showToast('Reply sent');
+      showToast(t('hf.sent'));
       refreshAll();
       setTimeout(() => setSendState('idle'), 1500);
     } catch (e) {
@@ -211,7 +216,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
   }
 
   async function resolve() {
-    if (lock.current) return;
+    if (lock.current || !isOpen) return;
     lock.current = true;
     setResolveState('busy');
     try {
@@ -220,7 +225,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
         body: {},
       });
       setResolveState('success');
-      showToast('Resolved — AI takes over again', 'success');
+      showToast(t('hf.resolved_toast'), 'success');
       refreshAll();
       setTimeout(() => setResolveState('idle'), 1500);
     } catch (e) {
@@ -241,7 +246,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
           <Text style={styles.name}>{name}</Text>
           <Text style={styles.sub}>
             {item.created_at
-              ? `${relTime(item.created_at, t)} · ${new Date(item.created_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`
+              ? `${relTime(item.created_at, t)} · ${dateInTz(item.created_at, tz)} ${timeParts(item.created_at, tz).hm} ${timeParts(item.created_at, tz).ampm}`
               : (item.customer_phone ?? item.phone ?? '')}
           </Text>
           {phone && item.created_at ? (
@@ -250,7 +255,13 @@ function HandoffCard({ item }: { item: HandoffItem }) {
         </View>
         <Badge
           kind={isOpen ? 'hot' : 'ok'}
-          label={isOpen ? 'Open' : (item.status ?? 'Open')}
+          label={
+            isOpen
+              ? t('hf.open')
+              : item.status === 'resolved' || item.status === 'closed'
+                ? t('hf.resolved')
+                : t('audit.unknown')
+          }
         />
       </View>
 
@@ -285,7 +296,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
       <Pressable
         onPress={() => setExpanded((v) => !v)}
         accessibilityRole="button"
-        accessibilityLabel={expanded ? 'Hide conversation' : 'View conversation'}
+        accessibilityLabel={expanded ? t('hf.hide') : t('hf.view')}
         accessibilityState={{ expanded }}
         style={({ pressed }) => [styles.expandBtn, pressed && styles.pressed]}
       >
@@ -295,7 +306,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
           color={colors.brandDeep}
         />
         <Text style={styles.expandText}>
-          {expanded ? 'Hide conversation' : 'View conversation'}
+          {expanded ? t('hf.hide') : t('hf.view')}
         </Text>
       </Pressable>
 
@@ -319,7 +330,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
               </Pressable>
             </View>
           ) : messages.length === 0 ? (
-            <Text style={styles.sub}>No messages in this conversation yet.</Text>
+            <Text style={styles.sub}>{t('hf.no_msgs')}</Text>
           ) : (
             messages.map((m, i) => <Bubble key={m.id ?? i} msg={m} />)
           )}
@@ -351,16 +362,18 @@ function HandoffCard({ item }: { item: HandoffItem }) {
         </View>
       ) : null}
 
-      <Text style={styles.replyLabel}>Reply</Text>
+      {isOpen ? (
+        <>
+      <Text style={styles.replyLabel}>{t('hf.reply')}</Text>
       <TextInput
         value={reply}
         onChangeText={setReply}
-        placeholder="Write a reply to the customer…"
+        placeholder={t('hf.reply_ph')}
         placeholderTextColor={colors.faint}
         multiline
         maxLength={2000}
         editable={!busy}
-        accessibilityLabel="Reply"
+        accessibilityLabel={t('hf.reply')}
         style={styles.replyInput}
       />
       <View style={styles.actionRow}>
@@ -369,7 +382,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
           state={sendState}
           disabled={!reply.trim() || resolveState !== 'idle'}
           onPress={() => void sendReply()}
-          accessibilityLabel="Send"
+          accessibilityLabel={t('hf.send')}
           outerStyle={styles.sendOuter}
           style={styles.primaryBtn}
           background={
@@ -381,18 +394,18 @@ function HandoffCard({ item }: { item: HandoffItem }) {
           busyContent={
             <>
               <ActivityIndicator size="small" color="#fff" />
-              <Text style={styles.primaryText}>Sending…</Text>
+              <Text style={styles.primaryText}>{t('hf.sending')}</Text>
             </>
           }
           successContent={
             <>
               <Ionicons name="checkmark-circle" size={21} color="#15803D" />
-              <Text style={styles.successText}>Reply sent</Text>
+              <Text style={styles.successText}>{t('hf.sent')}</Text>
             </>
           }
         >
           <Ionicons name="send" size={17} color="#fff" />
-          <Text style={styles.primaryText}>Send</Text>
+          <Text style={styles.primaryText}>{t('hf.send')}</Text>
         </FxButton>
       </View>
       <FxButton
@@ -400,29 +413,31 @@ function HandoffCard({ item }: { item: HandoffItem }) {
         state={resolveState}
         disabled={sendState !== 'idle'}
         onPress={() => setConfirmResolve(true)}
-        accessibilityLabel="Resolve — AI takes over again"
+        accessibilityLabel={t('hf.resolve')}
         style={styles.resolveBtn}
         busyContent={
           <>
             <ActivityIndicator size="small" color={colors.brandDeep} />
-            <Text style={styles.resolveText}>Resolve — AI takes over again</Text>
+            <Text style={styles.resolveText}>{t('hf.resolve')}</Text>
           </>
         }
         successContent={
           <>
             <Ionicons name="checkmark-circle" size={21} color="#15803D" />
-            <Text style={styles.successText}>Resolved</Text>
+            <Text style={styles.successText}>{t('hf.resolved')}</Text>
           </>
         }
       >
         <Ionicons name="checkmark-done-outline" size={19} color={colors.brandDeep} />
-        <Text style={styles.resolveText}>Resolve — AI takes over again</Text>
+        <Text style={styles.resolveText}>{t('hf.resolve')}</Text>
       </FxButton>
 
+        </>
+      ) : null}
       <ConfirmPopup
         visible={confirmResolve}
-        title="Sure?"
-        message="Resolve this? The AI employee will take over this chat again."
+        title={t('hf.sure')}
+        message={t('hf.resolve_q')}
         confirmLabel={t('common.confirm_yes')}
         cancelLabel={t('common.confirm_no')}
         busy={resolveState === 'busy'}
@@ -437,6 +452,9 @@ function HandoffCard({ item }: { item: HandoffItem }) {
 }
 
 function Bubble({ msg }: { msg: HandoffMessage }) {
+  const { t } = useI18n();
+  const { state } = useSession();
+  const tz = state.status === 'signedIn' ? state.business?.timezone : undefined;
   const fromRaw = (msg.from ?? msg.sender ?? '').toLowerCase();
   const mine =
     msg.direction === 'out' ||
@@ -447,18 +465,15 @@ function Bubble({ msg }: { msg: HandoffMessage }) {
     fromRaw === 'you';
   const who =
     fromRaw === 'owner' || fromRaw === 'admin' || fromRaw === 'you'
-      ? 'You'
+      ? t('hf.you')
       : mine
-        ? 'AI employee'
-        : 'Customer';
+        ? t('hf.ai')
+        : t('hf.customer');
   const failed = !!msg.failed || msg.status === 'failed';
   const when = msg.when
     ? msg.when
     : msg.created_at
-      ? new Date(msg.created_at).toLocaleTimeString('en-IN', {
-          hour: 'numeric',
-          minute: '2-digit',
-        })
+      ? `${timeParts(msg.created_at, tz).hm} ${timeParts(msg.created_at, tz).ampm}`
       : '';
   return (
     <View style={[styles.bubbleWrap, mine && styles.bubbleWrapMine]}>
@@ -469,7 +484,7 @@ function Bubble({ msg }: { msg: HandoffMessage }) {
         </Text>
         {failed ? (
           <View style={styles.failRow}>
-            <Badge kind="bad" label="Failed — not sent to the customer" />
+            <Badge kind="bad" label={t('hf.failed')} />
           </View>
         ) : null}
         {when ? (

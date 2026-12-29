@@ -10,6 +10,7 @@ import re
 import json
 import logging
 import math
+import os
 import sys
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -63,10 +64,12 @@ from app.db.models import (
     Customer,
     DeliveryQueue,
     Document,
+    EvalCase,
     Handoff,
     Job,
     Lead,
     Message,
+    MobileSession,
     Notification,
     Order,
     OrderItem,
@@ -120,6 +123,26 @@ from app.security.jwt_auth import create_token, verify_token
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 logger = logging.getLogger(__name__)
 _templates = Jinja2Templates(directory=str(Path(__file__).resolve().parents[1] / "templates"))
+
+
+def _asset_version() -> str:
+    """Cache-bust version (web agent note): deploy commit pehle,
+    warna static file mtime — har deploy par apne aap badlega,
+    haath se version bump karna nahi padega."""
+    commit = (os.environ.get("RENDER_GIT_COMMIT") or "").strip()
+    if commit:
+        return commit[:12]
+    static_dir = Path(__file__).resolve().parents[1] / "static"
+    latest = 0
+    for name in ("dashboard.css", "dashboard.js"):
+        try:
+            latest = max(latest, int((static_dir / name).stat().st_mtime))
+        except OSError:
+            continue
+    return str(latest) if latest else "20261228auditfix"
+
+
+_templates.env.globals["asset_version"] = _asset_version()
 _password_hash = PasswordHash.recommended()
 
 # TRD §10.1 — type template table (labels ka ekmatra sach)
@@ -324,6 +347,7 @@ async def _ctx(
             else ""
         ),
         "biz_type": (biz.type or "salon"),
+        "asset_version": _asset_version(),
         # P9b: owner-only rows/pages template isi se chhupata hai;
         # asal rok server gate hai (neeche _owner_page_gate).
         "is_owner": _is_owner(admin),
@@ -935,6 +959,10 @@ _TYPE_DETAILS = {
 
 
 def _open_status(biz: Business, today: date, admin: Any = None) -> str:
+    # Audit-fix (web note): chhutti (closed_dates) wale din
+    # "Khula hai" nahi dikhega.
+    if today.isoformat() in _booking_settings(biz)["closed_dates"]:
+        return _msg(admin, "home.closed_status")
     hours = biz.opening_hours or {}
     val = hours.get(DAY_KEYS[today.weekday()])
     label = _tpl(biz)["demo_name"].split()[0]
@@ -1319,9 +1347,9 @@ async def login_submit(
         await db.execute(
             select(AdminUser).where(
                 func.lower(AdminUser.username) == username_clean.lower()
-            )
+            ).order_by(AdminUser.id.asc())
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     business_id = admin.business_id if admin is not None else None
     # Rate limit pehle: 5 galat koshish ke baad password check hi nahi
     # hota, seedha 429 (api.md: 6th attempt → 429). Bacha samay counter
@@ -1502,18 +1530,60 @@ async def signup_submit(
         )
     if len(password or "") < 8:
         return await _fail("Password kam se kam 8 akshar ka rakho")
+    if len(password or "") > 128:
+        return await _fail("Password zyada se zyada 128 akshar ka rakho")
     if password != password2:
         return await _fail("Dono password ek jaise nahi hain")
-    # Duplicate check case-insensitive: signup username lowercase
-    # store hota hai, par team login se bana "Owner" bhi takrayega.
-    # Jawab saaf hai, isse zyada koi jaankari nahi milti.
     existing = (
         await db.execute(
-            select(AdminUser).where(func.lower(AdminUser.username) == username_clean)
+            select(AdminUser).where(
+                func.lower(AdminUser.username) == username_clean
+            ).order_by(AdminUser.id.asc())
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if existing is not None:
         return await _fail("Ye username pehle se hai", status_code=409)
+    # Audit-fix: safal signup bhi ginti hai — ek IP se din me 5
+    # naye business. Self-signup band NAHI, sirf cap hai. Mobile
+    # signup wala hi counter (dono darwaze ek ginati).
+    _ip_hash = hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
+    _now = datetime.now(timezone.utc)
+    _signup_count = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO rate_limit_counters
+                    (key, window_start, count, updated_at)
+                VALUES (:key, :now, 1, :now)
+                ON CONFLICT (key) DO UPDATE SET
+                    count = CASE
+                        WHEN rate_limit_counters.window_start <= :cutoff
+                        THEN 1
+                        ELSE rate_limit_counters.count + 1
+                    END,
+                    window_start = CASE
+                        WHEN rate_limit_counters.window_start <= :cutoff
+                        THEN :now
+                        ELSE rate_limit_counters.window_start
+                    END,
+                    updated_at = :now
+                RETURNING count
+                """
+            ),
+            {"key": f"mobile_signup_success:{_ip_hash}", "now": _now,
+             "cutoff": _now - timedelta(hours=24)},
+        )
+    ).scalar_one()
+    await db.commit()
+    if int(_signup_count) > 5:
+        return await _signup_response(
+            request, db,
+            err="Aaj is network se bahut naye setup ban gaye. "
+                "Kal dobara try karo.",
+            form_business_name=biz_name,
+            form_username=username_clean,
+            status_code=429,
+        )
     biz = Business(
         name=biz_name,
         type="salon",
@@ -2229,8 +2299,20 @@ async def bookings_status(
     if appt is None:
         return RedirectResponse(url=f"{back}&err=Booking+nahi+mili", status_code=303)
     if status == "cancelled" and appt.status == "confirmed":
-        appt.status = "cancelled"
+        # Audit-fix race: conditional UPDATE, ek hi jeetega.
+        _res = await db.execute(
+            update(Appointment)
+            .where(Appointment.id == appt_id,
+                   Appointment.business_id == biz.id,
+                   Appointment.status == "confirmed")
+            .values(status="cancelled")
+        )
         await db.commit()
+        if not _res.rowcount:
+            return RedirectResponse(
+                url=f"{back}&msg=Booking+pehle+se+badal+chuki+hai",
+                status_code=303)
+        await db.refresh(appt)
         # M6 Step 6 part 2: dashboard cancel bhi Sheet/Calendar
         # sync event bhejega (engine cancel wala hi raasta).
         # Best-effort — cancel pakka hai, sync retry queue se hoga.
@@ -2244,8 +2326,20 @@ async def bookings_status(
                   f"{type(exc).__name__}", flush=True)
         return RedirectResponse(url=f"{back}&msg=Booking+cancel+ho+gayi", status_code=303)
     if status == "completed" and appt.status == "confirmed":
-        appt.status = "completed"
+        # Audit-fix race: conditional UPDATE, ek hi jeetega.
+        _res = await db.execute(
+            update(Appointment)
+            .where(Appointment.id == appt_id,
+                   Appointment.business_id == biz.id,
+                   Appointment.status == "confirmed")
+            .values(status="completed")
+        )
         await db.commit()
+        if not _res.rowcount:
+            return RedirectResponse(
+                url=f"{back}&msg=Booking+pehle+se+badal+chuki+hai",
+                status_code=303)
+        await db.refresh(appt)
         try:
             from app.services.delivery import kick_delivery
             from app.services.google_connect import queue_google_sync
@@ -2259,8 +2353,20 @@ async def bookings_status(
             url=f"{back}&msg=Booking+complete+mark+ho+gayi&undo={appt.id}", status_code=303
         )
     if status == "no_show" and appt.status == "confirmed":
-        appt.status = "no_show"
+        # Audit-fix race: conditional UPDATE, ek hi jeetega.
+        _res = await db.execute(
+            update(Appointment)
+            .where(Appointment.id == appt_id,
+                   Appointment.business_id == biz.id,
+                   Appointment.status == "confirmed")
+            .values(status="no_show")
+        )
         await db.commit()
+        if not _res.rowcount:
+            return RedirectResponse(
+                url=f"{back}&msg=Booking+pehle+se+badal+chuki+hai",
+                status_code=303)
+        await db.refresh(appt)
         try:
             from app.services.delivery import kick_delivery
             from app.services.google_connect import queue_google_sync
@@ -2312,8 +2418,20 @@ async def bookings_undo_complete(
         return RedirectResponse(
             url=f"{back}&err=Undo+ka+samay+beet+gaya+(15+minute)", status_code=303
         )
-    appt.status = "confirmed"
+    _res = await db.execute(
+        update(Appointment)
+        .where(Appointment.id == appt_id,
+               Appointment.business_id == biz.id,
+               Appointment.status == "completed",
+               Appointment.updated_at
+               >= datetime.now(timezone.utc) - timedelta(minutes=15))
+        .values(status="confirmed")
+    )
     await db.commit()
+    if not _res.rowcount:
+        return RedirectResponse(
+            url=f"{back}&err=Undo+nahi+ho+saka", status_code=303)
+    await db.refresh(appt)
     try:
         from app.services.delivery import kick_delivery
         from app.services.google_connect import queue_google_sync
@@ -2456,9 +2574,28 @@ async def approvals_page(
                 Approval.status == "pending",
                 Conversation.is_test.is_not(True),  # F-5: test chat ka approval nahi
             )
-            .order_by(Approval.created_at.desc())
+            .order_by(Approval.created_at.desc(), Approval.id.desc())
+            .limit(100)
         )
     ).all()
+    # Audit-fix N+1: customer itihaas ek group query me.
+    _cust_ids = sorted({c.id for _a, c in rows})
+    _history: dict[int, tuple[int, Any]] = {}
+    if _cust_ids:
+        for _cid, _cnt, _last in (
+            await db.execute(
+                select(
+                    Appointment.customer_id,
+                    func.count(Appointment.id),
+                    func.max(Appointment.starts_at),
+                ).where(
+                    Appointment.business_id == biz.id,
+                    Appointment.customer_id.in_(_cust_ids),
+                    Appointment.status.in_(["confirmed", "completed"]),
+                ).group_by(Appointment.customer_id)
+            )
+        ).all():
+            _history[int(_cid)] = (int(_cnt), _last)
     approvals = []
     for a, c in rows:
         action = a.action or {}
@@ -2525,25 +2662,7 @@ async def approvals_page(
         _high_discount = _high_discount or bool(action.get("high_discount"))
         _customer_msg = str(action.get("customer_message") or "").strip() if (_is_discount or _is_injection) else ""
         _expires_text = _expires_in(a.expires_at, tz, admin)
-        # AP-6: customer itihaas — kitni baar aaya, aakhri booking.
-        _visit_count = (
-            await db.execute(
-                select(func.count(Appointment.id)).where(
-                    Appointment.business_id == biz.id,
-                    Appointment.customer_id == c.id,
-                    Appointment.status.in_(["confirmed", "completed"]),
-                )
-            )
-        ).scalar_one()
-        _last_appt = (
-            await db.execute(
-                select(func.max(Appointment.starts_at)).where(
-                    Appointment.business_id == biz.id,
-                    Appointment.customer_id == c.id,
-                    Appointment.status.in_(["confirmed", "completed"]),
-                )
-            )
-        ).scalar_one()
+        _visit_count, _last_appt = _history.get(c.id, (0, None))
         if _visit_count:
             _history_line = _msg(admin, "approvals.history_visits", n=int(_visit_count))
             if _last_appt:
@@ -2608,7 +2727,12 @@ async def approvals_page(
                 Approval.status.in_(["approved", "rejected", "expired"]),
                 Conversation.is_test.is_not(True),  # F-5
             )
-            .order_by(Approval.decided_at.desc())
+            # Audit-fix (27): NULL decided_at upar nahi aayega.
+            .order_by(
+                func.coalesce(
+                    Approval.decided_at, Approval.created_at).desc(),
+                Approval.id.desc(),
+            )
             .limit(10)
         )
     ).all()
@@ -2766,6 +2890,8 @@ async def approvals_decide(
 @router.get("/leads", response_class=HTMLResponse)
 async def leads_page(
     request: Request,
+    limit: int = 100,
+    offset: int = 0,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -2773,13 +2899,24 @@ async def leads_page(
     if admin is None or biz is None:
         return _login_redirect(request, expired=bool(access_token))
     tz = ZoneInfo(biz.timezone)
+    # Web note: load-more ke liye backend pagination + total.
+    limit = max(1, min(int(limit or 100), 200))
+    offset = max(0, int(offset or 0))
+    leads_total = int((
+        await db.execute(
+            select(func.count(Lead.id))
+            .join(Customer, Customer.id == Lead.customer_id)
+            .where(Customer.business_id == biz.id, real_customer())  # F-5
+        )
+    ).scalar_one())
     rows = (
         await db.execute(
             select(Lead, Customer)
             .join(Customer, Customer.id == Lead.customer_id)
             .where(Customer.business_id == biz.id, real_customer())  # F-5
-            .order_by(Lead.created_at.desc())
-            .limit(100)
+            .order_by(Lead.created_at.desc(), Lead.id.desc())
+            .limit(limit)
+            .offset(offset)
         )
     ).all()
     score_rank = {"hot": 0, "warm": 1, "cold": 2}
@@ -2822,15 +2959,20 @@ async def leads_page(
             .limit(30)
         )
     ).all()
-    orders = []
-    for order, cust in order_rows:
-        item_rows = (
+    _order_ids = [o.id for o, _c in order_rows]
+    _items_by_order: dict[int, list] = {}
+    if _order_ids:
+        for _it, _svc in (
             await db.execute(
                 select(OrderItem, Service)
                 .join(Service, Service.id == OrderItem.service_id)
-                .where(OrderItem.order_id == order.id)
+                .where(OrderItem.order_id.in_(_order_ids))
             )
-        ).all()
+        ).all():
+            _items_by_order.setdefault(_it.order_id, []).append((_it, _svc))
+    orders = []
+    for order, cust in order_rows:
+        item_rows = _items_by_order.get(order.id, [])
         orders.append(
             {
                 "id": order.id,
@@ -2852,7 +2994,14 @@ async def leads_page(
         biz,
         title=_msg(admin, "leads.title"),
         nav="leads",
-        extra={"leads": leads, "orders": orders},
+        extra={
+            "leads": leads, "orders": orders,
+            "leads_total": leads_total,
+            "leads_limit": limit,
+            "leads_offset": offset,
+            "leads_has_more": offset + len(rows) < leads_total,
+            "leads_next_offset": offset + len(rows),
+        },
     )
     return _templates.TemplateResponse(request, "leads.html", ctx)
 
@@ -2882,19 +3031,35 @@ async def handoffs_page(
                 Handoff.status == "open",
                 Conversation.is_test.is_not(True),  # F-5: test chat ka handoff nahi
             )
-            .order_by(Handoff.created_at.desc())
+            .order_by(Handoff.created_at.desc(), Handoff.id.desc())
+            .limit(50)
         )
     ).all()
-    handoffs = []
-    for h, conv, c in rows:
-        msg_rows = (
+    # Audit-fix N+1: har conversation ke aakhri 5 ek query me.
+    _conv_ids = [conv.id for _h, conv, _c in rows]
+    _msgs_by_conv: dict[int, list] = {}
+    if _conv_ids:
+        _rn = func.row_number().over(
+            partition_by=Message.conversation_id,
+            order_by=(Message.created_at.desc(), Message.id.desc()),
+        ).label("rn")
+        _subq = (
+            select(Message.id.label("mid"), _rn)
+            .where(Message.conversation_id.in_(_conv_ids))
+            .subquery()
+        )
+        for _m in (
             await db.execute(
                 select(Message)
-                .where(Message.conversation_id == conv.id)
-                .order_by(Message.created_at.desc())
-                .limit(5)
+                .join(_subq, _subq.c.mid == Message.id)
+                .where(_subq.c.rn <= 5)
+                .order_by(Message.created_at.desc(), Message.id.desc())
             )
-        ).scalars().all()
+        ).scalars().all():
+            _msgs_by_conv.setdefault(_m.conversation_id, []).append(_m)
+    handoffs = []
+    for h, conv, c in rows:
+        msg_rows = _msgs_by_conv.get(conv.id, [])
         messages = [
             {
                 "id": m.id,
@@ -3044,11 +3209,19 @@ async def report_page(
             d_from = date.fromisoformat(date_from) if date_from else today - timedelta(days=6)
             d_to = date.fromisoformat(date_to) if date_to else today
         except ValueError:
-            d_from, d_to = today - timedelta(days=6), today
+            return RedirectResponse(
+                url="/dashboard/report?err=Date+sahi+nahi+hai",
+                status_code=303)
     else:
         d_from, d_to, period = today - timedelta(days=6), today, "week"
     if d_to < d_from:
         d_from, d_to = d_to, d_from
+    # Audit-fix: range cap 366 din, purani/aage ki date par 500 nahi.
+    if (d_from.year < 2000 or (d_to - d_from).days > 365
+            or d_to > today + timedelta(days=366)):
+        return RedirectResponse(
+            url="/dashboard/report?err=Report+range+zyada+se+zyada+366+din+ka+rakho",
+            status_code=303)
 
     # Range ka hisaab — seedha appointments table se (DB-change test
     # 2026-12-21: har number ka source yahin dikhna chahiye, beech ke
@@ -3389,6 +3562,7 @@ async def documents_page(
             select(Document)
             .where(Document.business_id == biz.id, Document.status != "deleted")
             .order_by(Document.id.desc())
+            .limit(100)
         )
     ).scalars().all()
     _doc_sic = {"price_list": "teal", "policy": "amber", "faq": "sky", "menu": "azure"}
@@ -3551,13 +3725,8 @@ async def documents_upload_ui(
         return forbidden
     if kind not in DOC_KIND_LABELS:
         kind = _guess_doc_kind(file.filename or "")
-    # Template ka daava "zyada se zyada 10 MB" yahin sach hota hai
-    # (3-bucket audit v2): limit se badi file yahin rukti hai.
-    if file.size is not None and file.size > 10 * 1024 * 1024:
-        return RedirectResponse(
-            url="/dashboard/documents?err=File+10+MB+se+badi+hai,+chhoti+file+dalo",
-            status_code=303,
-        )
+    # Audit-fix: file.size par bharosa nahi — upload_document
+    # stream padhkar 10 MB cap asal bytes par lagata hai.
     try:
         result = await upload_document(
             file=file,
@@ -3834,7 +4003,7 @@ async def documents_draft_row_delete(
 # ----------------------------------------------------------------- S-9 Evals
 
 
-def _load_latest_eval() -> dict[str, Any] | None:
+def _load_latest_eval(business_id: int | None = None) -> dict[str, Any] | None:
     """Aakhri eval run ka asal data — evals/results/*.json sabse naya."""
     root = Path(__file__).resolve().parents[2]
     results_dir = root / "evals" / "results"
@@ -3847,6 +4016,12 @@ def _load_latest_eval() -> dict[str, Any] | None:
         except (OSError, json.JSONDecodeError):
             continue
         if not isinstance(data, dict):
+            continue
+        # Audit-fix: file me business_id ho aur alag ho to ye
+        # result is business ka nahi hai — dikhao hi mat.
+        if (business_id is not None
+                and data.get("business_id") is not None
+                and int(data["business_id"]) != int(business_id)):
             continue
         cases = data.get("cases") or data.get("results") or []
         total = data.get("total") or (len(cases) if isinstance(cases, list) else None)
@@ -3905,7 +4080,14 @@ async def evals_page(
     if gate is not None:
         return gate
     tz = ZoneInfo(biz.timezone)
-    _eval_data = _load_latest_eval()
+    _eval_cases = int((
+        await db.execute(
+            select(func.count(EvalCase.id)).where(
+                EvalCase.business_id == biz.id)
+        )
+    ).scalar_one())
+    _eval_data = (
+        _load_latest_eval(business_id=biz.id) if _eval_cases else None)
     if _eval_data and _eval_data.get("total"):
         _eval_data["pct"] = round(int(_eval_data.get("passed") or 0) * 100 / int(_eval_data["total"]))
         # P22: preview wala roop — "Last run · aaj subah" + fail rows.
@@ -4173,6 +4355,8 @@ async def service_update_price(
         return RedirectResponse(url="/dashboard/services?err=Price+sahi+likho", status_code=303)
     if val < 0:
         return RedirectResponse(url="/dashboard/services?err=Price+0+se+kam+nahi+hoga", status_code=303)
+    if val > Decimal("10000000"):
+        return RedirectResponse(url="/dashboard/services?err=Price+bahut+zyada+hai,+sahi+likho", status_code=303)
     # Q52: pencil editor ab naam + time (duration) bhi badalta hai.
     # Naam khaali bheja jaye to purana naam rehta hai (purane form compat).
     new_name = name.strip()
@@ -4202,6 +4386,7 @@ async def service_update_price(
 async def service_toggle(
     request: Request,
     service_id: int,
+    active: str | None = Form(default=None),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -4217,7 +4402,14 @@ async def service_toggle(
         )
     ).scalar_one_or_none()
     if svc is not None:
-        svc.active = not svc.active
+        # Audit-fix: active aaye to wahi set (retry par ulta nahi);
+        # purana form bina active ke flip hi karega (template
+        # badle bina kaam na tode).
+        if active is not None and str(active).strip() != "":
+            svc.active = str(active).strip().lower() in (
+                "true", "on", "1", "yes")
+        else:
+            svc.active = not svc.active
         await db.commit()
     return RedirectResponse(url="/dashboard/services?saved=1", status_code=303)
 
@@ -4242,11 +4434,13 @@ async def service_create_ui(
         val = Decimal(price_inr.strip())
     except InvalidOperation:
         return RedirectResponse(url="/dashboard/services?err=Price+sahi+likho", status_code=303)
-    if val < 0 or not name.strip():
+    if val < 0:
+        return RedirectResponse(url="/dashboard/services?err=Price+0+se+kam+nahi+hoga", status_code=303)
+    if val > Decimal("10000000") or not name.strip():
         return RedirectResponse(url="/dashboard/services?err=Naam+aur+price+sahi+bharo", status_code=303)
     is_kirana = (biz.type or "salon") == "kirana"
-    if not is_kirana and duration_min <= 0:
-        return RedirectResponse(url="/dashboard/services?err=Duration+0+se+bada+rakho", status_code=303)
+    if not is_kirana and not 1 <= duration_min <= 1440:
+        return RedirectResponse(url="/dashboard/services?err=Duration+1+se+1440+minute+ke+beech+rakho", status_code=303)
     db.add(
         Service(
             business_id=biz.id,
@@ -4530,10 +4724,15 @@ async def settings_save(
     hours = _q60_parse_hours(form, DAY_KEYS)
     try:
         limit_val = int(Decimal(discount_limit_inr.strip()))
-        if limit_val < 0:
+        if not 0 <= limit_val <= 1000000:
             raise InvalidOperation
     except (InvalidOperation, ValueError):
         return RedirectResponse(url="/dashboard/settings?err=Discount+limit+sahi+likho", status_code=303)
+    if audience is not None and audience not in (
+            "", "mens", "womens", "both"):
+        return RedirectResponse(
+            url="/dashboard/settings?err=Audience+sahi+nahi+hai",
+            status_code=303)
     # Booking settings: field khali ho to purani value barkarar
     # (purane form posts se booking setting reset nahi hogi).
     _booking_updates: dict[str, Any] = {}
@@ -4606,6 +4805,125 @@ async def settings_save(
     )
 
 
+@router.post("/settings/field")
+async def settings_field_save(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Per-field auto-save API (web note 4, audit-fix).
+
+    Contract: POST /dashboard/settings/field, JSON
+    {"field": "<naam>", "value": <value>}, cookie login +
+    owner-only. Jawab {"ok": true, "field": ..., "value": ...}
+    ya {"ok": false, "message": ...} sahi status ke saath.
+    Fields: name, phone, address, audience, biz_type,
+    discount_limit_inr, ai_enabled, voice, photo, reminder,
+    memory, approval_alert, lead_alert, handoff_alert,
+    morning_report, min_lead_minutes, buffer_min.
+    Har field wahi DB write karta hai jo Save button karta hai
+    (patch_business/_save_booking_settings) — aadha save nahi,
+    galat value par saaf 422 aur kuch save nahi.
+    """
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return JSONResponse(
+            {"ok": False, "message": "Login karo, phir try karo."},
+            status_code=401)
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/settings/field")
+    if forbidden is not None:
+        return JSONResponse(
+            {"ok": False, "message": "Ye kaam sirf owner kar sakta hai."},
+            status_code=403)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(
+            {"ok": False, "message": "Request sahi nahi hai."},
+            status_code=422)
+    if not isinstance(body, dict):
+        return JSONResponse(
+            {"ok": False, "message": "Request sahi nahi hai."},
+            status_code=422)
+    field = str(body.get("field") or "").strip()
+    value = body.get("value")
+
+    def _bad(message: str) -> JSONResponse:
+        return JSONResponse(
+            {"ok": False, "field": field, "message": message},
+            status_code=422)
+
+    def _ok(saved: Any) -> JSONResponse:
+        return JSONResponse({"ok": True, "field": field, "value": saved})
+
+    if field in ("name", "phone", "address"):
+        text_val = str(value or "").strip()
+        max_len = {"name": 120, "phone": 30, "address": 300}[field]
+        if len(text_val) > max_len or (field == "name" and not text_val):
+            return _bad("Value sahi likho.")
+        await patch_business(
+            payload=BusinessPatch(**{field: text_val}),
+            admin=admin, db=db)
+        return _ok(text_val)
+    if field == "audience":
+        if value not in ("", "mens", "womens", "both"):
+            return _bad("Audience sahi nahi hai.")
+        await patch_business(
+            payload=BusinessPatch(audience=value), admin=admin, db=db)
+        return _ok(value)
+    if field == "biz_type":
+        if value not in TYPE_TEMPLATES:
+            return _bad("Business type sahi nahi hai.")
+        if value != (biz.type or "salon"):
+            await set_business_type(
+                payload=BusinessTypeRequest(type=value),  # type: ignore[arg-type]
+                admin=admin, db=db)
+        return _ok(value)
+    if field == "discount_limit_inr":
+        try:
+            limit_val = int(Decimal(str(value)))
+        except (InvalidOperation, ValueError, TypeError):
+            return _bad("Discount limit sahi likho.")
+        if not 0 <= limit_val <= 1000000:
+            return _bad("Discount limit 0 se 1000000 ke beech rakho.")
+        await patch_business(
+            payload=BusinessPatch(
+                ai={"discount_limit_inr": limit_val}),
+            admin=admin, db=db)
+        return _ok(limit_val)
+    _ai_bool = {
+        "ai_enabled": "enabled", "voice": "voice", "photo": "photo",
+        "reminder": "reminder", "memory": "memory",
+    }
+    if field in _ai_bool:
+        if not isinstance(value, bool):
+            return _bad("Value true/false rakho.")
+        await patch_business(
+            payload=BusinessPatch(ai={_ai_bool[field]: value}),
+            admin=admin, db=db)
+        return _ok(value)
+    if field in ("approval_alert", "lead_alert", "handoff_alert",
+                 "morning_report"):
+        if not isinstance(value, bool):
+            return _bad("Value true/false rakho.")
+        await patch_business(
+            payload=BusinessPatch(notifications={field: value}),
+            admin=admin, db=db)
+        return _ok(value)
+    if field in ("min_lead_minutes", "buffer_min"):
+        try:
+            num = int(Decimal(str(value)))
+        except (InvalidOperation, ValueError, TypeError):
+            return _bad("Value sahi likho.")
+        cap = 10080 if field == "min_lead_minutes" else 480
+        if not 0 <= num <= cap:
+            return _bad(f"Value 0 se {cap} ke beech rakho.")
+        await _save_booking_settings(db, biz, **{field: num})
+        return _ok(num)
+    return _bad("Ye field auto-save me nahi hai.")
+
+
 @router.post("/settings/whatsapp-connect")
 async def settings_whatsapp_connect(
     request: Request,
@@ -4628,6 +4946,11 @@ async def settings_whatsapp_connect(
     number_id = wa_phone_number_id.strip()
     if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
         return RedirectResponse(url="/dashboard/settings?err=Number+ID+sahi+daalo+%28sirf+ank%29#wa-connect", status_code=303)
+    if biz.wa_phone_number_id == number_id:
+        biz.wa_pending_phone_number_id = None
+        biz.wa_claim_status = None
+        await db.commit()
+        return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
     clash = (
         await db.execute(
             select(Business.id).where(
@@ -4635,12 +4958,30 @@ async def settings_whatsapp_connect(
                 Business.id != biz.id,
             )
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if clash is not None:
         return RedirectResponse(url="/dashboard/settings?err=Ye+Number+ID+pehle+se+kisi+aur+business+se+judi+hai#wa-connect", status_code=303)
-    biz.wa_phone_number_id = number_id
+    pending_clash = (
+        await db.execute(
+            select(Business.id).where(
+                Business.wa_pending_phone_number_id == number_id,
+                Business.id != biz.id,
+            )
+        )
+    ).scalars().first()
+    if pending_clash is not None:
+        return RedirectResponse(url="/dashboard/settings?err=Ye+Number+ID+pehle+se+approval+ke+intezaar+me+hai#wa-connect", status_code=303)
+    # Audit-fix (High 8): bina proof naya claim live nahi —
+    # pending/manual-approval. Maujooda connected number chalta
+    # rahega. Approval raasta faisla baki (report me).
+    biz.wa_pending_phone_number_id = number_id
+    biz.wa_claim_status = "pending_approval"
     await db.commit()
-    return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
+    return RedirectResponse(
+        url="/dashboard/settings?msg=" + quote_plus(
+            "Number ID approval ke liye bhej diya gaya hai. "
+            "Approval ke baad hi WhatsApp judega.") + "#wa-connect",
+        status_code=303)
 
 
 @router.post("/settings/whatsapp-disconnect")
@@ -4656,6 +4997,8 @@ async def settings_whatsapp_disconnect(
     if forbidden is not None:
         return forbidden
     biz.wa_phone_number_id = None
+    biz.wa_pending_phone_number_id = None
+    biz.wa_claim_status = None
     await db.commit()
     return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
 
@@ -4712,9 +5055,16 @@ async def settings_google_connect(
                 + quote_plus(_msg(admin, "settings.google_connected_msg"))
                 + "#google-connect",
             status_code=303)
+    # Audit-fix wiring: state isi web session (access_token
+    # cookie) se bandho. make_oauth_state asal value state me
+    # nahi rakhta, sirf uska hash (sfp) rakhta hai; callback
+    # (app/api/google.py) wahi cookie padhkar verify karta hai,
+    # isliye dono taraf match pakka hai. Cookie ki asal value
+    # log/report me kabhi nahi jati.
     state = make_oauth_state(
         business_id=biz.id, admin_id=admin.id,
-        return_to="web", service=service, settings=settings)
+        return_to="web", service=service, settings=settings,
+        session_fingerprint=access_token)
     return RedirectResponse(
         url=GoogleClient(settings).auth_url(state), status_code=303)
 
@@ -4879,7 +5229,21 @@ async def settings_add_closed_date(
         return RedirectResponse(
             url="/dashboard/settings?err=Band+din+ki+date+sahi+chuno", status_code=303
         )
+    _today = datetime.now(ZoneInfo(biz.timezone)).date()
+    if parsed < _today:
+        return RedirectResponse(
+            url="/dashboard/settings?err=Beeta+hua+din+band+nahi+kar+sakte",
+            status_code=303)
+    if parsed > _today + timedelta(days=730):
+        return RedirectResponse(
+            url="/dashboard/settings?err=Band+din+2+saal+ke+andar+ka+rakho",
+            status_code=303)
     cfg = _booking_settings(biz)
+    if (parsed.isoformat() not in cfg["closed_dates"]
+            and len(cfg["closed_dates"]) >= 60):
+        return RedirectResponse(
+            url="/dashboard/settings?err=Band+din+zyada+se+zyada+60+ho+sakte+hain",
+            status_code=303)
     closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
     labels = dict(cfg["closed_date_labels"])
     clean_label = " ".join((label or "").split())[:80]
@@ -5195,13 +5559,13 @@ def _team_login_error(message: str) -> RedirectResponse:
 
 class _TeamLoginCreate(BaseModel):
     username: str = Field(min_length=3, max_length=32, pattern=r"^[A-Za-z0-9_.\-]+$")
-    password: str = Field(min_length=8)
-    password2: str
+    password: str = Field(min_length=8, max_length=128)
+    password2: str = Field(max_length=128)
 
 
 class _TeamLoginPassword(BaseModel):
-    password: str = Field(min_length=8)
-    password2: str
+    password: str = Field(min_length=8, max_length=128)
+    password2: str = Field(max_length=128)
 
 
 async def _log_team_login_event(
@@ -5260,7 +5624,8 @@ async def settings_create_team_login(
         return forbidden
     try:
         payload = _TeamLoginCreate(
-            username=username.strip(), password=password, password2=password2
+            username=username.strip().lower(),
+            password=password, password2=password2
         )
     except ValidationError:
         if not re.fullmatch(r"[A-Za-z0-9_.\-]{3,32}", username.strip()):
@@ -5272,9 +5637,11 @@ async def settings_create_team_login(
         return _team_login_error("Dono password ek jaise nahi hain")
     existing = (
         await db.execute(
-            select(AdminUser).where(AdminUser.username == payload.username)
+            select(AdminUser).where(
+                func.lower(AdminUser.username) == payload.username
+            ).order_by(AdminUser.id.asc())
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if existing is not None:
         return _team_login_error("Ye username pehle se hai, doosra chuno")
     db.add(
@@ -5338,6 +5705,14 @@ async def settings_reset_team_login_password(
     if target is None:
         return _team_login_error("Team login nahi mila")
     target.password_hash = _password_hash.hash(payload.password)
+    await db.execute(
+        update(MobileSession)
+        .where(MobileSession.admin_user_id == target.id,
+               MobileSession.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc),
+                expo_push_token=None, push_platform=None,
+                push_updated_at=None)
+    )
     await db.commit()
     await _log_team_login_event(
         db, request, admin, biz, "team_login_password_reset", target.username
@@ -5429,9 +5804,22 @@ async def settings_change_own_password(
         return _team_login_error("Purana password galat hai")
     if len(new_password) < 8:
         return _team_login_error("Naya password kam se kam 8 akshar ka rakho")
+    if len(new_password) > 128:
+        return _team_login_error(
+            "Naya password zyada se zyada 128 akshar ka rakho")
     if new_password != new_password2:
         return _team_login_error("Dono naye password ek jaise nahi hain")
     admin.password_hash = _password_hash.hash(new_password)
+    # Audit-fix: purane mobile sessions revoke (web cookie apni
+    # expiry tak hai — JWT stateless seema pehle se likhi hai).
+    await db.execute(
+        update(MobileSession)
+        .where(MobileSession.admin_user_id == admin.id,
+               MobileSession.revoked_at.is_(None))
+        .values(revoked_at=datetime.now(timezone.utc),
+                expo_push_token=None, push_platform=None,
+                push_updated_at=None)
+    )
     await db.commit()
     return RedirectResponse(
         url="/dashboard/settings?msg=Password+badal+gaya", status_code=303
@@ -5623,6 +6011,10 @@ async def onboarding_type(
         return RedirectResponse(url="/dashboard/onboarding", status_code=303)
     await set_business_type(payload=BusinessTypeRequest(type=biz_type), admin=admin, db=db)  # type: ignore[arg-type]
     if audience is not None:
+        if audience not in ("", "mens", "womens", "both"):
+            return RedirectResponse(
+                url="/dashboard/onboarding?err=Audience+sahi+nahi+hai",
+                status_code=303)
         # Audience bhi yahin save: "" = unset, valid = set, galat
         # value ignore (patch_business whitelist). Type save ke
         # baad alag patch — dono ek hi settings dict sambhalte hain.
@@ -5701,18 +6093,26 @@ async def onboarding_business_pdf_upload(
         db, request, admin, biz, "/dashboard/onboarding/business-pdf")
     if forbidden is not None:
         return forbidden
-    if file.size is not None and file.size > 10 * 1024 * 1024:
-        return RedirectResponse(
-            url="/dashboard/onboarding?err=File+10+MB+se+badi+hai,+chhoti+file+dalo",
-            status_code=303)
-    raw = await file.read()
+    _chunks: list[bytes] = []
+    _total = 0
+    while True:
+        _chunk = await file.read(1024 * 1024)
+        if not _chunk:
+            break
+        _total += len(_chunk)
+        if _total > 10 * 1024 * 1024:
+            return RedirectResponse(
+                url="/dashboard/onboarding?err=File+10+MB+se+badi+hai,+chhoti+file+dalo",
+                status_code=303)
+        _chunks.append(_chunk)
+    raw = b"".join(_chunks)
     try:
         draft = await extract_business_draft(
             file.filename or "business.pdf", raw,
             biz_type=biz.type or "salon")
     except BusinessPdfError as exc:
         return RedirectResponse(
-            url="/dashboard/onboarding?err=" + quote_plus(str(exc)),
+            url="/dashboard/onboarding?err=" + quote_plus(str(exc)[:300]),
             status_code=303)
     return await _business_pdf_draft_page(request, db, admin, biz, draft)
 
@@ -5853,6 +6253,8 @@ async def notifications_page(
     request: Request,
     msg: str | None = None,
     err: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -5860,12 +6262,16 @@ async def notifications_page(
     if admin is None or biz is None:
         return _login_redirect(request, expired=bool(access_token))
     tz = ZoneInfo(biz.timezone)
+    limit = max(1, min(int(limit or 50), 200))
+    offset = max(0, int(offset or 0))
     rows = (
         await db.execute(
             select(Notification)
-            .where(Notification.admin_user_id == admin.id)
+            .where(Notification.admin_user_id == admin.id,
+                   Notification.business_id == biz.id)
             .order_by(Notification.created_at.desc(), Notification.id.desc())
-            .limit(50)
+            .limit(limit)
+            .offset(offset)
         )
     ).scalars().all()
     notifications = [
@@ -5900,6 +6306,11 @@ async def notifications_page(
         extra={
             "notifications": notifications,
             "notifications_total": notifications_total,
+            "notifications_limit": limit,
+            "notifications_offset": offset,
+            "notifications_has_more": (
+                offset + len(rows) < int(notifications_total)),
+            "notifications_next_offset": offset + len(rows),
             # C-N3: kaam chahiye wale pehle — approval/handoff unread.
             "notifications_action": [
                 n for n in notifications if n["unread"] and n.get("type") in ("approval", "handoff")
@@ -6280,6 +6691,19 @@ async def chat_retry_message(
         err_text = "Customer ka 24h window band hai, message nahi gaya — customer ko WhatsApp par alag se bata dein"
         return RedirectResponse(
             url=f"{back_path}?err={quote_plus(err_text)}", status_code=303
+        )
+    # Audit-fix (High 7): bhejne se pehle purani row superseded
+    # claim — dobara retry wahi message phir nahi bhejega.
+    _claim = await db.execute(
+        update(Message)
+        .where(Message.id == message_id, Message.status == "failed")
+        .values(status="superseded")
+    )
+    await db.commit()
+    if not _claim.rowcount:
+        return RedirectResponse(
+            url=f"{back_path}?err={quote_plus('Ye message pehle hi dobara bheja ja chuka hai')}",
+            status_code=303,
         )
     wa_sender = sender if (sender is not None and hasattr(sender, "send_text")) else None
     if wa_sender is None:

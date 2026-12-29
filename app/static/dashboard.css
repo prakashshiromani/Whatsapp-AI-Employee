@@ -1144,7 +1144,7 @@ body { padding-bottom: calc(var(--nav-h) + 24px); }
 .hours-inputs .dt-btn { width: 38px; height: 38px; min-height: 38px; right: 2px; }
 .reschedule-form .dt-wrap { flex: 1; min-width: 0; }
 
-/* Q5: status badge rang — Confirmed neela, Completed grey, No-show amber
+/* Q5: status badge rang — Confirmed neela, Completed hara, No-show amber
    (Cancelled laal pehle se hai). Rang ke saath text label hamesha hai. */
 .badge.info { background: var(--info-bg); color: var(--brand-deep); }
 .badge.done { background: var(--ok-bg); color: var(--ok); }
@@ -1628,10 +1628,6 @@ input[type="file"]::file-selector-button { border: 1px solid var(--line-strong);
 .dirty-dot[hidden] { display: none; }
 .hours-state { font-size: 12px; font-weight: 800; color: var(--muted); min-width: 44px; text-align: right; }
 .hours-row:not(.is-off) .hours-state { color: #166534; }
-.coming-soon-head { padding: 12px 14px 4px; }
-.coming-soon-head b { display: block; font-size: 14px; }
-.coming-soon-head span { font-size: 12.5px; color: var(--muted); font-weight: 600; }
-.set-row.is-coming .switch { opacity: .55; }
 .warn-note { color: #92400e; font-weight: 700; }
 .svc-staff { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px 12px; }
 .svc-staff-label { font-size: 12px; font-weight: 700; color: var(--muted); }

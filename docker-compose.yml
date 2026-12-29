@@ -3,9 +3,10 @@ services:
     image: postgres:16-alpine
     container_name: wa_ai_postgres
     environment:
-      POSTGRES_USER: wa_user
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-      POSTGRES_DB: whatsapp_ai
+      POSTGRES_USER: ${POSTGRES_USER:-wa_user}
+      # Audit-fix: password env se (.env me POSTGRES_PASSWORD) — file me value nahi.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD env set karo (.env me)}
+      POSTGRES_DB: ${POSTGRES_DB:-whatsapp_ai}
     ports:
       - "5432:5432"
     volumes:

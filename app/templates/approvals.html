@@ -31,12 +31,13 @@
     <div class="expiry" data-expires-epoch="{{ a.expires_epoch }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{% for p in a.expires_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}</span></div>
     {% if admin and (admin.role or 'owner') == 'owner' %}
     <div class="appr-btns">
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{% if a.is_injection %}{{ t('approvals.injection_confirm_approve') }}{% elif a.final_inr is not none %}{{ t('approvals.confirm_approve', service=a.service_name or a.title, list=a.list_inr, amt=a.final_inr) }}{% else %}{{ t('approvals.confirm_approve', service=a.title, list='', amt='') }}{% endif %}">
+      {# Audit-fix: Approve/Reject direct (native jaisa). Sirf injection Approve par confirm bacha hai — suraksha; high-discount tick neeche waisa hi hai. #}
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form"{% if a.is_injection %} data-confirm="{{ t('approvals.injection_confirm_approve') }}"{% endif %}>
         <input type="hidden" name="decision" value="approved">
         {% if a.high_discount or (a.pct_off and a.pct_off|int > 50) %}<label class="hd-confirm"><input type="checkbox" name="confirm_high_discount" value="true" required><span>{{ t('approvals.high_discount_confirm') }}</span></label>{% endif %}
         <button type="submit" class="btn-approve"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>{{ t('approvals.approve') }}</button>
       </form>
-      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form" data-confirm="{% if a.is_injection %}{{ t('approvals.injection_confirm_reject') }}{% else %}{{ t('approvals.confirm_reject') }}{% endif %}">
+      <form method="post" action="/dashboard/approvals/{{ a.id }}/decide" class="decide-form">
         <input type="hidden" name="decision" value="rejected">
         <button type="submit" class="btn-reject"><svg viewBox="0 0 24 24" fill="none" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>{{ t('approvals.reject') }}</button>
       </form>
@@ -57,7 +58,7 @@
   <div class="row-item lead">
     <div class="ini {{ d.ini_class }}">{{ d.ini }}</div>
     <div class="who"><b>{{ d.customer_name }}</b><span>{{ d.action_label }} · {{ d.when_rel }}</span>{% if d.price_line %}<span class="appr-price-line">{{ d.price_line }}</span>{% endif %}</div>
-    <span class="badge badge-{{ d.badge }}"><i></i>{{ d.status_label }}</span>
+    <span class="badge badge-{{ 'withdrawn' if d.status == 'withdrawn' else d.badge }}"><i></i>{{ d.status_label }}</span>
   </div>
   {% endfor %}
 </div>

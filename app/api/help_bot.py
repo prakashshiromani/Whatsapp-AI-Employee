@@ -91,7 +91,8 @@ def _error_response(exc: hb.HelpBotError) -> JSONResponse:
 
 
 async def _rate_gate(db: AsyncSession, admin_id: int, *,
-                     media: bool = False) -> None:
+                     media: bool = False,
+                     language: Any = None) -> None:
     """Maujooda fixed-window counter pattern (rate_limit_counters)."""
     limit = MEDIA_RATE_LIMIT if media else MESSAGE_RATE_LIMIT
     key = (f"help_bot_media:{admin_id}" if media
@@ -99,9 +100,16 @@ async def _rate_gate(db: AsyncSession, admin_id: int, *,
     retry_after = await _counter_hit(
         db, key, limit=limit, window_seconds=60)
     if retry_after:
+        lang = hb.normalize_language(language)
         raise MobileError(
-            429, "rate_limited",
-            "Bahut zyada message ho gaye. Thodi der baad try karo.",
+            429, "rate_limited", hb.pick_text(
+                lang,
+                "Bahut zyada message ho gaye. Thodi der baad "
+                "try karo.",
+                "Too many messages. Please try again in a "
+                "little while.",
+                "बहुत ज़्यादा संदेश हो गए। थोड़ी देर बाद कोशिश "
+                "करें।"),
             retry_after=retry_after)
 
 
@@ -114,6 +122,68 @@ def _photo_mime(data: bytes) -> str | None:
     if len(data) >= 12 and data[:4] == b"RIFF" \
             and data[8:12] == b"WEBP":
         return "image/webp"
+    return None
+
+
+MAX_VOICE_SECONDS = 120
+
+
+def _audio_mime(data: bytes) -> str | None:
+    """Asal bytes se voice type — client ka daava nahi chalega."""
+    if data.startswith(b"OggS"):
+        return "audio/ogg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WAVE":
+        return "audio/wav"
+    if data.startswith(b"ID3") or data[:2] in (
+            b"\xff\xfb", b"\xff\xf3", b"\xff\xf2"):
+        return "audio/mpeg"
+    if len(data) >= 12 and data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand.startswith(b"M4A") or brand.startswith(b"mp4"):
+            return "audio/mp4"
+        return "audio/mp4"
+    if data.startswith(b"\x1a\x45\xdf\xa3"):
+        return "audio/webm"
+    if data.startswith(b"#!AMR"):
+        return "audio/amr"
+    if data.startswith(b"fLaC"):
+        return "audio/flac"
+    if len(data) >= 2 and data[0] == 0xFF and \
+            (data[1] & 0xF6) == 0xF0:
+        return "audio/aac"
+    return None
+
+
+def _audio_duration_seconds(data: bytes,
+                            mime: str) -> float | None:
+    """Header se duration jahan pakka pata chale (wav/m4a).
+
+    Baaki format me size cap + STT timeout hi hadd hai — jhootha
+    duration andaza nahi lagayenge.
+    """
+    try:
+        if mime == "audio/wav" and len(data) >= 44:
+            byte_rate = int.from_bytes(data[28:32], "little")
+            if byte_rate > 0:
+                return max(0.0, (len(data) - 44) / byte_rate)
+        if mime == "audio/mp4":
+            idx = data.find(b"mvhd")
+            if idx >= 0 and idx + 32 <= len(data):
+                version = data[idx + 4]
+                if version == 1 and idx + 36 <= len(data):
+                    timescale = int.from_bytes(
+                        data[idx + 24:idx + 28], "big")
+                    duration = int.from_bytes(
+                        data[idx + 28:idx + 36], "big")
+                else:
+                    timescale = int.from_bytes(
+                        data[idx + 16:idx + 20], "big")
+                    duration = int.from_bytes(
+                        data[idx + 20:idx + 24], "big")
+                if timescale > 0:
+                    return duration / timescale
+    except Exception:
+        return None
     return None
 
 
@@ -162,16 +232,36 @@ async def _handle_pdf(db, biz, admin_id, file, caption, language):
     """PDF + caption -> draft raasta. Bina Haan kuch apply nahi."""
     lang = hb.normalize_language(language, caption or "")
     data = await file.read(MAX_PDF_BYTES + 1)
-    text = extract_pdf_text(data, getattr(file, "filename", ""), lang)
+    # PDF extraction sync CPU kaam hai — threadpool, event loop
+    # (baaki requests) atke nahi.
+    text = await asyncio.to_thread(
+        extract_pdf_text, data, getattr(file, "filename", ""), lang)
     cap = " ".join(str(caption or "").split())
     combined = (cap + "\n" + text).strip() if cap else text
-    # handle_message ka cap; lamba PDF pehla hissa hi jayega.
+    truncated = len(combined) > hb.MAX_TEXT_CHARS
     combined = combined[:hb.MAX_TEXT_CHARS]
     payload = await hb.handle_message(
         db, biz, admin_id, combined, language=language)
-    prefix = hb.pick_text(
-        lang, "PDF padh liya hai.",
-        "I have read the PDF.", "PDF पढ़ लिया है।")
+    if truncated:
+        # "Padh liya" jhooth nahi: kitna padha, kitna chhoota,
+        # saaf bolo; normalize warnings draft card par hain.
+        prefix = hb.pick_text(
+            lang,
+            f"PDF lamba tha — pehle {hb.MAX_TEXT_CHARS} akshar "
+            "hi padhe hain, baaki hissa nahi padha gaya. Jo "
+            "details reh gayi hon wo type karke bata do.",
+            f"The PDF was long — only the first "
+            f"{hb.MAX_TEXT_CHARS} characters were read, the "
+            "rest was not read. Type any missing details.",
+            f"PDF लंबा था — पहले {hb.MAX_TEXT_CHARS} अक्षर ही "
+            "पढ़े हैं, बाकी हिस्सा नहीं पढ़ा गया।")
+        payload["truncated"] = True
+        payload["warnings"] = [prefix] + list(
+            payload.get("warnings") or [])
+    else:
+        prefix = hb.pick_text(
+            lang, "PDF padh liya hai.",
+            "I have read the PDF.", "PDF पढ़ लिया है।")
     payload["reply"] = prefix + " " + str(payload.get("reply") or "")
     return payload
 
@@ -193,7 +283,8 @@ async def mobile_help_bot_message(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    await _rate_gate(db, ctx.admin.id)
+    await _rate_gate(db, ctx.admin.id,
+                     language=body.language)
     try:
         return await hb.handle_message(
             db, ctx.biz, ctx.admin.id, body.text,
@@ -215,7 +306,8 @@ async def mobile_help_bot_voice(
     28 Dec): sirf suna hua {text} lautao, draft/change kuch na
     banao — text app ke typing bar me aata hai, send owner khud
     dabata hai. Bina mode ke purana raasta (seedha message)."""
-    await _rate_gate(db, ctx.admin.id, media=True)
+    await _rate_gate(db, ctx.admin.id, media=True,
+                     language=language)
     lang = hb.normalize_language(language)
     data = await file.read(MAX_AUDIO_BYTES + 1)
     if len(data) > MAX_AUDIO_BYTES:
@@ -228,6 +320,28 @@ async def mobile_help_bot_voice(
         raise MobileError(422, "validation_error", hb.pick_text(
             lang, "Voice file khaali hai.",
             "The voice file is empty.", "वॉइस फ़ाइल खाली है।"))
+    detected_mime = _audio_mime(data)
+    if detected_mime is None:
+        raise MobileError(422, "validation_error", hb.pick_text(
+            lang,
+            "Ye voice file samajh nahi aayi. Dobara recording "
+            "bhejo ya type karke bata do.",
+            "This voice file could not be recognised. Send a "
+            "new recording or type instead.",
+            "यह वॉइस फ़ाइल समझ नहीं आई। दोबारा रिकॉर्डिंग "
+            "भेजें या लिखकर बताएँ।"))
+    duration = _audio_duration_seconds(data, detected_mime)
+    if duration is not None and duration > MAX_VOICE_SECONDS:
+        raise MobileError(422, "validation_error", hb.pick_text(
+            lang,
+            f"Recording bahut lambi hai (hadd "
+            f"{MAX_VOICE_SECONDS} second). Chhoti recording "
+            "bhejo.",
+            f"The recording is too long (limit "
+            f"{MAX_VOICE_SECONDS} seconds). Send a shorter "
+            "recording.",
+            f"रिकॉर्डिंग बहुत लंबी है (हद {MAX_VOICE_SECONDS} "
+            "सेकंड)। छोटी रिकॉर्डिंग भेजें।"))
     settings = get_settings()
     if not settings.sarvam_api_key:
         # STT server par configured nahi — honest error, jhootha
@@ -240,7 +354,8 @@ async def mobile_help_bot_voice(
                 "वॉइस अभी चालू नहीं है। लिखकर बताएँ।"))
     from app.providers.voice import get_voice_client
 
-    mime = file.content_type or "audio/ogg"
+    # Asal bytes wala type hi STT ko jayega, client ka daava nahi.
+    mime = detected_mime
     try:
         result = await asyncio.wait_for(
             get_voice_client().transcribe(data, mime_type=mime),
@@ -303,16 +418,20 @@ async def mobile_help_bot_photo(
     """Photo + caption. Vision backend hai hi nahi (LLM provider
     sirf text bhejta hai) — photo padhne ka daava nahi hoga.
     Caption me details hon to unse draft, warna saaf clarify."""
-    await _rate_gate(db, ctx.admin.id, media=True)
+    await _rate_gate(db, ctx.admin.id, media=True,
+                     language=language)
+    lang = hb.normalize_language(language, caption or "")
     data = await file.read(MAX_PHOTO_BYTES + 1)
     if len(data) > MAX_PHOTO_BYTES:
-        raise MobileError(422, "validation_error",
-                          "Photo bahut badi hai, chhoti photo "
-                          "bhejo.")
+        raise MobileError(422, "validation_error", hb.pick_text(
+            lang, "Photo bahut badi hai, chhoti photo bhejo.",
+            "The photo is too big, send a smaller photo.",
+            "फ़ोटो बहुत बड़ी है, छोटी फ़ोटो भेजें।"))
     if _photo_mime(data) is None:
-        raise MobileError(422, "validation_error",
-                          "Sirf PNG, JPG ya WebP photo chalegi.")
-    lang = hb.normalize_language(language, caption or "")
+        raise MobileError(422, "validation_error", hb.pick_text(
+            lang, "Sirf PNG, JPG ya WebP photo chalegi.",
+            "Only a PNG, JPG or WebP photo will work.",
+            "सिर्फ़ PNG, JPG या WebP फ़ोटो चलेगी।"))
     prefix = hb.photo_reply_prefix(lang)
     details = " ".join(str(caption or "").split())
     if not details:
@@ -339,7 +458,8 @@ async def mobile_help_bot_pdf(
 ) -> Any:
     """PDF attachment (Muse jaisa, Prakash 28 Dec): text nikalkar
     draft banta hai, Haan dabane par hi apply hota hai."""
-    await _rate_gate(db, ctx.admin.id, media=True)
+    await _rate_gate(db, ctx.admin.id, media=True,
+                     language=language)
     try:
         return await _handle_pdf(
             db, ctx.biz, ctx.admin.id, file, caption, language)
@@ -355,7 +475,8 @@ async def mobile_help_bot_confirm(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    await _rate_gate(db, ctx.admin.id)
+    await _rate_gate(db, ctx.admin.id,
+                     language=body.language if body else None)
     try:
         return await hb.confirm_draft(
             db, ctx.biz, ctx.admin.id, draft_id,
@@ -372,7 +493,8 @@ async def mobile_help_bot_undo(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    await _rate_gate(db, ctx.admin.id)
+    await _rate_gate(db, ctx.admin.id,
+                     language=body.language if body else None)
     try:
         return await hb.undo_change(
             db, ctx.biz, ctx.admin.id, change_id,
@@ -402,7 +524,7 @@ async def _web_owner(db: AsyncSession, request: Request,
         return JSONResponse(
             {"ok": False,
              "error": {"code": "unauthenticated",
-                       "message": "Login zaroori hai."}},
+                       "message": "Login required."}},
             status_code=401)
     gate = await dash._owner_gate(
         db, request, admin, biz, request.url.path)
@@ -441,15 +563,23 @@ async def dashboard_help_bot_page(
     try:
         dash._templates.get_template("help_bot.html")
     except Exception:
+        fallback = hb.pick_text(
+            lang,
+            "Help Bot ka page abhi taiyaar ho raha hai. Tab tak "
+            "app se ya dashboard ke baaki screens se kaam karo.",
+            "The Help Bot page is still being prepared. Use "
+            "the app or the other dashboard screens meanwhile.",
+            "Help Bot का पेज अभी तैयार हो रहा है। तब तक ऐप या "
+            "डैशबोर्ड की बाकी स्क्रीन से काम करें।")
+        back = hb.pick_text(
+            lang, "Dashboard par wapas jao",
+            "Back to dashboard", "डैशबोर्ड पर वापस जाएँ")
         return HTMLResponse(
-            "<!doctype html><html lang=\"hi\"><head>"
+            "<!doctype html><html><head>"
             "<meta charset=\"utf-8\"><title>Help Bot</title></head>"
             "<body style=\"font-family:sans-serif;padding:24px\">"
-            "<h1>Help Bot</h1>"
-            "<p>Help Bot ka page abhi taiyaar ho raha hai. "
-            "Tab tak app se ya dashboard ke baaki screens se "
-            "kaam karo.</p>"
-            "<p><a href=\"/dashboard\">Dashboard par wapas jao</a>"
+            f"<h1>Help Bot</h1><p>{fallback}</p>"
+            f"<p><a href=\"/dashboard\">{back}</a>"
             "</p></body></html>")
     ctx = await dash._ctx(
         db, admin, biz, title="Help Bot", nav="help_bot",
@@ -487,7 +617,10 @@ async def dashboard_help_bot_message(
         return owner
     admin, biz = owner
     try:
-        await _rate_gate(db, admin.id)
+        await _rate_gate(
+            db, admin.id,
+            language=body.language
+            or getattr(admin, "ui_language", None))
     except MobileError as exc:
         return JSONResponse(
             {"ok": False,
@@ -521,28 +654,44 @@ async def dashboard_help_bot_photo(
         return owner
     admin, biz = owner
     try:
-        await _rate_gate(db, admin.id, media=True)
+        await _rate_gate(
+            db, admin.id, media=True,
+            language=language
+            or getattr(admin, "ui_language", None))
     except MobileError as exc:
         return JSONResponse(
             {"ok": False,
              "error": {"code": exc.code, "message": exc.message}},
             status_code=exc.status_code)
+    lang = hb.normalize_language(
+        language or getattr(admin, "ui_language", None),
+        caption or "")
     data = await file.read(MAX_PHOTO_BYTES + 1)
     if len(data) > MAX_PHOTO_BYTES:
         return JSONResponse(
             {"ok": False,
              "error": {"code": "validation_error",
-                       "message": "Photo bahut badi hai, chhoti "
-                                  "photo bhejo."}},
+                       "message": hb.pick_text(
+                           lang,
+                           "Photo bahut badi hai, chhoti photo "
+                           "bhejo.",
+                           "The photo is too big, send a "
+                           "smaller photo.",
+                           "फ़ोटो बहुत बड़ी है, छोटी फ़ोटो "
+                           "भेजें।")}},
             status_code=422)
     if _photo_mime(data) is None:
         return JSONResponse(
             {"ok": False,
              "error": {"code": "validation_error",
-                       "message": "Sirf PNG, JPG ya WebP photo "
-                                  "chalegi."}},
+                       "message": hb.pick_text(
+                           lang,
+                           "Sirf PNG, JPG ya WebP photo chalegi.",
+                           "Only a PNG, JPG or WebP photo will "
+                           "work.",
+                           "सिर्फ़ PNG, JPG या WebP फ़ोटो "
+                           "चलेगी।")}},
             status_code=422)
-    lang = hb.normalize_language(language, caption or "")
     prefix = hb.photo_reply_prefix(lang)
     details = " ".join(str(caption or "").split())
     if not details:
@@ -572,7 +721,10 @@ async def dashboard_help_bot_pdf(
         return owner
     admin, biz = owner
     try:
-        await _rate_gate(db, admin.id, media=True)
+        await _rate_gate(
+            db, admin.id, media=True,
+            language=language
+            or getattr(admin, "ui_language", None))
     except MobileError as exc:
         return JSONResponse(
             {"ok": False,
@@ -598,6 +750,15 @@ async def dashboard_help_bot_confirm(
         return owner
     admin, biz = owner
     try:
+        await _rate_gate(
+            db, admin.id,
+            language=getattr(admin, "ui_language", None))
+    except MobileError as exc:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": exc.code, "message": exc.message}},
+            status_code=exc.status_code)
+    try:
         return await hb.confirm_draft(
             db, biz, admin.id, draft_id,
             language=getattr(admin, "ui_language", None))
@@ -616,6 +777,15 @@ async def dashboard_help_bot_undo(
     if not isinstance(owner, tuple):
         return owner
     admin, biz = owner
+    try:
+        await _rate_gate(
+            db, admin.id,
+            language=getattr(admin, "ui_language", None))
+    except MobileError as exc:
+        return JSONResponse(
+            {"ok": False,
+             "error": {"code": exc.code, "message": exc.message}},
+            status_code=exc.status_code)
     try:
         return await hb.undo_change(
             db, biz, admin.id, change_id,

@@ -34,7 +34,11 @@ async def _scenario():
     """Do business: ek ka token doosre ka data na dekhe, na badle."""
     from sqlalchemy import select
 
-    from app.db.connection import AsyncSessionLocal
+    from sqlalchemy.ext.asyncio import (
+        AsyncSession, async_sessionmaker, create_async_engine)
+    from sqlalchemy.pool import NullPool
+
+    from app.config import get_settings
     from app.db.models import (
         Appointment, Business, Customer, SecurityEvent, Service, Staff,
     )
@@ -43,7 +47,27 @@ async def _scenario():
         cancel_booking, create_booking, list_bookings, list_services,
     )
 
-    async with AsyncSessionLocal() as db:
+    # Apna NullPool engine, aakhir me isi loop me dispose:
+    # global AsyncSessionLocal ka pool pehle loop ke connection
+    # pakde rehta tha, loop band hone par "Task pending"
+    # RuntimeError aata tha. Baaki DB tests bhi yahi karte hain.
+    engine = create_async_engine(
+        get_settings().database_url, poolclass=NullPool)
+    session_factory = async_sessionmaker(
+        bind=engine, class_=AsyncSession, expire_on_commit=False)
+    try:
+        await _run(session_factory, Business, Service, Staff,
+                   Identity, McpError, cancel_booking,
+                   create_booking, list_bookings, list_services,
+                   SecurityEvent, select)
+    finally:
+        await engine.dispose()
+
+
+async def _run(session_factory, Business, Service, Staff, Identity,
+               McpError, cancel_booking, create_booking,
+               list_bookings, list_services, SecurityEvent, select):
+    async with session_factory() as db:
         biz_a = Business(name="MCP Test A", type="salon",
                          owner_wa_id="910000000001")
         biz_b = Business(name="MCP Test B", type="salon",

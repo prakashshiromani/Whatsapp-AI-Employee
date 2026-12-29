@@ -92,12 +92,26 @@ async def _scenario_audience_save():
             )
             fresh = await db.get(Business, biz.id, populate_existing=True)
             assert fresh.settings["audience"] == "mens"
-            # Galat value ignore, purani barkarar.
-            await patch_business(
-                payload=BusinessPatch(audience="sab"), admin=admin, db=db
-            )
+            # Galat value: audit-fix ke baad chup-chaap success
+            # nahi, saaf 422 — purani value barkarar, aur saath
+            # bheja naam bhi save nahi (aadha save nahi).
+            from fastapi import HTTPException
+
+            old_name = biz.name
+            try:
+                await patch_business(
+                    payload=BusinessPatch(
+                        audience="sab", name="Galat Naam"),
+                    admin=admin, db=db,
+                )
+                raise AssertionError("422 aana chahiye tha")
+            except HTTPException as exc:
+                assert exc.status_code == 422
+            # Jaanch mutation se pehle hai — rollback ki
+            # zaroorat nahi, session saaf hai.
             fresh = await db.get(Business, biz.id, populate_existing=True)
             assert fresh.settings["audience"] == "mens"
+            assert fresh.name == old_name
             # Explicit unset: key gayab.
             await patch_business(
                 payload=BusinessPatch(audience=""), admin=admin, db=db

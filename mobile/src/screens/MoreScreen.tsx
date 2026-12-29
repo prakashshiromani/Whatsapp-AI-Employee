@@ -13,7 +13,8 @@ import { HelpBotLogo } from '../components/HelpBotLogo';
 import { FxSlide } from '../components/fx';
 import { useToast } from '../components/Toast';
 import { useSession } from '../auth/session';
-import { LANGS, useI18n } from '../i18n';
+import { categoryWords, LANGS, translateIn, useI18n } from '../i18n';
+import { api } from '../api/client';
 import { isSoundOn, setSoundOn } from '../sound';
 import { colors, fonts, icon, radius, shadow, touch, type } from '../theme';
 
@@ -60,6 +61,8 @@ export function MoreScreen({
   const { showToast } = useToast();
   const { state } = useSession();
   const user = state.status === 'signedIn' ? state.user : null;
+  const biz = state.status === 'signedIn' ? state.business : null;
+  const cat = categoryWords(biz?.business_type ?? biz?.type, lang);
   const [sound, setSound] = useState(true);
   const [logoutOpen, setLogoutOpen] = useState(false);
 
@@ -86,7 +89,7 @@ export function MoreScreen({
                 <Pressable
                   onPress={() => onOpen(item)}
                   accessibilityRole="button"
-                  accessibilityLabel={t(item.titleKey)}
+                  accessibilityLabel={item.key === 'services' ? cat.services : t(item.titleKey)}
                   style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
                 >
                   <View style={[styles.iconBox, { backgroundColor: item.tint }]}>
@@ -97,7 +100,7 @@ export function MoreScreen({
                     )}
                   </View>
                   <View style={styles.main}>
-                    <Text style={styles.title}>{t(item.titleKey)}</Text>
+                    <Text style={styles.title}>{item.key === 'services' ? cat.services : t(item.titleKey)}</Text>
                     <Text style={styles.sub}>{t(item.subKey)}</Text>
                   </View>
                   <Ionicons name="chevron-forward" size={17} color={colors.faint} />
@@ -118,14 +121,12 @@ export function MoreScreen({
                 key={option.value}
                 onPress={() => {
                   setLang(option.value);
-                  // Toast nayi bhasha me — shabd seedha chune hue lang se.
-                  showToast(
-                    option.value === 'hindi'
-                      ? 'भाषा बदल गई'
-                      : option.value === 'hinglish'
-                        ? 'Bhasha badal gayi'
-                        : 'Language changed',
-                  );
+                  // Backend me bhi save (audit 29) — web wali hi
+                  // setting; fail ho to app bhasha phir bhi badlegi,
+                  // agli login par backend wali aayegi.
+                  void api.setUiLanguage(option.value).catch(() => undefined);
+                  // Toast nayi bhasha me (audit low).
+                  showToast(translateIn(option.value, 'msg.language_changed'));
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={option.label}
@@ -156,8 +157,8 @@ export function MoreScreen({
             />
           </View>
           <View style={styles.main}>
-            <Text style={styles.title}>Sound</Text>
-            <Text style={styles.sub}>{sound ? 'On' : 'Off'}</Text>
+            <Text style={styles.title}>{t('audit.sound')}</Text>
+            <Text style={styles.sub}>{sound ? t('audit.on') : t('audit.off')}</Text>
           </View>
           <Switch
             value={sound}
@@ -167,7 +168,7 @@ export function MoreScreen({
             }}
             trackColor={{ false: colors.switchOff, true: colors.brand }}
             thumbColor="#fff"
-            accessibilityLabel="Sound"
+            accessibilityLabel={t('audit.sound')}
           />
         </View>
       </View>
@@ -177,7 +178,7 @@ export function MoreScreen({
       <View style={styles.logoutSec}>
         {user ? (
           <Text style={styles.accountLine}>
-            {user.username} · {user.role === 'owner' ? 'Owner' : 'Team'}
+            {user.username} · {user.role === 'owner' ? t('doc.owner_only_b') : t('audit.team')}
           </Text>
         ) : null}
         <View style={styles.groupCard}>

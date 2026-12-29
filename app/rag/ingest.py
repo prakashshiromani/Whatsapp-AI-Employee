@@ -1,4 +1,5 @@
 """Document validation, chunking, and Qdrant ingestion (TRD §10, API §5.8)."""
+import asyncio
 import hashlib
 import io
 import os
@@ -24,6 +25,10 @@ from app.providers.qdrant_store import get_qdrant_client
 from app.providers.vector_store import VectorChunk, VectorStore, get_vector_store
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+# PDF bomb guard: page/text cap bina ghani PDF server ko atka
+# sakti hai (audit medium).
+MAX_PDF_PAGES = 200
+MAX_EXTRACTED_CHARS = 2_000_000
 ALLOWED_EXTENSIONS = frozenset({".pdf", ".txt", ".md"})
 _INJECTION_PATTERNS = re.compile(
     r"(ignore\s+(all\s+)?previous\s+instructions|system\s+prompt|reveal\s+secrets)",
@@ -57,9 +62,22 @@ def validate_and_extract_text(filename: str, content_bytes: bytes) -> tuple[str,
         if not content_bytes.startswith(b"%PDF-"):
             raise DocumentValidationError("Invalid PDF magic bytes")
         reader = PdfReader(io.BytesIO(content_bytes))
-        pages = [page.extract_text() or "" for page in reader.pages]
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise DocumentValidationError(
+                f"PDF has too many pages (max {MAX_PDF_PAGES})")
+        pages: list[str] = []
+        total_chars = 0
+        for page in reader.pages:
+            page_text = page.extract_text() or ""
+            total_chars += len(page_text)
+            if total_chars > MAX_EXTRACTED_CHARS:
+                raise DocumentValidationError(
+                    "PDF text is too large")
+            pages.append(page_text)
         text = "\n\n".join(p.strip() for p in pages if p.strip())
     else:
+        if len(content_bytes) > MAX_EXTRACTED_CHARS:
+            raise DocumentValidationError("Text file is too large")
         if b"\x00" in content_bytes:
             raise DocumentValidationError("Binary content is not allowed in TXT/MD files")
         try:
@@ -70,6 +88,14 @@ def validate_and_extract_text(filename: str, content_bytes: bytes) -> tuple[str,
     if not text.strip():
         raise DocumentValidationError("No readable text found in document")
     return safe_name, text
+
+
+async def validate_and_extract_text_async(
+    filename: str, content_bytes: bytes,
+) -> tuple[str, str]:
+    """Threadpool wala roop — PDF extraction event loop na roke."""
+    return await asyncio.to_thread(
+        validate_and_extract_text, filename, content_bytes)
 
 
 def has_prompt_injection(text: str) -> bool:
@@ -166,7 +192,9 @@ async def index_document_text(
     """Chunk, embed, and upsert document vectors into the configured VectorStore."""
     store = _resolve_store(qdrant)
     col = collection_name(embedder.model_name, embedder.dim)
-    store.delete_by_document(doc_id, business_id, collection_name=col)
+    await asyncio.to_thread(
+        store.delete_by_document, doc_id, business_id,
+        collection_name=col)
 
     chunks = chunk_text(text)
     vectors = await embedder.embed_texts(chunks)
@@ -190,7 +218,9 @@ async def index_document_text(
             )
         )
 
-    store.upsert(vector_chunks, collection_name=col, dim=embedder.dim)
+    await asyncio.to_thread(
+        store.upsert, vector_chunks, collection_name=col,
+        dim=embedder.dim)
     return IngestResult(collection=col, chunk_count=len(vector_chunks), flagged_injection=flagged)
 
 

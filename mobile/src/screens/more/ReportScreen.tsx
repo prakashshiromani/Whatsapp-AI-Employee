@@ -100,7 +100,7 @@ const str = (v: unknown): string | undefined =>
 const amtText = (v: unknown): string => {
   const n = num(v);
   if (typeof v === 'string' && /[₹a-zA-Z]/.test(v)) return v;
-  return n !== undefined ? money(n) : '₹0';
+  return n !== undefined ? money(n) : '—';
 };
 const plainAmt = (v: unknown): string => amtText(v).replace(/^₹/, '');
 
@@ -270,16 +270,16 @@ export function ReportScreen({
         str(pick(tpl, ['action_singular'])) ??
         str(pick(r, ['action_singular'])) ??
         t('app.booking_word'),
-      total: num(s(['total', 'total_bookings', 'bookings', 'count'])) ?? 0,
+      total: num(s(['total', 'total_bookings', 'bookings', 'count'])),
       deltaLabel: str(s(['delta_label', 'delta'])),
       deltaClass: str(s(['delta_class'])),
-      completed: num(s(['completed', 'complete', 'completed_count'])) ?? 0,
-      remaining: num(s(['remaining', 'pending', 'remaining_count'])) ?? 0,
-      cancelled: num(s(['cancelled', 'cancelled_count', 'canceled'])) ?? 0,
+      completed: num(s(['completed', 'complete', 'completed_count'])),
+      remaining: num(s(['remaining', 'pending', 'remaining_count'])),
+      cancelled: num(s(['cancelled', 'cancelled_count', 'canceled'])),
       collection: s(['collection', 'collection_inr', 'collection_display', 'revenue', 'revenue_inr']),
       bestDay: str(s(['best_day_label', 'best_day'])),
-      leads: num(s(['leads', 'new_leads', 'leads_count'])) ?? 0,
-      hot: num(s(['hot', 'hot_leads', 'hot_count'])) ?? 0,
+      leads: num(s(['leads', 'new_leads', 'leads_count'])),
+      hot: num(s(['hot', 'hot_leads', 'hot_count'])),
       upcomingCount: num(pick(r, ['upcoming_expected_count', 'upcoming_count'])),
       upcomingAmount: pick(r, ['upcoming_expected_amount', 'upcoming_amount', 'upcoming_expected_inr']),
       weekTotal: pick(r, ['week_total', 'week_collection', 'week_collection_inr']),
@@ -289,7 +289,7 @@ export function ReportScreen({
         true,
       ),
       aiCost: pick(r, ['ai_cost', 'ai_cost_inr', 'cost_today', 'ai_cost_today_inr']),
-      aiConversations: num(pick(r, ['ai_conversations', 'conversations', 'conversations_today'])) ?? 0,
+      aiConversations: num(pick(r, ['ai_conversations', 'conversations', 'conversations_today'])),
       perConversation: pick(r, ['per_conversation', 'per_conversation_inr', 'cost_per_conversation']),
       avgS: str(pick(r, ['avg_s', 'avg_reply', 'avg_reply_s', 'avg_reply_time'])),
       p95S: str(pick(r, ['p95_s', 'p95', 'p95_reply_s'])),
@@ -302,7 +302,7 @@ export function ReportScreen({
       topServices: arr(pick(r, ['top_services', 'services', 'top'])).map((svc, i) => ({
         key: `${str(pick(svc, ['id', 'name', 'service_name'])) ?? 'svc'}-${i}`,
         name: str(pick(svc, ['name', 'service_name', 'label'])) ?? '—',
-        count: num(pick(svc, ['count', 'bookings', 'total'])) ?? 0,
+        count: num(pick(svc, ['count', 'bookings', 'total'])),
         revenue: pick(svc, ['revenue', 'revenue_inr', 'collection', 'collection_inr', 'amount']),
         pct: Math.min(100, Math.max(0, num(pick(svc, ['pct', 'percent'])) ?? 0)),
       })),
@@ -315,7 +315,7 @@ export function ReportScreen({
   }, [q.data, lang, t]);
 
   // Top service bar pct backend na de to sabse bade count se banta hai.
-  const svcMax = Math.max(1, ...d.topServices.map((s) => s.count));
+  const svcMax = Math.max(1, ...d.topServices.map((s) => s.count ?? 0));
 
   function applyCustom() {
     if (!fromDate || !toDate || fromDate > toDate) {
@@ -362,7 +362,7 @@ export function ReportScreen({
   };
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle title={t('more.report')} sub={tr(lang, L.subtitle)} />
 
       {/* Web .period-tabs */}
@@ -464,7 +464,7 @@ export function ReportScreen({
           <FxSlide index={0}>
             <View style={styles.stats}>
               {statCard(
-                String(d.total),
+                d.total === undefined ? '—' : String(d.total),
                 d.actionLabel,
                 d.deltaLabel ? (
                   <Text
@@ -483,11 +483,11 @@ export function ReportScreen({
                 'Bookings',
               )}
               {statCard(
-                String(d.completed),
+                d.completed === undefined ? '—' : String(d.completed),
                 tr(lang, L.complete),
                 <Text style={styles.statSub}>
                   <Text style={styles.dlAmber}>
-                    {tr(lang, L.remaining, { n: String(d.remaining) })}
+                    {tr(lang, L.remaining, { n: d.remaining === undefined ? '—' : String(d.remaining) })}
                   </Text>
                   {d.cancelled ? (
                     <Text style={styles.dlRed}>
@@ -503,10 +503,10 @@ export function ReportScreen({
                 d.bestDay ? <Text style={styles.statSub}>{d.bestDay}</Text> : null,
               )}
               {statCard(
-                String(d.leads),
+                d.leads === undefined ? '—' : String(d.leads),
                 tr(lang, L.newLeads),
                 <Text style={styles.statSub}>
-                  {tr(lang, L.hot, { n: String(d.hot) })}
+                  {tr(lang, L.hot, { n: d.hot === undefined ? '—' : String(d.hot) })}
                 </Text>,
                 'Leads',
               )}
@@ -548,11 +548,11 @@ export function ReportScreen({
               </View>
               <Text style={styles.costLine}>
                 {tr(lang, L.aiTodayPre)}
-                <Text style={styles.bold}>₹{plainAmt(d.aiCost)}</Text>
+                <Text style={styles.bold}>{amtText(d.aiCost)}</Text>
                 {' · '}
-                <Text style={styles.bold}>{d.aiConversations}</Text>
+                <Text style={styles.bold}>{d.aiConversations ?? '—'}</Text>
                 {' conversations · '}
-                <Text style={styles.bold}>₹{plainAmt(d.perConversation)}</Text>
+                <Text style={styles.bold}>{amtText(d.perConversation)}</Text>
                 /conversation
               </Text>
               {d.avgS || d.p95S ? (
@@ -567,7 +567,7 @@ export function ReportScreen({
               {d.costWeek !== undefined ? (
                 <Text style={styles.costNote}>
                   {tr(lang, L.costMeasuredPre)}
-                  <Text style={styles.bold}>₹{plainAmt(d.costWeek)}</Text>
+                  <Text style={styles.bold}>{amtText(d.costWeek)}</Text>
                 </Text>
               ) : null}
             </View>
@@ -590,7 +590,7 @@ export function ReportScreen({
                     <View style={styles.svcMain}>
                       <Text style={styles.svcName}>{svc.name}</Text>
                       <Text style={styles.svcSub}>
-                        <Text style={styles.bold}>₹{plainAmt(svc.revenue)}</Text>{' '}
+                        <Text style={styles.bold}>{amtText(svc.revenue)}</Text>{' '}
                         {tr(lang, L.svcCollectionWord)}
                       </Text>
                       <View style={styles.svcBarTrack}>
@@ -599,13 +599,13 @@ export function ReportScreen({
                           style={[
                             styles.svcBarFill,
                             {
-                              width: `${svc.pct || (svc.count / svcMax) * 100}%`,
+                              width: `${svc.pct || ((svc.count ?? 0) / svcMax) * 100}%`,
                             },
                           ]}
                         />
                       </View>
                     </View>
-                    <Text style={styles.svcCount}>{svc.count}</Text>
+                    <Text style={styles.svcCount}>{svc.count ?? '—'}</Text>
                   </View>
                 ))
               ) : (

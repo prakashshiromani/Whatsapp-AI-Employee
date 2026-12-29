@@ -4,7 +4,7 @@
 // limit wala Settings button, neeche Decided section asal data se,
 // pending line web jaisi saada grey.
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -26,7 +26,9 @@ import {
   FxSlide,
   Ini,
   LoadingCard,
+  LoadMoreButton,
   money,
+  dateInTz,
   NoteLine,
   PageTitle,
   relTime,
@@ -45,16 +47,24 @@ export function ApprovalsScreen({
   onOpenSettings: () => void;
 }) {
   const { t } = useI18n();
-  const q = useQuery({ queryKey: queryKeys.approvals, queryFn: api.approvals });
-  const items = q.data?.items ?? [];
-  const decided = q.data?.decided ?? [];
+  const q = useInfiniteQuery({
+    queryKey: queryKeys.approvals,
+    queryFn: ({ pageParam }) => api.approvals(50, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) =>
+      last.has_more ? last.offset + last.items.length : undefined,
+  });
+  const pages = q.data?.pages ?? [];
+  const items = pages.flatMap((pg) => pg.items ?? []);
+  const decided = pages[0]?.decided ?? [];
+  const total = pages[0]?.total;
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle title={t('nav.approvals')} sub={t('approvals.subtitle')} />
       {q.data ? (
         <Text style={styles.pendingLine}>
-          {q.data.total} {t('approvals.pending_word')}
+          {total ?? '—'} {t('approvals.pending_word')}
         </Text>
       ) : null}
       {!q.data && q.isPending ? <LoadingCard /> : null}
@@ -87,6 +97,11 @@ export function ApprovalsScreen({
           </View>
         </View>
       ) : null}
+      <LoadMoreButton
+        hasMore={!!q.hasNextPage}
+        busy={q.isFetchingNextPage}
+        onPress={() => void q.fetchNextPage()}
+      />
       <NoteLine icon="shield-checkmark-outline" text={t('approvals.note')} />
     </ScreenScroll>
   );
@@ -126,7 +141,14 @@ function DecidedRow({ item, last }: { item: DecidedApproval; last?: boolean }) {
         </Text>
         {priceLine ? <Text style={styles.sub}>{priceLine}</Text> : null}
         <View style={styles.decidedBadge}>
-          <Badge kind={kind} label={t(`status.${item.status}`)} />
+          <Badge
+            kind={kind}
+            label={
+              ['approved', 'rejected', 'expired', 'withdrawn'].includes(item.status)
+                ? t(`status.${item.status}`)
+                : t('audit.unknown')
+            }
+          />
         </View>
       </View>
     </View>
@@ -141,6 +163,9 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
   const [approveState, setApproveState] = useState<FxButtonState>('idle');
   const [rejectState, setRejectState] = useState<FxButtonState>('idle');
   const busy = approveState !== 'idle' || rejectState !== 'idle';
+  const expired =
+    item.status === 'expired' ||
+    (!!item.expires_at && new Date(item.expires_at).getTime() <= Date.now());
   const [tick, setTick] = useState(false);
   const high = !!item.high_discount;
   const injection = !!item.is_injection;
@@ -154,7 +179,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
       ? t('approvals.injection_tag')
       : isRefund
         ? 'Refund'
-        : 'Approval';
+        : t('nav.approvals');
   const title =
     isDiscount && item.pct_off !== null && item.pct_off !== undefined
       ? t('approvals.discount_title_pct', {
@@ -178,7 +203,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
             : name;
   const detail = isDiscount
     ? t('approvals.discount_body', { name: first }) +
-      (item.starts_at ? ` · ${item.starts_at}` : '') +
+      (item.starts_at ? ` · ${dateInTz(item.starts_at)}` : '') +
       (item.superseded_from
         ? ` · ₹${item.superseded_from}`
         : '')
@@ -195,16 +220,13 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
         ? t('approvals.history_visits', { n: String(item.visit_count) }) +
           (item.last_visit_at
             ? t('approvals.history_last', {
-                when: new Date(item.last_visit_at).toLocaleDateString(
-                  'en-IN',
-                  { day: 'numeric', month: 'short' },
-                ),
+                when: dateInTz(item.last_visit_at),
               })
             : '')
         : t('approvals.history_first');
 
   async function decide(decision: 'approved' | 'rejected') {
-    if (busy) return;
+    if (busy || expired) return;
     const setState = decision === 'approved' ? setApproveState : setRejectState;
     setState('busy');
     try {
@@ -276,7 +298,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
             <View style={styles.breakCol}>
               <Text style={styles.breakLabel}>{t('app.discount_word')}</Text>
               <Text style={styles.breakValue}>
-                −{money(item.discount_inr ?? 0)}
+                −{money(item.discount_inr)}
               </Text>
             </View>
             <View style={styles.breakCol}>
@@ -291,12 +313,14 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
                 less: String(item.discount_inr),
               })}
               {' · '}
-              {item.limit_over
+              {item.limit_over && item.limit_inr !== undefined
                 ? t('approvals.limit_over', {
-                    limit: String(item.limit_inr ?? 500),
+                    limit: String(item.limit_inr),
                     over: String(item.limit_over),
                   })
-                : t('approvals.limit_within')}
+                : item.limit_inr !== undefined
+                  ? t('approvals.limit_within')
+                  : ''}
             </Text>
           ) : null}
         </>
@@ -304,9 +328,9 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
       {high ? (
         <>
           <Text style={styles.highWarn}>
-            {t('approvals.high_discount_warn', {
-              pct: String(item.pct_off ?? 50),
-            })}
+            {item.pct_off !== null && item.pct_off !== undefined
+              ? t('approvals.high_discount_warn', { pct: String(item.pct_off) })
+              : t('approvals.high_discount_confirm')}
           </Text>
           <Pressable
             onPress={() => setTick((v) => !v)}
@@ -332,7 +356,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
         <FxButton
           variant="morph"
           state={approveState}
-          disabled={(high && !tick) || rejectState !== 'idle'}
+          disabled={expired || (high && !tick) || rejectState !== 'idle'}
           onPress={() => void decide('approved')}
           accessibilityLabel={t('approvals.approve')}
           outerStyle={styles.approveOuter}
@@ -372,7 +396,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
           rippleColor="rgba(220,38,38,0.16)"
           successColor="#FDECEC"
           state={rejectState}
-          disabled={approveState !== 'idle'}
+          disabled={expired || approveState !== 'idle'}
           onPress={() => void decide('rejected')}
           accessibilityLabel={t('approvals.reject')}
           outerStyle={styles.rejectOuter}
@@ -402,9 +426,10 @@ function expiryText(
   iso: string | null,
   t: (key: string, vars?: Record<string, string>) => string,
 ): string {
-  if (!iso) return t('app.expires_soon');
+  if (!iso) return t('audit.unknown');
   const ms = new Date(iso).getTime() - Date.now();
-  if (ms <= 0) return t('app.expires_soon');
+  if (!Number.isFinite(ms)) return t('audit.unknown');
+  if (ms <= 0) return t('audit.expired');
   const mins = Math.round(ms / 60000);
   const when =
     mins < 60

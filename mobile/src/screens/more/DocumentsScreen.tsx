@@ -69,6 +69,10 @@ export interface PriceDraft {
   issues?: { level?: string; code?: string; message?: string }[] | null;
   can_confirm?: boolean | null;
   can_rollback?: boolean | null;
+  removed_services?: (string | { name?: string })[] | null;
+  profile_changes?: { label: string; old?: unknown; new?: unknown }[] | Record<string, unknown> | null;
+  audience_change?: { old?: unknown; new?: unknown } | string | null;
+  faqs?: { q?: string; question?: string; a?: string; answer?: string }[] | null;
   confirmed?: boolean | null;
   status?: string | null;
 }
@@ -99,10 +103,10 @@ interface DocumentsData {
 }
 
 const KINDS = [
-  { value: 'price_list', label: 'Price list' },
-  { value: 'faq', label: 'FAQ' },
-  { value: 'policy', label: 'Policy' },
-  { value: 'menu', label: 'Menu' },
+  { value: 'price_list', labelKey: 'doc.kind_price' },
+  { value: 'faq', labelKey: 'doc.kind_faq' },
+  { value: 'policy', labelKey: 'doc.kind_policy' },
+  { value: 'menu', labelKey: 'doc.kind_menu' },
 ] as const;
 
 type DocKind = (typeof KINDS)[number]['value'];
@@ -110,33 +114,29 @@ type DocKind = (typeof KINDS)[number]['value'];
 function docName(d: DocumentItem): string {
   return d.filename ?? d.name ?? 'Document';
 }
-function kindLabel(d: DocumentItem): string {
-  if (d.kind_label) return d.kind_label;
+function kindLabel(
+  d: DocumentItem,
+  t: (k: string) => string,
+): string {
   const found = KINDS.find((k) => k.value === d.kind);
-  return found?.label ?? d.kind ?? 'Document';
+  if (found) return t(found.labelKey);
+  return t('more.documents');
 }
 function isProcessing(d: DocumentItem): boolean {
   const s = (d.status ?? '').toLowerCase();
   return !!d.processing || s === 'processing' || s === 'reading' || s === 'pending' || s === 'queued';
 }
-function statusBadge(d: DocumentItem): { kind: BadgeKind; label: string } {
+function statusBadge(
+  d: DocumentItem,
+  t: (k: string) => string,
+): { kind: BadgeKind; label: string } {
   const s = (d.status ?? '').toLowerCase();
-  if (d.status_label) {
-    const kind: BadgeKind =
-      s === 'indexed' || s === 'ready'
-        ? 'ok'
-        : s === 'failed' || s === 'error'
-          ? 'bad'
-          : isProcessing(d)
-            ? 'warm'
-            : 'cold';
-    return { kind, label: d.status_label };
-  }
-  if (s === 'indexed' || s === 'ready') return { kind: 'ok', label: 'Ready' };
-  if (s === 'failed' || s === 'error') return { kind: 'bad', label: 'Failed' };
-  if (s === 'superseded') return { kind: 'cold', label: 'Old version' };
-  if (isProcessing(d)) return { kind: 'warm', label: 'Reading' };
-  return { kind: 'info', label: d.status ?? 'Uploaded' };
+  if (s === 'indexed' || s === 'ready') return { kind: 'ok', label: t('doc.ready') };
+  if (s === 'failed' || s === 'error') return { kind: 'bad', label: t('doc.failed') };
+  if (s === 'superseded') return { kind: 'cold', label: t('doc.old_version') };
+  if (isProcessing(d)) return { kind: 'warm', label: t('doc.reading') };
+  if (s === 'uploaded' || s === '') return { kind: 'info', label: t('doc.uploaded') };
+  return { kind: 'info', label: t('audit.unknown') };
 }
 
 export function DocumentsScreen({
@@ -146,7 +146,7 @@ export function DocumentsScreen({
 }) {
   const { t } = useI18n();
   const { state } = useSession();
-  const isOwner = !(state.status === 'signedIn' && state.user?.role === 'staff');
+  const isOwner = state.status === 'signedIn' && state.user?.role === 'owner';
   const q = useQuery({
     queryKey: ['documents'],
     queryFn: () => apiRequest<DocumentsData>('/documents'),
@@ -165,15 +165,15 @@ export function DocumentsScreen({
     q.data?.draft ?? items.find((d) => d.draft)?.draft ?? null;
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle
         title={t('more.documents')}
-        sub="The AI answers from these documents"
+        sub={t('doc.answers_from')}
       />
       {isOwner ? (
         <UploadCard />
       ) : (
-        <BoldNote>Only the <Text style={styles.bold}>owner</Text> can upload documents. Uploaded documents are shown below.</BoldNote>
+        <BoldNote>{t('doc.owner_only_a')}<Text style={styles.bold}>{t('doc.owner_only_b')}</Text>{t('doc.owner_only_c')}</BoldNote>
       )}
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? (
@@ -188,15 +188,15 @@ export function DocumentsScreen({
         <View style={styles.emptyCard}>
           <Text style={styles.emptyBig}>{t('home.no_docs')}</Text>
           <Text style={styles.emptySub}>
-            Add a price list PDF and a price draft is created —{' '}
-            <Text style={styles.bold}>prices go live only when you Confirm</Text>.
-            FAQ/policy PDFs are read by the AI and used in replies.
+            {t('doc.empty_a')}
+            <Text style={styles.bold}>{t('doc.empty_b')}</Text>
+            {t('doc.empty_c')}
           </Text>
         </View>
       ) : null}
       {live.length ? (
         <View>
-          <SectionHead title={`Uploaded documents (${live.length})`} />
+          <SectionHead title={t('doc.uploaded_docs', { n: String(live.length) })} />
           <View style={styles.rows}>
             {live.map((d, i) => (
               <FxSlide key={d.id} index={i}>
@@ -213,7 +213,7 @@ export function DocumentsScreen({
       ) : null}
       {old.length ? (
         <View>
-          <SectionHead title="Old versions" />
+          <SectionHead title={t('doc.old_versions')} />
           <View style={styles.rows}>
             {old.map((d, i) => (
               <FxSlide key={d.id} index={i}>
@@ -229,9 +229,10 @@ export function DocumentsScreen({
         </View>
       ) : null}
       <BoldNote icon="shield-checkmark-outline">
-        Prices always come from the{' '}
-        <Text style={styles.bold}>Services &amp; Price table</Text> — a PDF only
-        creates a draft; <Text style={styles.bold}>prices never change without your Confirm</Text>.
+        {t('doc.note_a')}
+        <Text style={styles.bold}>{t('doc.note_b')}</Text>
+        {t('doc.note_c')}
+        <Text style={styles.bold}>{t('doc.note_d')}</Text>.
       </BoldNote>
     </ScreenScroll>
   );
@@ -298,13 +299,13 @@ function UploadCard() {
         asset.name.toLowerCase().endsWith('.pdf');
       if (!isPdf) {
         setPicked(null);
-        setFileError('This is not a PDF — choose a PDF file');
+        setFileError(t('doc.not_pdf'));
         return;
       }
       if (asset.size && asset.size > 10 * 1024 * 1024) {
         setPicked(null);
         setFileError(
-          `File is ${(asset.size / (1024 * 1024)).toFixed(1)} MB — up to 10 MB works`,
+          t('doc.too_big', { mb: (asset.size / (1024 * 1024)).toFixed(1) }),
         );
         return;
       }
@@ -316,7 +317,7 @@ function UploadCard() {
         mimeType: asset.mimeType,
       });
     } catch {
-      setFileError('Could not open the file picker. Please try again.');
+      setFileError(t('doc.picker_fail'));
     } finally {
       lock.current = false;
     }
@@ -329,7 +330,7 @@ function UploadCard() {
     try {
       await uploadDocument(picked, kind);
       setUploadState('success');
-      showToast('Document uploaded — the AI is reading it', 'success');
+      showToast(t('doc.uploaded_toast'), 'success');
       void qc.invalidateQueries({ queryKey: ['documents'] });
       void qc.invalidateQueries({ queryKey: ['home'] });
       setTimeout(() => {
@@ -355,10 +356,10 @@ function UploadCard() {
   return (
     <View style={styles.dropzone}>
       <Ionicons name="cloud-upload-outline" size={34} color={colors.brand} />
-      <Text style={styles.dropTitle}>Add a price list or policy PDF here</Text>
-      <Text style={styles.dropSub}>PDF · up to 10 MB</Text>
+      <Text style={styles.dropTitle}>{t('doc.add_pdf')}</Text>
+      <Text style={styles.dropSub}>{t('doc.pdf_upto')}</Text>
 
-      <Text style={styles.fieldLabel}>Document type</Text>
+      <Text style={styles.fieldLabel}>{t('doc.type')}</Text>
       <View style={styles.kindRow}>
         {KINDS.map((k) => {
           const activeKind = kind === k.value;
@@ -368,17 +369,17 @@ function UploadCard() {
               onPress={() => setKind(k.value)}
               disabled={busy}
               accessibilityRole="button"
-              accessibilityLabel={k.label}
+              accessibilityLabel={t(k.labelKey)}
               accessibilityState={{ selected: activeKind }}
               style={({ pressed }) => [pressed && styles.chipPressed]}
             >
               {activeKind ? (
                 <Gradient colors={GRADIENTS.chip} style={styles.kindChipActive}>
-                  <Text style={styles.kindTextActive}>{k.label}</Text>
+                  <Text style={styles.kindTextActive}>{t(k.labelKey)}</Text>
                 </Gradient>
               ) : (
                 <View style={styles.kindChip}>
-                  <Text style={styles.kindText}>{k.label}</Text>
+                  <Text style={styles.kindText}>{t(k.labelKey)}</Text>
                 </View>
               )}
             </Pressable>
@@ -387,9 +388,11 @@ function UploadCard() {
       </View>
       {kind === 'price_list' ? (
         <Text style={styles.warnNote}>
-          A price list PDF creates a price draft —{' '}
-          <Text style={styles.bold}>prices change only when you Confirm</Text>;
-          until then the bot quotes the <Text style={styles.bold}>old price</Text>
+          {t('doc.warn_a')}
+          <Text style={styles.bold}>{t('doc.warn_b')}</Text>
+          {t('doc.warn_c')}
+          <Text style={styles.bold}>{t('doc.warn_d')}</Text>
+          {t('doc.warn_e')}
         </Text>
       ) : null}
 
@@ -397,15 +400,15 @@ function UploadCard() {
         variant="magnetic"
         disabled={busy}
         onPress={() => void pick()}
-        accessibilityLabel="Choose PDF"
+        accessibilityLabel={t('doc.choose_pdf')}
         style={styles.pickBtn}
       >
         <Ionicons name="document-text-outline" size={19} color={colors.brandDeep} />
-        <Text style={styles.pickText}>Choose PDF</Text>
+        <Text style={styles.pickText}>{t('doc.choose_pdf')}</Text>
       </FxButton>
       {picked ? (
         <Text style={styles.fileName}>
-          Chosen: {picked.name}
+          {t('doc.chosen', { name: picked.name })}
           {picked.size
             ? ` (${(picked.size / (1024 * 1024)).toFixed(1)} MB)`
             : ''}
@@ -421,7 +424,7 @@ function UploadCard() {
         state={uploadState}
         disabled={!picked}
         onPress={() => void upload()}
-        accessibilityLabel="Upload"
+        accessibilityLabel={t('doc.upload')}
         outerStyle={styles.uploadOuter}
         style={styles.primaryBtn}
         background={
@@ -433,13 +436,13 @@ function UploadCard() {
         busyContent={
           <>
             <ActivityIndicator size="small" color="#fff" />
-            <Text style={styles.primaryText}>Uploading…</Text>
+            <Text style={styles.primaryText}>{t('doc.uploading')}</Text>
           </>
         }
         successContent={
           <>
             <Ionicons name="checkmark-circle" size={20} color="#15803D" />
-            <Text style={styles.successText}>Uploaded</Text>
+            <Text style={styles.successText}>{t('doc.uploaded')}</Text>
           </>
         }
       >
@@ -471,7 +474,8 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
   const [deleteRow, setDeleteRow] = useState<DraftRow | null>(null);
   const lock = useRef(false);
   const confirmed = !!draft.confirmed || draft.status === 'confirmed';
-  const canConfirm = draft.can_confirm !== false;
+  // Confirm tabhi jab backend pakka true bheje (audit 19).
+  const canConfirm = draft.can_confirm === true;
   const summary = draft.summary;
   const rows = draft.rows ?? [];
   const issues = draft.issues ?? [];
@@ -484,13 +488,13 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
   }
 
   async function approve() {
-    if (lock.current || !canConfirm) return;
+    if (lock.current || !canConfirm || confirmState !== 'idle') return;
     lock.current = true;
     setConfirmState('busy');
     try {
       await apiRequest('/documents/draft/confirm', { method: 'POST', body: {} });
       setConfirmState('success');
-      showToast('New prices are live', 'success');
+      showToast(t('doc.live'), 'success');
       refreshAll();
       setTimeout(() => setConfirmState('idle'), 1500);
     } catch (e) {
@@ -502,13 +506,13 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
   }
 
   async function discard() {
-    if (lock.current) return;
+    if (lock.current || discardState !== 'idle') return;
     lock.current = true;
     setDiscardState('busy');
     try {
       await apiRequest('/documents/draft/discard', { method: 'POST', body: {} });
       setDiscardState('success');
-      showToast('Draft discarded — prices unchanged');
+      showToast(t('doc.discarded_toast'));
       refreshAll();
       setTimeout(() => setDiscardState('idle'), 1500);
     } catch (e) {
@@ -520,13 +524,13 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
   }
 
   async function rollback() {
-    if (lock.current) return;
+    if (lock.current || rollbackState !== 'idle') return;
     lock.current = true;
     setRollbackState('busy');
     try {
       await apiRequest('/documents/draft/rollback', { method: 'POST', body: {} });
       setRollbackState('success');
-      showToast('Old prices are back', 'success');
+      showToast(t('doc.old_back'), 'success');
       refreshAll();
       setTimeout(() => setRollbackState('idle'), 1500);
     } catch (e) {
@@ -548,7 +552,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
         method: 'POST',
         body: { name: editName.trim(), price_inr: price, duration_min: row.duration_min ?? null },
       });
-      showToast('Draft row updated', 'success');
+      showToast(t('doc.row_updated'), 'success');
       setEditRow(null);
       refreshAll();
     } catch (e) {
@@ -565,7 +569,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
     setRowBusy(String(row.id));
     try {
       await apiRequest(`/documents/draft/row/${row.id}/delete`, { method: 'POST', body: {} });
-      showToast('Draft row removed');
+      showToast(t('doc.row_removed'));
       refreshAll();
     } catch (e) {
       showToast(actionError(e), 'error');
@@ -578,10 +582,10 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
   return (
     <View style={styles.draft}>
       <View style={styles.draftHead}>
-        <Text style={styles.draftTitle}>Price draft — please check</Text>
+        <Text style={styles.draftTitle}>{t('doc.draft_check')}</Text>
         <Badge
           kind={confirmed ? 'ok' : 'warm'}
-          label={confirmed ? 'New prices are live' : 'Waiting for Confirm'}
+          label={confirmed ? t('doc.live') : t('doc.waiting')}
         />
       </View>
 
@@ -589,23 +593,23 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
         <View style={styles.draftStats}>
           <View style={styles.draftStat}>
             <Text style={styles.draftStatNum}>{summary.total ?? rows.length}</Text>
-            <Text style={styles.draftStatLabel}>Services</Text>
+            <Text style={styles.draftStatLabel}>{t('doc.services')}</Text>
           </View>
           <View style={styles.draftStat}>
             <Text style={[styles.draftStatNum, styles.statChanged]}>
-              {summary.changed ?? 0}
+              {summary.changed ?? '—'}
             </Text>
-            <Text style={styles.draftStatLabel}>Changed</Text>
+            <Text style={styles.draftStatLabel}>{t('doc.changed')}</Text>
           </View>
           <View style={styles.draftStat}>
             <Text style={[styles.draftStatNum, styles.statNew]}>
-              {summary.new ?? 0}
+              {summary.new ?? '—'}
             </Text>
-            <Text style={styles.draftStatLabel}>New</Text>
+            <Text style={styles.draftStatLabel}>{t('doc.new')}</Text>
           </View>
           <View style={styles.draftStat}>
-            <Text style={styles.draftStatNum}>{summary.net_label ?? '₹0'}</Text>
-            <Text style={styles.draftStatLabel}>Net change</Text>
+            <Text style={styles.draftStatNum}>{summary.net_label ?? '—'}</Text>
+            <Text style={styles.draftStatLabel}>{t('doc.net_change')}</Text>
           </View>
         </View>
       ) : null}
@@ -614,16 +618,17 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
         <View style={styles.oldPriceNote}>
           <Ionicons name="information-circle-outline" size={17} color="#B45309" />
           <Text style={styles.oldPriceText}>
-            Before Confirm the bot still quotes the{' '}
-            <Text style={styles.bold}>old price</Text> —{' '}
-            <Text style={styles.bold}>draft prices never reach customers</Text>
+            {t('doc.before_a')}
+            <Text style={styles.bold}>{t('doc.before_b')}</Text>
+            {t('doc.before_c')}
+            <Text style={styles.bold}>{t('doc.before_d')}</Text>
           </Text>
         </View>
       ) : null}
 
       {issues.length ? (
         <View style={styles.issuesBox}>
-          <Text style={styles.issuesTitle}>Please note</Text>
+          <Text style={styles.issuesTitle}>{t('doc.please_note')}</Text>
           {issues.map((issue, i) => (
             <View key={`${issue.code ?? 'issue'}-${i}`} style={styles.issueRow}>
               <Ionicons
@@ -640,6 +645,49 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                 {issue.message ?? issue.code ?? ''}
               </Text>
             </View>
+          ))}
+        </View>
+      ) : null}
+
+      {(draft.removed_services?.length ||
+        draft.profile_changes ||
+        draft.audience_change ||
+        draft.faqs?.length) ? (
+        <View style={styles.issuesBox}>
+          {draft.removed_services?.length ? (
+            <Text style={styles.issueText}>
+              <Text style={styles.bold}>{t('audit.removed_services')}: </Text>
+              {draft.removed_services
+                .map((x) => (typeof x === 'string' ? x : x.name ?? '—'))
+                .join(', ')}
+            </Text>
+          ) : null}
+          {draft.profile_changes ? (
+            <Text style={styles.issueText}>
+              <Text style={styles.bold}>{t('audit.profile_changes')}: </Text>
+              {Array.isArray(draft.profile_changes)
+                ? draft.profile_changes
+                    .map((c) => `${c.label}: ${String(c.old ?? '—')} → ${String(c.new ?? '—')}`)
+                    .join(' · ')
+                : Object.entries(draft.profile_changes)
+                    .map(([k, v]) => `${k}: ${String(v)}`)
+                    .join(' · ')}
+            </Text>
+          ) : null}
+          {draft.audience_change ? (
+            <Text style={styles.issueText}>
+              <Text style={styles.bold}>{t('audit.audience_change')}: </Text>
+              {typeof draft.audience_change === 'string'
+                ? draft.audience_change
+                : `${String(draft.audience_change.old ?? '—')} → ${String(draft.audience_change.new ?? '—')}`}
+            </Text>
+          ) : null}
+          {(draft.faqs ?? []).map((f, i) => (
+            <Text key={i} style={styles.issueText}>
+              <Text style={styles.bold}>{f.q ?? f.question ?? ''}</Text>
+              {' — '}
+              {t('audit.faq_answer')}: {f.a ?? f.answer ?? '—'}
+            </Text>
           ))}
         </View>
       ) : null}
@@ -661,7 +709,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                     {[
                       row.duration_min ? `${row.duration_min} min` : null,
                       row.live_name && row.live_name !== row.name
-                        ? `Live as: ${row.live_name}`
+                        ? t('doc.live_as', { name: row.live_name })
                         : null,
                     ]
                       .filter(Boolean)
@@ -705,8 +753,8 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                       }}
                       disabled={busy}
                       accessibilityRole="button"
-                      accessibilityLabel={`Edit ${row.name ?? 'draft row'}`}
-                      hitSlop={8}
+                      accessibilityLabel={t('doc.edit_row', { name: row.name ?? '' })}
+                      hitSlop={10}
                     >
                       <Ionicons name="pencil-outline" size={18} color={colors.accentDeep} />
                     </Pressable>
@@ -714,8 +762,8 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                       onPress={() => setDeleteRow(row)}
                       disabled={busy}
                       accessibilityRole="button"
-                      accessibilityLabel={`Remove ${row.name ?? 'draft row'}`}
-                      hitSlop={8}
+                      accessibilityLabel={t('doc.remove_row', { name: row.name ?? '' })}
+                      hitSlop={10}
                     >
                       <Ionicons name="trash-outline" size={18} color="#DC2626" />
                     </Pressable>
@@ -727,33 +775,33 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                   <TextInput
                     value={editName}
                     onChangeText={setEditName}
-                    placeholder="Service name"
-                    accessibilityLabel="Draft service name"
+                    placeholder={t('doc.service_name')}
+                    accessibilityLabel={t('doc.service_name')}
                     style={[styles.rowInput, styles.rowInputName]}
                   />
                   <TextInput
                     value={editPrice}
                     onChangeText={setEditPrice}
-                    placeholder="Price ₹"
+                    placeholder={t('doc.price')}
                     keyboardType="numeric"
-                    accessibilityLabel="Draft price"
+                    accessibilityLabel={t('doc.price')}
                     style={[styles.rowInput, styles.rowInputPrice]}
                   />
                   <Pressable
                     onPress={() => void saveRow(row)}
                     disabled={busy}
                     accessibilityRole="button"
-                    accessibilityLabel="Save draft row"
+                    accessibilityLabel={t('svc.save')}
                     style={styles.rowSaveBtn}
                   >
-                    <Text style={styles.rowSaveText}>{rowBusy === String(row.id) ? '…' : 'Save'}</Text>
+                    <Text style={styles.rowSaveText}>{rowBusy === String(row.id) ? '…' : t('svc.save')}</Text>
                   </Pressable>
                   <Pressable
                     onPress={() => setEditRow(null)}
                     disabled={busy}
                     accessibilityRole="button"
-                    accessibilityLabel="Cancel edit"
-                    hitSlop={8}
+                    accessibilityLabel={t('common.close')}
+                    hitSlop={10}
                   >
                     <Ionicons name="close" size={20} color={colors.muted} />
                   </Pressable>
@@ -772,7 +820,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             state={confirmState}
             disabled={!canConfirm || discardState !== 'idle'}
             onPress={() => void approve()}
-            accessibilityLabel="Confirm — prices live"
+            accessibilityLabel={t('doc.confirm_live')}
             outerStyle={styles.uploadOuter}
             style={styles.primaryBtn}
             background={
@@ -784,23 +832,22 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             busyContent={
               <>
                 <ActivityIndicator size="small" color="#fff" />
-                <Text style={styles.primaryText}>Confirm — prices live</Text>
+                <Text style={styles.primaryText}>{t('doc.confirm_live')}</Text>
               </>
             }
             successContent={
               <>
                 <Ionicons name="checkmark-circle" size={20} color="#15803D" />
-                <Text style={styles.successText}>New prices are live</Text>
+                <Text style={styles.successText}>{t('doc.live')}</Text>
               </>
             }
           >
             <Ionicons name="checkmark" size={19} color="#fff" />
-            <Text style={styles.primaryText}>Confirm — prices live</Text>
+            <Text style={styles.primaryText}>{t('doc.confirm_live')}</Text>
           </FxButton>
           {!canConfirm ? (
             <Text style={styles.blockedText} accessibilityRole="alert">
-              Fix the red problems above or remove those rows — only then can
-              you Confirm
+              {t('doc.blocked')}
             </Text>
           ) : null}
           <FxButton
@@ -808,30 +855,30 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             state={discardState}
             disabled={busy && discardState === 'idle'}
             onPress={() => setConfirmDiscard(true)}
-            accessibilityLabel="Discard draft"
+            accessibilityLabel={t('doc.discard')}
             rippleColor="rgba(220,38,38,0.16)"
             successColor="#FDECEC"
             style={styles.discardBtn}
             busyContent={
               <>
                 <ActivityIndicator size="small" color="#DC2626" />
-                <Text style={styles.discardText}>Discard draft</Text>
+                <Text style={styles.discardText}>{t('doc.discard')}</Text>
               </>
             }
             successContent={
               <>
                 <Ionicons name="close-circle" size={20} color="#DC2626" />
-                <Text style={styles.discardText}>Discarded</Text>
+                <Text style={styles.discardText}>{t('doc.discarded')}</Text>
               </>
             }
           >
-            <Text style={styles.discardText}>Discard draft</Text>
+            <Text style={styles.discardText}>{t('doc.discard')}</Text>
           </FxButton>
           <ConfirmPopup
             visible={confirmDiscard}
-            title="Sure?"
-            message="Discard this draft? Prices will not change; the bot keeps quoting the old price."
-            confirmLabel="Yes, sure"
+            title={t('hf.sure')}
+            message={t('doc.discard_q')}
+            confirmLabel={t('doc.yes_sure')}
             cancelLabel={t('common.confirm_no')}
             danger
             busy={discardState === 'busy'}
@@ -850,31 +897,31 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
             state={rollbackState}
             disabled={busy && rollbackState === 'idle'}
             onPress={() => void rollback()}
-            accessibilityLabel="Rollback to old prices"
+            accessibilityLabel={t('doc.rollback_old')}
             style={styles.discardBtn}
             busyContent={
               <>
                 <ActivityIndicator size="small" color={colors.accentDeep} />
-                <Text style={styles.rollbackText}>Rollback</Text>
+                <Text style={styles.rollbackText}>{t('doc.rollback')}</Text>
               </>
             }
             successContent={
               <>
                 <Ionicons name="checkmark-circle" size={20} color="#15803D" />
-                <Text style={styles.successText}>Old prices are back</Text>
+                <Text style={styles.successText}>{t('doc.old_back')}</Text>
               </>
             }
           >
             <Ionicons name="arrow-undo-outline" size={18} color={colors.accentDeep} />
-            <Text style={styles.rollbackText}>Rollback to old prices</Text>
+            <Text style={styles.rollbackText}>{t('doc.rollback_old')}</Text>
           </FxButton>
         </>
       ) : null}
       <ConfirmPopup
         visible={deleteRow !== null}
-        title="Sure?"
-        message={`Remove this draft row? ${deleteRow?.name ?? ''}`}
-        confirmLabel="Yes, sure"
+        title={t('hf.sure')}
+        message={t('doc.remove_row_q', { name: deleteRow?.name ?? '' })}
+        confirmLabel={t('doc.yes_sure')}
         cancelLabel={t('common.confirm_no')}
         danger
         busy={rowBusy !== null}
@@ -907,7 +954,7 @@ function DocRow({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const lock = useRef(false);
-  const badge = statusBadge(doc);
+  const badge = statusBadge(doc, t);
   const processing = isProcessing(doc);
   const when = doc.when
     ? doc.when
@@ -925,7 +972,7 @@ function DocRow({
         method: 'POST',
         body: {},
       });
-      showToast('Document removed. The AI will no longer answer from it');
+      showToast(t('doc.removed_toast'));
       void qc.invalidateQueries({ queryKey: ['documents'] });
       void qc.invalidateQueries({ queryKey: ['home'] });
     } catch (e) {
@@ -952,28 +999,28 @@ function DocRow({
           {docName(doc)}
         </Text>
         <Text style={styles.sub}>
-          {kindLabel(doc)}
+          {kindLabel(doc, t)}
           {when ? ` · ${when}` : ''}
           {size ? ` · ${(size / (1024 * 1024)).toFixed(1)} MB` : ''}
         </Text>
         {doc.chunk_count ? (
-          <Text style={styles.sub}>The AI read it in {doc.chunk_count} parts</Text>
+          <Text style={styles.sub}>{t('doc.read_parts', { n: String(doc.chunk_count) })}</Text>
         ) : null}
         {processing ? (
           <View style={styles.processingRow}>
             <ActivityIndicator size="small" color={colors.brand} />
-            <Text style={styles.processingText}>Reading…</Text>
+            <Text style={styles.processingText}>{t('doc.reading')}</Text>
           </View>
         ) : null}
         {(doc.status === 'indexed' || doc.status === 'ready') && onOpenTestChat ? (
           <Pressable
             onPress={onOpenTestChat}
             accessibilityRole="button"
-            accessibilityLabel="Try in Test Chat"
-            hitSlop={8}
+            accessibilityLabel={t('doc.try_test')}
+            hitSlop={10}
             style={styles.testLink}
           >
-            <Text style={styles.testLinkText}>Try in Test Chat ›</Text>
+            <Text style={styles.testLinkText}>{t('doc.try_test')} ›</Text>
           </Pressable>
         ) : null}
       </View>
@@ -983,8 +1030,8 @@ function DocRow({
           onPress={() => setConfirmDelete(true)}
           disabled={deleting}
           accessibilityRole="button"
-          accessibilityLabel={`Remove ${docName(doc)}`}
-          hitSlop={6}
+          accessibilityLabel={t('doc.remove_row', { name: docName(doc) })}
+          hitSlop={10}
           style={({ pressed }) => [styles.deleteBtn, pressed && styles.pressed]}
         >
           {deleting ? (
@@ -996,9 +1043,9 @@ function DocRow({
       ) : null}
       <ConfirmPopup
         visible={confirmDelete}
-        title="Sure?"
-        message="Remove this document? The AI will stop answering from it."
-        confirmLabel="Yes, sure"
+        title={t('hf.sure')}
+        message={t('doc.remove_q')}
+        confirmLabel={t('doc.yes_sure')}
         cancelLabel={t('common.confirm_no')}
         danger
         busy={deleting}
@@ -1076,7 +1123,7 @@ const styles = StyleSheet.create({
     borderColor: colors.lineStrong,
     backgroundColor: '#fff',
     borderRadius: 999,
-    minHeight: 40,
+    minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: 14,
   },
@@ -1084,7 +1131,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: 'transparent',
     borderRadius: 999,
-    minHeight: 40,
+    minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: 14,
     shadowColor: colors.brand,
@@ -1288,7 +1335,7 @@ const styles = StyleSheet.create({
   },
   processingRow: { flexDirection: 'row', alignItems: 'center', gap: 7, marginTop: 5 },
   processingText: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.brandDeep },
-  testLink: { marginTop: 5, minHeight: 28, justifyContent: 'center' },
+  testLink: { marginTop: 5, minHeight: 44, justifyContent: 'center' },
   testLinkText: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.brand },
   deleteBtn: {
     width: 44,

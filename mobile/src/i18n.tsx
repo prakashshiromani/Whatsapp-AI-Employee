@@ -553,6 +553,8 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "bookings.status_confirmed": {"hinglish": "Confirmed", "english": "Confirmed", "hindi": "पुष्ट"},
   "bookings.status_completed": {"hinglish": "Completed", "english": "Completed", "hindi": "पूरा हुआ"},
   "bookings.status_cancelled": {"hinglish": "Cancelled", "english": "Cancelled", "hindi": "रद्द"},
+  "bookings.status_pending": {"hinglish": "Pending", "english": "Pending", "hindi": "लंबित"},
+  "bookings.status_delivered": {"hinglish": "Delivered", "english": "Delivered", "hindi": "पहुँच गया"},
   "bookings.status_no_show": {"hinglish": "No-show", "english": "No-show", "hindi": "नहीं आया"},
   "bookings.cancel_note": {"hinglish": "Cancel dabane par slot turant free ho jata hai — customer ko WhatsApp par alag se bata dein.", "english": "Cancelling frees the slot at once — tell the customer separately on WhatsApp.", "hindi": "रद्द दबाने पर स्लॉट तुरंत खाली हो जाता है — ग्राहक को WhatsApp पर अलग से बता दें।"},
   "approvals.subtitle": {"hinglish": "Paise wala kaam — aapki haan ke bina nahi hoga", "english": "Money matters — nothing happens without your yes", "hindi": "पैसे वाला काम — आपकी हाँ के बिना नहीं होगा"},
@@ -582,6 +584,7 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "leads.score_note_post": {"hinglish": " batata hai ki grahak kitna taiyaar hai — Garam matlab abhi baat karo, Thanda matlab baad me. Garam lead ko pehle call karo.", "english": " shows how ready the customer is — Hot means talk now, Cold means later. Call the hot lead first.", "hindi": " बताता है कि ग्राहक कितना तैयार है — गरम मतलब अभी बात करें, ठंडा मतलब बाद में। गरम लीड को पहले कॉल करें।"},
   "leads.stage_new": {"hinglish": "Naya", "english": "New", "hindi": "नया"},
   "leads.stage_contacted": {"hinglish": "Baat ho gayi", "english": "Contacted", "hindi": "बात हो गई"},
+  "leads.stage_interested": {"hinglish": "Dilchaspi hai", "english": "Interested", "hindi": "दिलचस्पी है"},
   "leads.stage_converted": {"hinglish": "Customer ban gaya", "english": "Converted", "hindi": "ग्राहक बन गया"},
   "leads.stage_lost": {"hinglish": "Kho gaya", "english": "Lost", "hindi": "खो गया"},
   "notifications.sub": {"hinglish": "Nayi cheezein ek jagah — tap karke seedha wahi kholo", "english": "New things in one place — tap to open them directly", "hindi": "नई चीज़ें एक जगह — दबाकर सीधे वही खोलें"},
@@ -689,9 +692,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "app.expires_soon": {"hinglish": "Ye request jaldi expire ho jayegi — jaldi faisla karo", "english": "This request will expire soon — decide quickly", "hindi": "यह अनुरोध जल्द खत्म होगा — जल्दी फ़ैसला करें"},
   "app.expires_in_rel": {"hinglish": "Ye request {when} me expire ho jayegi", "english": "This request expires in {when}", "hindi": "यह अनुरोध {when} में खत्म होगा"},
   "home.cancelled_line": {"hinglish": "{n} cancel/no-show", "english": "{n} cancelled/no-show", "hindi": "{n} रद्द/no-show"},
-  "leads.score_hot": {"hinglish": "Garam", "english": "Garam", "hindi": "Garam"},
-  "leads.score_warm": {"hinglish": "Garam ho raha", "english": "Garam ho raha", "hindi": "Garam ho raha"},
-  "leads.score_cold": {"hinglish": "Thanda", "english": "Thanda", "hindi": "Thanda"},
+  "leads.score_hot": {"hinglish": "Garam", "english": "Hot", "hindi": "गरम"},
+  "leads.score_warm": {"hinglish": "Garam ho raha", "english": "Warming up", "hindi": "गरम हो रहा"},
+  "leads.score_cold": {"hinglish": "Thanda", "english": "Cold", "hindi": "ठंडा"},
   "help.title": {"hinglish": "Help Bot", "english": "Help Bot", "hindi": "Help Bot"},
   "help.more_sub": {"hinglish": "Price, staff, timing — bolkar badlo, sawaal bhi pucho", "english": "Price, staff, timing — just say it, or ask a question", "hindi": "कीमत, स्टाफ़, समय — बोलकर बदलें, सवाल भी पूछें"},
   "help.online": {"hinglish": "Online hai — bolo, main sun raha hoon", "english": "Online — tell me what to do", "hindi": "ऑनलाइन है — बताइए, मैं सुन रहा हूँ"},
@@ -745,6 +748,179 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "help.new_chat": {"hinglish": "Nayi baat shuru karo", "english": "Start a new chat", "hindi": "नई बात शुरू करें"},
   "help.new_chat_confirm": {"hinglish": "Purani baat saaf karke nayi shuru karein?", "english": "Clear this chat and start a new one?", "hindi": "पुरानी बात साफ़ करके नई शुरू करें?"},
   "help.new_chat_yes": {"hinglish": "Haan, nayi shuru karo", "english": "Yes, start new", "hindi": "हाँ, नई शुरू करें"},
+"audit.ai_off": {"hinglish": "AI band hai — WhatsApp connect karo", "english": "AI is off — connect WhatsApp", "hindi": "AI बंद है — WhatsApp जोड़ें"},
+  "audit.ai_unknown": {"hinglish": "AI ki haalat pata nahi", "english": "AI status unknown", "hindi": "AI की हालत पता नहीं"},
+  "audit.stale": {"hinglish": "Purana data dikh raha hai — net/server se taza nahi aaya. Neeche kheenchkar dobara try karo.", "english": "Showing older data — fresh data did not arrive. Pull down to retry.", "hindi": "पुराना डेटा दिख रहा है — ताज़ा डेटा नहीं आया। नीचे खींचकर फिर कोशिश करें।"},
+  "audit.offline": {"hinglish": "Net band lag raha hai — purana data dikh raha hai.", "english": "You seem offline — showing older data.", "hindi": "नेट बंद लग रहा है — पुराना डेटा दिख रहा है।"},
+  "audit.load_more": {"hinglish": "Aur dikhao", "english": "Show more", "hindi": "और दिखाएँ"},
+  "audit.loading_more": {"hinglish": "La raha hoon…", "english": "Loading…", "hindi": "ला रहा हूँ…"},
+  "audit.unknown": {"hinglish": "Pata nahi", "english": "Unknown", "hindi": "पता नहीं"},
+  "audit.expired": {"hinglish": "Ye request expire ho chuki hai — ab faisla nahi ho sakta", "english": "This request has expired — it can no longer be decided", "hindi": "यह अनुरोध खत्म हो चुका है — अब फ़ैसला नहीं हो सकता"},
+  "audit.no_staff_mapped": {"hinglish": "Abhi koi staff isse juda nahi hai", "english": "No staff is mapped to this yet", "hindi": "अभी कोई स्टाफ़ इससे जुड़ा नहीं है"},
+  "audit.all_staff": {"hinglish": "Saara staff ye kar sakta hai", "english": "All staff can do this", "hindi": "सारा स्टाफ़ यह कर सकता है"},
+  "audit.owner_only": {"hinglish": "Ye screen sirf owner ke liye hai.", "english": "This screen is for the owner only.", "hindi": "यह स्क्रीन सिर्फ़ मालिक के लिए है।"},
+  "audit.err_network": {"hinglish": "Net/server se jawab nahi aaya. Dobara try karo.", "english": "No reply from the network/server. Please try again.", "hindi": "नेट/सर्वर से जवाब नहीं आया। फिर कोशिश करें।"},
+  "audit.err_forbidden": {"hinglish": "Is kaam ki permission nahi hai.", "english": "You do not have permission for this.", "hindi": "इस काम की अनुमति नहीं है।"},
+  "audit.err_rate": {"hinglish": "Bahut zyada koshish ho gayi. Thodi der rukkar dobara try karo.", "english": "Too many attempts. Wait a bit and try again.", "hindi": "बहुत ज़्यादा कोशिश हो गई। थोड़ी देर रुककर फिर कोशिश करें।"},
+  "audit.err_validation": {"hinglish": "Kuch jaankari galat hai — check karke dobara try karo.", "english": "Some details are not right — check and try again.", "hindi": "कुछ जानकारी ग़लत है — जाँचकर फिर कोशिश करें।"},
+  "audit.file_too_big": {"hinglish": "File bahut badi hai (zyada se zyada {mb} MB). Chhoti file bhejo.", "english": "File is too large (max {mb} MB). Send a smaller file.", "hindi": "फ़ाइल बहुत बड़ी है (अधिकतम {mb} MB)। छोटी फ़ाइल भेजें।"},
+  "audit.file_bad_type": {"hinglish": "Ye file type nahi chalega.", "english": "This file type will not work.", "hindi": "यह फ़ाइल प्रकार नहीं चलेगा।"},
+  "audit.removed_services": {"hinglish": "Hatne wali services", "english": "Services that will be removed", "hindi": "हटने वाली सेवाएँ"},
+  "audit.profile_changes": {"hinglish": "Profile me badlav", "english": "Profile changes", "hindi": "प्रोफ़ाइल में बदलाव"},
+  "audit.audience_change": {"hinglish": "Audience badlav", "english": "Audience change", "hindi": "दर्शक बदलाव"},
+  "audit.faq_answer": {"hinglish": "Jawab", "english": "Answer", "hindi": "जवाब"},
+  "audit.prev_month": {"hinglish": "Pichhla mahina", "english": "Previous month", "hindi": "पिछला महीना"},
+  "audit.next_month": {"hinglish": "Agla mahina", "english": "Next month", "hindi": "अगला महीना"},
+  "audit.crash_title": {"hinglish": "Kuch dikkat aa gayi", "english": "Something went wrong", "hindi": "कुछ दिक्कत आ गई"},
+  "audit.crash_sub": {"hinglish": "App band nahi hua hai. Dobara try karo, phir bhi aaye to app band karke phir kholo.", "english": "The app has not closed. Try again; if it keeps happening, close and reopen the app.", "hindi": "ऐप बंद नहीं हुआ है। दोबारा कोशिश करें, फिर भी आए तो ऐप बंद करके फिर खोलें।"},
+  "audit.retry": {"hinglish": "Dobara try karo", "english": "Try again", "hindi": "दोबारा कोशिश करें"},
+  "audit.done": {"hinglish": "Ho gaya", "english": "Done", "hindi": "हो गया"},
+  "audit.cancel": {"hinglish": "Radd karo", "english": "Cancel", "hindi": "रद्द करें"},
+  "audit.choose_date": {"hinglish": "Date chuno", "english": "Choose a date", "hindi": "तारीख़ चुनें"},
+  "audit.choose_time": {"hinglish": "Time chuno", "english": "Choose a time", "hindi": "समय चुनें"},
+  "audit.team": {"hinglish": "Team", "english": "Team", "hindi": "टीम"},
+  "audit.back": {"hinglish": "Wapas", "english": "Back", "hindi": "वापस"},
+  "audit.sound": {"hinglish": "Sound", "english": "Sound", "hindi": "आवाज़"},
+  "audit.on": {"hinglish": "On", "english": "On", "hindi": "चालू"},
+  "audit.off": {"hinglish": "Off", "english": "Off", "hindi": "बंद"},
+  "audit.reminder": {"hinglish": "Reminder", "english": "Reminder", "hindi": "रिमाइंडर"},
+  "audit.week_collection": {"hinglish": "Pichhle 7 din ki collection", "english": "Last 7 days collection", "hindi": "पिछले 7 दिन की कलेक्शन"},
+  "audit.clear_screen_only": {"hinglish": "Sirf is screen se saaf karo", "english": "Clear from this screen only", "hindi": "सिर्फ़ इस स्क्रीन से साफ़ करें"},
+  "audit.clear_screen_note": {"hinglish": "Server par history abhi rehti hai — dobara kholne par wapas dikh sakti hai.", "english": "History still stays on the server — it may reappear when reopened.", "hindi": "इतिहास सर्वर पर अभी रहता है — दोबारा खोलने पर वापस दिख सकता है।"},
+"hf.sub": {"hinglish": "AI employee ne kuch baatein aapke liye chhodi hain", "english": "The AI employee left a few things for you", "hindi": "AI कर्मचारी ने कुछ बातें आपके लिए छोड़ी हैं"},
+  "hf.open_count": {"hinglish": "{n} khule hain", "english": "{n} open", "hindi": "{n} खुले हैं"},
+  "hf.empty": {"hinglish": "Koi pending handoff nahi", "english": "No pending handoffs", "hindi": "कोई लंबित हैंडऑफ नहीं"},
+  "hf.empty_sub": {"hinglish": "AI employee sab khud sambhal raha hai.", "english": "The AI employee is handling everything on its own.", "hindi": "AI कर्मचारी सब ख़ुद संभाल रहा है।"},
+  "hf.note_a": {"hinglish": "Resolve karte hi ", "english": "As soon as you resolve, the ", "hindi": "रिज़ॉल्व करते ही "},
+  "hf.note_b": {"hinglish": "AI employee chat phir sambhal lega", "english": "AI employee takes over the chat again", "hindi": "AI कर्मचारी चैट फिर संभाल लेगा"},
+  "hf.note_c": {"hinglish": " — customer ko dobara message karne ki zaroorat nahi.", "english": " — no need to message the customer again.", "hindi": " — ग्राहक को दोबारा मैसेज करने की ज़रूरत नहीं।"},
+  "hf.open": {"hinglish": "Khula hai", "english": "Open", "hindi": "खुला है"},
+  "hf.resolved": {"hinglish": "Resolve ho gaya", "english": "Resolved", "hindi": "रिज़ॉल्व हो गया"},
+  "hf.view": {"hinglish": "Baat-cheet dekho", "english": "View conversation", "hindi": "बातचीत देखें"},
+  "hf.hide": {"hinglish": "Baat-cheet chhupao", "english": "Hide conversation", "hindi": "बातचीत छिपाएँ"},
+  "hf.no_msgs": {"hinglish": "Is baat-cheet me abhi koi message nahi hai.", "english": "No messages in this conversation yet.", "hindi": "इस बातचीत में अभी कोई मैसेज नहीं है।"},
+  "hf.reply": {"hinglish": "Jawab", "english": "Reply", "hindi": "जवाब"},
+  "hf.reply_ph": {"hinglish": "Customer ko jawab likho…", "english": "Write a reply to the customer…", "hindi": "ग्राहक को जवाब लिखें…"},
+  "hf.send": {"hinglish": "Bhejo", "english": "Send", "hindi": "भेजें"},
+  "hf.sending": {"hinglish": "Bhej raha hoon…", "english": "Sending…", "hindi": "भेज रहा हूँ…"},
+  "hf.sent": {"hinglish": "Jawab bhej diya", "english": "Reply sent", "hindi": "जवाब भेज दिया"},
+  "hf.resolve": {"hinglish": "Resolve — AI phir sambhalega", "english": "Resolve — AI takes over again", "hindi": "रिज़ॉल्व — AI फिर संभालेगा"},
+  "hf.resolved_toast": {"hinglish": "Resolve ho gaya — AI phir sambhalega", "english": "Resolved — AI takes over again", "hindi": "रिज़ॉल्व हो गया — AI फिर संभालेगा"},
+  "hf.resolve_q": {"hinglish": "Resolve kar dein? AI employee ye chat phir sambhal lega.", "english": "Resolve this? The AI employee will take over this chat again.", "hindi": "रिज़ॉल्व कर दें? AI कर्मचारी यह चैट फिर संभाल लेगा।"},
+  "hf.sure": {"hinglish": "Pakka?", "english": "Sure?", "hindi": "पक्का?"},
+  "hf.failed": {"hinglish": "Fail — customer ko nahi gaya", "english": "Failed — not sent to the customer", "hindi": "नाकाम — ग्राहक को नहीं गया"},
+  "hf.you": {"hinglish": "Aap", "english": "You", "hindi": "आप"},
+  "hf.ai": {"hinglish": "AI employee", "english": "AI employee", "hindi": "AI कर्मचारी"},
+  "hf.customer": {"hinglish": "Customer", "english": "Customer", "hindi": "ग्राहक"},
+  "hf.wait_h": {"hinglish": "{n} ghante se intezaar", "english": "Waiting {n} hours", "hindi": "{n} घंटे से इंतज़ार"},
+  "hf.wait_m": {"hinglish": "{n} min se intezaar", "english": "Waiting {n} min", "hindi": "{n} मिनट से इंतज़ार"},
+  "svc.empty": {"hinglish": "Abhi koi service nahi", "english": "No services yet", "hindi": "अभी कोई सेवा नहीं"},
+  "svc.empty_sub": {"hinglish": "Pehli service neeche jodo.", "english": "Add the first service below.", "hindi": "पहली सेवा नीचे जोड़ें।"},
+  "svc.name": {"hinglish": "Service ka naam", "english": "Service name", "hindi": "सेवा का नाम"},
+  "svc.item_name": {"hinglish": "Item ka naam", "english": "Item name", "hindi": "सामान का नाम"},
+  "svc.price": {"hinglish": "Price (₹)", "english": "Price (₹)", "hindi": "कीमत (₹)"},
+  "svc.duration": {"hinglish": "Samay (minute)", "english": "Duration (minutes)", "hindi": "समय (मिनट)"},
+  "svc.unit": {"hinglish": "Unit (jaise kg, packet, piece)", "english": "Unit (like kg, packet, piece)", "hindi": "इकाई (जैसे kg, packet, piece)"},
+  "svc.who": {"hinglish": "Kaun karta hai:", "english": "Who does it:", "hindi": "कौन करता है:"},
+  "svc.save": {"hinglish": "Save karo", "english": "Save", "hindi": "सेव करें"},
+  "svc.saved": {"hinglish": "Save ho gaya", "english": "Saved", "hindi": "सेव हो गया"},
+  "svc.add": {"hinglish": "Service jodo", "english": "Add Service", "hindi": "सेवा जोड़ें"},
+  "svc.add_item": {"hinglish": "Item jodo", "english": "Add Item", "hindi": "सामान जोड़ें"},
+  "svc.added": {"hinglish": "Jud gaya", "english": "Added", "hindi": "जुड़ गया"},
+  "svc.free_q": {"hinglish": "Free kar dein? AI customer ko “Free” bolega.", "english": "Make it free? The AI will tell customers “Free”.", "hindi": "मुफ़्त कर दें? AI ग्राहक को “Free” कहेगा।"},
+  "svc.big_price_q": {"hinglish": "Price {old} se {new} ho raha hai — bahut bada badlav hai. Pakka save karein?", "english": "Price is changing from {old} to {new} — a very big change. Save for sure?", "hindi": "कीमत {old} से {new} हो रही है — बहुत बड़ा बदलाव है। पक्का सेव करें?"},
+  "svc.time": {"hinglish": "Samay:", "english": "Time:", "hindi": "समय:"},
+  "doc.old_versions": {"hinglish": "Purane version", "english": "Old versions", "hindi": "पुराने संस्करण"},
+  "doc.service_name": {"hinglish": "Service ka naam", "english": "Service name", "hindi": "सेवा का नाम"},
+  "doc.price": {"hinglish": "Price ₹", "english": "Price ₹", "hindi": "कीमत ₹"},
+  "doc.discard_q": {"hinglish": "Ye draft hata dein? Price nahi badlegi; bot purani price hi bolega.", "english": "Discard this draft? Prices will not change; the bot keeps quoting the old price.", "hindi": "यह ड्राफ़्ट हटा दें? कीमत नहीं बदलेगी; बॉट पुरानी कीमत ही कहेगा।"},
+  "doc.remove_q": {"hinglish": "Ye document hata dein? AI isse jawab dena band kar dega.", "english": "Remove this document? The AI will stop answering from it.", "hindi": "यह दस्तावेज़ हटा दें? AI इससे जवाब देना बंद कर देगा।"},
+  "doc.yes_sure": {"hinglish": "Haan, pakka", "english": "Yes, sure", "hindi": "हाँ, पक्का"},
+  "doc.choose_pdf": {"hinglish": "PDF chuno", "english": "Choose PDF", "hindi": "PDF चुनें"},
+  "doc.uploaded": {"hinglish": "Upload ho gaya", "english": "Uploaded", "hindi": "अपलोड हो गया"},
+  "doc.draft_check": {"hinglish": "Price draft — check karo", "english": "Price draft — please check", "hindi": "कीमत ड्राफ़्ट — जाँच करें"},
+  "doc.services": {"hinglish": "Services", "english": "Services", "hindi": "सेवाएँ"},
+  "doc.changed": {"hinglish": "Badla", "english": "Changed", "hindi": "बदला"},
+  "doc.new": {"hinglish": "Naya", "english": "New", "hindi": "नया"},
+  "doc.net_change": {"hinglish": "Kul badlav", "english": "Net change", "hindi": "कुल बदलाव"},
+  "doc.confirm_live": {"hinglish": "Confirm — price live", "english": "Confirm — prices live", "hindi": "पक्का करें — कीमत लाइव"},
+  "doc.live": {"hinglish": "Nayi price live hai", "english": "New prices are live", "hindi": "नई कीमत लाइव है"},
+  "doc.discard": {"hinglish": "Draft hatao", "english": "Discard draft", "hindi": "ड्राफ़्ट हटाएँ"},
+  "doc.discarded": {"hinglish": "Hata diya", "english": "Discarded", "hindi": "हटा दिया"},
+  "doc.rollback": {"hinglish": "Rollback", "english": "Rollback", "hindi": "रोलबैक"},
+  "doc.rollback_old": {"hinglish": "Purani price par wapas", "english": "Rollback to old prices", "hindi": "पुरानी कीमत पर वापस"},
+  "doc.old_back": {"hinglish": "Purani price wapas aa gayi", "english": "Old prices are back", "hindi": "पुरानी कीमत वापस आ गई"},
+  "doc.answers_from": {"hinglish": "AI in documents se jawab deta hai", "english": "The AI answers from these documents", "hindi": "AI इन दस्तावेज़ों से जवाब देता है"},
+  "doc.upload": {"hinglish": "Upload", "english": "Upload", "hindi": "अपलोड"},
+  "doc.try_test": {"hinglish": "Test Chat me try karo", "english": "Try in Test Chat", "hindi": "टेस्ट चैट में आज़माएँ"},
+  "doc.type": {"hinglish": "Document type", "english": "Document type", "hindi": "दस्तावेज़ प्रकार"},
+  "doc.add_pdf": {"hinglish": "Price list ya policy PDF yahan jodo", "english": "Add a price list or policy PDF here", "hindi": "कीमत सूची या नीति PDF यहाँ जोड़ें"},
+  "doc.please_note": {"hinglish": "Dhyaan do", "english": "Please note", "hindi": "ध्यान दें"},
+"svc.sub_owner": {"hinglish": "Price badlo, AI turant wahi bolega", "english": "Change a price and the AI replies with it at once", "hindi": "कीमत बदलें, AI तुरंत वही कहेगा"},
+  "svc.sub_staff": {"hinglish": "Price yahan dikhti hai — sirf owner badal sakta hai", "english": "Prices are shown here — only the owner can change them", "hindi": "कीमत यहाँ दिखती है — सिर्फ़ मालिक बदल सकता है"},
+  "svc.note": {"hinglish": "Band service ki booking AI nahi lega. Price badalte hi purane jawab band — ", "english": "The AI will not accept booking for a switched-off service. Old replies stop as soon as a price changes — ", "hindi": "बंद सेवा की बुकिंग AI नहीं लेगा। कीमत बदलते ही पुराने जवाब बंद — "},
+  "svc.note_bold": {"hinglish": "purani price kabhi nahi boli jayegi", "english": "no old price will ever be quoted", "hindi": "पुरानी कीमत कभी नहीं कही जाएगी"},
+  "svc.offer_less": {"hinglish": "Offer · {amt} kam", "english": "Offer · {amt} less", "hindi": "ऑफ़र · {amt} कम"},
+  "svc.free": {"hinglish": "Free", "english": "Free", "hindi": "मुफ़्त"},
+  "svc.on_toast": {"hinglish": "{name} chalu ho gaya", "english": "{name} switched on", "hindi": "{name} चालू हो गया"},
+  "svc.off_toast": {"hinglish": "{name} band ho gaya", "english": "{name} switched off", "hindi": "{name} बंद हो गया"},
+  "svc.change_price_of": {"hinglish": "{name} ki price badlo", "english": "Change price of {name}", "hindi": "{name} की कीमत बदलें"},
+  "svc.switch_of": {"hinglish": "{name} chalu/band karo", "english": "Switch {name} on or off", "hindi": "{name} चालू/बंद करें"},
+  "svc.live_toast": {"hinglish": "Nayi price live hai", "english": "New price is live", "hindi": "नई कीमत लाइव है"},
+  "svc.added_toast": {"hinglish": "{name} jud gaya", "english": "{name} added", "hindi": "{name} जुड़ गया"},
+  "svc.ai_say": {"hinglish": "AI ab bolega:", "english": "AI will now say:", "hindi": "AI अब कहेगा:"},
+  "svc.note_time": {"hinglish": "Samay: ", "english": "Time: ", "hindi": "समय: "},
+  "svc.note_new_a": {"hinglish": " · Save karte hi AI ", "english": " · The AI uses the ", "hindi": " · सेव करते ही AI "},
+  "svc.note_new_b": {"hinglish": "nayi price", "english": "new price", "hindi": "नई कीमत"},
+  "svc.note_new_c": {"hinglish": " bolega.", "english": " as soon as you save.", "hindi": " कहेगा।"},
+  "svc.note_existing_b": {"hinglish": "Purani booking ki price wahi rahegi", "english": "Existing bookings keep their price", "hindi": "पुरानी बुकिंग की कीमत वही रहेगी"},
+  "svc.note_existing_c": {"hinglish": " — nayi price nayi booking par lagegi", "english": " — the new price applies to new bookings", "hindi": " — नई कीमत नई बुकिंग पर लगेगी"},
+"doc.owner_only_a": {"hinglish": "Sirf ", "english": "Only the ", "hindi": "सिर्फ़ "},
+  "doc.owner_only_b": {"hinglish": "owner", "english": "owner", "hindi": "मालिक"},
+  "doc.owner_only_c": {"hinglish": " document upload kar sakta hai. Upload hue document neeche dikhe hain.", "english": " can upload documents. Uploaded documents are shown below.", "hindi": " दस्तावेज़ अपलोड कर सकता है। अपलोड हुए दस्तावेज़ नीचे दिखे हैं।"},
+  "doc.empty_a": {"hinglish": "Price list PDF jodo, price draft banega — ", "english": "Add a price list PDF and a price draft is created — ", "hindi": "कीमत सूची PDF जोड़ें, कीमत ड्राफ़्ट बनेगा — "},
+  "doc.empty_b": {"hinglish": "price Confirm par hi live hogi", "english": "prices go live only when you Confirm", "hindi": "कीमत पक्का करने पर ही लाइव होगी"},
+  "doc.empty_c": {"hinglish": ". FAQ/policy PDF AI padhkar jawab me use karega.", "english": ". FAQ/policy PDFs are read by the AI and used in replies.", "hindi": ". FAQ/नीति PDF AI पढ़कर जवाब में उपयोग करेगा।"},
+  "doc.uploaded_docs": {"hinglish": "Upload hue document ({n})", "english": "Uploaded documents ({n})", "hindi": "अपलोड हुए दस्तावेज़ ({n})"},
+  "doc.note_a": {"hinglish": "Price hamesha ", "english": "Prices always come from the ", "hindi": "कीमत हमेशा "},
+  "doc.note_b": {"hinglish": "Services & Price table", "english": "Services & Price table", "hindi": "सेवाएँ और कीमत तालिका"},
+  "doc.note_c": {"hinglish": " se aati hai — PDF sirf draft banata hai; ", "english": " — a PDF only creates a draft; ", "hindi": " से आती है — PDF सिर्फ़ ड्राफ़्ट बनाता है; "},
+  "doc.note_d": {"hinglish": "Confirm ke bina price kabhi nahi badalti", "english": "prices never change without your Confirm", "hindi": "पक्का किए बिना कीमत कभी नहीं बदलती"},
+  "doc.not_pdf": {"hinglish": "Ye PDF nahi hai — PDF file chuno", "english": "This is not a PDF — choose a PDF file", "hindi": "यह PDF नहीं है — PDF फ़ाइल चुनें"},
+  "doc.too_big": {"hinglish": "File {mb} MB hai — 10 MB tak chalegi", "english": "File is {mb} MB — up to 10 MB works", "hindi": "फ़ाइल {mb} MB है — 10 MB तक चलेगी"},
+  "doc.picker_fail": {"hinglish": "File picker nahi khula. Dobara try karo.", "english": "Could not open the file picker. Please try again.", "hindi": "फ़ाइल पिकर नहीं खुला। फिर कोशिश करें।"},
+  "doc.uploaded_toast": {"hinglish": "Document upload ho gaya — AI padh raha hai", "english": "Document uploaded — the AI is reading it", "hindi": "दस्तावेज़ अपलोड हो गया — AI पढ़ रहा है"},
+  "doc.pdf_upto": {"hinglish": "PDF · 10 MB tak", "english": "PDF · up to 10 MB", "hindi": "PDF · 10 MB तक"},
+  "doc.kind_price": {"hinglish": "Price list", "english": "Price list", "hindi": "कीमत सूची"},
+  "doc.kind_faq": {"hinglish": "FAQ", "english": "FAQ", "hindi": "FAQ"},
+  "doc.kind_policy": {"hinglish": "Policy", "english": "Policy", "hindi": "नीति"},
+  "doc.kind_menu": {"hinglish": "Menu", "english": "Menu", "hindi": "मेनू"},
+  "doc.warn_a": {"hinglish": "Price list PDF se price draft banta hai — ", "english": "A price list PDF creates a price draft — ", "hindi": "कीमत सूची PDF से कीमत ड्राफ़्ट बनता है — "},
+  "doc.warn_b": {"hinglish": "price Confirm par hi badlegi", "english": "prices change only when you Confirm", "hindi": "कीमत पक्का करने पर ही बदलेगी"},
+  "doc.warn_c": {"hinglish": "; tab tak bot ", "english": "; until then the bot quotes the ", "hindi": "; तब तक बॉट "},
+  "doc.warn_d": {"hinglish": "purani price", "english": "old price", "hindi": "पुरानी कीमत"},
+  "doc.warn_e": {"hinglish": " bolega", "english": "", "hindi": " कहेगा"},
+  "doc.chosen": {"hinglish": "Chuna: {name}", "english": "Chosen: {name}", "hindi": "चुना: {name}"},
+  "doc.uploading": {"hinglish": "Upload ho raha hai…", "english": "Uploading…", "hindi": "अपलोड हो रहा है…"},
+  "doc.waiting": {"hinglish": "Confirm ka intezaar", "english": "Waiting for Confirm", "hindi": "पक्का करने का इंतज़ार"},
+  "doc.before_a": {"hinglish": "Confirm se pehle bot ", "english": "Before Confirm the bot still quotes the ", "hindi": "पक्का करने से पहले बॉट "},
+  "doc.before_b": {"hinglish": "purani price", "english": "old price", "hindi": "पुरानी कीमत"},
+  "doc.before_c": {"hinglish": " bolega — ", "english": " — ", "hindi": " कहेगा — "},
+  "doc.before_d": {"hinglish": "draft price customer tak kabhi nahi jati", "english": "draft prices never reach customers", "hindi": "ड्राफ़्ट कीमत ग्राहक तक कभी नहीं जाती"},
+  "doc.blocked": {"hinglish": "Upar wali laal dikkat theek karo ya wo rows hatao — tabhi Confirm hoga. Backend se can_confirm pakka na aaye to bhi Confirm band rahega.", "english": "Fix the red problems above or remove those rows — only then can you Confirm. If the backend does not clearly allow it, Confirm stays off.", "hindi": "ऊपर वाली लाल दिक्कत ठीक करें या वो पंक्तियाँ हटाएँ — तभी पक्का होगा। बैकएंड से साफ़ अनुमति न आए तो भी पक्का बंद रहेगा।"},
+  "doc.discarded_toast": {"hinglish": "Draft hata diya — price nahi badli", "english": "Draft discarded — prices unchanged", "hindi": "ड्राफ़्ट हटा दिया — कीमत नहीं बदली"},
+  "doc.row_updated": {"hinglish": "Draft row badal gayi", "english": "Draft row updated", "hindi": "ड्राफ़्ट पंक्ति बदल गई"},
+  "doc.row_removed": {"hinglish": "Draft row hat gayi", "english": "Draft row removed", "hindi": "ड्राफ़्ट पंक्ति हट गई"},
+  "doc.remove_row_q": {"hinglish": "Ye draft row hata dein? {name}", "english": "Remove this draft row? {name}", "hindi": "यह ड्राफ़्ट पंक्ति हटा दें? {name}"},
+  "doc.removed_toast": {"hinglish": "Document hat gaya. AI ab isse jawab nahi dega", "english": "Document removed. The AI will no longer answer from it", "hindi": "दस्तावेज़ हट गया। AI अब इससे जवाब नहीं देगा"},
+  "doc.read_parts": {"hinglish": "AI ne ise {n} hisso me padha", "english": "The AI read it in {n} parts", "hindi": "AI ने इसे {n} हिस्सों में पढ़ा"},
+  "doc.reading": {"hinglish": "Padh raha hai…", "english": "Reading…", "hindi": "पढ़ रहा है…"},
+  "doc.ready": {"hinglish": "Taiyaar", "english": "Ready", "hindi": "तैयार"},
+  "doc.failed": {"hinglish": "Fail", "english": "Failed", "hindi": "नाकाम"},
+  "doc.old_version": {"hinglish": "Purana version", "english": "Old version", "hindi": "पुराना संस्करण"},
+  "doc.live_as": {"hinglish": "Live naam: {name}", "english": "Live as: {name}", "hindi": "लाइव नाम: {name}"},
+  "doc.edit_row": {"hinglish": "{name} badlo", "english": "Edit {name}", "hindi": "{name} बदलें"},
+  "doc.remove_row": {"hinglish": "{name} hatao", "english": "Remove {name}", "hindi": "{name} हटाएँ"},
   "logout.confirm": {
     "hinglish": "Logout kar dein? Dobara login karna padega.",
     "english": "Log out? You will need to log in again.",
@@ -752,11 +928,83 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   }
 };
 
+
+// Category shabd business_type se (audit 25): Salon Bookings,
+// Kirana Orders, Clinic Appointments, Coaching Admissions.
+export type BizType = 'salon' | 'kirana' | 'clinic' | 'coaching';
+export function normBizType(v: unknown): BizType {
+  const s = String(v ?? '').toLowerCase();
+  if (s.includes('kirana') || s.includes('grocery') || s.includes('store')) return 'kirana';
+  if (s.includes('clinic') || s.includes('doctor') || s.includes('health')) return 'clinic';
+  if (s.includes('coach') || s.includes('class') || s.includes('institute')) return 'coaching';
+  return 'salon';
+}
+const CAT_WORDS: Record<BizType, Record<Lang, { list: string; one: string; services: string }>> = {
+  salon: {
+    hinglish: { list: 'Bookings', one: 'Booking', services: 'Services & Price' },
+    english: { list: 'Bookings', one: 'Booking', services: 'Services & Price' },
+    hindi: { list: 'बुकिंग', one: 'बुकिंग', services: 'सेवाएँ और कीमत' },
+  },
+  kirana: {
+    hinglish: { list: 'Orders', one: 'Order', services: 'Items & Price' },
+    english: { list: 'Orders', one: 'Order', services: 'Items & Price' },
+    hindi: { list: 'ऑर्डर', one: 'ऑर्डर', services: 'सामान और कीमत' },
+  },
+  clinic: {
+    hinglish: { list: 'Appointments', one: 'Appointment', services: 'Services & Price' },
+    english: { list: 'Appointments', one: 'Appointment', services: 'Services & Price' },
+    hindi: { list: 'अपॉइंटमेंट', one: 'अपॉइंटमेंट', services: 'सेवाएँ और कीमत' },
+  },
+  coaching: {
+    hinglish: { list: 'Admissions', one: 'Admission', services: 'Courses & Price' },
+    english: { list: 'Admissions', one: 'Admission', services: 'Courses & Price' },
+    hindi: { list: 'दाख़िले', one: 'दाख़िला', services: 'कोर्स और कीमत' },
+  },
+};
+export function categoryWords(bizType: unknown, lang: Lang) {
+  return CAT_WORDS[normBizType(bizType)][lang];
+}
+export function isLang(v: unknown): v is Lang {
+  return v === 'hinglish' || v === 'english' || v === 'hindi';
+}
+// Backend error code -> app bhasha ka saaf message; asal backend
+// message tabhi jab code pehchana na jaye aur bhasha english ho.
+export function friendlyError(
+  e: unknown,
+  t: (key: string, vars?: Record<string, string>) => string,
+  lang: Lang,
+): string {
+  const code = (e as { code?: string } | null)?.code ?? '';
+  const msg = e instanceof Error ? e.message : '';
+  if (code === 'network_error') return t('audit.err_network');
+  if (code === 'forbidden') return t('audit.err_forbidden');
+  if (code === 'rate_limited') return t('audit.err_rate');
+  if (code === 'validation' || code === 'validation_error') {
+    return lang === 'english' && msg ? msg : t('audit.err_validation');
+  }
+  if (code === 'conflict') return t('app.err_conflict');
+  if (code === 'slot_taken') return t('app.err_slot_taken');
+  if (code === 'past_date') return t('app.err_past_date');
+  if (code === 'closed_day') return t('app.err_closed_day');
+  if (code === 'staff_break') return t('app.err_staff_break');
+  if (code === 'outside_hours') return t('app.err_outside_hours');
+  if (code === 'undo_expired') return t('app.err_undo_expired');
+  if (code === 'high_discount_confirm_required') return t('app.err_high_discount');
+  if (lang === 'english' && msg) return msg;
+  return t('app.action_failed');
+}
+export function translateIn(lang: Lang, key: string, vars?: Record<string, string>): string {
+  let text = STRINGS[key]?.[lang] ?? STRINGS[key]?.english ?? key;
+  if (vars) for (const [n, v] of Object.entries(vars)) text = text.replaceAll(`{${n}}`, v);
+  return text;
+}
+
 const LANG_KEY = 'm7.ui_language';
 
 interface I18nApi {
   lang: Lang;
   setLang: (lang: Lang) => void;
+  applyBackendLang: (lang: unknown) => void;
   t: (key: string, vars?: Record<string, string>) => string;
 }
 
@@ -785,6 +1033,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
     setLangState(next);
     AsyncStorage.setItem(LANG_KEY, next).catch(() => undefined);
   }, []);
+  // Login//me par backend ui_language hi sach hai (audit 29).
+  const applyBackendLang = useCallback((next: unknown) => {
+    if (!isLang(next)) return;
+    setLangState(next);
+    AsyncStorage.setItem(LANG_KEY, next).catch(() => undefined);
+  }, []);
 
   const t = useCallback(
     (key: string, vars?: Record<string, string>) => {
@@ -800,6 +1054,6 @@ export function I18nProvider({ children }: { children: ReactNode }) {
   );
 
   return (
-    <I18nContext.Provider value={{ lang, setLang, t }}>{children}</I18nContext.Provider>
+    <I18nContext.Provider value={{ lang, setLang, applyBackendLang, t }}>{children}</I18nContext.Provider>
   );
 }

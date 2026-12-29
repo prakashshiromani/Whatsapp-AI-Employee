@@ -22,6 +22,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, fonts } from '../theme';
+import { useI18n } from '../i18n';
 import { Gradient, GRADIENTS } from './Gradient';
 
 export interface ConfirmPopupProps {
@@ -40,15 +41,19 @@ export interface ConfirmPopupProps {
 export function ConfirmPopup({
   visible,
   icon,
-  title = 'Sure?',
+  title,
   message,
-  confirmLabel = 'Yes, sure',
-  cancelLabel = 'No',
+  confirmLabel,
+  cancelLabel,
   danger = false,
   busy = false,
   onConfirm,
   onCancel,
 }: ConfirmPopupProps) {
+  const { t } = useI18n();
+  const titleText = title ?? t('hf.sure');
+  const confirmText = confirmLabel ?? t('doc.yes_sure');
+  const cancelText = cancelLabel ?? t('common.confirm_no');
   return (
     <Modal
       visible={visible}
@@ -61,7 +66,7 @@ export function ConfirmPopup({
       <Pressable
         style={styles.backdrop}
         accessibilityRole="button"
-        accessibilityLabel={cancelLabel}
+        accessibilityLabel={cancelText}
         disabled={busy}
         onPress={onCancel}
       >
@@ -78,14 +83,14 @@ export function ConfirmPopup({
               </Gradient>
             )
           ) : null}
-          <Text style={[styles.title, icon ? styles.centered : null]}>{title}</Text>
+          <Text style={[styles.title, icon ? styles.centered : null]}>{titleText}</Text>
           <Text style={[styles.message, icon ? styles.centered : null]}>{message}</Text>
           <View style={styles.btnRow}>
             <Pressable
               onPress={onCancel}
               disabled={busy}
               accessibilityRole="button"
-              accessibilityLabel={cancelLabel}
+              accessibilityLabel={cancelText}
               accessibilityState={{ disabled: busy }}
               style={({ pressed }) => [
                 styles.btnOuter,
@@ -95,13 +100,13 @@ export function ConfirmPopup({
                 pressed && !busy && styles.btnPressed,
               ]}
             >
-              <Text style={styles.btnTextCancel}>{cancelLabel}</Text>
+              <Text style={styles.btnTextCancel}>{cancelText}</Text>
             </Pressable>
             <Pressable
               onPress={onConfirm}
               disabled={busy}
               accessibilityRole="button"
-              accessibilityLabel={confirmLabel}
+              accessibilityLabel={confirmText}
               accessibilityState={{ disabled: busy, busy }}
               style={({ pressed }) => [styles.btnOuter, pressed && !busy && styles.btnPressed]}
             >
@@ -110,7 +115,7 @@ export function ConfirmPopup({
                   {busy ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
-                    <Text style={styles.btnTextLight}>{confirmLabel}</Text>
+                    <Text style={styles.btnTextLight}>{confirmText}</Text>
                   )}
                 </View>
               ) : (
@@ -118,7 +123,7 @@ export function ConfirmPopup({
                   {busy ? (
                     <ActivityIndicator color="#fff" />
                   ) : (
-                    <Text style={styles.btnTextLight}>{confirmLabel}</Text>
+                    <Text style={styles.btnTextLight}>{confirmText}</Text>
                   )}
                 </Gradient>
               )}

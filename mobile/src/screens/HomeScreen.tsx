@@ -26,7 +26,8 @@ import {
 import { displayName } from '../components/ActionUi';
 import { FxButton, type FxButtonState } from '../components/FxButton';
 import { Gradient, GRADIENTS } from '../components/Gradient';
-import { useI18n } from '../i18n';
+import { categoryWords, useI18n } from '../i18n';
+import { useSession } from '../auth/session';
 import { colors, fonts, radius } from '../theme';
 
 const DAY_KEYS = ['day.mon', 'day.tue', 'day.wed', 'day.thu', 'day.fri', 'day.sat', 'day.sun'];
@@ -40,17 +41,22 @@ export function HomeScreen({
   onOpenMore: (titleKey: string) => void;
   onOpenBooking: (booking: BookingItem) => void;
 }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const { state } = useSession();
   const q = useQuery({ queryKey: queryKeys.home, queryFn: api.home });
   const data = q.data;
   const today = data?.today;
-  const shown = (data?.today_bookings ?? []).slice(0, 4);
-  const moreCount = (data?.today_bookings.length ?? 0) - shown.length;
+  const biz = state.status === 'signedIn' ? state.business : null;
+  const cat = categoryWords(data?.business_type ?? biz?.business_type ?? biz?.type, lang);
+  const tz = data?.timezone ?? biz?.timezone;
+  const todayBookings = data?.today_bookings ?? [];
+  const shown = todayBookings.slice(0, 4);
+  const moreCount = todayBookings.length - shown.length;
   const weekMax = Math.max(1, ...(data?.week_chart ?? []).map((d) => d.amount_inr));
-  const delta = today?.bookings_delta_vs_yesterday ?? 0;
+  const delta = today?.bookings_delta_vs_yesterday ?? null;
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle title={t('home.title')} />
       {!data && q.isPending ? <LoadingCard /> : null}
       {!data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
@@ -63,13 +69,15 @@ export function HomeScreen({
                 tint="#15803D"
                 bg="#E7F6EC"
                 value={today.bookings_count}
-                label={t('home.today_action', { action: t('app.booking_word') })}
+                label={t('home.today_action', { action: cat.one })}
                 sub={
-                  (delta === 0
-                    ? t('home.delta_same')
-                    : t('report.delta_yesterday', {
-                        delta: `${delta > 0 ? '+' : ''}${delta}`,
-                      })) +
+                  (delta === null
+                    ? t('audit.unknown')
+                    : delta === 0
+                      ? t('home.delta_same')
+                      : t('report.delta_yesterday', {
+                          delta: `${delta > 0 ? '+' : ''}${delta}`,
+                        })) +
                   (today.cancelled_today
                     ? ` · ${t('home.cancelled_line', { n: String(today.cancelled_today) })}`
                     : '')
@@ -149,7 +157,7 @@ export function HomeScreen({
                   {(today.docs_processing ?? 0) > 0
                     ? `${today.docs_processing} ${t('home.docs_reading')}`
                     : ''}
-                  {!today.docs_ready && !today.docs_processing ? t('home.no_docs') : ''}
+                  {today.docs_ready === 0 && today.docs_processing === 0 ? t('home.no_docs') : ''}
                   {today.docs_stuck ? t('home.docs_stuck') : ''}
                 </Text>
               </View>
@@ -168,7 +176,7 @@ export function HomeScreen({
                   <Ionicons name="pricetag-outline" size={20} color={colors.brand} />
                 </View>
                 <Text style={styles.stripTitle}>{t('home.change_price')}</Text>
-                <Text style={styles.stripSub}>{t('app.services_word')}</Text>
+                <Text style={styles.stripSub}>{cat.services}</Text>
               </FxButton>
               {/* Elastic press style (FAROS reel) */}
               <FxButton
@@ -201,7 +209,7 @@ export function HomeScreen({
               <View style={styles.panelHead}>
                 <Text style={styles.panelTitle}>{t('home.week_collection')}</Text>
                 <Text style={styles.panelAmt}>
-                  {money(today.week_collection_inr ?? today.collection_inr)}
+                  {money(today.week_collection_inr)}
                 </Text>
               </View>
               <View style={styles.chart}>
@@ -228,7 +236,9 @@ export function HomeScreen({
                       />
                     </View>
                     <Text style={[styles.chartDay, day.is_today && styles.chartToday]}>
-                      {day.is_today ? t('report.today_short') : t(DAY_KEYS[i])}
+                      {day.is_today
+                        ? t('report.today_short')
+                        : t(DAY_KEYS[(new Date(`${day.date}T12:00:00`).getDay() + 6) % 7] ?? DAY_KEYS[i])}
                     </Text>
                   </View>
                 ))}
@@ -237,8 +247,8 @@ export function HomeScreen({
           </FxSlide>
 
           <SectionHead
-            title={t('home.today_action_list', { action: t('app.bookings_word') })}
-            count={data.today_bookings.length}
+            title={t('home.today_action_list', { action: cat.list })}
+            count={todayBookings.length}
             right={t('home.see_all')}
             onRight={() => onOpenTab('Bookings')}
           />
@@ -250,6 +260,7 @@ export function HomeScreen({
                   booking={b}
                   last={i === shown.length - 1 && moreCount <= 0}
                   onPress={() => onOpenBooking(b)}
+                  timeZone={tz}
                 />
               ))}
               {moreCount > 0 ? (
@@ -262,7 +273,7 @@ export function HomeScreen({
                   <Text style={styles.moreText}>
                     {t('home.more_today', {
                       n: String(moreCount),
-                      action: t('app.bookings_word'),
+                      action: cat.list,
                     })}
                   </Text>
                   <Text style={styles.moreGo}>{t('home.see_all')} ›</Text>
@@ -271,8 +282,8 @@ export function HomeScreen({
             </View>
           ) : (
             <EmptyCard
-              big={t('home.no_action_today', { action: t('app.booking_word') })}
-              sub={t('home.no_action_hint', { action: t('app.booking_word') })}
+              big={t('home.no_action_today', { action: cat.one })}
+              sub={t('home.no_action_hint', { action: cat.one })}
             />
           )}
 
@@ -281,25 +292,25 @@ export function HomeScreen({
             <View style={styles.costMain}>
               <Text style={styles.costText}>
                 {t('home.cost_today')}:{' '}
-                <Text style={styles.bold}>{money(today.ai_cost_today_inr ?? 0)}</Text>
+                <Text style={styles.bold}>{money(today.ai_cost_today_inr)}</Text>
               </Text>
               <Text style={styles.stripSub}>
                 {(today.conversations_today ?? 0) > 0
-                  ? `${t('home.cost_per', { amt: money(today.per_conversation_inr ?? 0).slice(1) })} · ${t('home.cost_7d')}: ${money(today.ai_cost_7d_inr ?? 0)}`
+                  ? `${t('home.cost_per', { amt: money(today.per_conversation_inr).replace('₹', '') })} · ${t('home.cost_7d')}: ${money(today.ai_cost_7d_inr)}`
                   : t('home.no_conversations')}
               </Text>
             </View>
             <Pressable
               onPress={() => onOpenMore('more.report')}
               accessibilityRole="button"
-              hitSlop={8}
+              hitSlop={10}
             >
               <Text style={styles.moreGo}>{t('home.see_report')}</Text>
             </Pressable>
           </View>
           <NoteLine
             icon="document-text-outline"
-            text={`${t('home.price_note_bold')}${t('home.price_note_post', { item: t('app.services_word') })}`}
+            text={`${t('home.price_note_bold')}${t('home.price_note_post', { item: cat.services })}`}
           />
         </>
       ) : null}
@@ -352,6 +363,7 @@ export function BookingRow({
   onDone,
   doneState,
   onMenu,
+  timeZone,
 }: {
   booking: BookingItem;
   last?: boolean;
@@ -361,9 +373,10 @@ export function BookingRow({
   onDone?: () => void;
   doneState?: FxButtonState;
   onMenu?: () => void;
+  timeZone?: string | null;
 }) {
   const { t } = useI18n();
-  const { hm, ampm } = timeParts(booking.starts_at);
+  const { hm, ampm } = timeParts(booking.starts_at, timeZone);
   const name = displayName(booking.customer_name);
   const canAct = booking.status === 'confirmed' && !!onDone;
   // Bookings page wali row (onMenu diya gaya) do-tier professional
@@ -383,7 +396,11 @@ export function BookingRow({
     <>
       <Badge
         kind={bookingBadgeKind(booking.status)}
-        label={t(`bookings.status_${booking.status}`)}
+        label={
+          ['confirmed', 'completed', 'cancelled', 'no_show'].includes(booking.status)
+            ? t(`bookings.status_${booking.status}`)
+            : t('audit.unknown')
+        }
       />
       <Text style={styles.price}>{money(booking.price_inr)}</Text>
       <Text style={styles.idText}>ID {booking.id}</Text>
@@ -418,12 +435,14 @@ export function BookingRow({
       <Text style={styles.doneText}>{t('bookings.done')}</Text>
     </FxButton>
   ) : null;
-  const menuBtn = onMenu ? (
+  // Terminal booking par Reschedule/Cancel/No-show menu nahi
+  // (audit 16) — sirf confirmed par hi menu.
+  const menuBtn = onMenu && booking.status === 'confirmed' ? (
     <Pressable
       onPress={onMenu}
       accessibilityRole="button"
       accessibilityLabel={t('bookings.more_actions')}
-      hitSlop={6}
+      hitSlop={10}
       style={({ pressed }) => [styles.menuBtn, pressed && styles.pressed]}
     >
       <Ionicons name="ellipsis-horizontal" size={20} color="#45698C" />
@@ -665,7 +684,7 @@ const styles = StyleSheet.create({
   // jo safalta par sikud kar tick me morph hota hai.
   doneBtn: {
     width: 88,
-    height: 42,
+    height: 44,
     borderRadius: 999,
     flexDirection: 'row',
     alignItems: 'center',
@@ -723,12 +742,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
   },
   discText: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#15803D' },
-  menuBtn: {
-    width: 36,
-    height: 40,
-    borderRadius: 12,
-    backgroundColor: colors.surface2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
+  menuBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
 });

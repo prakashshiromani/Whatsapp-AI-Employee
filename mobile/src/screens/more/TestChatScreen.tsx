@@ -49,7 +49,8 @@ import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
 import { AiPulseDot } from '../../components/fx';
-import { useI18n, type Lang } from '../../i18n';
+import { normBizType, useI18n, type Lang } from '../../i18n';
+import { useSession } from '../../auth/session';
 import { colors, fonts, radius } from '../../theme';
 
 type Dict = Record<Lang, string>;
@@ -100,13 +101,34 @@ function tr(lang: Lang, d: Dict, vars?: Record<string, string>): string {
   return s;
 }
 
-// Web data-test-chip wale asal message (label alag, bheja yahi jata hai).
-const CHIPS: { label: Dict; message: string }[] = [
-  { label: L.chipPrice, message: 'Keratin ka price kya hai?' },
-  { label: L.chipBook, message: 'Kal 1:30 baje Keratin booking kar do' },
-  { label: L.chipDiscount, message: 'Keratin 1900 me kar do, discount chahiye' },
-  { label: L.chipClosed, message: 'Sunday ko booking ho sakti hai?' },
-];
+// Test chips category ke hisaab se (audit medium) — kirana ko
+// Keratin nahi dikhega.
+const CHIP_SETS: Record<string, { label: Dict; message: string }[]> = {
+  salon: [
+    { label: L.chipPrice, message: 'Keratin ka price kya hai?' },
+    { label: L.chipBook, message: 'Kal 1:30 baje Keratin booking kar do' },
+    { label: L.chipDiscount, message: 'Keratin 1900 me kar do, discount chahiye' },
+    { label: L.chipClosed, message: 'Sunday ko booking ho sakti hai?' },
+  ],
+  kirana: [
+    { label: { hinglish: 'Atta ka price pucho', english: 'Ask atta price', hindi: 'आटे की कीमत पूछो' }, message: 'Atta ka price kya hai?' },
+    { label: { hinglish: 'Order karo', english: 'Place an order', hindi: 'ऑर्डर करो' }, message: 'Kal 5 kg atta aur 1 litre tel bhej do' },
+    { label: L.chipDiscount, message: 'Atta par discount chahiye' },
+    { label: L.chipClosed, message: 'Sunday ko order ho sakta hai?' },
+  ],
+  clinic: [
+    { label: { hinglish: 'Checkup ka price pucho', english: 'Ask checkup price', hindi: 'जाँच की कीमत पूछो' }, message: 'Checkup ka price kya hai?' },
+    { label: { hinglish: 'Kal appointment karo', english: 'Book appointment tomorrow', hindi: 'कल अपॉइंटमेंट करो' }, message: 'Kal 11 baje appointment kar do' },
+    { label: L.chipDiscount, message: 'Checkup par discount chahiye' },
+    { label: L.chipClosed, message: 'Sunday ko appointment ho sakta hai?' },
+  ],
+  coaching: [
+    { label: { hinglish: 'Course fees pucho', english: 'Ask course fees', hindi: 'कोर्स फीस पूछो' }, message: 'Maths course ki fees kya hai?' },
+    { label: { hinglish: 'Admission pucho', english: 'Ask about admission', hindi: 'दाख़िला पूछो' }, message: 'Admission kab se shuru hai?' },
+    { label: L.chipDiscount, message: 'Fees par discount chahiye' },
+    { label: L.chipClosed, message: 'Sunday ko class hoti hai?' },
+  ],
+};
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj =>
@@ -237,6 +259,7 @@ export function TestChatScreen({
   onGoHome?: () => void;
 }) {
   const { lang, t } = useI18n();
+  const { state } = useSession();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
@@ -258,6 +281,11 @@ export function TestChatScreen({
     queryKey: ['more', 'test-chat'],
     queryFn: () => apiRequest<Obj>('/test-chat'),
   });
+  const biz = state.status === 'signedIn' ? state.business : null;
+  const bizType = normBizType(
+    (q.data as Obj | undefined)?.business_type ?? biz?.business_type ?? biz?.type,
+  );
+  const chips = CHIP_SETS[bizType] ?? CHIP_SETS.salon;
 
   const { failed, failedCount, delivery, hasDelivery } = useMemo(() => {
     const root = obj(q.data);
@@ -290,8 +318,9 @@ export function TestChatScreen({
           (created && !Number.isNaN(new Date(created).getTime())
             ? relTime(created, t)
             : created),
-        statusLabel:
-          str(pick(dm, ['status_label', 'label'])) ?? (status || '—'),
+        statusLabel: ['sent', 'delivered', 'read', 'failed', 'fail', 'queued', 'pending'].includes(status)
+          ? status
+          : '—',
         badge:
           status === 'failed' || status === 'fail'
             ? 'bad'
@@ -377,12 +406,19 @@ export function TestChatScreen({
       const res = obj(
         await apiRequest<Obj>('/test-chat/resend-failed', { method: 'POST', body: {} }),
       );
-      const resent = num(pick(res, ['resent', 'sent', 'resent_count', 'success'])) ?? 0;
+      const resent = num(pick(res, ['resent', 'sent', 'resent_count', 'success'])) ?? null;
+      const leftRaw = num(pick(res, ['failed', 'failed_count', 'remaining', 'still_failed']));
       const left =
-        num(pick(res, ['failed', 'failed_count', 'remaining', 'still_failed'])) ??
-        Math.max(0, failedCount - resent);
+        leftRaw !== undefined
+          ? leftRaw
+          : resent === null
+            ? null
+            : Math.max(0, failedCount - resent);
       // Asal result wahi card me — success tick sirf sab jaane par.
-      if (resent > 0 && left === 0) {
+      if (resent === null || left === null) {
+        setResendState('idle');
+        setResendResult(t('audit.unknown'));
+      } else if (resent > 0 && left === 0) {
         setResendState('success');
         setResendResult(tr(lang, L.resentOk, { n: String(resent) }));
         showToast(tr(lang, L.resentOk, { n: String(resent) }), 'pop');
@@ -411,10 +447,26 @@ export function TestChatScreen({
     setConfirmClear(true);
   }
 
-  function doClearChat() {
+  async function doClearChat() {
     setConfirmClear(false);
+    // Server se bhi saaf karne ki koshish (audit 24). Endpoint na
+    // ho (404) to sirf screen saaf hogi aur shabd wahi sach
+    // bolta hai — jhootha "clear ho gaya" nahi.
+    let serverCleared = false;
+    try {
+      await apiRequest('/test-chat/clear', { method: 'POST', body: {} });
+      serverCleared = true;
+    } catch {
+      serverCleared = false;
+    }
     convId.current = null;
+    seeded.current = true;
     setMsgs([{ key: `welcome-${Date.now()}`, role: 'bot', text: tr(lang, L.welcome) }]);
+    if (serverCleared) {
+      void qc.invalidateQueries({ queryKey: ['more', 'test-chat'] });
+    } else {
+      showToast(t('audit.clear_screen_note'));
+    }
   }
 
   return (
@@ -439,6 +491,11 @@ export function TestChatScreen({
         }
       >
         <PageTitle title={tr(lang, L.title)} sub={tr(lang, L.sub)} />
+        {q.data && q.isError ? (
+          <Text style={styles.noFailed} accessibilityRole="alert">
+            {t('audit.offline')}
+          </Text>
+        ) : null}
 
         {!q.data && q.isPending ? <LoadingCard /> : null}
         {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
@@ -533,7 +590,7 @@ export function TestChatScreen({
               showsHorizontalScrollIndicator={false}
               contentContainerStyle={styles.chips}
             >
-              {CHIPS.map((chip) => (
+              {chips.map((chip) => (
                 <Pressable
                   key={chip.message}
                   onPress={() => {
@@ -630,10 +687,10 @@ export function TestChatScreen({
               <FxButton
                 variant="elastic"
                 onPress={clearChat}
-                accessibilityLabel={tr(lang, L.clear)}
+                accessibilityLabel={t('audit.clear_screen_only')}
                 style={styles.ghostBtn}
               >
-                <Text style={styles.ghostText}>{tr(lang, L.clear)}</Text>
+                <Text style={styles.ghostText}>{t('audit.clear_screen_only')}</Text>
               </FxButton>
               {onGoHome ? (
                 <FxButton
@@ -693,12 +750,12 @@ export function TestChatScreen({
       </ScrollView>
       <ConfirmPopup
         visible={confirmClear}
-        title="Sure?"
-        message={tr(lang, L.clearConfirm)}
-        confirmLabel={tr(lang, L.clear)}
+        title={t('hf.sure')}
+        message={`${tr(lang, L.clearConfirm)} ${t('audit.clear_screen_note')}`}
+        confirmLabel={t('audit.clear_screen_only')}
         cancelLabel={t('common.confirm_no')}
         danger
-        onConfirm={doClearChat}
+        onConfirm={() => void doClearChat()}
         onCancel={() => setConfirmClear(false)}
       />
     </KeyboardAvoidingView>

@@ -32,7 +32,7 @@ import {
 import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
-import { useI18n } from '../../i18n';
+import { categoryWords, normBizType, useI18n } from '../../i18n';
 import { colors, fonts, radius } from '../../theme';
 
 // Backend field naam thode alag ho sakte hain — sab optional.
@@ -59,14 +59,18 @@ interface ServicesData {
   items?: ServiceItem[];
   services?: ServiceItem[];
   total?: number;
+  business_type?: string;
 }
 
-function priceOf(s: ServiceItem): number {
-  return s.price_inr ?? s.price ?? 0;
+function priceOf(s: ServiceItem): number | null {
+  // Price na aaye to jhootha Free/₹0 nahi (audit medium).
+  const v = s.price_inr ?? s.price ?? null;
+  return v === null || v === undefined || !Number.isFinite(v) ? null : v;
 }
 function offerOf(s: ServiceItem): number | null {
   const o = s.offer_price_inr ?? s.offer_price ?? null;
-  return o !== null && o !== undefined && o < priceOf(s) ? o : null;
+  const price = priceOf(s);
+  return o !== null && o !== undefined && price !== null && o < price ? o : null;
 }
 function isActive(s: ServiceItem): boolean {
   return s.active ?? s.is_active ?? true;
@@ -111,33 +115,32 @@ function staffNames(s: ServiceItem): string[] {
 }
 
 export function ServicesScreen() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { state } = useSession();
-  // Staff login par web jaisa read-only; user abhi na aaya ho to
-  // owner UI (backend asal rok lagayega, galti toast me dikhegi).
-  const isOwner = !(state.status === 'signedIn' && state.user?.role === 'staff');
+  // Owner gating pakki: user na aaya ho to owner UI nahi
+  // (audit medium — offline restore me user null ho sakta hai).
+  const isOwner = state.status === 'signedIn' && state.user?.role === 'owner';
+  const biz = state.status === 'signedIn' ? state.business : null;
   const q = useQuery({
     queryKey: ['services'],
     queryFn: () => apiRequest<ServicesData>('/services'),
   });
   const items = q.data?.items ?? q.data?.services ?? [];
+  const bizType = normBizType(q.data?.business_type ?? biz?.business_type ?? biz?.type);
+  const cat = categoryWords(bizType, lang);
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle
-        title={t('nav.services')}
-        sub={
-          isOwner
-            ? 'Change a price and the AI replies with it at once'
-            : 'Prices are shown here — only the owner can change them'
-        }
+        title={cat.services}
+        sub={isOwner ? t('svc.sub_owner') : t('svc.sub_staff')}
       />
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? (
         <ErrorCard onRetry={() => void q.refetch()} />
       ) : null}
       {q.data && items.length === 0 ? (
-        <EmptyCard big="No services yet" sub="Add the first service below." />
+        <EmptyCard big={t('svc.empty')} sub={t('svc.empty_sub')} />
       ) : null}
       {items.length ? (
         <View style={styles.rows}>
@@ -147,13 +150,14 @@ export function ServicesScreen() {
                 item={s}
                 index={i}
                 isOwner={isOwner}
+                bizType={bizType}
                 last={i === items.length - 1}
               />
             </FxSlide>
           ))}
         </View>
       ) : null}
-      {isOwner && q.data ? <AddService /> : null}
+      {isOwner && q.data ? <AddService bizType={bizType} /> : null}
       <View style={styles.noteCard}>
         <Ionicons
           name="pricetag-outline"
@@ -162,9 +166,8 @@ export function ServicesScreen() {
           style={styles.noteIcon}
         />
         <Text style={styles.noteCardText}>
-          The AI will not accept booking for a switched-off service. Old
-          replies stop as soon as a price changes —{' '}
-          <Text style={styles.noteBold}>no old price will ever be quoted</Text>.
+          {t('svc.note')}
+          <Text style={styles.noteBold}>{t('svc.note_bold')}</Text>.
         </Text>
       </View>
     </ScreenScroll>
@@ -172,37 +175,42 @@ export function ServicesScreen() {
 }
 
 function PriceText({ item }: { item: ServiceItem }) {
+  const { t } = useI18n();
   const price = priceOf(item);
   const offer = offerOf(item);
+  if (price === null) return <Text style={styles.price}>—</Text>;
   if (offer !== null) {
     return (
       <View style={styles.priceCol}>
         <View style={styles.priceLine}>
-          <Text style={styles.oldPrice}>{price === 0 ? 'Free' : money(price)}</Text>
-          <Text style={styles.price}>{offer === 0 ? 'Free' : money(offer)}</Text>
+          <Text style={styles.oldPrice}>{price === 0 ? t('svc.free') : money(price)}</Text>
+          <Text style={styles.price}>{offer === 0 ? t('svc.free') : money(offer)}</Text>
         </View>
         <View style={styles.offerChip}>
           <Text style={styles.offerText}>
-            Offer · {money(price - offer)} less
+            {t('svc.offer_less', { amt: money(price - offer) })}
           </Text>
         </View>
       </View>
     );
   }
-  return <Text style={styles.price}>{price === 0 ? 'Free' : money(price)}</Text>;
+  return <Text style={styles.price}>{price === 0 ? t('svc.free') : money(price)}</Text>;
 }
 
 function ServiceRow({
   item,
   index,
   isOwner,
+  bizType,
   last,
 }: {
   item: ServiceItem;
   index: number;
   isOwner: boolean;
+  bizType: string;
   last?: boolean;
 }) {
+  const { t } = useI18n();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
@@ -218,8 +226,13 @@ function ServiceRow({
     lock.current = true;
     setToggling(true);
     try {
-      await apiRequest(`/services/${item.id}/toggle`, { method: 'POST', body: {} });
-      showToast(active ? `${name} switched off` : `${name} switched on`);
+      // Explicit active bhejo (backend contract) — retry par
+      // ulta flip nahi hoga, missing par 422 aata hai.
+      await apiRequest(`/services/${item.id}/toggle`, {
+        method: 'POST',
+        body: { active: !active },
+      });
+      showToast(t(active ? 'svc.off_toast' : 'svc.on_toast', { name }));
       void qc.invalidateQueries({ queryKey: ['services'] });
       void qc.invalidateQueries({ queryKey: ['home'] });
     } catch (e) {
@@ -254,7 +267,7 @@ function ServiceRow({
             <FxButton
               variant="elastic"
               onPress={() => setEditing((v) => !v)}
-              accessibilityLabel={`Change price of ${name}`}
+              accessibilityLabel={t('svc.change_price_of', { name })}
               style={styles.priceBtn}
             >
               <PriceText item={item} />
@@ -265,8 +278,8 @@ function ServiceRow({
               disabled={toggling}
               accessibilityRole="switch"
               accessibilityState={{ checked: active, disabled: toggling }}
-              accessibilityLabel={`Switch ${name} on or off`}
-              hitSlop={6}
+              accessibilityLabel={t('svc.switch_of', { name })}
+              hitSlop={10}
               style={[
                 styles.bigSwitch,
                 active ? styles.bigSwitchOn : styles.bigSwitchOff,
@@ -279,15 +292,19 @@ function ServiceRow({
         ) : (
           <View style={styles.staffPrice}>
             <PriceText item={item} />
-            <Badge kind={active ? 'ok' : 'cold'} label={active ? 'On' : 'Off'} />
+            <Badge kind={active ? 'ok' : 'cold'} label={active ? t('audit.on') : t('audit.off')} />
           </View>
         )}
       </View>
       <View style={styles.staffRow}>
-        <Text style={styles.staffLabel}>Who does it:</Text>
-        {item.staff_all || staff.length === 0 ? (
+        <Text style={styles.staffLabel}>{t('svc.who')}</Text>
+        {item.staff_all ? (
           <View style={styles.staffChip}>
-            <Text style={styles.staffChipText}>All staff can do this</Text>
+            <Text style={styles.staffChipText}>{t('audit.all_staff')}</Text>
+          </View>
+        ) : staff.length === 0 ? (
+          <View style={styles.staffChip}>
+            <Text style={styles.staffChipText}>{t('audit.no_staff_mapped')}</Text>
           </View>
         ) : (
           staff.map((n, ci) => (
@@ -298,27 +315,36 @@ function ServiceRow({
         )}
       </View>
       {isOwner && editing ? (
-        <ServiceEditor item={item} onClose={() => setEditing(false)} />
+        <ServiceEditor item={item} bizType={bizType} onClose={() => setEditing(false)} />
       ) : null}
     </View>
   );
 }
 
-function useServiceForm(initial: { name: string; price: string; duration: string }) {
+function useServiceForm(
+  initial: { name: string; price: string; duration: string; unit: string },
+  bizType: string,
+) {
   const [name, setName] = useState(initial.name);
   const [price, setPrice] = useState(initial.price);
   const [duration, setDuration] = useState(initial.duration);
+  const [unit, setUnit] = useState(initial.unit);
   const priceNum = Number(price);
   const durationNum = Number(duration);
+  const isKirana = bizType === 'kirana';
   const valid =
     name.trim().length > 0 &&
     price.trim() !== '' &&
     Number.isFinite(priceNum) &&
     priceNum >= 0 &&
-    Number.isFinite(durationNum) &&
-    durationNum >= 5 &&
-    durationNum <= 600;
-  return { name, setName, price, setPrice, duration, setDuration, priceNum, durationNum, valid };
+    priceNum <= 10000000 &&
+    // Kirana par duration zabardasti nahi, unit label hai (audit 26).
+    (isKirana ||
+      (duration.trim() !== '' &&
+        Number.isFinite(durationNum) &&
+        durationNum >= 5 &&
+        durationNum <= 600));
+  return { name, setName, price, setPrice, duration, setDuration, unit, setUnit, priceNum, durationNum, valid, isKirana };
 }
 
 function FormFields({
@@ -328,6 +354,7 @@ function FormFields({
   form: ReturnType<typeof useServiceForm>;
   nameLabel: string;
 }) {
+  const { t } = useI18n();
   return (
     <>
       <Text style={styles.fieldLabel}>{nameLabel}</Text>
@@ -340,42 +367,60 @@ function FormFields({
       />
       <View style={styles.edRow}>
         <View style={styles.edCol}>
-          <Text style={styles.fieldLabel}>Price (₹)</Text>
+          <Text style={styles.fieldLabel}>{t('svc.price')}</Text>
           <TextInput
             value={form.price}
             onChangeText={(v) => form.setPrice(v.replace(/[^0-9]/g, ''))}
             keyboardType="number-pad"
-            accessibilityLabel="Price (₹)"
+            accessibilityLabel={t('svc.price')}
             style={styles.input}
           />
         </View>
         <View style={styles.edCol}>
-          <Text style={styles.fieldLabel}>Duration (minutes)</Text>
-          <TextInput
-            value={form.duration}
-            onChangeText={(v) => form.setDuration(v.replace(/[^0-9]/g, ''))}
-            keyboardType="number-pad"
-            accessibilityLabel="Duration (minutes)"
-            style={styles.input}
-          />
+          <Text style={styles.fieldLabel}>
+            {form.isKirana ? t('svc.unit') : t('svc.duration')}
+          </Text>
+          {form.isKirana ? (
+            <TextInput
+              value={form.unit}
+              onChangeText={form.setUnit}
+              maxLength={30}
+              accessibilityLabel={t('svc.unit')}
+              style={styles.input}
+            />
+          ) : (
+            <TextInput
+              value={form.duration}
+              onChangeText={(v) => form.setDuration(v.replace(/[^0-9]/g, ''))}
+              keyboardType="number-pad"
+              accessibilityLabel={t('svc.duration')}
+              style={styles.input}
+            />
+          )}
         </View>
       </View>
     </>
   );
 }
 
-function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => void }) {
+function ServiceEditor({ item, bizType, onClose }: { item: ServiceItem; bizType: string; onClose: () => void }) {
   const { t } = useI18n();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
-  const form = useServiceForm({
-    name: item.name ?? '',
-    price: String(priceOf(item)),
-    duration: String(item.duration_min ?? 30),
-  });
+  const oldPrice = priceOf(item);
+  const form = useServiceForm(
+    {
+      name: item.name ?? '',
+      price: oldPrice === null ? '' : String(oldPrice),
+      // Duration na ho to chup-chaap 30 save nahi (audit medium).
+      duration: item.duration_min ? String(item.duration_min) : '',
+      unit: item.unit_label ?? '',
+    },
+    bizType,
+  );
   const [saveState, setSaveState] = useState<FxButtonState>('idle');
-  const [confirmFree, setConfirmFree] = useState(false);
+  const [confirmKind, setConfirmKind] = useState<'free' | 'big' | null>(null);
   const lock = useRef(false);
   const busy = saveState !== 'idle';
 
@@ -389,11 +434,13 @@ function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => vo
         body: {
           name: form.name.trim(),
           price_inr: Math.round(form.priceNum),
-          duration_min: Math.round(form.durationNum),
+          ...(form.isKirana
+            ? { unit_label: form.unit.trim() || null }
+            : { duration_min: Math.round(form.durationNum) }),
         },
       });
       setSaveState('success');
-      showToast('New price is live', 'success');
+      showToast(t('svc.live_toast'), 'success');
       void qc.invalidateQueries({ queryKey: ['services'] });
       void qc.invalidateQueries({ queryKey: ['home'] });
       setTimeout(onClose, 900);
@@ -408,18 +455,28 @@ function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => vo
 
   return (
     <View style={styles.editor}>
-      <FormFields form={form} nameLabel="Service name" />
+      <FormFields form={form} nameLabel={t(form.isKirana ? 'svc.item_name' : 'svc.name')} />
       <View style={styles.edRow}>
         <FxButton
           variant="confirm"
           state={saveState}
           disabled={!form.valid}
-          onPress={() =>
-            form.priceNum === 0 && priceOf(item) > 0
-              ? setConfirmFree(true)
-              : void save()
-          }
-          accessibilityLabel="Save"
+          onPress={() => {
+            // Badi price change par confirm (web wala niyam):
+            // Free, ya >=50% badlav — 10x typo rukega.
+            if (form.priceNum === 0 && (oldPrice ?? 0) > 0) {
+              setConfirmKind('free');
+            } else if (
+              oldPrice !== null &&
+              oldPrice > 0 &&
+              Math.abs(form.priceNum - oldPrice) / oldPrice >= 0.5
+            ) {
+              setConfirmKind('big');
+            } else {
+              void save();
+            }
+          }}
+          accessibilityLabel={t('svc.save')}
           outerStyle={styles.saveOuter}
           style={styles.primaryBtn}
           background={
@@ -431,17 +488,17 @@ function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => vo
           busyContent={
             <>
               <ActivityIndicator size="small" color="#fff" />
-              <Text style={styles.primaryText}>Save</Text>
+              <Text style={styles.primaryText}>{t('svc.save')}</Text>
             </>
           }
           successContent={
             <>
               <Ionicons name="checkmark-circle" size={20} color="#15803D" />
-              <Text style={styles.successText}>Saved</Text>
+              <Text style={styles.successText}>{t('svc.saved')}</Text>
             </>
           }
         >
-          <Text style={styles.primaryText}>Save</Text>
+          <Text style={styles.primaryText}>{t('svc.save')}</Text>
         </FxButton>
         <Pressable
           onPress={onClose}
@@ -454,17 +511,21 @@ function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => vo
         </Pressable>
       </View>
       <Text style={styles.noteText}>
-        Time: <Text style={styles.noteBold}>{form.duration || '—'} min</Text> ·
-        The AI uses the <Text style={styles.noteBold}>new price</Text> as soon as
-        you save.
+        {t('svc.note_time')}
+        <Text style={styles.noteBold}>
+          {form.isKirana ? form.unit.trim() || '—' : `${form.duration || '—'} min`}
+        </Text>
+        {t('svc.note_new_a')}
+        <Text style={styles.noteBold}>{t('svc.note_new_b')}</Text>
+        {t('svc.note_new_c')}
       </Text>
       <Text style={styles.noteText}>
-        <Text style={styles.noteBold}>Existing bookings keep their price</Text> —
-        the new price applies to new bookings
+        <Text style={styles.noteBold}>{t('svc.note_existing_b')}</Text>
+        {t('svc.note_existing_c')}
       </Text>
       {form.valid ? (
         <Text style={styles.aiSay}>
-          AI will now say:{' '}
+          {t('svc.ai_say')}{' '}
           <Text style={styles.noteBold}>
             {form.name.trim()} ₹{Math.round(form.priceNum)}
           </Text>
@@ -472,28 +533,36 @@ function ServiceEditor({ item, onClose }: { item: ServiceItem; onClose: () => vo
       ) : null}
 
       <ConfirmPopup
-        visible={confirmFree}
-        title="Sure?"
-        message="Make it free? The AI will tell customers “Free”."
+        visible={confirmKind !== null}
+        icon="pricetag-outline"
+        title={t('hf.sure')}
+        message={
+          confirmKind === 'free'
+            ? t('svc.free_q')
+            : t('svc.big_price_q', {
+                old: money(oldPrice),
+                new: money(Math.round(form.priceNum)),
+              })
+        }
         confirmLabel={t('common.confirm_yes')}
         cancelLabel={t('common.confirm_no')}
         onConfirm={() => {
-          setConfirmFree(false);
+          setConfirmKind(null);
           void save();
         }}
-        onCancel={() => setConfirmFree(false)}
+        onCancel={() => setConfirmKind(null)}
       />
     </View>
   );
 }
 
-function AddService() {
+function AddService({ bizType }: { bizType: string }) {
   const { t } = useI18n();
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
   const [open, setOpen] = useState(false);
-  const form = useServiceForm({ name: '', price: '', duration: '30' });
+  const form = useServiceForm({ name: '', price: '', duration: '', unit: '' }, bizType);
   const [addState, setAddState] = useState<FxButtonState>('idle');
   const lock = useRef(false);
 
@@ -507,11 +576,13 @@ function AddService() {
         body: {
           name: form.name.trim(),
           price_inr: Math.round(form.priceNum),
-          duration_min: Math.round(form.durationNum),
+          ...(form.isKirana
+            ? { unit_label: form.unit.trim() || null }
+            : { duration_min: Math.round(form.durationNum) }),
         },
       });
       setAddState('success');
-      showToast(`${form.name.trim()} added`, 'success');
+      showToast(t('svc.added_toast', { name: form.name.trim() }), 'success');
       void qc.invalidateQueries({ queryKey: ['services'] });
       void qc.invalidateQueries({ queryKey: ['home'] });
       setTimeout(() => {
@@ -519,7 +590,8 @@ function AddService() {
         setOpen(false);
         form.setName('');
         form.setPrice('');
-        form.setDuration('30');
+        form.setDuration('');
+        form.setUnit('');
       }, 900);
     } catch (e) {
       setAddState('idle');
@@ -534,25 +606,25 @@ function AddService() {
       <FxButton
         variant="tap"
         onPress={() => setOpen(true)}
-        accessibilityLabel="Add Service"
+        accessibilityLabel={t(form.isKirana ? 'svc.add_item' : 'svc.add')}
         style={styles.addRow}
       >
         <Ionicons name="add" size={17} color={colors.brandDeep} />
-        <Text style={styles.addText}>Add Service</Text>
+        <Text style={styles.addText}>{t(form.isKirana ? 'svc.add_item' : 'svc.add')}</Text>
       </FxButton>
     );
   }
 
   return (
     <View style={styles.addCard}>
-      <FormFields form={form} nameLabel="Service name" />
+      <FormFields form={form} nameLabel={t(form.isKirana ? 'svc.item_name' : 'svc.name')} />
       <View style={styles.edRow}>
         <FxButton
           variant="morph"
           state={addState}
           disabled={!form.valid}
           onPress={() => void add()}
-          accessibilityLabel="Add Service"
+          accessibilityLabel={t(form.isKirana ? 'svc.add_item' : 'svc.add')}
           outerStyle={styles.saveOuter}
           style={styles.primaryBtn}
           background={
@@ -564,18 +636,18 @@ function AddService() {
           busyContent={
             <>
               <ActivityIndicator size="small" color="#fff" />
-              <Text style={styles.primaryText}>Add Service</Text>
+              <Text style={styles.primaryText}>{t(form.isKirana ? 'svc.add_item' : 'svc.add')}</Text>
             </>
           }
           successContent={
             <>
               <Ionicons name="checkmark-circle" size={20} color="#15803D" />
-              <Text style={styles.successText}>Added</Text>
+              <Text style={styles.successText}>{t('svc.added')}</Text>
             </>
           }
         >
           <Ionicons name="add" size={18} color="#fff" />
-          <Text style={styles.primaryText}>Add Service</Text>
+          <Text style={styles.primaryText}>{t(form.isKirana ? 'svc.add_item' : 'svc.add')}</Text>
         </FxButton>
         <Pressable
           onPress={() => setOpen(false)}

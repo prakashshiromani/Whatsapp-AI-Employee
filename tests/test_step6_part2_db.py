@@ -116,25 +116,31 @@ async def _scenario_events():
     async with AsyncSessionLocal() as db:
         biz, cust, appt = await _seed(db)
         try:
+            # M7 Step 7: Sheet/Calendar sync seedha Google se
+            # hota hai, n8n sync route band — n8n par sirf
+            # owner_alert bacha hai. Google connection is seed
+            # me hai hi nahi, isliye Google row bhi nahi banti.
             made = await enqueue_n8n_booking_event(
                 db, appt.id, event="booking_created",
                 settings=_settings(), kick=False)
-            assert len(made) == 2  # owner_alert + sync
+            assert len(made) == 1  # sirf owner_alert
             # Dobara: dedupe, nayi row nahi.
             again = await enqueue_n8n_booking_event(
                 db, appt.id, event="booking_created",
                 settings=_settings(), kick=False)
             assert again == []
 
+            # Reschedule/cancel par n8n row nahi — wo Google
+            # mapping update karta hai (test_google_connect).
             made = await enqueue_n8n_booking_event(
                 db, appt.id, event="booking_rescheduled",
                 old_starts_at=appt.starts_at, settings=_settings(),
                 kick=False)
-            assert len(made) == 1  # sirf sync
+            assert made == []
             made = await enqueue_n8n_booking_event(
                 db, appt.id, event="booking_cancelled",
                 settings=_settings(), kick=False)
-            assert len(made) == 1
+            assert made == []
 
             rows = (
                 await db.execute(
@@ -143,44 +149,47 @@ async def _scenario_events():
                     .order_by(DeliveryQueue.id.asc())
                 )
             ).scalars().all()
-            assert len(rows) == 4
+            assert len(rows) == 1
             events = [(r.payload["event"], r.payload["route"])
                       for r in rows]
-            assert events == [
-                ("booking_created", "owner_alert"),
-                ("booking_created", "sync"),
-                ("booking_rescheduled", "sync"),
-                ("booking_cancelled", "sync"),
-            ]
+            assert events == [("booking_created", "owner_alert")]
             for r in rows:
-                # Faisla 25 Dec 2026: poora number sirf sync route
-                # ke sheet_row me; alert payload me kahin nahi.
-                if r.payload["route"] == "sync":
-                    assert r.payload["sheet_row"]["phone"] == cust.wa_id
-                    rest = {k: v for k, v in r.payload.items()
-                            if k != "sheet_row"}
-                    assert cust.wa_id not in str(rest)
-                else:
-                    assert cust.wa_id not in str(r.payload)
+                # Poora number alert payload me kahin nahi —
+                # sheet_row me bhi masked (Sheet ab Google se
+                # seedha sync hoti hai, n8n se nahi).
+                assert cust.wa_id not in str(r.payload)
                 assert r.payload["customer_phone_masked"].startswith(
+                    "***")
+                assert r.payload["sheet_row"]["phone"].startswith(
                     "***")
                 assert r.payload["sheet_row"]["booking_id"] == appt.id
                 assert r.payload["calendar"]["title"].startswith(
                     "Haircut")
-            assert "old_starts_at" in rows[2].payload
 
-            # Webhook band ho to row hi nahi banti.
-            off = _settings(n8n_webhook_url="",
-                            n8n_sync_webhook_url="",
-                            n8n_lead_webhook_url="")
-            assert await enqueue_n8n_booking_event(
-                db, appt.id, event="booking_created",
-                settings=off, kick=False) == []
+            # Webhook band ho to row hi nahi banti (nayi booking
+            # par jaancho — purani par dedupe bhi [] deta hai).
+            biz2, _c2, appt2 = await _seed(db)
+            try:
+                off = _settings(n8n_webhook_url="",
+                                n8n_sync_webhook_url="",
+                                n8n_lead_webhook_url="")
+                assert await enqueue_n8n_booking_event(
+                    db, appt2.id, event="booking_created",
+                    settings=off, kick=False) == []
+                rows2 = (
+                    await db.execute(
+                        select(DeliveryQueue).where(
+                            DeliveryQueue.appointment_id == appt2.id)
+                    )
+                ).scalars().all()
+                assert rows2 == []
+            finally:
+                await _cleanup(db, [biz2.id])
         finally:
             await _cleanup(db, [biz.id])
 
 
-def test_sync_retry_route_url_par_jata_hai():
+def test_owner_alert_retry_route_url_par_jata_hai():
     _run(_scenario_retry)
 
 
@@ -196,21 +205,28 @@ async def _scenario_retry():
     calls = []
 
     async def fake_post(url, payload, secret):
-        calls.append((url, payload["event"]))
-        return 500 if len(calls) == 1 else 200
+        calls.append((url, payload["event"],
+                      payload.get("appointment_id")))
+        return 500
 
     async with AsyncSessionLocal() as db:
         biz, _cust, appt = await _seed(db)
         try:
+            # Step 7 ke baad n8n par sirf owner_alert jata hai
+            # (sync route band); retry usi route ke URL par.
             await enqueue_n8n_booking_event(
-                db, appt.id, event="booking_cancelled",
+                db, appt.id, event="booking_created",
                 settings=_settings(), kick=False)
             counts = await process_queue(
                 db, now=datetime.now(timezone.utc),
                 settings=_settings(),
                 sender_for=lambda b: None, http_post=fake_post)
-            assert calls[0][0].endswith("/webhook/booking-sync")
-            assert calls[0][1] == "booking_cancelled"
+            # Queue me doosri pending rows bhi ho sakti hain —
+            # apni booking wala call pakdo.
+            mine = [c for c in calls if c[2] == appt.id]
+            assert len(mine) == 1
+            assert mine[0][0].endswith("/webhook/wa-booking")
+            assert mine[0][1] == "booking_created"
             row = (
                 await db.execute(
                     select(DeliveryQueue).where(
@@ -219,7 +235,7 @@ async def _scenario_retry():
             ).scalar_one()
             # 500 par retry pending, attempts badha — event gira nahi.
             assert row.status == "pending" and row.attempts == 1
-            assert counts.get("retry") == 1
+            assert counts.get("retry", 0) >= 1
         finally:
             await _cleanup(db, [biz.id])
 
@@ -298,15 +314,21 @@ async def _scenario_report():
         biz, cust, appt = await _seed(db, settings=settings)
         biz2, _c2, _a2 = await _seed(db)
         try:
+            # Rate-limit ke liye request lazmi hai (audit-fix);
+            # test apna alag IP deta hai taaki doosre tests ki
+            # ginati ispar na lage.
+            fake_request = SimpleNamespace(
+                client=SimpleNamespace(host="10.99.0.7"))
             # Bina token / galat token: generic 401.
             for bad in ("", "wa_rpt_galat"):
                 try:
-                    await daily_report(x_report_token=bad, db=db)
+                    await daily_report(
+                        fake_request, x_report_token=bad, db=db)
                     raise AssertionError("401 aana chahiye tha")
                 except HTTPException as exc:
                     assert exc.status_code == 401
             report = await daily_report(
-                x_report_token=token,
+                fake_request, x_report_token=token,
                 report_date=appt.starts_at.date(), db=db)
             assert report["business_id"] == biz.id
             assert report["bookings_today"] == 1

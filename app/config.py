@@ -150,6 +150,22 @@ class Settings(BaseSettings):
         "https://whatsapp-ai-employee.onrender.com/api/google/callback"
     )
     google_token_encryption_key: str = ""
+    # Audit-fix (28 Dec): seed owner password sirf env se — code me
+    # default credential kabhi nahi. Khaali = naya owner seed nahi
+    # banega (maujooda owner par reseed bina iske chalega).
+    seed_admin_password: str = ""
+    # X-Forwarded-For bharosa: kitne proxy hop hamare hain.
+    # -1 = auto (Render par 1, local par 0). 0 = XFF kabhi mat
+    # mano (direct connection). Render ek hop jodta hai, isliye
+    # asal client XFF ka aakhri entry hai — pehla entry client
+    # khud bhej sakta hai (spoof), use kabhi mat lo.
+    trusted_proxy_hops: int = -1
+    # Webhook hifazat: body cap + HMAC-fail flood cap.
+    webhook_max_body_bytes: int = 262144
+    webhook_hmac_fail_limit_per_minute: int = 60
+    # Pending offer/order/context ki umar seema (ghante). Isse
+    # purana pending "haan" par resume nahi hoga.
+    pending_state_ttl_hours: float = 24.0
     n8n_webhook_secret: str = ""
 
     @field_validator("database_url", mode="before")
@@ -158,6 +174,18 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return _normalize_database_url(value)
         return value
+
+    @field_validator("trusted_proxy_hops", mode="before")
+    @classmethod
+    def _trusted_hops_safe(cls, value: object) -> object:
+        try:
+            hops = int(value)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            hops = -1
+        if hops < 0:
+            # Auto: Render proxy ke peeche 1 hop, warna 0.
+            return 1 if os.environ.get("RENDER") else 0
+        return min(hops, 5)
 
     @field_validator("wa_flow_mode", mode="before")
     @classmethod

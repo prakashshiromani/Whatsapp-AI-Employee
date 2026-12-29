@@ -38,6 +38,12 @@ class Business(Base):
     type: Mapped[str] = mapped_column(Text, nullable=False, server_default="salon")
     timezone: Mapped[str] = mapped_column(Text, nullable=False, server_default="Asia/Kolkata")
     wa_phone_number_id: Mapped[str | None] = mapped_column(Text, unique=True)
+    # Audit-fix (28 Dec): naya Number ID claim bina ownership proof
+    # ke live nahi hota. Claim yahan pending rehta hai; approval/
+    # proof ke baad hi wa_phone_number_id me jayega (faisla baki:
+    # approval ka raasta). Maujooda connected business untouched.
+    wa_pending_phone_number_id: Mapped[str | None] = mapped_column(Text)
+    wa_claim_status: Mapped[str | None] = mapped_column(Text)
     # Q59: business logo DB me rehta hai (Render disk redeploy par saaf
     # ho jata hai); 1 MB cap route par hai.
     logo_data: Mapped[bytes | None] = mapped_column(LargeBinary)
@@ -61,6 +67,10 @@ class Business(Base):
         CheckConstraint(
             "onboarding_status IN ('pending','type_chosen','price_list_uploaded','draft_confirmed','completed')",
             name="ck_businesses_onboarding_status",
+        ),
+        CheckConstraint(
+            "wa_claim_status IS NULL OR wa_claim_status IN ('pending_approval','approved','rejected')",
+            name="ck_businesses_wa_claim_status",
         ),
     )
 
@@ -87,6 +97,13 @@ class AdminUser(Base):
     )
 
     __table_args__ = (
+        # Audit-fix: username case-insensitive unique DB par bhi —
+        # "Owner2"/"owner2" dono ban hi nahi sakte (login 500 band).
+        Index(
+            "uq_admin_users_username_lower",
+            func.lower(column("username")),
+            unique=True,
+        ),
         CheckConstraint("role IN ('owner','staff')", name="ck_admin_users_role"),
         CheckConstraint(
             "ui_language IN ('hinglish','english','hindi')",
@@ -163,7 +180,7 @@ class Message(Base):
     __table_args__ = (
         CheckConstraint("direction IN ('in','out')", name="ck_messages_direction"),
         CheckConstraint(
-            "status IN ('sent','delivered','read','failed')",
+            "status IN ('sent','delivered','read','failed','superseded','resent')",
             name="ck_messages_status",
         ),
         Index("idx_messages_conversation", "conversation_id", text("created_at DESC")),
@@ -345,8 +362,14 @@ class Service(Base):
     )
 
     __table_args__ = (
-        CheckConstraint("duration_min IS NULL OR duration_min > 0", name="ck_services_duration"),
-        CheckConstraint("price_inr >= 0", name="ck_services_price"),
+        CheckConstraint(
+            "duration_min IS NULL OR (duration_min > 0 AND duration_min <= 1440)",
+            name="ck_services_duration",
+        ),
+        CheckConstraint(
+            "price_inr >= 0 AND price_inr <= 10000000",
+            name="ck_services_price",
+        ),
         CheckConstraint(
             "offer_price_inr IS NULL OR (offer_price_inr >= 0 AND offer_price_inr < price_inr)",
             name="ck_services_offer_price",
@@ -805,6 +828,11 @@ class EvalRun(Base):
     __tablename__ = "eval_runs"
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # Audit-fix: eval result business-scoped — doosre business ko
+    # pehle ka eval nahi dikhega. Purani rows NULL (platform run).
+    business_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE")
+    )
     run_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

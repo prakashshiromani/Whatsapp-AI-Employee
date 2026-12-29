@@ -150,7 +150,7 @@ def test_google_payload_db_fail_settings_not_stopped():
     payload = asyncio.run(
         google_settings_payload(db, 1, settings=_settings()))
     assert payload["connected"] is False
-    assert payload["status"] == "not_connected"
+    assert payload["status"] == "unavailable"
     assert payload["unavailable"] is True
     assert db.rolled_back is True
 
@@ -162,7 +162,11 @@ def test_auth_url_has_scopes_and_offline():
     assert url.startswith("https://accounts.google.com/o/oauth2/v2/auth?")
     assert "access_type=offline" in url
     assert "prompt=consent" in url
-    assert "spreadsheets" in url
+    # Kam se kam scope: poori Drive ki spreadsheets nahi,
+    # sirf app ki banayi Sheet (drive.file) + calendar events.
+    assert "drive.file" in url
+    assert "auth%2Fspreadsheets" not in url
+    assert "auth/spreadsheets" not in url
     assert "calendar.events" in url
     assert "state=STATE123" in url
     assert "test-client-secret" not in url
@@ -247,15 +251,36 @@ async def _seed(s, tag, *, connected=True):
             "conn": conn.id if conn else None}
 
 
-def _mock_google(seen, *, fail=False, invalid_grant=False):
-    """Google ka nakli server: token, sheet, calendar sab yahin."""
+def _mock_google(seen, *, fail=False, invalid_grant=False,
+                 sheet_rows=None, sheet_header=None):
+    """Google ka nakli server: token, sheet, calendar sab yahin.
+
+    sheet_rows asal Sheet jaisa state hai (row 2 se aage ki rows);
+    ek hi list do calls me doge to dusri call ko pehli wali row
+    milegi — verify/find/PUT wala asal raasta chalega, duplicate
+    append chhupa nahi rahega. Row 1 ka header sheet_header list
+    me alag rehta hai (Sheet bante hi create_spreadsheet use
+    likhta hai); khaali list doge to bharkar milega.
+    """
+    import json
+    import re
+
     import httpx
+
+    if sheet_rows is None:
+        sheet_rows = []
+    if sheet_header is None:
+        sheet_header = []
 
     from app.services.google_connect import GoogleClient
 
     def handler(request):
         seen.append((request.method, str(request.url)))
-        path = request.url.path
+        # httpx path encoded rakhta hai (Bookings%21A2%3AA) —
+        # range pehchanne ke liye decode karo.
+        from urllib.parse import unquote
+
+        path = unquote(request.url.path)
         if fail:
             return httpx.Response(500, json={"error": {"status": "x"}})
         if "oauth2.googleapis.com" in str(request.url) or \
@@ -270,10 +295,46 @@ def _mock_google(seen, *, fail=False, invalid_grant=False):
         if request.method == "POST" and path.endswith("/spreadsheets"):
             return httpx.Response(200, json={"spreadsheetId": "sheet-new"})
         if ":append" in path:
+            body = json.loads(request.content or b"{}")
+            sheet_rows.append(list((body.get("values") or [[]])[0]))
+            row_no = len(sheet_rows) + 1
             return httpx.Response(200, json={
-                "updates": {"updatedRange": "Bookings!A2:I2"}})
+                "updates": {
+                    "updatedRange": f"Bookings!A{row_no}:I{row_no}"}})
         if "/values/" in path and request.method == "GET":
+            if "A2:A" in path:
+                return httpx.Response(200, json={
+                    "values": [[r[0]] for r in sheet_rows if r]})
+            m = re.search(r"!A(\d+)(:I\d+)?$", path)
+            if m:
+                row_no = int(m.group(1))
+                # Row 1 header hai, data rows (sheet_rows) se alag.
+                row = sheet_header if row_no == 1 else (
+                    sheet_rows[row_no - 2]
+                    if 0 <= row_no - 2 < len(sheet_rows) else [])
+                if row:
+                    if m.group(2):  # poori row maangi (jaise A1:I1)
+                        return httpx.Response(200, json={
+                            "values": [list(row)]})
+                    return httpx.Response(200, json={
+                        "values": [[row[0]]]})
             return httpx.Response(200, json={"values": []})
+        if "/values/" in path and request.method == "PUT":
+            m = re.search(r"!A(\d+):I\d+$", path)
+            body = json.loads(request.content or b"{}")
+            if m:
+                row_no = int(m.group(1))
+                values = list((body.get("values") or [[]])[0])
+                if row_no == 1:
+                    # Header row alag rakho: idx -1 par khaali
+                    # sheet_rows me assignment IndexError deta tha.
+                    sheet_header[:] = values
+                else:
+                    idx = row_no - 2
+                    while len(sheet_rows) <= idx:
+                        sheet_rows.append([])
+                    sheet_rows[idx] = values
+            return httpx.Response(200, json={})
         if "/values/" in path:
             return httpx.Response(200, json={})
         if "/events" in path and request.method == "POST":
@@ -303,9 +364,12 @@ def test_sync_upsert_no_duplicate_and_cancel_updates():
                 ids = await _seed(s, tag)
                 assert await queue_google_sync(s, ids["appt"])
                 seen = []
+                sheet_rows = []
                 counts = await process_google_syncs(
-                    s, settings=_settings(), client=_mock_google(seen))
+                    s, settings=_settings(),
+                    client=_mock_google(seen, sheet_rows=sheet_rows))
                 assert counts.get("synced") == 1, counts
+                assert len(sheet_rows) == 1
                 mapping = (await s.execute(select(GoogleBookingSync)
                     .where(GoogleBookingSync.appointment_id
                            == ids["appt"]))).scalar_one()
@@ -321,12 +385,16 @@ def test_sync_upsert_no_duplicate_and_cancel_updates():
                     s, ids["appt"], event="booking_cancelled")
                 seen2 = []
                 counts = await process_google_syncs(
-                    s, settings=_settings(), client=_mock_google(seen2))
+                    s, settings=_settings(),
+                    client=_mock_google(seen2, sheet_rows=sheet_rows))
                 assert counts.get("synced") == 1, counts
                 methods = [m for m, _u in seen2]
                 assert "DELETE" in methods  # calendar event hata
                 assert "PUT" in methods  # sheet row update, append nahi
                 assert not any(":append" in u for _m, u in seen2)
+                # Duplicate row nahi bani; wahi row cancelled hui.
+                assert len(sheet_rows) == 1
+                assert sheet_rows[0][7] == "cancelled"
                 await s.refresh(mapping)
                 assert mapping.sheet_status == "cancelled"
             await engine.dispose()
@@ -471,10 +539,17 @@ def test_complete_connect_creates_sheet_once():
                     settings=_settings())
                 payload = verify_oauth_state(state, settings=_settings())
                 seen = []
+                sheet_header = []
                 result = await complete_google_connect(
                     s, code="code-123", state_payload=payload,
-                    settings=_settings(), client=_mock_google(seen))
+                    settings=_settings(),
+                    client=_mock_google(seen,
+                                        sheet_header=sheet_header))
                 assert result["sheet_enabled"] is True
+                # Sheet bante hi row 1 par header likha gaya.
+                assert sheet_header == [
+                    "Booking ID", "Customer", "Phone", "Service",
+                    "Staff", "Date", "Time", "Status", "Price"]
                 assert result["email"] == "owner@gmail.com"
                 assert "refresh-test" not in str(result)
                 conn = (await s.execute(select(GoogleConnection).where(

@@ -47,8 +47,11 @@ import {
 import { ConfirmPopup } from '../../components/ConfirmPopup';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { HelpBotLogo } from '../../components/HelpBotLogo';
+import { useQueryClient } from '@tanstack/react-query';
+
 import { useToast } from '../../components/Toast';
-import { useI18n } from '../../i18n';
+import { registerHelpBotClear } from '../../helpBotState';
+import { friendlyError, useI18n } from '../../i18n';
 import { playSound } from '../../sound';
 import { colors, fonts, radius, shadow, touch, type } from '../../theme';
 
@@ -151,6 +154,7 @@ function TypingDots() {
 export function HelpBotScreen() {
   const { lang, t } = useI18n();
   const { showToast } = useToast();
+  const qc = useQueryClient();
   const [messages, setMessages] = useState<ChatMsg[]>(savedMessages);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -197,6 +201,22 @@ export function HelpBotScreen() {
     isMeteringEnabled: true,
   });
 
+  // Logout / dusra business login (audit Critical 2): session
+  // yahan se chat saaf karta hai taaki purani chat/draft dusre
+  // business ko kabhi na dikhe.
+  useEffect(() => {
+    registerHelpBotClear(() => {
+      savedMessages = [];
+      setMessages([]);
+      setFailed(null);
+      setPhoto(null);
+      setInput('');
+      setQaItems(null);
+      setQaOpen(false);
+    });
+    return () => registerHelpBotClear(null);
+  }, []);
+
   useEffect(() => {
     savedMessages = messages;
     const id = setTimeout(
@@ -218,13 +238,8 @@ export function HelpBotScreen() {
   );
 
   const errText = useCallback(
-    (e: unknown): string => {
-      // Asal wajah dikhao — backend ka message hu-bahu, net fail
-      // ho to wo bhi saaf. Jhootha "ho gaya" kabhi nahi.
-      if (e instanceof ApiError) return e.message;
-      return e instanceof Error ? e.message : t('common.something_wrong');
-    },
-    [t],
+    (e: unknown): string => friendlyError(e, t, lang),
+    [lang, t],
   );
 
   const patchMsg = useCallback((id: number, patch: Partial<ChatMsg>) => {
@@ -352,6 +367,14 @@ export function HelpBotScreen() {
         if (picked.canceled || !picked.assets?.length) return;
         const asset = picked.assets[0];
         const mime = asset.mimeType ?? 'image/jpeg';
+        if (!['image/jpeg', 'image/png', 'image/webp'].includes(mime)) {
+          showToast(t('audit.file_bad_type'), 'error');
+          return;
+        }
+        if (typeof asset.fileSize === 'number' && asset.fileSize > 10 * 1024 * 1024) {
+          showToast(t('audit.file_too_big'), 'error');
+          return;
+        }
         const ext =
           mime === 'image/png' ? 'png' : mime === 'image/webp' ? 'webp' : 'jpg';
         setPhoto({
@@ -359,6 +382,7 @@ export function HelpBotScreen() {
           name: asset.fileName ?? `help-photo.${ext}`,
           mimeType: mime,
           kind: 'photo',
+          size: asset.fileSize,
         });
       } catch (e) {
         showToast(errText(e), 'error');
@@ -394,6 +418,17 @@ export function HelpBotScreen() {
       });
       if (picked.canceled || !picked.assets?.length) return;
       const asset = picked.assets[0];
+      const isPdf =
+        asset.mimeType === 'application/pdf' ||
+        (asset.name ?? '').toLowerCase().endsWith('.pdf');
+      if (!isPdf) {
+        showToast(t('audit.file_bad_type'), 'error');
+        return;
+      }
+      if (typeof asset.size === 'number' && asset.size > 10 * 1024 * 1024) {
+        showToast(t('audit.file_too_big'), 'error');
+        return;
+      }
       setPhoto({
         uri: asset.uri,
         name: asset.name || 'document.pdf',
@@ -404,7 +439,7 @@ export function HelpBotScreen() {
     } catch (e) {
       showToast(errText(e), 'error');
     }
-  }, [errText, showToast]);
+  }, [errText, showToast, t]);
 
   const choosePdf = () => {
     setPhotoSheet(false);
@@ -528,7 +563,10 @@ export function HelpBotScreen() {
             ? Math.max(0.06, Math.min(1, Math.pow(10, db / 45)))
             : 0.06;
         setLevels((prev) => [...prev.slice(1), level]);
-        if (level > 0.32) {
+        if (Date.now() - recordStartedAt.current >= 60000) {
+          // Max 60 second — recording atki na rahe (audit medium).
+          void stopAndTranscribe();
+        } else if (level > 0.32) {
           heardSpeech.current = true;
           lastLoudAt.current = Date.now();
         } else if (
@@ -578,6 +616,17 @@ export function HelpBotScreen() {
     ]);
   };
 
+  // Change lagne/undo ke baad judi screens ka cache taaza —
+  // purani price/staff kahin na dikhe (audit medium).
+  const invalidateAfterChange = useCallback(() => {
+    for (const key of [
+      ['home'], ['bookings'], ['booking'], ['approvals'], ['leads'],
+      ['notifications'], ['more'],
+    ]) {
+      void qc.invalidateQueries({ queryKey: key });
+    }
+  }, [qc]);
+
   const confirmDraft = (msg: ChatMsg) => {
     if (!msg.draft || msg.draftState !== 'pending' || busyRef.current) return;
     const draftId = msg.draft.id;
@@ -599,6 +648,7 @@ export function HelpBotScreen() {
             text: (res.reply ?? '').trim() || t('help.confirmed'),
           },
         ]);
+        invalidateAfterChange();
         showToast(t('help.confirmed'), 'success');
       },
       () => patchMsg(msg.id, { draftState: 'pending' }),
@@ -633,6 +683,7 @@ export function HelpBotScreen() {
             text: (res.reply ?? '').trim() || t('help.undone'),
           },
         ]);
+        invalidateAfterChange();
         showToast(t('help.undone'), 'success');
       },
       () => patchMsg(msg.id, { draftState: 'confirmed' }),
@@ -697,6 +748,65 @@ export function HelpBotScreen() {
                   : String(change.new)}
               </Text>
             </View>
+          </View>
+        ))}
+        {(draft.removed_services ?? []).length ? (
+          <View style={styles.changeRow}>
+            <Text style={styles.changeLabel}>{t('audit.removed_services')}</Text>
+            <Text style={styles.changeNew}>
+              {(draft.removed_services ?? [])
+                .map((r) => (typeof r === 'string' ? r : (r.name ?? '—')))
+                .join(', ')}
+            </Text>
+          </View>
+        ) : null}
+        {Array.isArray(draft.profile_changes)
+          ? draft.profile_changes.map((change, i) => (
+              <View key={`p${i}`} style={styles.changeRow}>
+                <Text style={styles.changeLabel}>
+                  {t('audit.profile_changes')}: {change.label}
+                </Text>
+                <View style={styles.changeValues}>
+                  <Text style={styles.changeOld}>
+                    {change.old === null || change.old === undefined || change.old === ''
+                      ? '—'
+                      : String(change.old)}
+                  </Text>
+                  <Ionicons name="arrow-forward" size={15} color={colors.faint} />
+                  <Text style={styles.changeNew}>
+                    {change.new === null || change.new === undefined || change.new === ''
+                      ? '—'
+                      : String(change.new)}
+                  </Text>
+                </View>
+              </View>
+            ))
+          : draft.profile_changes
+            ? Object.entries(draft.profile_changes).map(([k, v]) => (
+                <View key={`p-${k}`} style={styles.changeRow}>
+                  <Text style={styles.changeLabel}>
+                    {t('audit.profile_changes')}: {k}
+                  </Text>
+                  <Text style={styles.changeNew}>{String(v ?? '—')}</Text>
+                </View>
+              ))
+            : null}
+        {draft.audience_change ? (
+          <View style={styles.changeRow}>
+            <Text style={styles.changeLabel}>{t('audit.audience_change')}</Text>
+            <Text style={styles.changeNew}>
+              {typeof draft.audience_change === 'string'
+                ? draft.audience_change
+                : `${String(draft.audience_change.old ?? '—')} → ${String(draft.audience_change.new ?? '—')}`}
+            </Text>
+          </View>
+        ) : null}
+        {(draft.faqs ?? []).map((faq, i) => (
+          <View key={`f${i}`} style={styles.changeRow}>
+            <Text style={styles.changeLabel}>{faq.q ?? faq.question ?? 'FAQ'}</Text>
+            <Text style={styles.changeNew}>
+              {t('audit.faq_answer')}: {faq.answer ?? faq.a ?? '—'}
+            </Text>
           </View>
         ))}
         {state === 'pending' || state === 'confirming' ? (
@@ -805,7 +915,7 @@ export function HelpBotScreen() {
           onPress={newChat}
           accessibilityRole="button"
           accessibilityLabel={t('help.new_chat')}
-          hitSlop={6}
+          hitSlop={10}
           style={({ pressed }) => [styles.headIconBtn, pressed && styles.pressed]}
         >
           <Ionicons name="refresh-outline" size={19} color={colors.brandDeep} />
@@ -954,7 +1064,7 @@ export function HelpBotScreen() {
             onPress={() => setFailed(null)}
             accessibilityRole="button"
             accessibilityLabel={t('common.close')}
-            hitSlop={8}
+            hitSlop={10}
           >
             <Ionicons name="close" size={18} color={colors.muted} />
           </Pressable>
@@ -999,7 +1109,7 @@ export function HelpBotScreen() {
             onPress={() => setPhoto(null)}
             accessibilityRole="button"
             accessibilityLabel={t('help.photo_remove')}
-            hitSlop={8}
+            hitSlop={10}
             style={styles.photoRemove}
           >
             <Ionicons name="close" size={18} color={colors.bad} />
@@ -1289,8 +1399,8 @@ const styles = StyleSheet.create({
   qaBtnText: { fontFamily: fonts.bodyBold, fontSize: type.small, color: colors.brandDeep },
   qaBtnTextOn: { color: '#fff' },
   headIconBtn: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 13,
     borderWidth: 1,
     borderColor: colors.line,
@@ -1493,7 +1603,7 @@ const styles = StyleSheet.create({
   },
   failText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.bad },
   retryBtn: {
-    minHeight: 38,
+    minHeight: 44,
     justifyContent: 'center',
     borderRadius: radius.sm,
     borderWidth: 1.5,
@@ -1532,9 +1642,9 @@ const styles = StyleSheet.create({
   photoMain: { flex: 1 },
   photoNote: { fontFamily: fonts.body, fontSize: type.caption, lineHeight: 17, color: colors.muted },
   photoRemove: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     backgroundColor: colors.badBg,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1570,17 +1680,17 @@ const styles = StyleSheet.create({
   },
   composerRecording: { borderColor: '#F5C6C6', backgroundColor: '#FFF9F9' },
   composerIconBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },
   composerBtnOff: { opacity: 0.35 },
   stopBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: colors.badSolid,
@@ -1637,9 +1747,9 @@ const styles = StyleSheet.create({
   },
   sendWrap: { borderRadius: 20 },
   sendBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 44,
+    height: 44,
+    borderRadius: 22,
     alignItems: 'center',
     justifyContent: 'center',
   },

@@ -7,9 +7,30 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { logCrash } from '../crashLog';
 import { colors, fonts } from '../theme';
+import { useI18n } from '../i18n';
 
 type Props = { children: ReactNode };
 type State = { crashed: boolean };
+
+function CrashScreen({ onRetry }: { onRetry: () => void }) {
+  const { t } = useI18n();
+  return (
+    <View style={styles.root}>
+      <View style={styles.card}>
+        <Text style={styles.title}>{t('audit.crash_title')}</Text>
+        <Text style={styles.sub}>{t('audit.crash_sub')}</Text>
+        <Pressable
+          onPress={onRetry}
+          accessibilityRole="button"
+          accessibilityLabel={t('audit.retry')}
+          style={({ pressed }) => [styles.btn, pressed && styles.btnPressed]}
+        >
+          <Text style={styles.btnText}>{t('audit.retry')}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
 
 export class ErrorBoundary extends Component<Props, State> {
   state: State = { crashed: false };
@@ -24,25 +45,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (!this.state.crashed) return this.props.children;
-    return (
-      <View style={styles.root}>
-        <View style={styles.card}>
-          <Text style={styles.title}>Kuch dikkat aa gayi</Text>
-          <Text style={styles.sub}>
-            App band nahi hua hai. Dobara try karo, phir bhi aaye to app
-            band karke phir kholo.
-          </Text>
-          <Pressable
-            onPress={() => this.setState({ crashed: false })}
-            accessibilityRole="button"
-            accessibilityLabel="Dobara try karo"
-            style={({ pressed }) => [styles.btn, pressed && styles.btnPressed]}
-          >
-            <Text style={styles.btnText}>Dobara try karo</Text>
-          </Pressable>
-        </View>
-      </View>
-    );
+    return <CrashScreen onRetry={() => this.setState({ crashed: false })} />;
   }
 }
 

@@ -6,8 +6,8 @@
 // Cancel / No-show), detail me Mark complete + reschedule +
 // Cancel/No-show. Undo banner web jaisa 15 minute wala.
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Linking,
   Modal,
@@ -32,7 +32,11 @@ import {
   ErrorCard,
   Ini,
   LoadingCard,
+  LoadMoreButton,
   money,
+  dateInTz,
+  todayInTz,
+  tzParts,
   PageTitle,
   ScreenScroll,
   SectionHead,
@@ -42,7 +46,8 @@ import { DateTimeField } from '../components/DateTimeField';
 import { FxButton, type FxButtonState } from '../components/FxButton';
 import { Gradient, GRADIENTS } from '../components/Gradient';
 import { useToast } from '../components/Toast';
-import { useI18n, type Lang } from '../i18n';
+import { categoryWords, useI18n, type Lang } from '../i18n';
+import { useSession } from '../auth/session';
 import { colors, fonts, radius } from '../theme';
 import { BookingRow } from './HomeScreen';
 
@@ -54,10 +59,20 @@ function isoOf(d: Date): string {
   return `${d.getFullYear()}-${m}-${day}`;
 }
 
-function isoDay(offset: number): string {
-  const d = new Date();
+function isoDay(offset: number, timeZone?: string | null): string {
+  // Aaj business timezone se (audit 30), phone timezone se nahi.
+  const today = todayInTz(timeZone);
+  const d = new Date(`${today}T12:00:00`);
   d.setDate(d.getDate() + offset);
   return isoOf(d);
+}
+// Booking ka samay picker me business wall-time jaisa dikhe:
+// local Date jiske fields timezone wale hain.
+function wallDate(iso: string, timeZone?: string | null): Date {
+  const p = tzParts(iso, timeZone);
+  if (!p) return new Date(iso);
+  const [y, m, d] = p.date.split('-').map(Number);
+  return new Date(y, (m ?? 1) - 1, d ?? 1, p.hour, p.minute);
 }
 
 /** "Monday, 28 December" — web heading ke neeche wali line jaisi. */
@@ -79,10 +94,24 @@ export function BookingsScreen({
   onOpenBooking: (booking: BookingItem) => void;
 }) {
   const { t, lang } = useI18n();
+  const { state } = useSession();
+  const biz = state.status === 'signedIn' ? state.business : null;
+  const tz = biz?.timezone;
+  const cat = categoryWords(biz?.business_type ?? biz?.type, lang);
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
-  const [sel, setSel] = useState(isoDay(0));
+  const [sel, setSel] = useState(() => isoDay(0, tz));
+  const selTouched = useRef(false);
+  // Business timezone der se aaye to aaj wala din usi se set ho,
+  // lekin owner ne din khud chuna ho to uska din na badle.
+  useEffect(() => {
+    if (!selTouched.current && tz) setSel(isoDay(0, tz));
+  }, [tz]);
+  const pickDay = (iso: string) => {
+    selTouched.current = true;
+    setSel(iso);
+  };
   const [calendarOpen, setCalendarOpen] = useState(false);
   const [menuFor, setMenuFor] = useState<BookingItem | null>(null);
   const [confirm, setConfirm] = useState<{
@@ -93,12 +122,16 @@ export function BookingsScreen({
   const [undoId, setUndoId] = useState<number | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
 
-  const q = useQuery({
+  const q = useInfiniteQuery({
     queryKey: queryKeys.bookings(sel),
-    queryFn: () => api.bookings(sel),
+    queryFn: ({ pageParam }) => api.bookings(sel, undefined, 50, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) =>
+      last.has_more ? last.offset + last.items.length : undefined,
   });
-  const items = q.data?.items ?? [];
-  const isToday = sel === isoDay(0);
+  const pages = q.data?.pages ?? [];
+  const items = pages.flatMap((pg) => pg.items ?? []);
+  const isToday = sel === isoDay(0, tz);
 
   const sections = useMemo(() => {
     if (!isToday) return [{ key: 'all', title: '', items }];
@@ -125,10 +158,10 @@ export function BookingsScreen({
 
   const chips = Array.from({ length: 7 }, (_, i) => i);
   const dayCounts = new Map(
-    (q.data?.day_counts ?? []).map((d) => [d.date, d.count]),
+    (pages[0]?.day_counts ?? []).map((d) => [d.date, d.count]),
   );
-  const total = q.data?.total ?? items.length;
-  const countWord = total === 1 ? t('app.booking_word') : t('app.bookings_word');
+  const total = pages[0]?.total ?? items.length;
+  const countWord = total === 1 ? cat.one : cat.list;
 
   async function doDone(b: BookingItem) {
     if (doneStates[b.id] === 'busy' || doneStates[b.id] === 'success') return;
@@ -146,7 +179,10 @@ export function BookingsScreen({
     refreshAfterAction(qc);
   }
 
+  const statusBusy = useRef(false);
   async function doStatus(b: BookingItem, status: 'cancelled' | 'no_show') {
+    if (statusBusy.current || b.status !== 'confirmed') return;
+    statusBusy.current = true;
     try {
       await api.bookingStatus(b.id, status);
       showToast(
@@ -155,6 +191,8 @@ export function BookingsScreen({
       );
     } catch (e) {
       showToast(actionError(e), 'error');
+    } finally {
+      statusBusy.current = false;
     }
     refreshAfterAction(qc);
   }
@@ -175,9 +213,9 @@ export function BookingsScreen({
   }
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle
-        title={t('nav.bookings')}
+        title={cat.list}
         sub={
           q.data
             ? `${dayLabel(sel, lang)} · ${total} ${countWord}`
@@ -186,7 +224,7 @@ export function BookingsScreen({
       />
       <View style={styles.strip}>
         {chips.map((offset) => {
-          const day = isoDay(offset);
+          const day = isoDay(offset, tz);
           const d = new Date(`${day}T12:00:00`);
           const active = day === sel;
           const chip = (
@@ -205,11 +243,11 @@ export function BookingsScreen({
             <Pressable
               key={day}
               style={styles.chipPress}
-              onPress={() => setSel(day)}
+              onPress={() => pickDay(day)}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
               accessibilityLabel={
-                count > 0 ? `${day}, ${count} ${t('app.bookings_word')}` : day
+                count > 0 ? `${day}, ${count} ${cat.list}` : day
               }
             >
               <View style={styles.chipWrap}>
@@ -270,8 +308,8 @@ export function BookingsScreen({
       {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
       {q.data && items.length === 0 ? (
         <EmptyCard
-          big={t('bookings.empty_big', { singular: t('app.booking_word') })}
-          sub={t('bookings.empty_sub', { singular: t('app.booking_word') })}
+          big={t('bookings.empty_big', { singular: cat.one })}
+          sub={t('bookings.empty_sub', { singular: cat.one })}
         />
       ) : null}
       {sections.map((sec) => (
@@ -294,11 +332,17 @@ export function BookingsScreen({
                 onDone={() => void doDone(b)}
                 doneState={doneStates[b.id] ?? 'idle'}
                 onMenu={() => setMenuFor(b)}
+                timeZone={tz}
               />
             ))}
           </View>
         </View>
       ))}
+      <LoadMoreButton
+        hasMore={!!q.hasNextPage}
+        busy={q.isFetchingNextPage}
+        onPress={() => void q.fetchNextPage()}
+      />
       <CancelNote text={t('bookings.cancel_note')} />
 
       <CalendarModal
@@ -306,12 +350,12 @@ export function BookingsScreen({
         selected={sel}
         onClose={() => setCalendarOpen(false)}
         onPick={(iso) => {
-          setSel(iso);
+          pickDay(iso);
           setCalendarOpen(false);
         }}
       />
       <ActionSheet
-        visible={menuFor !== null}
+        visible={menuFor !== null && menuFor.status === 'confirmed'}
         title={menuFor ? displayName(menuFor.customer_name) : ''}
         cancelLabel={t('common.close')}
         onClose={() => setMenuFor(null)}
@@ -343,8 +387,8 @@ export function BookingsScreen({
         visible={confirm !== null}
         title={
           confirm?.kind === 'cancel'
-            ? t('bookings.confirm_cancel_q', { singular: t('app.booking_word') })
-            : t('bookings.confirm_noshow_q', { singular: t('app.booking_word') })
+            ? t('bookings.confirm_cancel_q', { singular: cat.one })
+            : t('bookings.confirm_noshow_q', { singular: cat.one })
         }
         cancelLabel={t('bookings.confirm_keep_btn')}
         onClose={() => setConfirm(null)}
@@ -416,7 +460,7 @@ function CalendarModal({
     lang === 'hindi' ? 'hi-IN' : 'en-IN',
     { month: 'long', year: 'numeric' },
   );
-  const todayIso = isoDay(0);
+  const todayIso = todayInTz();
   const move = (delta: number) => {
     const d = new Date(view.y, view.m + delta, 1);
     setView({ y: d.getFullYear(), m: d.getMonth() });
@@ -429,7 +473,7 @@ function CalendarModal({
             <Pressable
               onPress={() => move(-1)}
               accessibilityRole="button"
-              accessibilityLabel="Previous month"
+              accessibilityLabel={t('audit.prev_month')}
               style={styles.calNav}
             >
               <Ionicons name="chevron-back" size={22} color={colors.brandDeep} />
@@ -438,7 +482,7 @@ function CalendarModal({
             <Pressable
               onPress={() => move(1)}
               accessibilityRole="button"
-              accessibilityLabel="Next month"
+              accessibilityLabel={t('audit.next_month')}
               style={styles.calNav}
             >
               <Ionicons name="chevron-forward" size={22} color={colors.brandDeep} />
@@ -504,7 +548,11 @@ function CalendarModal({
 }
 
 export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const { state } = useSession();
+  const biz = state.status === 'signedIn' ? state.business : null;
+  const tz = biz?.timezone;
+  const cat = categoryWords(biz?.business_type ?? biz?.type, lang);
   const qc = useQueryClient();
   const { showToast } = useToast();
   const actionError = useActionError();
@@ -519,7 +567,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
     queryFn: () => api.booking(bookingId),
   });
   const b = q.data;
-  const phone = b?.customer_phone.replace(/[^\d]/g, '') ?? '';
+  const phone = (b?.customer_phone ?? '').replace(/[^\d]/g, '');
   const canAct = b?.status === 'confirmed';
 
   async function doComplete() {
@@ -537,19 +585,24 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
     refreshAfterAction(qc);
   }
 
+  const detailBusy = useRef(false);
   async function doUndo() {
-    if (!b) return;
+    if (!b || detailBusy.current) return;
+    detailBusy.current = true;
     try {
       await api.bookingUndoComplete(b.id);
       showToast(t('app.booking_undo'), 'pop');
     } catch (e) {
       showToast(actionError(e), 'error');
+    } finally {
+      detailBusy.current = false;
     }
     refreshAfterAction(qc);
   }
 
   async function doStatus(status: 'cancelled' | 'no_show') {
-    if (!b) return;
+    if (!b || detailBusy.current || b.status !== 'confirmed') return;
+    detailBusy.current = true;
     try {
       await api.bookingStatus(b.id, status);
       showToast(
@@ -558,15 +611,17 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
       );
     } catch (e) {
       showToast(actionError(e), 'error');
+    } finally {
+      detailBusy.current = false;
     }
     refreshAfterAction(qc);
   }
 
   async function doReschedule() {
-    if (!b || rsState !== 'idle') return;
+    if (!b || rsState !== 'idle' || b.status !== 'confirmed') return;
     // Picker se chuna din/samaj; na chuna ho to booking wala hi
     // din/samaj (noop backend khud bata dega).
-    const cur = new Date(b.starts_at);
+    const cur = wallDate(b.starts_at, tz);
     const date = isoOf(newDate ?? cur);
     const at = newTime ?? cur;
     const time = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
@@ -587,7 +642,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
   }
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       {!b && q.isPending ? <LoadingCard /> : null}
       {!b && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
       {b ? (
@@ -597,24 +652,24 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
             <View style={styles.detailWho}>
               <Text style={styles.detailName}>{displayName(b.customer_name)}</Text>
               <Text style={styles.detailSub}>
-                {new Date(b.starts_at).toLocaleDateString('en-IN', {
-                  weekday: 'short',
-                  day: 'numeric',
-                  month: 'short',
-                })}{' '}
-                · {timeParts(b.starts_at).hm} {timeParts(b.starts_at).ampm} ·{' '}
+                {dateInTz(b.starts_at, tz, lang === 'hindi' ? 'hi-IN' : 'en-IN')}{' '}
+                · {timeParts(b.starts_at, tz).hm} {timeParts(b.starts_at, tz).ampm} ·{' '}
                 {b.service_name}
               </Text>
             </View>
             <Badge
               kind={bookingBadgeKind(b.status)}
-              label={t(`bookings.status_${b.status}`)}
+              label={
+                ['confirmed', 'completed', 'cancelled', 'no_show'].includes(b.status)
+                  ? t(`bookings.status_${b.status}`)
+                  : t('audit.unknown')
+              }
             />
           </View>
           <View style={styles.rows}>
             <DetailRow label={t('bookings.appointment_id')} value={String(b.id)} />
             <DetailRow label={t('bookings.customer')} value={displayName(b.customer_name)} />
-            <DetailRow label={t('app.phone')} value={b.customer_phone} />
+            <DetailRow label={t('app.phone')} value={b.customer_phone ?? '—'} />
             <DetailRow label={t('bookings.service')} value={b.service_name} />
             <DetailRow label={t('bookings.staff')} value={b.staff_name ?? '—'} />
             <DetailRow
@@ -628,7 +683,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
             />
             {b.reminder && b.status === 'confirmed' ? (
               <DetailRow
-                label="Reminder"
+                label={t('audit.reminder')}
                 value={reminderText(b.reminder, t)}
                 last
               />
@@ -687,7 +742,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
                   <View style={styles.rsField}>
                     <DateTimeField
                       mode="date"
-                      value={newDate ?? new Date(b.starts_at)}
+                      value={newDate ?? wallDate(b.starts_at, tz)}
                       onChange={setNewDate}
                       label={t('bookings.new_day')}
                     />
@@ -695,7 +750,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
                   <View style={styles.rsField}>
                     <DateTimeField
                       mode="time"
-                      value={newTime ?? new Date(b.starts_at)}
+                      value={newTime ?? wallDate(b.starts_at, tz)}
                       onChange={setNewTime}
                       label={t('bookings.new_time')}
                     />
@@ -764,8 +819,8 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
             visible={confirm !== null}
             title={
               confirm === 'cancel'
-                ? t('bookings.confirm_cancel_q', { singular: t('app.booking_word') })
-                : t('bookings.confirm_noshow_q', { singular: t('app.booking_word') })
+                ? t('bookings.confirm_cancel_q', { singular: cat.one })
+                : t('bookings.confirm_noshow_q', { singular: cat.one })
             }
             cancelLabel={t('bookings.confirm_keep_btn')}
             onClose={() => setConfirm(null)}

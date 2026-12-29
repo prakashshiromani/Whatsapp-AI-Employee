@@ -153,7 +153,7 @@ def test_memory_default_off_owner_chalu_kare_tabhi_on():
     assert memory_enabled_from_settings("galat") is False
 
 
-def test_settings_memory_asal_checkbox_voice_photo_disabled():
+def test_settings_memory_asal_checkbox_voice_photo_asal_toggle():
     html = _read("app/templates/settings.html")
     # Memory: asal checkbox, hidden preserve-field gaya, disabled nahi.
     assert 'name="memory" value="1"' in html
@@ -164,15 +164,19 @@ def test_settings_memory_asal_checkbox_voice_photo_disabled():
     # Owner-only pattern reminder jaisa: staff ko badge.
     assert "is_owner" in html[max(0, at - 200):at]
     assert "ai.memory" in html[at:at + 400]
-    # Memory coming-soon se bahar hai — coming-soon head se pehle.
-    assert at < html.index("coming-soon-head")
-    # Voice/Photo abhi bhi disabled + hidden preserve-field ke saath.
+    # Coming-soon section gaya: koi jhootha disabled claim nahi.
+    assert "coming-soon-head" not in html
+    assert "set-row is-coming" not in html
+    # Voice/Photo bhi asal owner toggle hain (audit-fix):
+    # hidden preserve-field nahi, checkbox disabled nahi,
+    # ai.voice/ai.photo se bandha hai.
     for name in ("voice", "photo"):
-        assert f'<input type="hidden" name="{name}"' in html
-        vat = html.index(f'name="{name}"', html.index("coming-soon-head"))
-        # hidden ke baad wala checkbox disabled hai
-        seg = html[vat:vat + 400]
-        assert "disabled" in seg, name
+        assert f'<input type="hidden" name="{name}"' not in html
+        vat = html.index(f'name="{name}" value="1"')
+        tag = html[html.rindex("<input", 0, vat):html.index(">", vat)]
+        assert "disabled" not in tag, name
+        assert "is_owner" in html[max(0, vat - 200):vat], name
+        assert f"ai.{name}" in html[vat:vat + 400], name
     # Purana stale text gaya.
     i18n = _read("app/i18n.py")
     assert "Step 4 me judegi" not in i18n

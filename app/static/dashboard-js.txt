@@ -286,9 +286,11 @@
         if (form.hasAttribute('data-confirm') && form.dataset.confirmed !== '1') return;
         if (!window.fetch || !window.FormData) return; /* purana browser: normal submit */
         ev.preventDefault();
-        var buttons = form.querySelectorAll('button, input[type="submit"]');
-        buttons.forEach(function (b) { b.disabled = true; });
         var card = form.closest('[data-approval-card]') || form.closest('.card');
+        if (card && card.dataset.deciding === '1') return;
+        if (card) card.dataset.deciding = '1';
+        var buttons = (card || form).querySelectorAll('button, input[type="submit"]');
+        buttons.forEach(function (b) { b.disabled = true; b.setAttribute('aria-busy', 'true'); });
         var body;
         try { body = new FormData(form); } catch (e) { form.submit(); return; }
         fetch(form.action, {

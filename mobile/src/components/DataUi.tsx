@@ -22,11 +22,20 @@ export function ScreenScroll({
   children,
   refreshing,
   onRefresh,
+  query,
 }: {
   children: ReactNode;
   refreshing: boolean;
   onRefresh: () => void;
+  // Audit 15: cached data hai par taza fetch fail/purana ho to
+  // upar saaf banner — purana data current jaisa nahi dikhega.
+  query?: { isError: boolean; dataUpdatedAt: number; data?: unknown };
 }) {
+  const { t } = useI18n();
+  const stale =
+    !!query?.data &&
+    (query.isError ||
+      (query.dataUpdatedAt > 0 && Date.now() - query.dataUpdatedAt > 180_000));
   const { width } = useWindowDimensions();
   return (
     <ScrollView
@@ -49,6 +58,14 @@ export function ScreenScroll({
         />
       }
     >
+      {stale ? (
+        <View style={styles.staleBanner} accessibilityRole="alert">
+          <Ionicons name="cloud-offline-outline" size={18} color={colors.warn} />
+          <Text style={styles.staleText}>
+            {query?.isError ? t('audit.offline') : t('audit.stale')}
+          </Text>
+        </View>
+      ) : null}
       {children}
     </ScrollView>
   );
@@ -150,7 +167,7 @@ export function SectionHead({
           onPress={onRight}
           accessibilityRole="button"
           accessibilityLabel={right}
-          hitSlop={8}
+          hitSlop={10}
           style={({ pressed }) => [styles.secRightBtn, pressed && styles.secRightPressed]}
         >
           <Text style={styles.secRight}>{right}</Text>
@@ -171,8 +188,8 @@ const INI_COLORS: [string, string][] = [
   ['#FCE7F3', '#9D174D'],
 ];
 
-export const Ini = memo(function Ini({ name, size = 40 }: { name: string; size?: number }) {
-  const letter = (name.trim()[0] ?? '?').toUpperCase();
+export const Ini = memo(function Ini({ name, size = 40 }: { name?: string | null; size?: number }) {
+  const letter = ((name ?? '').trim()[0] ?? '?').toUpperCase();
   const idx = /[A-Z]/.test(letter) ? (letter.charCodeAt(0) - 65) % 5 : 0;
   const [bg, fg] = INI_COLORS[idx];
   return (
@@ -218,16 +235,90 @@ export function bookingBadgeKind(status: string): BadgeKind {
   return 'noshow';
 }
 
-export function money(n: number): string {
+export function money(n: number | null | undefined): string {
+  // Data na ho to jhootha ₹0/Free nahi — saaf dash (audit medium).
+  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
   return `₹${Math.round(n).toLocaleString('en-IN')}`;
 }
 
-export function timeParts(iso: string): { hm: string; ampm: string } {
+export function LoadMoreButton({
+  hasMore,
+  busy,
+  onPress,
+}: {
+  hasMore: boolean;
+  busy?: boolean;
+  onPress: () => void;
+}) {
+  const { t } = useI18n();
+  if (!hasMore) return null;
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={busy}
+      accessibilityRole="button"
+      accessibilityLabel={t('audit.load_more')}
+      accessibilityState={{ disabled: !!busy, busy: !!busy }}
+      style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
+    >
+      {busy ? <ActivityIndicator color={colors.brand} /> : null}
+      <Text style={styles.retryText}>
+        {busy ? t('audit.loading_more') : t('audit.load_more')}
+      </Text>
+    </Pressable>
+  );
+}
+
+// Business timezone helpers (audit 30) — phone timezone nahi.
+// Galat/na mile timezone par phone time fallback, crash kabhi nahi.
+export function tzParts(iso: string, timeZone?: string | null) {
   const d = new Date(iso);
-  let h = d.getHours();
-  const ampm = h >= 12 ? 'PM' : 'AM';
-  h = h % 12 || 12;
-  return { hm: `${h}:${String(d.getMinutes()).padStart(2, '0')}`, ampm };
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: timeZone || undefined,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      weekday: 'short',
+    }).formatToParts(d);
+    const get = (k: string) => parts.find((x) => x.type === k)?.value ?? '';
+    return {
+      date: `${get('year')}-${get('month')}-${get('day')}`,
+      hour: Number(get('hour')) % 24,
+      minute: Number(get('minute')),
+      weekday: get('weekday'),
+    };
+  } catch {
+    return {
+      date: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`,
+      hour: d.getHours(), minute: d.getMinutes(), weekday: '',
+    };
+  }
+}
+export function todayInTz(timeZone?: string | null): string {
+  return tzParts(new Date().toISOString(), timeZone)?.date ?? '';
+}
+export function dateInTz(iso: string, timeZone?: string | null, locale = 'en-IN'): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '—';
+  try {
+    return d.toLocaleDateString(locale, {
+      timeZone: timeZone || undefined, day: 'numeric', month: 'short', year: 'numeric',
+    });
+  } catch {
+    return d.toLocaleDateString(locale, { day: 'numeric', month: 'short', year: 'numeric' });
+  }
+}
+
+export function timeParts(
+  iso: string,
+  timeZone?: string | null,
+): { hm: string; ampm: string } {
+  const p = tzParts(iso, timeZone);
+  if (!p) return { hm: '—', ampm: '' };
+  const ampm = p.hour >= 12 ? 'PM' : 'AM';
+  const h = p.hour % 12 || 12;
+  return { hm: `${h}:${String(p.minute).padStart(2, '0')}`, ampm };
 }
 
 export function relTime(
@@ -235,7 +326,7 @@ export function relTime(
   t: (key: string, vars?: Record<string, string>) => string,
 ): string {
   const secs = Math.floor((Date.now() - new Date(iso).getTime()) / 1000);
-  if (secs < 60) return t('common.just_now');
+  if (!Number.isFinite(secs) || secs < 60) return t('common.just_now');
   const mins = Math.floor(secs / 60);
   if (mins < 60) return t('common.minutes_ago', { count: String(mins) });
   const hours = Math.floor(mins / 60);
@@ -349,4 +440,15 @@ const styles = StyleSheet.create({
   },
   badgeDot: { width: 6, height: 6, borderRadius: 3 },
   badgeText: { fontFamily: fonts.bodyBold, fontSize: type.badge, letterSpacing: 0.2 },
+  staleBanner: {
+    flexDirection: 'row', gap: 8, alignItems: 'center',
+    backgroundColor: colors.warnBg, borderWidth: 1, borderColor: colors.warn,
+    borderRadius: radius.md, paddingVertical: 10, paddingHorizontal: 12,
+  },
+  staleText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.warn, lineHeight: 19 },
+  loadMoreBtn: {
+    minHeight: 48, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center',
+    borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.lineStrong,
+    backgroundColor: colors.surface,
+  },
 });

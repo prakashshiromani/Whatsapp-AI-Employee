@@ -90,12 +90,25 @@ class _FakeEmbedder:
 
 
 class _FakeUpload:
+    """Asal UploadFile jaisa chunk-read: read(size) utne hi byte
+    deta hai, aakhir me khaali b'' (EOF) — audit-fix ke baad
+    upload code size dekar baar-baar padhta hai."""
+
     def __init__(self, filename: str, content: bytes):
         self.filename = filename
         self._content = content
+        self._pos = 0
+        self.read_sizes: list[int] = []
 
-    async def read(self) -> bytes:
-        return self._content
+    async def read(self, size: int = -1) -> bytes:
+        self.read_sizes.append(size)
+        if size is None or size < 0:
+            chunk = self._content[self._pos:]
+            self._pos = len(self._content)
+            return chunk
+        chunk = self._content[self._pos:self._pos + size]
+        self._pos += len(chunk)
+        return chunk
 
 
 def _make_session(monkeypatch):

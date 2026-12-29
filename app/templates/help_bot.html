@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
-{# Help Bot (Step 7) — owner bolkar/likhkar change karwaye ya sawaal
+{# Help Bot — owner bolkar/likhkar change karwaye ya sawaal
    poochhe. Bot seedha change nahi karta: draft card, Haan par hi
    confirm, galti par Undo. Photo par jhootha "photo padh lunga"
    claim nahi — caption me details ki honest line hai.
@@ -136,7 +136,7 @@
     'error': 'कुछ दिक्कत आई, फिर कोशिश करें।'
   }
 } %}
-{% set HB_LANG = lang if lang is defined and lang in HB_STR else 'english' %}
+{% set HB_LANG = lang if lang is defined and lang in HB_STR else 'hinglish' %}
 {% set S = HB_STR[HB_LANG] %}
 <style>
   .hb-card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; box-shadow: var(--shadow-card); }

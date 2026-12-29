@@ -40,8 +40,10 @@ nahi bola jata.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import logging
 import re
 from datetime import date, time
 from decimal import Decimal, InvalidOperation
@@ -102,6 +104,18 @@ _MAX_CLOSED = 100
 
 class BusinessPdfError(ValueError):
     """Saaf, owner ko dikhane layak galti (422 banegi)."""
+
+
+log = logging.getLogger(__name__)
+
+
+def _pick(lang: str, hinglish: str, english: str,
+          hindi: str = "") -> str:
+    if lang == "english":
+        return english
+    if lang == "hindi" and hindi:
+        return hindi
+    return hinglish
 
 
 # ---------------------------------------------------------------- helpers
@@ -230,7 +244,8 @@ def _empty_draft(biz_type: str) -> dict[str, Any]:
 # ---------------------------------------------------------------- normalize
 
 def normalize_draft(raw: Any, *, biz_type: str = "salon",
-                    strict: bool = False) -> dict[str, Any]:
+                    strict: bool = False,
+                    lang: str = "hinglish") -> dict[str, Any]:
     """LLM/client ke kacche draft ko pakke contract shape me badlo.
 
     strict=False (extraction): galat row warning ke saath girti hai,
@@ -239,7 +254,10 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
     apply kabhi nahi, pehle poora validate, phir likho.
     """
     if not isinstance(raw, dict):
-        raise BusinessPdfError("Draft sahi nahi hai. PDF dobara upload karo.")
+        raise BusinessPdfError(_pick(
+            lang, "Draft sahi nahi hai. PDF dobara upload karo.",
+            "The draft is not valid. Upload the PDF again.",
+            "ड्राफ्ट सही नहीं है। PDF दोबारा अपलोड करें।"))
     draft = _empty_draft(biz_type)
     warnings: list[str] = []
 
@@ -252,14 +270,27 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
     biz_raw = raw.get("business") if isinstance(raw.get("business"), dict) else {}
     btype = _norm_name(biz_raw.get("type")) or draft["business"]["type"]
     if btype not in BUSINESS_TYPES:
-        fail(f"Business type '{btype}' samajh nahi aaya, purana type rakha hai.")
+        fail(_pick(
+            lang,
+            f"Business type '{btype}' samajh nahi aaya, purana "
+            "type rakha hai.",
+            f"Business type '{btype}' was not understood; the "
+            "old type is kept.",
+            f"बिज़नेस प्रकार '{btype}' समझ नहीं आया, पुराना "
+            "प्रकार रखा है।"))
         btype = draft["business"]["type"]
     audience_raw = biz_raw.get("audience")
     audience = _norm_audience(audience_raw)
     if audience_raw not in (None, "") and not audience and \
             _norm_name(audience_raw) not in ("not set", "not set yet", "unset"):
-        fail("Audience (Men only / Women only / Both) saaf nahi mila, "
-             "confirm screen par chun lo.")
+        fail(_pick(
+            lang,
+            "Audience (Men only / Women only / Both) saaf nahi "
+            "mila, confirm screen par chun lo.",
+            "Audience (Men only / Women only / Both) was not "
+            "clear; choose it on the confirm screen.",
+            "ऑडियंस (Men only / Women only / Both) साफ़ नहीं "
+            "मिली, कन्फर्म स्क्रीन पर चुन लें।"))
     draft["business"] = {
         "name": _clean_str(biz_raw.get("name"), 120),
         "type": btype,
@@ -278,17 +309,42 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
             continue
         price = _parse_price(item.get("price", item.get("price_inr")))
         if price is None:
-            fail(f"'{name}' ka price sahi number nahi hai — confirm "
-                 "screen par sahi price likho ya row hatao.")
+            fail(_pick(
+                lang,
+                f"'{name}' ka price sahi number nahi hai — "
+                "confirm screen par sahi price likho ya row "
+                "hatao.",
+                f"'{name}' price is not a valid number — write "
+                "the correct price on the confirm screen or "
+                "remove the row.",
+                f"'{name}' का प्राइस सही नंबर नहीं है — कन्फर्म "
+                "स्क्रीन पर सही प्राइस लिखें या रो हटाएँ।"))
             continue
         key = _norm_name(name)
         if key in seen_services:
-            fail(f"'{name}' do baar aaya hai — ek hi rakho.")
+            fail(_pick(lang, f"'{name}' do baar aaya hai — ek hi rakho.",
+                       f"'{name}' appears twice — keep only one.",
+                       f"'{name}' दो बार आया है — एक ही रखें।"))
             continue
         seen_services.add(key)
+        if price <= 1:
+            warnings.append(_pick(
+                lang,
+                f"Chetaavni: '{name}' ka price sirf "
+                f"₹{int(price)} hai — galti se to nahi likha? "
+                "Confirm par yahi price customer ko dikhega.",
+                f"Warning: '{name}' price is only "
+                f"₹{int(price)} — is that a mistake? On confirm "
+                "customers will see exactly this price.",
+                f"चेतावनी: '{name}' का प्राइस सिर्फ़ "
+                f"₹{int(price)} है — गलती से तो नहीं लिखा? "
+                "कन्फर्म पर यही प्राइस ग्राहक को दिखेगा।"))
         duration = _parse_duration(item.get("duration_min", item.get("duration")))
         if item.get("duration_min") not in (None, "") and duration is None:
-            fail(f"'{name}' ka samay (duration) samajh nahi aaya.")
+            fail(_pick(lang,
+                       f"'{name}' ka samay (duration) samajh nahi aaya.",
+                       f"'{name}' duration was not understood.",
+                       f"'{name}' का समय समझ नहीं आया।"))
         row: dict[str, Any] = {
             "name": name, "price": _price_json(price),
             "duration_min": duration,
@@ -299,10 +355,17 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
         draft["services"].append(row)
     if btype == "kirana" and draft["services"] and not any(
             s.get("unit") for s in draft["services"]):
-        warnings.append(
-            "Kirana items ke unit (per kg / per pack) PDF me nahi mile — "
-            "confirm screen par unit likh sakte ho, warna item naam me "
-            "hi unit rakho (jaise 'Atta 10kg').")
+        warnings.append(_pick(
+            lang,
+            "Kirana items ke unit (per kg / per pack) PDF me "
+            "nahi mile — confirm screen par unit likh sakte ho, "
+            "warna item naam me hi unit rakho (jaise 'Atta 10kg').",
+            "Units (per kg / per pack) for kirana items were "
+            "not found in the PDF — write the unit on the "
+            "confirm screen, or keep it in the item name "
+            "(like 'Atta 10kg').",
+            "किराना आइटम के यूनिट (per kg / per pack) PDF में "
+            "नहीं मिले — कन्फर्म स्क्रीन पर यूनिट लिख सकते हैं।"))
 
     # --- staff
     seen_staff: set[str] = set()
@@ -314,7 +377,10 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
             continue
         key = _norm_name(name)
         if key in seen_staff:
-            fail(f"Staff '{name}' do baar aaya hai — ek hi rakho.")
+            fail(_pick(lang,
+                       f"Staff '{name}' do baar aaya hai — ek hi rakho.",
+                       f"Staff '{name}' appears twice — keep only one.",
+                       f"स्टाफ '{name}' दो बार आया है — एक ही रखें।"))
             continue
         seen_staff.add(key)
         services_raw = item.get("services") or []
@@ -328,16 +394,27 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
         start = _parse_time(item.get("start"))
         end = _parse_time(item.get("end"))
         if (item.get("start") or item.get("end")) and (not start or not end):
-            fail(f"'{name}' ka aane-jaane ka samay saaf nahi hai.")
+            fail(_pick(lang,
+                       f"'{name}' ka aane-jaane ka samay saaf nahi hai.",
+                       f"'{name}' start/end time is not clear.",
+                       f"'{name}' का आने-जाने का समय साफ़ नहीं है।"))
             start = end = None
         if start and end and end <= start:
-            fail(f"'{name}' ka jaane ka samay aane ke samay se pehle hai.")
+            fail(_pick(
+                lang,
+                f"'{name}' ka jaane ka samay aane ke samay se pehle hai.",
+                f"'{name}' end time is before the start time.",
+                f"'{name}' का जाने का समय आने के समय से पहले है।"))
             start = end = None
         break_start = _parse_time(item.get("break_start"))
         break_end = _parse_time(item.get("break_end"))
         if (item.get("break_start") or item.get("break_end")) and \
                 (not break_start or not break_end or break_end <= break_start):
-            fail(f"'{name}' ka break samay saaf nahi hai, break hata diya.")
+            fail(_pick(
+                lang,
+                f"'{name}' ka break samay saaf nahi hai, break hata diya.",
+                f"'{name}' break time is not clear; break removed.",
+                f"'{name}' का ब्रेक समय साफ़ नहीं है, ब्रेक हटा दिया।"))
             break_start = break_end = None
         draft["staff"].append({
             "name": name, "services": services,
@@ -380,8 +457,14 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
             continue
         open_t, close_t = _parse_time(open_raw), _parse_time(close_raw)
         if not open_t or not close_t or close_t <= open_t:
-            fail(f"{DAY_LABELS[day]} ka khulne-band hone ka samay "
-                 "saaf nahi hai, us din band rakha hai.")
+            fail(_pick(
+                lang,
+                f"{DAY_LABELS[day]} ka khulne-band hone ka samay "
+                "saaf nahi hai, us din band rakha hai.",
+                f"{DAY_LABELS[day]} opening/closing time is not "
+                "clear; that day is kept closed.",
+                f"{DAY_LABELS[day]} का खुलने-बंद होने का समय "
+                "साफ़ नहीं है, उस दिन बंद रखा है।"))
             draft["hours"][day] = None
             continue
         draft["hours"][day] = [open_t, close_t]
@@ -396,8 +479,14 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
         try:
             parsed = date.fromisoformat(str(date_raw or "").strip()[:10])
         except ValueError:
-            fail(f"Chhutti ki date '{date_raw}' sahi nahi hai "
-                 "(YYYY-MM-DD rakho).")
+            fail(_pick(
+                lang,
+                f"Chhutti ki date '{date_raw}' sahi nahi hai "
+                "(YYYY-MM-DD rakho).",
+                f"Holiday date '{date_raw}' is not valid "
+                "(use YYYY-MM-DD).",
+                f"छुट्टी की तारीख '{date_raw}' सही नहीं है "
+                "(YYYY-MM-DD रखें)।"))
             continue
         if parsed.isoformat() in seen_dates:
             continue
@@ -414,7 +503,12 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
         answer = " ".join(str(item.get("a") or item.get("answer") or "").split())[:2000]
         if not question or not answer:
             if question or answer:
-                fail("Ek sawal-jawab aadha hai — dono likho ya hatao.")
+                fail(_pick(
+                    lang,
+                    "Ek sawal-jawab aadha hai — dono likho ya hatao.",
+                    "One FAQ is incomplete — write both question "
+                    "and answer, or remove it.",
+                    "एक सवाल-जवाब आधा है — दोनों लिखें या हटाएँ।"))
             continue
         draft["faqs"].append({"q": question, "a": answer})
 
@@ -424,6 +518,20 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
         if text and text not in warnings:
             warnings.append(text)
     draft["warnings"] = warnings[:30]
+    # Help Bot ke iraada-markers (hours merge / explicit band
+    # din) normalize ke paar bachein, warna card aur confirm
+    # alag sach bolenge.
+    if isinstance(raw, dict):
+        for marker in ("_merge_missing_hours",
+                       "_hours_explicit_closed"):
+            if marker in raw:
+                draft[marker] = raw[marker]
+        raw_business = raw.get("business")
+        if isinstance(raw_business, dict) and \
+                raw_business.get("audience") is None:
+            # Audience di hi nahi gayi — purani setting bachi
+            # rahegi, explicit "" (Not set chuna) se alag hai.
+            draft["business"]["audience"] = None
     return draft
 
 
@@ -500,6 +608,7 @@ def parse_llm_json(text: str) -> dict[str, Any]:
 
 async def extract_business_draft(
     filename: str, raw: bytes, *, biz_type: str, llm: Any = None,
+    lang: str = "hinglish",
 ) -> dict[str, Any]:
     """PDF bytes -> draft dict (contract shape). DB write nahi.
 
@@ -518,23 +627,46 @@ async def extract_business_draft(
     if not (filename or "").lower().endswith(".pdf"):
         raise BusinessPdfError("Sirf PDF file chalegi.")
     try:
-        _safe_name, text = validate_and_extract_text(filename, raw)
+        # PDF extraction sync CPU kaam hai — threadpool me chalao,
+        # event loop (baaki requests) atke nahi.
+        _safe_name, text = await asyncio.to_thread(
+            validate_and_extract_text, filename, raw)
     except DocumentValidationError as exc:
-        raise BusinessPdfError(
-            "PDF padh nahi paya — file kharab hai ya usme likha text "
-            "nahi hai (photo wali PDF nahi chalegi).") from exc
+        raise BusinessPdfError(_pick(
+            lang,
+            "PDF padh nahi paya — file kharab hai ya usme likha "
+            "text nahi hai (photo wali PDF nahi chalegi).",
+            "Could not read the PDF — the file is damaged or "
+            "has no written text (a photo PDF will not work).",
+            "PDF पढ़ नहीं पाया — फ़ाइल खराब है या उसमें लिखा "
+            "टेक्स्ट नहीं है।")) from exc
 
     warnings: list[str] = []
     if has_prompt_injection(text):
-        warnings.append(
-            "PDF me kuch aisi line mili jo instruction jaisi lagi — "
-            "use data hi mana gaya hai, follow nahi kiya. Confirm "
-            "screen par sab dhyaan se check karo.")
+        warnings.append(_pick(
+            lang,
+            "PDF me kuch aisi line mili jo instruction jaisi "
+            "lagi — use data hi mana gaya hai, follow nahi "
+            "kiya. Confirm screen par sab dhyaan se check karo.",
+            "The PDF had a line that looked like an "
+            "instruction — it was treated as data only, not "
+            "followed. Check everything carefully on the "
+            "confirm screen.",
+            "PDF में कुछ ऐसी लाइन मिली जो निर्देश जैसी लगी — "
+            "उसे डेटा ही माना गया है, फ़ॉलो नहीं किया।"))
     truncated = len(text) > MAX_TEXT_CHARS
     if truncated:
-        warnings.append(
-            "PDF bahut lamba hai, pehla hissa hi padha gaya hai. "
-            "Bachi details confirm screen par jod lo.")
+        warnings.append(_pick(
+            lang,
+            f"PDF bahut lamba hai, pehle {MAX_TEXT_CHARS} akshar "
+            "hi padhe gaye hain, baaki nahi padha gaya. Bachi "
+            "details confirm screen par jod lo.",
+            f"The PDF is very long; only the first "
+            f"{MAX_TEXT_CHARS} characters were read, the rest "
+            "was not read. Add the remaining details on the "
+            "confirm screen.",
+            f"PDF बहुत लंबा है, पहले {MAX_TEXT_CHARS} अक्षर ही "
+            "पढ़े गए हैं, बाकी नहीं पढ़ा गया।"))
         text = text[:MAX_TEXT_CHARS]
 
     if llm is None:
@@ -554,7 +686,7 @@ async def extract_business_draft(
             tools=None,
         )
         draft = normalize_draft(parse_llm_json(response.text),
-                                biz_type=biz_type)
+                                biz_type=biz_type, lang=lang)
     except BusinessPdfError:
         raise
     except Exception:
@@ -569,16 +701,28 @@ async def extract_business_draft(
              "duration_min": row.duration_min}
             for row in parse_price_rows(text) if row.price_inr >= 0
         ]
-        draft["warnings"] = [
-            "AI abhi PDF poora nahi padh paya — sirf price list mili "
-            "hai. Staff, timing aur sawal-jawab confirm screen par "
-            "jod lo, ya thodi der baad dobara upload karo."]
+        draft["warnings"] = [_pick(
+            lang,
+            "AI abhi PDF poora nahi padh paya — sirf price list "
+            "mili hai. Staff, timing aur sawal-jawab confirm "
+            "screen par jod lo, ya thodi der baad dobara upload "
+            "karo.",
+            "AI could not read the full PDF right now — only "
+            "the price list was found. Add staff, timing and "
+            "FAQs on the confirm screen, or upload again later.",
+            "AI अभी PDF पूरा नहीं पढ़ पाया — सिर्फ़ प्राइस सूची "
+            "मिली है।")]
     draft["warnings"] = (warnings + draft["warnings"])[:30]
     if not (draft["services"] or draft["staff"] or draft["faqs"]
             or draft["business"]["name"]):
-        draft["warnings"].append(
+        draft["warnings"].append(_pick(
+            lang,
             "PDF me business details mili hi nahi. Template PDF "
-            "download karke wahi bhar kar upload karo.")
+            "download karke wahi bhar kar upload karo.",
+            "No business details were found in the PDF. "
+            "Download the template PDF, fill it and upload it.",
+            "PDF में बिज़नेस जानकारी मिली ही नहीं। टेम्पलेट PDF "
+            "भरकर अपलोड करें।"))
     return draft
 
 
@@ -615,6 +759,7 @@ def _staff_working_hours(
 
 async def apply_business_draft(
     db: AsyncSession, biz: Business, admin_id: int, raw_draft: Any,
+    lang: str = "hinglish",
 ) -> dict[str, Any]:
     """Draft ek transaction me apply karo. Flush-only; commit caller.
 
@@ -624,7 +769,7 @@ async def apply_business_draft(
     — aadhi PDF se poora setup udna nahi chahiye.
     """
     draft = normalize_draft(raw_draft, biz_type=biz.type or "salon",
-                            strict=True)
+                            strict=True, lang=lang)
     warnings = list(draft["warnings"])
     summary: dict[str, Any] = {
         "services": 0, "staff": 0, "faqs": 0, "closed_dates": 0,
@@ -647,17 +792,39 @@ async def apply_business_draft(
     elif isinstance(raw_draft, dict) and isinstance(
             raw_draft.get("business"), dict) and \
             raw_draft["business"].get("audience") == "":
-        # Confirm screen par "Not set yet" chuna gaya — unset sach hai.
+        # Sirf explicit "" (confirm screen par "Not set yet"
+        # khud chuna gaya) par unset hota hai. Audience di hi
+        # nahi gayi (None/missing, Help Bot/PDF) to purani
+        # setting chup-chaap nahi udegi.
         settings.pop("audience", None)
 
     # ---- hours (business) — staff sync neeche hota hai
     hours = draft["hours"]
     hours_given = any(hours[day] for day in DAY_KEYS)
     if hours_given:
-        biz.opening_hours = {
-            day: (list(hours[day]) if hours[day] else None)
-            for day in DAY_KEYS
-        }
+        if draft.get("_merge_missing_hours"):
+            # Help Bot lines: sirf diye din badlo, baaki din
+            # purane hours par rahein; explicit band din band.
+            explicit_closed = set(
+                draft.get("_hours_explicit_closed") or [])
+            merged: dict[str, Any] = {}
+            for day in DAY_KEYS:
+                if hours[day]:
+                    merged[day] = list(hours[day])
+                elif day in explicit_closed:
+                    merged[day] = None
+                else:
+                    merged[day] = (biz.opening_hours or {}).get(day)
+            biz.opening_hours = merged
+            hours = merged
+        else:
+            # Onboarding screen/LLM draft: null din band hi mana
+            # jayega — card par band din saaf dikhte hain, wahi
+            # yahan hota hai.
+            biz.opening_hours = {
+                day: (list(hours[day]) if hours[day] else None)
+                for day in DAY_KEYS
+            }
         summary["hours_set"] = True
 
     # ---- services: nayi list aaye to wahi price truth hai
@@ -687,9 +854,14 @@ async def apply_business_draft(
         await db.flush()
         summary["services"] = len(draft["services"])
     else:
-        warnings.append(
-            "Draft me services nahi hain — purani price list waisi "
-            "hi chalti rahegi.")
+        warnings.append(_pick(
+            lang,
+            "Draft me services nahi hain — purani price list "
+            "waisi hi chalti rahegi.",
+            "No services in the draft — the old price list "
+            "stays as it is.",
+            "ड्राफ्ट में सर्विस नहीं हैं — पुरानी प्राइस सूची "
+            "वैसी ही चलती रहेगी।"))
         for row in (await db.execute(
                 select(Service).where(
                     Service.business_id == biz.id,
@@ -729,9 +901,16 @@ async def apply_business_draft(
             for svc_name in member["services"]:
                 target = live_by_name.get(_norm_name(svc_name))
                 if target is None:
-                    warnings.append(
-                        f"'{member['name']}' ki service '{svc_name}' "
-                        "price list me nahi hai — mapping me nahi judi.")
+                    warnings.append(_pick(
+                        lang,
+                        f"'{member['name']}' ki service "
+                        f"'{svc_name}' price list me nahi hai — "
+                        "mapping me nahi judi.",
+                        f"'{member['name']}' service "
+                        f"'{svc_name}' is not in the price list "
+                        "— not added to the mapping.",
+                        f"'{member['name']}' की सर्विस "
+                        f"'{svc_name}' प्राइस सूची में नहीं है।"))
                 else:
                     wanted_ids.append(int(target.id))
             await db.execute(
@@ -833,6 +1012,7 @@ async def apply_business_draft(
 
 async def index_faq_document(
     db: AsyncSession, biz: Business, doc_id: int | None,
+    lang: str = "hinglish",
 ) -> str | None:
     """Commit ke baad FAQ vectors banao (bot yahin se jawab deta hai).
 
@@ -845,44 +1025,82 @@ async def index_faq_document(
     doc = await db.get(Document, int(doc_id))
     if doc is None or doc.business_id != biz.id or doc.kind != "faq":
         return None
-    if doc.status == "indexed" and doc.chunk_count:
-        return None
+    was_indexed = doc.status == "indexed" and bool(doc.chunk_count)
     try:
         from app.api.admin import get_doc_embedder, get_doc_qdrant
-        from app.rag.ingest import index_document_text
+        from app.rag.ingest import (
+            collection_name, delete_document_vectors,
+            index_document_text)
 
-        result = await index_document_text(
-            qdrant=get_doc_qdrant(), embedder=get_doc_embedder(),
-            business_id=biz.id, doc_id=doc.id, source=doc.filename,
-            version=doc.version, text=doc.content,
-        )
-        doc.chunk_count = result.chunk_count
-        doc.status = "indexed"
+        embedder = get_doc_embedder()
+        qdrant = get_doc_qdrant()
+        if not (doc.status == "indexed" and doc.chunk_count):
+            result = await index_document_text(
+                qdrant=qdrant, embedder=embedder,
+                business_id=biz.id, doc_id=doc.id,
+                source=doc.filename,
+                version=doc.version, text=doc.content,
+            )
+            doc.chunk_count = result.chunk_count
+            doc.status = "indexed"
         old_docs = (
             await db.execute(
                 select(Document).where(
                     Document.business_id == biz.id,
                     Document.kind == "faq",
-                    Document.status == "indexed",
-                    Document.id != doc.id)
+                    Document.id != doc.id,
+                    Document.status.in_(
+                        ("indexed", "superseded", "deleted",
+                         "failed", "pending_index")))
             )
         ).scalars().all()
+        stale_ids: list[int] = []
         for old in old_docs:
-            old.status = "superseded"
-            old.superseded_by = doc.id
+            if old.status == "indexed":
+                old.status = "superseded"
+                old.superseded_by = doc.id
+            if old.status in ("superseded", "deleted", "failed"):
+                stale_ids.append(int(old.id))
         await db.commit()
+        # Superseded FAQ ke vectors Qdrant se delete — warna bot
+        # purana jawab (purana price/discount) deta rahega.
+        # Delete fail ho to bhi retrieve ka DB status filter
+        # doosri deewar hai; yahan log saaf rahega.
+        col = collection_name(embedder.model_name, embedder.dim)
+        for stale_id in stale_ids:
+            try:
+                await asyncio.to_thread(
+                    delete_document_vectors, qdrant,
+                    col_name=col, business_id=biz.id,
+                    doc_id=stale_id)
+            except Exception:
+                log.exception(
+                    "superseded faq vectors delete fail "
+                    "biz=%s doc=%s", biz.id, stale_id)
         return None
     except Exception:
         await db.rollback()
+        if was_indexed:
+            # Pehle se indexed doc sirf purane vectors saaf
+            # karne aaya tha — safai fail ho to doc failed nahi.
+            log.exception(
+                "faq vector cleanup fail biz=%s doc=%s",
+                biz.id, doc_id)
+            return None
         doc = await db.get(Document, int(doc_id))
         if doc is not None:
             doc.status = "failed"
             doc.chunk_count = 0
             await db.commit()
-        return ("Sawal-jawab save ho gaye hain par AI ki yaad me "
-                "abhi nahi gaye — Documents page se FAQ dobara "
-                "upload karo.")
-
+        return _pick(
+            lang,
+            "Sawal-jawab save ho gaye hain par AI ki yaad me "
+            "abhi nahi gaye — Documents page se FAQ dobara "
+            "upload karo.",
+            "FAQs are saved but have not reached the AI memory "
+            "yet — upload the FAQ again from the Documents page.",
+            "सवाल-जवाब सेव हो गए हैं पर AI की याद में अभी नहीं "
+            "गए — Documents पेज से FAQ दोबारा अपलोड करें।")
 
 # ---------------------------------------------------------------- template PDF
 # reportlab requirements me nahi hai aur sirf iske liye nayi

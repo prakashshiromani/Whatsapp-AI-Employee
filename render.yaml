@@ -107,3 +107,40 @@ services:
         sync: false
       - key: GOOGLE_TOKEN_ENCRYPTION_KEY
         sync: false
+      # Audit-fix (28 Dec): config ke bache env naam — blueprint
+      # redeploy par feature chup-chaap band na ho. Value yahan
+      # kabhi nahi, sirf naam (sync: false = Render dashboard se).
+      - key: DELIVERY_SWEEP_SECONDS
+        sync: false
+      - key: N8N_SYNC_WEBHOOK_URL
+        sync: false
+      - key: N8N_LEAD_WEBHOOK_URL
+        sync: false
+      - key: OWNER_WHATSAPP_NUMBER
+        sync: false
+      - key: WA_OWNER_TEMPLATE_NAME
+        sync: false
+      - key: WA_OWNER_TEMPLATE_LANG
+        sync: false
+      - key: OWNER_REPORT_HOUR
+        sync: false
+      - key: WA_FLOW_ENABLED
+        sync: false
+      - key: WA_FLOW_ID
+        sync: false
+      - key: WA_FLOW_MODE
+        sync: false
+      - key: WA_FLOW_PRIVATE_KEY_PEM
+        sync: false
+      - key: SEED_ADMIN_PASSWORD
+        sync: false
+      # Render ek proxy hop jodta hai — XFF ka aakhri entry asal
+      # client hai (spoof wala pehla entry kabhi nahi).
+      - key: TRUSTED_PROXY_HOPS
+        value: "1"
+      - key: WEBHOOK_MAX_BODY_BYTES
+        sync: false
+      - key: WEBHOOK_HMAC_FAIL_LIMIT_PER_MINUTE
+        sync: false
+      - key: PENDING_STATE_TTL_HOURS
+        sync: false

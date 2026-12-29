@@ -140,7 +140,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
       // Tick wala success sirf tab, jab signup asal me safal ho jaye.
       // Safal hote hi session set ho jata hai — seedha app ke andar,
       // pehli baar Review setup khulta hai (App.tsx Shell).
-      await signUp(businessName, username, password, password2, () =>
+      await signUp(businessName.trim(), username.trim(), password, password2, () =>
         setDone(true),
       );
       setPassword('');
@@ -161,7 +161,8 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
             setError(e.message);
             break;
           case 'rate_limited':
-            setError(t('login.rate_limited').replace('{minutes}', '15'));
+            { const m = /\d+/.exec(e.message ?? '');
+              setError(m ? t('login.rate_limited').replace('{minutes}', m[0]) : t('audit.err_rate')); }
             break;
           case 'network_error':
             setError(t('login.network'));
@@ -197,7 +198,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
       accessibilityRole="button"
       accessibilityLabel={shown ? t('login.hide_password') : t('login.show_password')}
       accessibilityState={{ selected: shown }}
-      hitSlop={6}
+      hitSlop={10}
       style={styles.eyeBtn}
     >
       <Ionicons
@@ -240,7 +241,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
             disabled={busy}
             accessibilityRole="button"
             accessibilityLabel={t('signup.login_link')}
-            hitSlop={8}
+            hitSlop={10}
             style={({ pressed }) => [styles.backBtn, pressed && styles.backPressed]}
           >
             <Ionicons name="arrow-back" size={20} color={colors.brandDeep} />
@@ -508,7 +509,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
                 disabled={busy}
                 accessibilityRole="link"
                 accessibilityLabel={t('signup.login_link')}
-                hitSlop={6}
+                hitSlop={10}
               >
                 <Text style={styles.altLink}>{t('signup.login_link')}</Text>
               </Pressable>

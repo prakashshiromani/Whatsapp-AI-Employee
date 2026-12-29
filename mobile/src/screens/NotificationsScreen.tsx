@@ -6,7 +6,7 @@
 // hai (web data-notif-read jaisa).
 import { Ionicons } from '@expo/vector-icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { api, type NotificationItem } from '../api/client';
@@ -126,7 +126,11 @@ export function NotificationsScreen({
 
   const total = q.data?.pages[0]?.total ?? action.length + fresh.length + old.length;
 
+  const openingRef = useRef<number | null>(null);
   async function openItem(n: NotificationItem) {
+    if (openingRef.current === n.id) return;
+    openingRef.current = n.id;
+    try {
     if (n.unread) {
       try {
         await api.notificationRead(n.id);
@@ -136,6 +140,9 @@ export function NotificationsScreen({
       refreshAfterAction(qc);
     }
     onOpenLink(n.link);
+    } finally {
+      setTimeout(() => { openingRef.current = null; }, 600);
+    }
   }
 
   async function clearAll() {
@@ -152,7 +159,7 @@ export function NotificationsScreen({
   }
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <View style={styles.headRow}>
         <View style={styles.headMain}>
           <PageTitle title={t('notifications.title')} sub={t('notifications.sub')} />

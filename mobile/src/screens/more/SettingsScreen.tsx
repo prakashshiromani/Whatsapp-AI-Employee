@@ -27,7 +27,7 @@ import {
   View,
 } from 'react-native';
 
-import { apiRequest, apiUpload, appendFilePart, ApiError } from '../../api/client';
+import { api, apiRequest, apiUpload, appendFilePart } from '../../api/client';
 import { useSession } from '../../auth/session';
 import { AudienceChips } from '../../components/AudienceChips';
 import { BusinessLogo } from '../../components/BusinessLogo';
@@ -44,7 +44,7 @@ import { Badge, ErrorCard, FxSlide, Ini, LoadingCard, NoteLine, PageTitle } from
 import { FxButton, type FxButtonVariant, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
-import { LANGS, useI18n, type Lang } from '../../i18n';
+import { friendlyError, LANGS, translateIn, useI18n, type Lang } from '../../i18n';
 import { isSoundOn, playSound, previewSound, setSoundOn, setSoundVolume, type SoundName } from '../../sound';
 import { colors, fonts, radius } from '../../theme';
 
@@ -955,9 +955,9 @@ const EXTRA: Record<string, Record<Lang, string>> = {
   on: { hinglish: 'Chalu', english: 'On', hindi: 'चालू' },
   off: { hinglish: 'Band', english: 'Off', hindi: 'बंद' },
   morning_sub: {
-    hinglish: 'Dashboard kholne par subah ki report ka chime — din me ek baar. WhatsApp par report Step 6 me aayegi',
-    english: 'Morning report chime when the dashboard opens — once a day. The WhatsApp report comes in Step 6',
-    hindi: 'डैशबोर्ड खोलने पर सुबह की रिपोर्ट का चाइम — दिन में एक बार। WhatsApp रिपोर्ट Step 6 में आएगी',
+    hinglish: 'Subah 9 baje owner report aur lead alert — din me ek baar',
+    english: 'Owner report and lead alert at 9 AM — once a day',
+    hindi: 'सुबह 9 बजे मालिक रिपोर्ट और लीड अलर्ट — दिन में एक बार',
   },
   add_staff: { hinglish: 'Staff jodo', english: 'Add staff', hindi: 'स्टाफ़ जोड़ें' },
   username_ph: { hinglish: 'Username (3-32 akshar)', english: 'Username (3-32 characters)', hindi: 'यूज़रनेम (3-32 अक्षर)' },
@@ -977,9 +977,9 @@ const EXTRA: Record<string, Record<Lang, string>> = {
     hindi: '{username} का डैशबोर्ड एक्सेस हटा दें? इसके बाद यह लॉगिन नहीं कर पाएगा।',
   },
   data_note: {
-    hinglish: 'Customer ka data sirf tumhare business ke liye hai — doosre business ka data kabhi nahi dikhta. Demo data reset ka asal raasta abhi nahi bana hai, isliye yahan reset button nahi rakha. Reset Step 7 hardening ke saath aayega.',
-    english: "Customer data is only for your business — another business's data is never shown. There is no real demo-data reset path yet, so there is no reset button here. Reset will come with Step 7 hardening.",
-    hindi: 'ग्राहक का डेटा सिर्फ़ आपके बिज़नेस के लिए है — दूसरे बिज़नेस का डेटा कभी नहीं दिखता। डेमो डेटा रीसेट का असली रास्ता अभी नहीं बना है, इसलिए यहाँ रीसेट बटन नहीं रखा। रीसेट Step 7 हार्डनिंग के साथ आएगा।',
+    hinglish: 'Customer ka data sirf tumhare business ke liye hai — doosre business ka data kabhi nahi dikhta.',
+    english: "Customer data is only for your business — another business's data is never shown.",
+    hindi: 'ग्राहक का डेटा सिर्फ़ आपके बिज़नेस के लिए है — दूसरे बिज़नेस का डेटा कभी नहीं दिखता।',
   },
   back: { hinglish: 'Peeche', english: 'Back', hindi: 'पीछे' },
   owner_only: { hinglish: 'Sirf owner badal sakta hai', english: 'Only the owner can change this', hindi: 'सिर्फ़ मालिक बदल सकता है' },
@@ -1003,10 +1003,32 @@ const EXTRA: Record<string, Record<Lang, string>> = {
     english: 'When a customer sends a voice note, the AI replies by voice',
     hindi: 'ग्राहक आवाज़ भेजे तो AI आवाज़ में जवाब दे',
   },
+  hours_order: {
+    hinglish: 'Band hone ka time khulne ke time se baad rakho',
+    english: 'Closing time must be after opening time',
+    hindi: 'बंद होने का समय खुलने के समय से बाद रखें',
+  },
+  google_disconnect_confirm: {
+    hinglish: 'Google {service} disconnect karein? Iske baad Sheet/Calendar update nahi hoga.',
+    english: 'Disconnect Google {service}? Sheet/Calendar will stop updating after this.',
+    hindi: 'Google {service} डिस्कनेक्ट करें? इसके बाद Sheet/Calendar अपडेट नहीं होगा।',
+  },
+  holiday_remove_confirm: {
+    hinglish: '{label} ki chhutti hata dein? Us din booking phir khul jayegi.',
+    english: 'Remove the {label} holiday? Bookings will open that day again.',
+    hindi: '{label} की छुट्टी हटा दें? उस दिन बुकिंग फिर खुल जाएगी।',
+  },
+  holiday_name_ph: {
+    hinglish: 'Holiday ka naam (jaise Christmas)',
+    english: 'Holiday name (e.g. Christmas)',
+    hindi: 'छुट्टी का नाम (जैसे Christmas)',
+  },
+  minute_word: { hinglish: 'minute', english: 'minutes', hindi: 'मिनट' },
+  fail_word: { hinglish: 'fail', english: 'failed', hindi: 'फ़ेल' },
   photo_sub_honest: {
     hinglish: 'Customer photo bheje to AI photo ke saath likha text padhe — band karne par photo nahi liya jayega',
     english: 'When a customer sends a photo, the AI reads the text written with it — turn off to stop taking photos',
-    hindi: 'ग्राहक फ़ोटो भेजे तो AI पहचाने — यह फ़ीचर अभी चालू नहीं है, इसलिए स्विच नहीं है',
+    hindi: 'ग्राहक फ़ोटो भेजे तो AI फ़ोटो के साथ लिखा टेक्स्ट पढ़े — बंद करने पर फ़ोटो नहीं लिया जाएगा',
   },
 };
 
@@ -1171,9 +1193,9 @@ export function SettingsScreen({
     ai: true, reminder: true, memory: false, voice: false, photo: false,
     approval: true, lead: true, handoff: true, morning: true,
   });
-  const [discount, setDiscount] = useState(0);
-  const [minLead, setMinLead] = useState('0');
-  const [bufferMin, setBufferMin] = useState('0');
+  const [discount, setDiscount] = useState<number | null>(null);
+  const [minLead, setMinLead] = useState('');
+  const [bufferMin, setBufferMin] = useState('');
   const [newHoliday, setNewHoliday] = useState<Date | null>(null);
   const [newHolidayLabel, setNewHolidayLabel] = useState('');
   const [waChangeOpen, setWaChangeOpen] = useState(false);
@@ -1223,9 +1245,11 @@ export function SettingsScreen({
       handoff: bool(togglesSrc, 'handoff_alert') ?? true,
       morning: bool(togglesSrc, 'morning_report') ?? true,
     });
-    setDiscount(num(data, 'discount_limit', 'discount_limit_inr') ?? num(togglesSrc, 'discount_limit_inr', 'discount_limit') ?? 0);
-    setMinLead(String(num(bookingSrc, 'min_lead_minutes', 'booking_min_lead_minutes') ?? 0));
-    setBufferMin(String(num(bookingSrc, 'buffer_min', 'booking_buffer_min') ?? 0));
+    setDiscount(num(data, 'discount_limit', 'discount_limit_inr') ?? num(togglesSrc, 'discount_limit_inr', 'discount_limit'));
+    const lead0 = num(bookingSrc, 'min_lead_minutes', 'booking_min_lead_minutes');
+    const buf0 = num(bookingSrc, 'buffer_min', 'booking_buffer_min');
+    setMinLead(lead0 === null ? '' : String(lead0));
+    setBufferMin(buf0 === null ? '' : String(buf0));
     const vol = num(prefs, 'volume', 'sound_volume');
     if (vol !== null) setVolume(Math.min(100, Math.max(0, vol)));
     const mot = str(prefs, 'motion');
@@ -1264,7 +1288,7 @@ export function SettingsScreen({
         return true;
       } catch (e) {
         setBtnState((b) => ({ ...b, [key]: 'idle' }));
-        const msg = e instanceof ApiError && e.message && e.code === 'validation_error' ? e.message : actionError(e);
+        const msg = actionError(e);
         setErrors((prev) => ({ ...prev, [key]: msg }));
         void playSound('error');
         return false;
@@ -1379,30 +1403,48 @@ export function SettingsScreen({
     });
   };
   const disconnectGoogle = (service: 'sheet' | 'calendar') => {
-    void run(`google-off-${service}`, async () => {
-      await apiRequest('/settings/google/disconnect', {
-        method: 'POST',
-        body: { service },
-      });
+    setConfirm({
+      message: s('google_disconnect_confirm', {
+        service: s(service === 'sheet' ? 'settings.google_sheet' : 'settings.google_calendar'),
+      }),
+      danger: true,
+      run: async () => {
+        await run(`google-off-${service}`, async () => {
+          await apiRequest('/settings/google/disconnect', {
+            method: 'POST',
+            body: { service },
+          });
+        });
+      },
     });
   };
 
   // Auto-save (point 5/9): chip/toggle tap = turant POST, alag
   // Save button nahi. Fail ho to purani value wapas dikhegi.
+  const toggleSeq = useRef<Record<string, number>>({});
   const saveToggle = (field: string, key: keyof typeof tg, value: boolean) => {
     const prev = tg[key];
+    const seq = (toggleSeq.current[field] ?? 0) + 1;
+    toggleSeq.current[field] = seq;
     setTg((p) => ({ ...p, [key]: value }));
-    void run(`toggle-${field}`, async () => {
+    void run(`toggle-${field}-${seq}`, async () => {
       await apiRequest('/settings/toggles', { method: 'POST', body: { [field]: value } });
     }).then((ok) => {
-      if (!ok) setTg((p) => ({ ...p, [key]: prev }));
+      // Sirf sabse naya toggle fail ho tabhi revert — purane
+      // request ka fail naye toggle ko ulta nahi karega.
+      if (!ok && toggleSeq.current[field] === seq) {
+        setTg((p) => ({ ...p, [key]: prev }));
+      }
     });
   };
+  const chipSeq = useRef(0);
   const saveChip = (body: Record<string, string>, revert: () => void) => {
-    void run('profile', async () => {
+    const seq = chipSeq.current + 1;
+    chipSeq.current = seq;
+    void run(`profile-${seq}`, async () => {
       await apiRequest('/settings/profile', { method: 'POST', body });
     }).then((ok) => {
-      if (!ok) revert();
+      if (!ok && chipSeq.current === seq) revert();
     });
   };
   // Discount stepper / device prefs: har tap par POST na mare,
@@ -1462,14 +1504,14 @@ export function SettingsScreen({
   const waPartial = !waConnected && (waStateRaw === 'partial' || !!str(whatsapp, 'number_masked', 'masked_number', 'phone_number_id_masked'));
   const waMasked = str(whatsapp, 'number_masked', 'masked_number', 'phone_number_id_masked', 'number');
   const waWindowOpen = bool(whatsapp, 'window_open', 'is_window_open');
-  const failedJobs = num(whatsapp, 'failed_jobs', 'failed_messages') ?? num(data, 'failed_jobs') ?? 0;
+  const failedJobs = num(whatsapp, 'failed_jobs', 'failed_messages') ?? num(data, 'failed_jobs');
   const google = obj(data.google);
   const googleConfigured = bool(google, 'configured') ?? false;
   const googleSheetOn = bool(google, 'sheet_enabled') ?? false;
   const googleCalendarOn = bool(google, 'calendar_enabled') ?? false;
   const googleEmail = str(google, 'email');
   const googleReconnect = bool(google, 'needs_reconnect') ?? false;
-  const googleFailed = num(google, 'failed_syncs') ?? 0;
+  const googleFailed = num(google, 'failed_syncs');
   const sessionLogoUrl =
     state.status === 'signedIn' ? state.business?.logo_url ?? '' : '';
   const logoUrl =
@@ -1729,11 +1771,16 @@ export function SettingsScreen({
           sub={s('settings.sub_preview', { type: bizType.charAt(0).toUpperCase() + bizType.slice(1) })}
         />
         {!isOwner ? <NoteLine icon="lock-closed-outline" text={s('settings.staff_note')} /> : null}
+        {q.data && q.isError ? (
+          <NoteLine icon="cloud-offline-outline" text={t('audit.offline')} />
+        ) : q.data && q.dataUpdatedAt && Date.now() - q.dataUpdatedAt > 180000 ? (
+          <NoteLine icon="time-outline" text={t('audit.stale')} />
+        ) : null}
         {!q.data && q.isPending ? <LoadingCard /> : null}
         {!q.data && q.isError ? (
           <ErrorCard
             onRetry={() => void q.refetch()}
-            message={q.error instanceof Error ? q.error.message : undefined}
+            message={friendlyError(q.error, t, lang)}
           />
         ) : null}
 
@@ -1904,12 +1951,14 @@ export function SettingsScreen({
                   <View style={styles.main}>
                     <Text style={styles.rowTitle}>{s('settings.failed_msgs')}</Text>
                     <Text style={styles.rowSub}>
-                      {failedJobs
-                        ? boldPart(s('settings.failed_some'), '{n}', String(failedJobs))
-                        : s('settings.failed_none')}
+                      {failedJobs === null
+                        ? t('audit.unknown')
+                        : failedJobs
+                          ? boldPart(s('settings.failed_some'), '{n}', String(failedJobs))
+                          : s('settings.failed_none')}
                     </Text>
                   </View>
-                  <Badge kind={failedJobs ? 'bad' : 'ok'} label={`${failedJobs} fail`} />
+                  <Badge kind={failedJobs ? 'bad' : 'ok'} label={failedJobs === null ? '—' : `${failedJobs} ${s('fail_word')}`} />
                 </View>
                 {isOwner ? (
                   <View style={[styles.formBlock, styles.rowBorderTop]}>
@@ -1985,7 +2034,7 @@ export function SettingsScreen({
                     <Badge kind="bad" label="!" />
                   </View>
                 ) : null}
-                {googleFailed ? (
+                {googleFailed !== null && googleFailed > 0 ? (
                   <View style={[styles.row, googleReconnect && styles.rowBorderTop]}>
                     <View style={styles.main}>
                       <Text style={styles.rowSub}>
@@ -1995,7 +2044,7 @@ export function SettingsScreen({
                     <Badge kind="warm" label={String(googleFailed)} />
                   </View>
                 ) : null}
-                {googleRow('sheet', googleSheetOn, googleReconnect || googleFailed > 0)}
+                {googleRow('sheet', googleSheetOn, googleReconnect || (googleFailed ?? 0) > 0)}
                 {googleRow('calendar', googleCalendarOn, true)}
                 {isOwner ? (
                   <>
@@ -2082,6 +2131,9 @@ export function SettingsScreen({
                       if (hours.some((h) => !h.closed && (!TIME_RE.test(h.open) || !TIME_RE.test(h.close)))) {
                         return fail('hours', s('bad_time'));
                       }
+                      if (hours.some((h) => !h.closed && h.open >= h.close)) {
+                        return fail('hours', s('hours_order'));
+                      }
                       void run('hours', async () => {
                         await apiRequest('/settings/hours', {
                           method: 'POST',
@@ -2130,16 +2182,16 @@ export function SettingsScreen({
                   </View>
                   {isOwner ? (
                     <View style={styles.stepper}>
-                      <Pressable onPress={() => { const v = Math.max(0, discount - 50); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="−" style={styles.stepBtn}>
+                      <Pressable disabled={discount === null || discount <= 0} onPress={() => { if (discount === null) return; const v = Math.max(0, discount - 50); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="−" accessibilityState={{ disabled: discount === null || discount <= 0 }} style={styles.stepBtn}>
                         <Text style={styles.stepText}>−</Text>
                       </Pressable>
-                      <Text style={styles.stepVal}>₹{discount}</Text>
-                      <Pressable onPress={() => { const v = discount + 50; setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="+" style={styles.stepBtn}>
+                      <Text style={styles.stepVal}>{discount === null ? '—' : `₹${discount}`}</Text>
+                      <Pressable disabled={discount === null || discount >= 100000} onPress={() => { if (discount === null) return; const v = Math.min(100000, discount + 50); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="+" accessibilityState={{ disabled: discount === null || discount >= 100000 }} style={styles.stepBtn}>
                         <Text style={styles.stepText}>+</Text>
                       </Pressable>
                     </View>
                   ) : (
-                    <Text style={styles.stepVal}>₹{discount}</Text>
+                    <Text style={styles.stepVal}>{discount === null ? '—' : `₹${discount}`}</Text>
                   )}
                 </View>
                 <View style={[styles.row, styles.rowBorderTop]}>
@@ -2161,7 +2213,7 @@ export function SettingsScreen({
                   {isOwner ? (
                     <TextInput value={minLead} onChangeText={setMinLead} keyboardType="numeric" accessibilityLabel={s('settings.min_lead')} style={styles.numInput} />
                   ) : (
-                    <Text style={styles.stepVal}>{minLead} minute</Text>
+                    <Text style={styles.stepVal}>{minLead === '' ? '—' : `${minLead} ${s('minute_word')}`}</Text>
                   )}
                 </View>
                 <View style={[styles.row, styles.rowBorderTop]}>
@@ -2172,14 +2224,14 @@ export function SettingsScreen({
                   {isOwner ? (
                     <TextInput value={bufferMin} onChangeText={setBufferMin} keyboardType="numeric" accessibilityLabel={s('settings.buffer')} style={styles.numInput} />
                   ) : (
-                    <Text style={styles.stepVal}>{bufferMin} minute</Text>
+                    <Text style={styles.stepVal}>{bufferMin === '' ? '—' : `${bufferMin} ${s('minute_word')}`}</Text>
                   )}
                 </View>
                 {errLine('booking')}
                 {isOwner
                   ? saveBtn('booking', s('settings.save_changes'), 'border', () => {
-                      const lead = Number(minLead);
-                      const buf = Number(bufferMin);
+                      const lead = minLead.trim() === '' ? NaN : Number(minLead);
+                      const buf = bufferMin.trim() === '' ? NaN : Number(bufferMin);
                       if (!Number.isFinite(lead) || lead < 0 || lead > 10080 || !Number.isFinite(buf) || buf < 0 || buf > 480) {
                         return fail('booking', s('bad_number'));
                       }
@@ -2292,7 +2344,10 @@ export function SettingsScreen({
                         key={o.value}
                         onPress={() => {
                           setLang(o.value);
-                          showToast(t('msg.language_changed'));
+                          void api.setUiLanguage(o.value).catch(() => {
+                            showToast(translateIn(o.value, 'audit.err_network'), 'error');
+                          });
+                          showToast(translateIn(o.value, 'msg.language_changed'));
                         }}
                         accessibilityRole="button"
                         accessibilityLabel={o.label}
@@ -2338,11 +2393,17 @@ export function SettingsScreen({
                         {isOwner ? (
                           <Pressable
                             onPress={() =>
-                              void run(`holiday-${cd.date}`, async () => {
-                                await apiRequest('/settings/closed-dates/remove', {
-                                  method: 'POST',
-                                  body: { closed_date: cd.date },
-                                });
+                              setConfirm({
+                                message: s('holiday_remove_confirm', { label: cd.label }),
+                                danger: true,
+                                run: async () => {
+                                  await run(`holiday-${cd.date}`, async () => {
+                                    await apiRequest('/settings/closed-dates/remove', {
+                                      method: 'POST',
+                                      body: { closed_date: cd.date },
+                                    });
+                                  });
+                                },
                               })
                             }
                             accessibilityRole="button"
@@ -2375,7 +2436,7 @@ export function SettingsScreen({
                       placeholder={s('choose_date')}
                       onChange={setNewHoliday}
                     />
-                    <TextInput value={newHolidayLabel} onChangeText={setNewHolidayLabel} placeholder="Holiday ka naam (jaise Christmas)" placeholderTextColor={colors.faint} style={styles.input} />
+                    <TextInput value={newHolidayLabel} onChangeText={setNewHolidayLabel} placeholder={s('holiday_name_ph')} placeholderTextColor={colors.faint} style={styles.input} />
                     {errLine('holiday')}
                     {saveBtn('holiday', s('settings.add_special_holiday'), 'magnetic', () => {
                       if (!newHoliday) return fail('holiday', s('choose_date'));
@@ -2843,7 +2904,7 @@ const styles = StyleSheet.create({
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 44, alignSelf: 'flex-start' },
   backText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   navChips: { gap: 8, paddingVertical: 2 },
-  navChip: { minHeight: 40, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  navChip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   navChipText: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.brandDeep },
   navChipActive: { backgroundColor: colors.brand, borderColor: colors.brand },
   navChipTextActive: { fontFamily: fonts.bodyBold, color: '#fff' },

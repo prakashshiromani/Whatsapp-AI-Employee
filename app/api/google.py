@@ -9,6 +9,7 @@ wapas jane wala saaf page.
 from __future__ import annotations
 
 import html
+import logging
 from urllib.parse import quote_plus
 
 from fastapi import APIRouter, Depends, Request
@@ -24,6 +25,7 @@ from app.services.google_connect import (
 )
 
 router = APIRouter(prefix="/api/google", tags=["google"])
+log = logging.getLogger(__name__)
 
 
 def _mobile_page(ok: bool, message: str) -> HTMLResponse:
@@ -54,7 +56,13 @@ async def google_callback(
 ):
     settings = get_settings()
     try:
-        payload = verify_oauth_state(state or "", settings=settings)
+        # State session se bandha ho to wahi cookie session
+        # callback par bhi chahiye; nonce single-use hai, wahi
+        # link dobara nahi chalega.
+        payload = verify_oauth_state(
+            state or "", settings=settings,
+            session_fingerprint=request.cookies.get(
+                "access_token"))
     except GoogleError as exc:
         return _mobile_page(False, exc.message)
     return_to = payload.get("return_to")
@@ -77,6 +85,7 @@ async def google_callback(
                 status_code=303)
         return _mobile_page(False, exc.message)
     except Exception:
+        log.exception("google callback fail")
         message = "Google connect me dikkat aayi. Settings se dobara try karo."
         if return_to == "web":
             return RedirectResponse(

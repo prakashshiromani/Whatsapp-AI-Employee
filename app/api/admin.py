@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,10 +66,13 @@ class ServiceCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
-    duration_min: int | None = Field(default=None, gt=0)
+    duration_min: int | None = Field(default=None, gt=0, le=1440)
     unit_label: str | None = Field(default=None, min_length=1, max_length=40)
-    price_inr: Decimal = Field(ge=0, max_digits=10, decimal_places=2)
-    offer_price_inr: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    price_inr: Decimal = Field(
+        ge=0, le=Decimal("10000000"), max_digits=10, decimal_places=2)
+    offer_price_inr: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("10000000"),
+        max_digits=10, decimal_places=2)
 
     @field_validator("offer_price_inr")
     @classmethod
@@ -84,10 +87,14 @@ class ServicePatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str | None = Field(default=None, min_length=1, max_length=80)
-    duration_min: int | None = Field(default=None, gt=0)
+    duration_min: int | None = Field(default=None, gt=0, le=1440)
     unit_label: str | None = Field(default=None, min_length=1, max_length=40)
-    price_inr: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
-    offer_price_inr: Decimal | None = Field(default=None, ge=0, max_digits=10, decimal_places=2)
+    price_inr: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("10000000"),
+        max_digits=10, decimal_places=2)
+    offer_price_inr: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("10000000"),
+        max_digits=10, decimal_places=2)
     active: bool | None = None
 
 
@@ -201,6 +208,11 @@ async def list_appointments(
 ) -> dict[str, Any]:
     business = await db.get(Business, admin.business_id)
     tz = ZoneInfo(business.timezone if business else "Asia/Kolkata")
+    if date_from and date_to and (date_to - date_from).days > 365:
+        raise HTTPException(
+            status_code=422, detail="Date range zyada se zyada 366 din")
+    if date_to and date_to.year > 2100:
+        raise HTTPException(status_code=422, detail="Date sahi nahi hai")
 
     stmt = (
         select(Appointment, Customer, Service, Staff)
@@ -252,7 +264,8 @@ async def list_appointments(
         }
         for appt, cust, svc, stf in rows
     ]
-    return {"appointments": items, "total": total, "limit": limit, "offset": offset}
+    return {"appointments": items, "total": total, "limit": limit,
+            "offset": offset, "has_more": offset + len(items) < total}
 
 
 class AppointmentPatch(BaseModel):
@@ -291,16 +304,36 @@ async def update_appointment(
             },
         )
 
+    values: dict[str, Any] = {}
     if payload.starts_at is not None:
         svc = await db.get(Service, appt.service_id)
         duration = timedelta(minutes=svc.duration_min) if svc and svc.duration_min else (appt.ends_at - appt.starts_at)
-        appt.starts_at = payload.starts_at
-        appt.ends_at = payload.starts_at + duration
-
+        values["starts_at"] = payload.starts_at
+        values["ends_at"] = payload.starts_at + duration
     if payload.status is not None:
-        appt.status = payload.status
-
+        values["status"] = payload.status
+    if not values:
+        return {
+            "id": appt.id, "status": appt.status,
+            "starts_at": appt.starts_at.isoformat(),
+            "ends_at": appt.ends_at.isoformat(),
+        }
+    # Audit-fix race: sirf confirmed booking badlegi, ek hi jeetega.
     try:
+        result = await db.execute(
+            update(Appointment)
+            .where(
+                Appointment.id == appointment_id,
+                Appointment.business_id == admin.business_id,
+                Appointment.status == "confirmed",
+            )
+            .values(**values)
+        )
+        if not result.rowcount:
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="Booking pehle hi badal chuki hai")
         await db.commit()
     except IntegrityError as exc:
         await db.rollback()
@@ -401,11 +434,26 @@ async def upload_document(
         await db.commit()
         raise HTTPException(status_code=429, detail="Document upload rate limit exceeded (10/hour)")
 
-    raw = await file.read()
+    # Audit-fix: stream padho, 10 MB cap asal bytes par —
+    # file.size par bharosa nahi, badi file memory me nahi aayegi.
+    chunks: list[bytes] = []
+    total_bytes = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total_bytes += len(chunk)
+        if total_bytes > 10 * 1024 * 1024:
+            raise HTTPException(
+                status_code=422,
+                detail="File 10 MB se badi hai, chhoti file dalo")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     try:
         safe_name, extracted_text = validate_and_extract_text(file.filename or "doc.txt", raw)
     except DocumentValidationError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=422, detail=str(exc)[:300]) from exc
 
     digest = sha256_hex(raw)
     existing = (
@@ -565,14 +613,25 @@ async def upload_document(
 
 @router.get("/documents")
 async def list_documents(
+    limit: int = Query(default=50, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
     admin: AdminUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    total = int((
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == admin.business_id,
+                Document.status != "deleted")
+        )
+    ).scalar_one())
     rows = (
         await db.execute(
             select(Document)
             .where(Document.business_id == admin.business_id, Document.status != "deleted")
             .order_by(Document.id.desc())
+            .limit(limit)
+            .offset(offset)
         )
     ).scalars().all()
     return {
@@ -590,7 +649,10 @@ async def list_documents(
             }
             for d in rows
         ],
-        "total": len(rows),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(rows) < total,
     }
 
 
@@ -675,16 +737,31 @@ async def list_handoffs(
         await db.execute(stmt.order_by(Handoff.created_at.desc()).limit(limit).offset(offset))
     ).all()
 
+    # Audit-fix N+1: aakhri inbound message ek window query me.
+    _conv_ids = [conv.id for _h, conv, _c in rows]
+    _last_by_conv: dict[int, str | None] = {}
+    if _conv_ids:
+        _rn = func.row_number().over(
+            partition_by=Message.conversation_id,
+            order_by=(Message.created_at.desc(), Message.id.desc()),
+        ).label("rn")
+        _subq = (
+            select(Message.id.label("mid"), _rn)
+            .where(Message.conversation_id.in_(_conv_ids),
+                   Message.direction == "in")
+            .subquery()
+        )
+        for _m in (
+            await db.execute(
+                select(Message)
+                .join(_subq, _subq.c.mid == Message.id)
+                .where(_subq.c.rn == 1)
+            )
+        ).scalars().all():
+            _last_by_conv[_m.conversation_id] = _m.body
     items: list[dict[str, Any]] = []
     for h, conv, cust in rows:
-        last_msg = (
-            await db.execute(
-                select(Message.body)
-                .where(Message.conversation_id == conv.id, Message.direction == "in")
-                .order_by(Message.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        last_msg = _last_by_conv.get(conv.id)
         items.append(
             {
                 "id": h.id,
@@ -699,7 +776,8 @@ async def list_handoffs(
                 "last_message": last_msg,
             }
         )
-    return {"handoffs": items, "total": total, "limit": limit, "offset": offset}
+    return {"handoffs": items, "total": total, "limit": limit,
+            "offset": offset, "has_more": offset + len(items) < total}
 
 
 @router.post("/handoffs/{handoff_id}/reply")
@@ -723,6 +801,10 @@ async def reply_handoff(
     if row is None:
         raise HTTPException(status_code=404, detail="Handoff not found")
     handoff, conv, cust, biz = row
+    # Audit-fix: resolved handoff par reply nahi jayega.
+    if handoff.status != "open":
+        raise HTTPException(
+            status_code=409, detail="Handoff pehle hi resolved hai")
 
     now = datetime.now(timezone.utc)
     if not is_window_open(conv.last_inbound_at, now):
@@ -823,10 +905,33 @@ async def resolve_handoff(
     resolved_note = payload.resolution_note
 
     now = datetime.now(timezone.utc)
-    handoff.status = "resolved"
-    handoff.resolution_note = resolved_note
-    handoff.resolved_at = now
-    conv.status = "bot"
+    # Audit-fix race: conditional UPDATE — do saath resolve me
+    # sirf ek jeetega, requeue ek hi baar hoga. Doosra idempotent
+    # safalta payega (requeued 0), duplicate kaam nahi.
+    result = await db.execute(
+        update(Handoff)
+        .where(Handoff.id == handoff_id, Handoff.status == "open")
+        .values(status="resolved", resolution_note=resolved_note,
+                resolved_at=now)
+    )
+    if not result.rowcount:
+        await db.rollback()
+        fresh = await db.get(Handoff, handoff_id, populate_existing=True)
+        return {
+            "id": handoff_id,
+            "status": fresh.status if fresh else "resolved",
+            "resolved_at": (
+                fresh.resolved_at.isoformat()
+                if fresh and fresh.resolved_at else now.isoformat()),
+            "resolution_note": (
+                fresh.resolution_note if fresh else resolved_note),
+            "requeued_jobs": 0,
+        }
+    await db.execute(
+        update(Conversation)
+        .where(Conversation.id == conv_id)
+        .values(status="bot")
+    )
     await db.commit()
     # Resolve-Requeue fix: pause ke dauraan skip hue customer messages
     # bot khud process kare — customer ko dobara bhejna na pade.
@@ -1370,6 +1475,7 @@ async def list_approvals(
         "total": total,
         "limit": limit,
         "offset": offset,
+        "has_more": offset + len(rows) < total,
     }
 
 
@@ -1475,7 +1581,11 @@ async def decide_approval(
     if _exp is not None and _exp.tzinfo is None:
         _exp = _exp.replace(tzinfo=timezone.utc)
     if _exp is not None and _exp < now:
-        appr.status = "expired"
+        await db.execute(
+            update(Approval)
+            .where(Approval.id == appr_id, Approval.status == "pending")
+            .values(status="expired")
+        )
         await db.commit()
         # Fix18/Fix8-C: commit ke baad plain ids se taaza rows
         # await se lo — send raasta expire hue objects par sync
@@ -1498,8 +1608,19 @@ async def decide_approval(
                 flush=True,
             )
         raise HTTPException(status_code=409, detail="Approval expire ho gaya hai")
-    appr.status = payload.decision
-    appr.decided_at = now
+    # Audit-fix race: conditional UPDATE — concurrent approve/
+    # reject me sirf ek jeetega, customer ko ek hi message jayega.
+    # Reject direct hi rahega (Prakash faisla), confirm nahi lagega.
+    _claim = await db.execute(
+        update(Approval)
+        .where(Approval.id == appr_id, Approval.status == "pending")
+        .values(status=payload.decision, decided_at=now)
+    )
+    if not _claim.rowcount:
+        await db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Approval pehle hi decide ho chuka hai")
     db.add(
         SecurityEvent(
             business_id=admin_business_id,
@@ -1595,15 +1716,20 @@ async def list_orders(
     rows = (
         await db.execute(stmt.order_by(Order.created_at.desc()).limit(limit).offset(offset))
     ).all()
-    items: list[dict[str, Any]] = []
-    for order, cust in rows:
-        item_rows = (
+    _order_ids = [o.id for o, _c in rows]
+    _items_by_order: dict[int, list] = {}
+    if _order_ids:
+        for _it, _svc in (
             await db.execute(
                 select(OrderItem, Service)
                 .join(Service, Service.id == OrderItem.service_id)
-                .where(OrderItem.order_id == order.id)
+                .where(OrderItem.order_id.in_(_order_ids))
             )
-        ).all()
+        ).all():
+            _items_by_order.setdefault(_it.order_id, []).append((_it, _svc))
+    items: list[dict[str, Any]] = []
+    for order, cust in rows:
+        item_rows = _items_by_order.get(order.id, [])
         items.append(
             {
                 "id": order.id,
@@ -1623,7 +1749,8 @@ async def list_orders(
                 ],
             }
         )
-    return {"orders": items, "total": total, "limit": limit, "offset": offset}
+    return {"orders": items, "total": total, "limit": limit,
+            "offset": offset, "has_more": offset + len(items) < total}
 
 
 @router.get("/leads")
@@ -1666,6 +1793,7 @@ async def list_leads(
         "total": total,
         "limit": limit,
         "offset": offset,
+        "has_more": offset + len(rows) < total,
     }
 
 
@@ -1790,10 +1918,35 @@ async def patch_business(
     biz = await db.get(Business, admin.business_id)
     if biz is None:
         raise HTTPException(status_code=404, detail="Business not found")
+    # Audit-fix: galat audience par chup-chaap success nahi —
+    # 422, aur jaanch kisi bhi mutation se pehle taaki aadha
+    # save (naam badla, audience purana) kabhi na ho.
+    if payload.audience is not None and payload.audience not in (
+            "", "mens", "womens", "both"):
+        raise HTTPException(
+            status_code=422, detail="Audience sahi nahi hai")
     if payload.name is not None:
         biz.name = payload.name.strip()
+    if payload.ai is not None and "discount_limit_inr" in payload.ai:
+        try:
+            _dl = int(payload.ai["discount_limit_inr"])
+        except (TypeError, ValueError):
+            raise HTTPException(
+                status_code=422,
+                detail="Discount limit sahi likho") from None
+        if not 0 <= _dl <= 1000000:
+            raise HTTPException(
+                status_code=422,
+                detail="Discount limit 0 se 1000000 ke beech rakho")
+        payload.ai = {**payload.ai, "discount_limit_inr": _dl}
     if payload.opening_hours is not None:
-        biz.opening_hours = payload.opening_hours
+        if len(payload.opening_hours) > 7:
+            raise HTTPException(
+                status_code=422, detail="Hours sahi nahi hain")
+        # Audit-fix: partial hours par baaki din band nahi honge.
+        merged_hours = dict(biz.opening_hours or {})
+        merged_hours.update(payload.opening_hours)
+        biz.opening_hours = merged_hours
         # C-10: engine staff.working_hours padhta hai — business hours
         # badle to saare staff rows ke window sync karo (breaks bache
         # rehte hain), warna slots purane hours par bante rahenge.
@@ -1882,7 +2035,8 @@ class StaffCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(min_length=1, max_length=80)
-    working_hours: dict[str, Any] | None = None
+    working_hours: dict[str, Any] | None = Field(
+        default=None, max_length=20)
 
 
 @router.post("/staff", status_code=status.HTTP_201_CREATED)

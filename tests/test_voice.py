@@ -184,9 +184,13 @@ def test_tts_non_ogg_converted(monkeypatch):
     assert is_ogg_container(res.audio_bytes)
 
 
-def test_tts_sarvam_fail_edge_fallback(monkeypatch):
+def test_tts_sarvam_fail_edge_fallback(monkeypatch, tmp_path):
     counter = {"n": 0}
-    client = _client(_tts_handler(counter, status=400))
+    # Alag cache: edge fallback bhi cache hota hai, shared cache
+    # me "Namaste." reh jaye to agla all-fail test cache-hit par
+    # bina provider bulaye pass ho jata tha (DID NOT RAISE).
+    client = _client(_tts_handler(counter, status=400),
+                     cache_dir=str(tmp_path / "tts-cache"))
 
     async def fake_edge(text):
         return b"ID3-fake-mp3"
@@ -204,9 +208,14 @@ def test_tts_sarvam_fail_edge_fallback(monkeypatch):
     assert res2.mime == "audio/mpeg"
 
 
-def test_tts_all_providers_fail_raises(monkeypatch):
+def test_tts_all_providers_fail_raises(monkeypatch, tmp_path):
     counter = {"n": 0}
-    client = _client(_tts_handler(counter, status=500))
+    # Khaali alag cache lazmi: shared cache me pichhle test ka
+    # "Namaste." pada ho to synthesize cache-hit de deta hai aur
+    # provider fail hone par bhi raise nahi hota — asal code
+    # cache-hit par sahi hai, test ko provider raasta pakadna hai.
+    client = _client(_tts_handler(counter, status=500),
+                     cache_dir=str(tmp_path / "tts-cache"))
 
     async def no_edge(text):
         return None
@@ -214,6 +223,7 @@ def test_tts_all_providers_fail_raises(monkeypatch):
     monkeypatch.setattr(client, "_edge_tts", no_edge)
     with pytest.raises(VoiceUnavailableError):
         asyncio.run(client.synthesize("Namaste."))
+    assert counter["n"] >= 1  # Sarvam asal me bulaya gaya tha
 
 
 # ------------------------------------------------------- voice text -----

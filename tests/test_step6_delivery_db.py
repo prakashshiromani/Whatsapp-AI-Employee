@@ -399,12 +399,23 @@ async def _scenario_n8n_alert_masked_retry_aur_booking_na_ruke():
                 db, appt.id, settings=cfg, kick=False
             ) is None
 
+            # Row ki available_at asal ghadi se banti hai, test
+            # ki ghadi NOW (26 Dec) hai — dono ek karo warna
+            # row due hi nahi hogi aur attempts 0 rahega.
+            from sqlalchemy import update as _update
+
+            await db.execute(
+                _update(DeliveryQueue)
+                .where(DeliveryQueue.id == row_id)
+                .values(available_at=NOW))
+            await db.commit()
             # Pehli koshish fail (500) -> retry queue, booking pakki.
             await run_sweep_once(
                 AsyncSessionLocal, now=NOW, settings=cfg,
                 sender_for=lambda b: FakeSender(), http_post=flaky_post,
             )
-            row = await db.get(DeliveryQueue, row_id)
+            row = await db.get(DeliveryQueue, row_id,
+                                 populate_existing=True)
             assert row.status == "pending" and row.attempts == 1
             assert cust.wa_id not in str(calls[0][1])
             assert calls[0][1]["customer_phone_masked"].startswith("***")

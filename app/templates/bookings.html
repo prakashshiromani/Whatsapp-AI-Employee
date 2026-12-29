@@ -10,7 +10,7 @@
 <div class="bk-strip-wrap">
   <div class="bk-strip" data-bk-strip>
     {% for chip in chips %}
-    <a class="bk-chip{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}" aria-label="{{ chip.label }}{% if chip.closed %}, {{ t('bookings.closed_day') }}{% endif %}{% if chip.count %}, {{ chip.count }} {{ tpl.action_plural }}{% endif %}{% if chip.has_new %}, {{ t('bookings.new_badge') }}{% endif %}"{% if chip.active %} aria-current="date" data-bk-chip-active{% endif %}>
+    <a class="bk-chip{% if chip.active %} on{% endif %}" href="/dashboard/bookings?date_q={{ chip.date }}" aria-label="{{ tpl.action_label }} — {{ chip.label }}{% if chip.closed %}, {{ t('bookings.closed_day') }}{% endif %}{% if chip.count %}, {{ chip.count }} {{ tpl.action_plural }}{% endif %}{% if chip.has_new %}, {{ t('bookings.new_badge') }}{% endif %}"{% if chip.active %} aria-current="date" data-bk-chip-active{% endif %}>
       <span class="bk-chip-dow">{{ t('common.today') if chip.is_today else chip.dow }}</span>
       <span class="bk-chip-num">{{ chip.dnum }}</span>
       {% if chip.count %}<span class="bk-chip-count">{{ chip.count }}</span>{% endif %}

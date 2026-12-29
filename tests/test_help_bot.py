@@ -555,7 +555,7 @@ def test_voice_transcribe_mode_sirf_text_deta_hai(monkeypatch):
         content_type = "audio/m4a"
 
         async def read(self, n=-1):
-            return b"fake-audio-bytes"
+            return b"\x00\x00\x00\x18ftypM4A " + b"fake-audio"
 
     ctx = SimpleNamespace(
         admin=SimpleNamespace(id=7), biz=_biz())
@@ -593,7 +593,7 @@ def test_voice_stt_atke_to_saaf_error(monkeypatch):
         content_type = "audio/m4a"
 
         async def read(self, n=-1):
-            return b"fake-audio-bytes"
+            return b"\x00\x00\x00\x18ftypM4A " + b"fake-audio"
 
     ctx = SimpleNamespace(admin=SimpleNamespace(id=7), biz=_biz())
     try:

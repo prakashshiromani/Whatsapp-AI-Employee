@@ -3,9 +3,12 @@
 Onboarding Step 4 ka "WhatsApp connect karo" Settings par le jata tha
 jahan sirf "Abhi connected nahi hai" likha tha — Number ID daalne ki
 jagah hi nahi thi. Ab Settings ke WhatsApp card me Number ID ka form
-hai (owner-only): sahi ID save hoti hai, galat ID par error aur koi
-write nahi, dusre business ki ID par takraav error, Hatao se ID
-saaf hoti hai. Token server env me rehta hai.
+hai (owner-only). Audit-fix (High 8) ke baad naya Number ID
+claim seedha live nahi hota — pending-approval me jata hai,
+asal connected ID approval tak waisa hi chalta hai. Galat ID
+par error aur koi write nahi, dusre business ki (live ya
+pending) ID claim nahi hoti, Hatao se live+pending dono saaf.
+Token server env me rehta hai.
 """
 import asyncio
 import uuid
@@ -87,25 +90,31 @@ async def _demo_biz(Session):
         ).scalars().first()
 
 
-async def _set_wa_id(Session, biz_id: int, value) -> None:
+async def _set_wa_state(Session, biz_id: int, live, pending, status) -> None:
     async with Session() as s:
         biz = await s.get(Business, biz_id)
-        biz.wa_phone_number_id = value
+        biz.wa_phone_number_id = live
+        biz.wa_pending_phone_number_id = pending
+        biz.wa_claim_status = status
         await s.commit()
 
 
-async def _get_wa_id(Session, biz_id: int):
+async def _get_wa_state(Session, biz_id: int):
+    """(live_id, pending_id, claim_status) — teeno ka sach."""
     async with Session() as s:
         biz = await s.get(Business, biz_id)
-        return biz.wa_phone_number_id
+        return (biz.wa_phone_number_id,
+                biz.wa_pending_phone_number_id,
+                biz.wa_claim_status)
 
 
 def test_q58_owner_connects_number_id(monkeypatch):
     engine, Session = _make_client(monkeypatch)
     biz = asyncio.run(_demo_biz(Session))
-    orig = biz.wa_phone_number_id
+    orig = (biz.wa_phone_number_id, biz.wa_pending_phone_number_id,
+            biz.wa_claim_status)
     try:
-        asyncio.run(_set_wa_id(Session, biz.id, None))
+        asyncio.run(_set_wa_state(Session, biz.id, None, None, None))
         with TestClient(app) as client:
             _login(client)
             page = client.get("/dashboard/settings")
@@ -121,9 +130,12 @@ def test_q58_owner_connects_number_id(monkeypatch):
             )
             assert resp.status_code == 303, resp.text[:300]
             assert "err=" not in resp.headers["location"], resp.headers["location"]
-            assert asyncio.run(_get_wa_id(Session, biz.id)) == "1521069944419846"
+            # Audit-fix: claim pending hai, live ID abhi nahi —
+            # bina proof koi number live nahi hota.
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                None, "1521069944419846", "pending_approval")
 
-            # Galat ID: error, purani value rehti hai
+            # Galat ID: error, pending claim waisa hi rehta hai
             for bad in ("abc123", "123", "152106994441984612345"):
                 resp = client.post(
                     "/dashboard/settings/whatsapp-connect",
@@ -132,21 +144,48 @@ def test_q58_owner_connects_number_id(monkeypatch):
                 )
                 assert resp.status_code == 303, (bad, resp.status_code)
                 assert "err=" in resp.headers["location"], (bad, resp.headers["location"])
-                assert asyncio.run(_get_wa_id(Session, biz.id)) == "1521069944419846"
+                assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                    None, "1521069944419846", "pending_approval")
 
-            # Hatao: ID saaf
+            # Approval mil gaya (DB se simulate): ID live ho gaya.
+            asyncio.run(_set_wa_state(
+                Session, biz.id, "1521069944419846", None, None))
+            # Naya claim: asal connected ID na toote, naya pending.
+            resp = client.post(
+                "/dashboard/settings/whatsapp-connect",
+                data={"wa_phone_number_id": "222333444555666"},
+                follow_redirects=False,
+            )
+            assert resp.status_code == 303, resp.text[:300]
+            assert "err=" not in resp.headers["location"]
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                "1521069944419846", "222333444555666",
+                "pending_approval")
+            # Wahi live ID dobara claim: pending saaf, live barkarar.
+            resp = client.post(
+                "/dashboard/settings/whatsapp-connect",
+                data={"wa_phone_number_id": "1521069944419846"},
+                follow_redirects=False,
+            )
+            assert resp.status_code == 303, resp.text[:300]
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                "1521069944419846", None, None)
+
+            # Hatao: live + pending dono saaf
             resp = client.post("/dashboard/settings/whatsapp-disconnect", follow_redirects=False)
             assert resp.status_code == 303, resp.text[:300]
-            assert asyncio.run(_get_wa_id(Session, biz.id)) is None
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                None, None, None)
     finally:
-        asyncio.run(_set_wa_id(Session, biz.id, orig))
+        asyncio.run(_set_wa_state(Session, biz.id, *orig))
         _cleanup_client(engine)
 
 
 def test_q58_duplicate_id_and_staff_gate(monkeypatch):
     engine, Session = _make_client(monkeypatch)
     biz = asyncio.run(_demo_biz(Session))
-    orig = biz.wa_phone_number_id
+    orig = (biz.wa_phone_number_id, biz.wa_pending_phone_number_id,
+            biz.wa_claim_status)
     tag = uuid.uuid4().hex[:8]
     staff_username = f"q58staff{tag}"
     staff_password = "q58-staff-password"
@@ -160,6 +199,8 @@ def test_q58_duplicate_id_and_staff_gate(monkeypatch):
                     type="salon",
                     owner_wa_id=f"9199999{tag[:6]}",
                     wa_phone_number_id="999888777666555",
+                    wa_pending_phone_number_id="888777666555444",
+                    wa_claim_status="pending_approval",
                 )
                 s.add(other)
                 await s.commit()
@@ -167,7 +208,7 @@ def test_q58_duplicate_id_and_staff_gate(monkeypatch):
                 return int(other.id)
 
         other_biz_id = asyncio.run(_make_other())
-        asyncio.run(_set_wa_id(Session, biz.id, None))
+        asyncio.run(_set_wa_state(Session, biz.id, None, None, None))
         with TestClient(app) as client:
             _login(client)
             # Dusre business ki ID: takraav error, write nahi
@@ -178,7 +219,23 @@ def test_q58_duplicate_id_and_staff_gate(monkeypatch):
             )
             assert resp.status_code == 303
             assert "err=" in resp.headers["location"], resp.headers["location"]
-            assert asyncio.run(_get_wa_id(Session, biz.id)) is None
+            # Dusre ka live ID claim nahi hua — pending bhi nahi.
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                None, None, None)
+            # Dusre ka pending ID bhi claim nahi hota.
+            resp = client.post(
+                "/dashboard/settings/whatsapp-connect",
+                data={"wa_phone_number_id": "888777666555444"},
+                follow_redirects=False,
+            )
+            assert resp.status_code == 303
+            assert "err=" in resp.headers["location"], resp.headers["location"]
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                None, None, None)
+            # Asal owner ka connected ID bhi waisa hi raha.
+            assert asyncio.run(_get_wa_state(Session, other_biz_id)) == (
+                "999888777666555", "888777666555444",
+                "pending_approval")
 
             # Staff role connect nahi kar sakta
             async def _make_staff():
@@ -204,7 +261,8 @@ def test_q58_duplicate_id_and_staff_gate(monkeypatch):
             assert resp.status_code in (303, 403), resp.status_code
             if resp.status_code == 303:
                 assert "saved=1" not in resp.headers["location"], resp.headers["location"]
-            assert asyncio.run(_get_wa_id(Session, biz.id)) is None
+            assert asyncio.run(_get_wa_state(Session, biz.id)) == (
+                None, None, None)
     finally:
         if staff_admin_id is not None:
             async def _del_staff():
@@ -224,5 +282,5 @@ def test_q58_duplicate_id_and_staff_gate(monkeypatch):
                         await s.commit()
 
             asyncio.run(_del_other())
-        asyncio.run(_set_wa_id(Session, biz.id, orig))
+        asyncio.run(_set_wa_state(Session, biz.id, *orig))
         _cleanup_client(engine)

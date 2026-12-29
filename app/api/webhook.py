@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.auth import _client_ip
 from app.channels.whatsapp import WebhookPayload, parse_webhook_events
 from app.config import get_settings
 from app.db.connection import AsyncSessionLocal, get_db
@@ -23,6 +24,65 @@ from app.worker.jobs import process_job, signal_burst_arrival, sweep_stuck_jobs
 
 router = APIRouter(tags=["webhook"])
 logger = logging.getLogger("whatsapp_ai.webhook")
+
+# ------------------------------------------------------------------
+# Audit-fix (28 Dec, Medium): webhook body-size + HMAC-fail flood.
+# - Body cap: Content-Length pehle, phir stream gin kar — badi body
+#   poori memory me kabhi nahi aayegi, 413 milega.
+# - HMAC fail: har nakli request par security_events insert hota
+#   tha — flood se table bhar jati. Ab ek hi payload 5 min me ek
+#   baar, kul 20 insert/min cap, aur ek IP se limit se zyada fail
+#   par 429 (valid Meta traffic isse nahi rukta: cap sirf HMAC
+#   fail par hai, sahi signature wala raasta alag hai).
+# ------------------------------------------------------------------
+_HMAC_FAIL_WINDOW_SECONDS = 60.0
+_HMAC_FAIL_LOG_DEDUPE_SECONDS = 300.0
+_HMAC_FAIL_LOG_MAX_PER_MINUTE = 20
+_hmac_fail_by_ip: dict[str, list[float]] = {}
+_hmac_fail_log_seen: dict[str, float] = {}
+_hmac_fail_log_times: list[float] = []
+
+
+def _body_too_large(content_length: str | None, limit: int) -> bool:
+    try:
+        return int(content_length or 0) > int(limit)
+    except (TypeError, ValueError):
+        return False
+
+
+def _hmac_fail_rate_limited(client_ip: str, now: float, limit: int) -> bool:
+    """Ek IP ke HMAC fail ginno; limit paar ho to True (429 do).
+    Purani entry window se bahar gir jati hai — dict badhta nahi."""
+    hits = [
+        ts for ts in _hmac_fail_by_ip.get(client_ip, [])
+        if now - ts < _HMAC_FAIL_WINDOW_SECONDS
+    ]
+    hits.append(now)
+    if len(_hmac_fail_by_ip) > 10000:
+        _hmac_fail_by_ip.clear()
+    _hmac_fail_by_ip[client_ip] = hits
+    return len(hits) > max(1, int(limit))
+
+
+def _should_log_auth_failure(payload_hash: str, now: float) -> bool:
+    """security_events me ye fail likhna hai ya nahi — dedupe +
+    kul cap. Flood me bhi table seema me rahegi, asal pehla
+    fail hamesha likha jayega."""
+    global _hmac_fail_log_times
+    last = _hmac_fail_log_seen.get(payload_hash)
+    if last is not None and now - last < _HMAC_FAIL_LOG_DEDUPE_SECONDS:
+        return False
+    _hmac_fail_log_times = [
+        ts for ts in _hmac_fail_log_times
+        if now - ts < _HMAC_FAIL_WINDOW_SECONDS
+    ]
+    if len(_hmac_fail_log_times) >= _HMAC_FAIL_LOG_MAX_PER_MINUTE:
+        return False
+    if len(_hmac_fail_log_seen) > 10000:
+        _hmac_fail_log_seen.clear()
+    _hmac_fail_log_seen[payload_hash] = now
+    _hmac_fail_log_times.append(now)
+    return True
 
 
 def get_webhook_llm():
@@ -51,6 +111,8 @@ async def verify_webhook(
 
 
 async def _log_auth_failure_bg(payload_hash: str) -> None:
+    if not _should_log_auth_failure(payload_hash, time.monotonic()):
+        return
     try:
         async with AsyncSessionLocal() as session:
             session.add(
@@ -81,15 +143,30 @@ async def receive_webhook(
     sender=Depends(get_webhook_sender),
 ) -> Response:
     t0 = time.monotonic()
-    raw_body = await request.body()
-    signature = request.headers.get("X-Hub-Signature-256")
     settings = get_settings()
+    _max_body = int(getattr(settings, "webhook_max_body_bytes", 262144) or 262144)
+    if _body_too_large(request.headers.get("content-length"), _max_body):
+        return Response(status_code=413)
+    _chunks: list[bytes] = []
+    _total = 0
+    async for _chunk in request.stream():
+        _total += len(_chunk)
+        if _total > _max_body:
+            return Response(status_code=413)
+        _chunks.append(_chunk)
+    raw_body = b"".join(_chunks)
+    signature = request.headers.get("X-Hub-Signature-256")
     print(f"webhook received ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
 
     if not verify_signature(raw_body, signature, settings.wa_app_secret):
         dt_ms = (time.monotonic() - t0) * 1000
         print(f"hmac fail ({dt_ms:.1f}ms)", flush=True)
         payload_hash = hashlib.sha256(raw_body).hexdigest()[:16]
+        _fail_limit = int(
+            getattr(settings, "webhook_hmac_fail_limit_per_minute", 60) or 60
+        )
+        if _hmac_fail_rate_limited(_client_ip(request), time.monotonic(), _fail_limit):
+            return Response(status_code=429)
         background_tasks.add_task(_log_auth_failure_bg, payload_hash)
         print(f"response sent 401 ({(time.monotonic() - t0)*1000:.1f}ms)", flush=True)
         return Response(status_code=401)

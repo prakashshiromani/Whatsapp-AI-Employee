@@ -484,12 +484,66 @@ async def _refresh_rows(db: AsyncSession, *rows: Any) -> None:
             )
 
 
+async def _mark_job_reply_sent(db: AsyncSession, job_id: int | None) -> None:
+    """Reply gaya = job done, outbound Message row ke SAATH ek hi
+    transaction me (audit-fix 28 Dec, duplicate reply).
+
+    Pehle outbound row commit hoti thi, job-done alag commit me —
+    beech me crash ho to sweep job ko pending karke poora turn
+    dobara chalata tha aur customer ko wahi reply dusri baar jata
+    tha. Ab caller is helper ko apne commit se pehle bulata hai:
+    ya dono pakke, ya dono nahi. Sirf 'processing' wala job
+    badlega — pehle se done/failed job ko haath nahi lagega.
+    Group ke sibling jobs _finish_jobs band karta hai; crash par
+    sweep unhe bhi sent-outbound dekhkar done karega."""
+    if not job_id:
+        return
+    await db.execute(
+        text(
+            """
+            UPDATE jobs
+            SET status = 'done', last_error = 'reply_sent',
+                locked_at = NULL, updated_at = now()
+            WHERE id = :id AND status = 'processing'
+            """
+        ),
+        {"id": int(job_id)},
+    )
+
+
 async def sweep_stuck_jobs(db: AsyncSession) -> int:
-    """Reset stale 'processing' jobs back to 'pending' on startup or webhook (no polling)."""
+    """Reset stale 'processing' jobs back to 'pending' on startup or webhook (no polling).
+
+    Audit-fix: jis stuck job ka reply pehle hi ja chuka hai
+    (claim ke baad sent outbound row maujood hai) use pending
+    NAHI, done karo — warna turn dobara chalega aur duplicate
+    reply jayega. Baaki stuck jobs purani tarah pending."""
     if _STUCK_SWEEP_CACHE.get("stuck_sweep") is not None:
         return 0
     _STUCK_SWEEP_CACHE.set("stuck_sweep", True, ttl_seconds=STUCK_SWEEP_TTL_SECONDS)
     cutoff = datetime.now(timezone.utc) - STUCK_JOB_TIMEOUT
+    done_res = await db.execute(
+        text(
+            """
+            UPDATE jobs j
+            SET status = 'done', last_error = 'reply_already_sent',
+                locked_at = NULL, updated_at = now()
+            WHERE j.status = 'processing' AND j.locked_at < :cutoff
+              AND EXISTS (
+                SELECT 1
+                FROM messages inbound
+                JOIN messages outbound
+                  ON outbound.conversation_id = inbound.conversation_id
+                WHERE inbound.id = j.message_id
+                  AND outbound.direction = 'out'
+                  AND outbound.status IN ('sent', 'delivered', 'read')
+                  AND outbound.id > j.message_id
+                  AND outbound.created_at >= j.locked_at
+              )
+            """
+        ),
+        {"cutoff": cutoff},
+    )
     res = await db.execute(
         text(
             """
@@ -501,7 +555,7 @@ async def sweep_stuck_jobs(db: AsyncSession) -> int:
         {"cutoff": cutoff},
     )
     await db.commit()
-    return res.rowcount or 0
+    return (done_res.rowcount or 0) + (res.rowcount or 0)
 
 
 async def _ai_enabled_fresh(db: AsyncSession, business_id: int) -> bool:
@@ -1559,6 +1613,7 @@ async def _send_list_page(
     now: datetime,
     job_id: int | None = None,
     body_override: str | None = None,
+    already_fresh: bool = False,
 ) -> bool:
     """Stored list ka ek page bhejo (G11 pagination / media resend).
 
@@ -1643,6 +1698,7 @@ async def _send_list_page(
         now=now,
         lang=_lang,
     )
+    await _mark_job_reply_sent(db, job_id)
     await db.commit()
     print(
         f"job_id={job_id} send list page kind={kind} page={page} "
@@ -1822,6 +1878,9 @@ async def _send_whatsapp_reply(
                     f"{type(exc).__name__}",
                     flush=True,
                 )
+        # Queue me gaya reply bhi "gaya" hai — job yahin done
+        # mark karo warna crash par dobara queue hoga.
+        await _mark_job_reply_sent(db, job_id)
         await db.commit()
         return
 
@@ -2385,6 +2444,13 @@ async def _send_whatsapp_reply(
     if not list_stored:
         _clear_last_list(customer)
 
+    # Audit-fix: text outbound row + job-done ek hi commit me,
+    # voice note se PEHLE. Voice banne/bhejne me crash ho to text
+    # dobara nahi jayega (voice copy ja sakti hai, duplicate
+    # text se behtar hai).
+    await _mark_job_reply_sent(db, job_id)
+    await db.commit()
+
     if reply_with_voice and voice_client is not None:
         await _send_voice_note(
             db,
@@ -2396,8 +2462,7 @@ async def _send_whatsapp_reply(
             voice_client=voice_client,
             job_id=job_id,
         )
-
-    await db.commit()
+        await db.commit()
 
 
 async def _finish_jobs(
@@ -4657,7 +4722,11 @@ async def _process_claimed_job(
             await db.rollback()
             await db.execute(
                 text(
-                    "UPDATE jobs SET status = 'failed', last_error = :err, updated_at = now() WHERE id IN :ids"
+                    # Reply ja chuka job 'done' hai — baad ki
+                    # galti (memory record aadi) use failed karke
+                    # dobara chalane layak mat banao.
+                    "UPDATE jobs SET status = 'failed', last_error = :err, updated_at = now() "
+                    "WHERE id IN :ids AND status = 'processing'"
                 ).bindparams(bindparam("ids", expanding=True)),
                 {"ids": [int(i) for i in group_job_ids], "err": err_repr},
             )

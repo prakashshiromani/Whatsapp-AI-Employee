@@ -52,7 +52,12 @@ function errorText(e: unknown, t: (k: string) => string): string {
       case 'invalid_credentials':
         return t('login.wrong');
       case 'rate_limited':
-        return t('login.rate_limited').replace('{minutes}', '15');
+        {
+          const m = /\d+/.exec(e.message ?? '');
+          return m
+            ? t('login.rate_limited').replace('{minutes}', m[0])
+            : t('audit.err_rate');
+        }
       case 'forbidden':
         return t('login.forbidden');
       case 'network_error':
@@ -114,7 +119,7 @@ export function LoginScreen({
     setError(null);
     try {
       // Tick wala success sirf tab, jab login asal me safal ho jaye.
-      await signIn(username, password, () => setLoginDone(true));
+      await signIn(username.trim(), password, () => setLoginDone(true));
       setPassword('');
       void playSound('success');
     } catch (e) {
@@ -245,7 +250,7 @@ export function LoginScreen({
                   showPassword ? t('login.hide_password') : t('login.show_password')
                 }
                 accessibilityState={{ selected: showPassword }}
-                hitSlop={6}
+                hitSlop={10}
                 style={styles.eyeBtn}
               >
                 <Ionicons

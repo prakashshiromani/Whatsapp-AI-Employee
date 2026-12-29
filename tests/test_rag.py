@@ -148,13 +148,17 @@ def test_qdrant_upload_search_isolation_delete_and_reindex(monkeypatch):
 
             # Search with matching business_id returns chunk
             async def _search(biz_id: int, q: str):
-                return await search_kb(
-                    qdrant=qdrant,
-                    embedder=embedder,
-                    business_id=biz_id,
-                    query=q,
-                    score_threshold=0.1,
-                )
+                # db= ke saath: sirf indexed doc ke chunk aayein —
+                # superseded/orphan vector purana jawab na de.
+                async with Session() as s:
+                    return await search_kb(
+                        qdrant=qdrant,
+                        embedder=embedder,
+                        business_id=biz_id,
+                        query=q,
+                        score_threshold=0.1,
+                        db=s,
+                    )
 
             hits = asyncio.run(_search(biz_id, "Sunday closed parking"))
             assert len(hits) >= 1
@@ -272,31 +276,45 @@ def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side()
         qdrant = get_qdrant_client()
         cust_ids: list[int] = []
         conv_ids: list[int] = []
-        old_doc_id, faq_doc_id = 99001, 99002
+        old_doc_id = faq_doc_id = None
         try:
             async with Session() as s:
                 info = await seed_demo_salon(s)
                 biz = await s.get(Business, info["business_id"])
 
+                # Asal Document row (status=indexed) ke saath KB me
+                # daalo: search_kb ka DB filter bina-row wale orphan
+                # vector ko superseded maan kar kaat deta hai (purana
+                # FAQ jawab na aaye, yehi suraksha hai) — isliye
+                # nakli doc_id 99001/99002 ab nahi chalenge.
+                async def _indexed_doc(filename, kind, text):
+                    await s.execute(delete(Document).where(
+                        Document.business_id == biz.id,
+                        Document.filename == filename))
+                    doc = Document(
+                        business_id=biz.id, filename=filename,
+                        kind=kind, content=text,
+                        sha256=hashlib.sha256(
+                            text.encode("utf-8")).hexdigest(),
+                        size_bytes=len(text.encode("utf-8")),
+                        chunk_count=1, status="indexed", version=1,
+                        embedding_model=embedder.model_name)
+                    s.add(doc)
+                    await s.commit()
+                    await s.refresh(doc)
+                    await index_document_text(
+                        qdrant=qdrant, embedder=embedder,
+                        business_id=biz.id, doc_id=doc.id,
+                        source=filename, version=1, text=text)
+                    return doc.id
+
                 # Purani price list KB me daalo (services table Haircut = 500)
-                await index_document_text(
-                    qdrant=qdrant,
-                    embedder=embedder,
-                    business_id=biz.id,
-                    doc_id=old_doc_id,
-                    source="purani_price_list.txt",
-                    version=1,
-                    text="Purani price list 2024: Haircut 300 rupaye, Beard 150 rupaye.",
-                )
-                await index_document_text(
-                    qdrant=qdrant,
-                    embedder=embedder,
-                    business_id=biz.id,
-                    doc_id=faq_doc_id,
-                    source="salon_faq.txt",
-                    version=1,
-                    text="Glow Studio Salon Timing Monday Saturday Sunday closed Parking free available",
-                )
+                old_doc_id = await _indexed_doc(
+                    "purani_price_list.txt", "price_list",
+                    "Purani price list 2024: Haircut 300 rupaye, Beard 150 rupaye.")
+                faq_doc_id = await _indexed_doc(
+                    "salon_faq.txt", "faq",
+                    "Glow Studio Salon Timing Monday Saturday Sunday closed Parking free available")
 
                 async def _turn(message: str, scripted: list[LLMResponse]):
                     cust = Customer(
@@ -402,9 +420,14 @@ def test_old_pdf_price_loses_to_services_table_and_kb_source_stays_server_side()
             async with Session() as s:
                 info = await seed_demo_salon(s)
                 for did in (old_doc_id, faq_doc_id):
+                    if did is None:
+                        continue
                     delete_document_vectors(
                         qdrant, col_name=col, business_id=info["business_id"], doc_id=did
                     )
+                    row = await s.get(Document, did)
+                    if row is not None:
+                        await s.delete(row)
                 for cid in cust_ids:
                     c = await s.get(Customer, cid)
                     if c:

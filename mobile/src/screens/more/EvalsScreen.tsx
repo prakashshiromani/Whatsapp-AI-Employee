@@ -49,6 +49,8 @@ const L = {
   noteBold: { hinglish: 'galat price ya galat booking', english: 'a wrong price or a wrong booking', hindi: 'गलत कीमत या गलत बुकिंग' },
   notePost: { hinglish: ' turant pakad me aati hai.', english: ' gets caught at once.', hindi: ' तुरंत पकड़ में आती है।' },
   lastRun: { hinglish: 'Last run · {when}', english: 'Last run · {when}', hindi: 'आखिरी रन · {when}' },
+  failedNoList: { hinglish: '{n} galat hain, par unki list nahi aayi', english: '{n} failed, but their list did not arrive', hindi: '{n} गलत हैं, पर उनकी सूची नहीं आई' },
+  failedNoListSub: { hinglish: 'Sab pass nahi hai — list aane par yahan dikhegi. Dobara refresh karo.', english: 'This is not all-pass — the list will show here when it arrives. Refresh again.', hindi: 'सब पास नहीं है — सूची आने पर यहाँ दिखेगी। फिर रिफ़्रेश करें।' },
 } satisfies Record<string, Dict>;
 
 function tr(lang: Lang, d: Dict, vars?: Record<string, string>): string {
@@ -198,7 +200,7 @@ export function EvalsScreen() {
   );
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle title={t('more.evals')} sub={tr(lang, L.sub)} />
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
@@ -227,9 +229,9 @@ export function EvalsScreen() {
           ) : null}
           <FxSlide index={0}>
             <View style={styles.stats}>
-              {stat(String(d.total ?? 0), tr(lang, L.total), d.file)}
+              {stat(d.total === undefined ? '—' : String(d.total), tr(lang, L.total), d.file)}
               {stat(
-                String(d.passed ?? 0),
+                d.passed === undefined ? '—' : String(d.passed),
                 tr(lang, L.passed),
                 d.pct !== undefined
                   ? tr(lang, L.passPct, { pct: String(d.pct) })
@@ -283,6 +285,13 @@ export function EvalsScreen() {
                 ))}
               </View>
             </FxSlide>
+          ) : (d.failedCount ?? 0) > 0 ? (
+            // Failed count hai par list nahi — "sab pass" jhooth
+            // kabhi nahi (audit medium).
+            <EmptyCard
+              big={tr(lang, L.failedNoList, { n: String(d.failedCount) })}
+              sub={tr(lang, L.failedNoListSub)}
+            />
           ) : (
             <EmptyCard big={tr(lang, L.emptyAllPass)} sub={tr(lang, L.emptyAllPassSub)} />
           )}

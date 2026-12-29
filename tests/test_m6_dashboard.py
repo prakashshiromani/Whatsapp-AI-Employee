@@ -168,7 +168,12 @@ async def _seed_dashboard_rows(Session) -> dict:
             await s.execute(select(Staff).where(Staff.business_id == biz.id).order_by(Staff.id))
         ).scalars().first()
         tag = uuid.uuid4().hex[:8]
-        cust = Customer(business_id=biz.id, wa_id=f"m6d_{tag}", name=f"M6 Dash Customer {tag}")
+        # Naam ka tag digit se shuru rakho: dashboard naam Title
+        # Case me dikhata hai (_title_name har word ka pehla akshar
+        # capital karta hai), isliye letter se shuru hex tag wala
+        # naam page par badal jata tha aur exact-naam assert flaky
+        # fail hota tha (28 Dec retest).
+        cust = Customer(business_id=biz.id, wa_id=f"m6d_{tag}", name=f"M6 Dash Customer 9{tag}")
         s.add(cust)
         await s.flush()
         ids["customer_id"] = cust.id
@@ -1179,10 +1184,14 @@ def test_dashboard_db_change_test_list_a_fixes():
     js = (root / "app" / "static" / "dashboard-js.txt").read_text(encoding="utf-8")
     py = (root / "app" / "api" / "dashboard.py").read_text(encoding="utf-8")
 
-    # Nakli toggles band + sach line + hidden preserve (save par purani
-    # value DB me bani rahe, mit na jaye)
+    # Audit-fix (28 Dec) asal haalat: chaaro asal live toggle hain
+    # — reminder (Step 6 queue), memory (Step 7), voice (engine
+    # gate: band ho to text jawab), photo (caption se jawab, AI
+    # photo padhta nahi — sach line neeche bandhi hai). Chaaro
+    # checkbox hone chahiye, hidden preserve nahi.
     for key in ("voice", "photo", "reminder", "memory"):
-        assert f'<input type="hidden" name="{key}"' in settings, key
+        assert f'<input type="checkbox" name="{key}" value="1"' in settings, key
+        assert f'<input type="hidden" name="{key}"' not in settings, key
     # 2026-12-22 update: sach lines i18n keys se aati hain
     # (settings.voice_sub/photo_sub/memory_sub/reminder_sub,
     # delta-q60 spec §7 "Jald aa raha hai" group) — template me
@@ -1191,8 +1200,16 @@ def test_dashboard_db_change_test_list_a_fixes():
     for _k in ("settings.voice_sub", "settings.photo_sub",
                "settings.memory_sub", "settings.reminder_sub"):
         assert _k in settings, _k
-    assert _i18n_db.count("abhi bot se judi nahi hai") >= 3
-    assert "reminder Step 6 me aayega" in _i18n_db
+    # Voice/photo sach line: voice sun kar jawab; photo AI padh
+    # nahi sakta, caption se jawab — jhootha daava nahi.
+    assert "voice message sun kar" in _i18n_db
+    assert "Photo AI padh nahi sakta" in _i18n_db
+    assert "ye feature abhi chalu nahi hai" not in _i18n_db
+    # Reminder/memory purani "aayega" wali jhoothi line gayab —
+    # dono live hain, sub line asal kaam batati hai.
+    assert "reminder Step 6 me aayega" not in _i18n_db
+    assert "yaad dilana" in _i18n_db
+    assert "yaad rakhna" in _i18n_db
     # P4 (21 Dec): "Jawab ki bhasha" setting gayi — bot customer ki
     # bhasha mirror karta hai; settings me sirf sach wali note hai.
     assert 'name="language"' not in settings
@@ -1201,7 +1218,10 @@ def test_dashboard_db_change_test_list_a_fixes():
     assert 'name="ai_enabled"' in settings
     assert 'name="approval_alert"' in settings
     assert "data-discount-input" in settings
-    assert 'name="voice" value="1"' not in settings  # nakli active toggle gaya
+    # Voice toggle asal hai (upar checkbox assert), backend save
+    # bhi karta hai — nakli toggle nahi.
+    assert '"voice": bool(voice)' in py
+    assert '"photo": bool(photo)' in py
 
     # Documents: dead chevron gaya, dropzone asal input se juda
     assert 'class="chev"' not in documents
@@ -1269,7 +1289,12 @@ def test_dashboard_3bucket_audit_v2_text_claims():
     assert "message template ka intezaar karega" not in py
     assert "report.cost_measured" in templates["report.html"]
     assert "usage_log" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
-    assert "Step 6 me aayegi" in settings  # WhatsApp report ka sach
+    # Purana "Step 6 me aayegi" stale vaada gaya; subah report
+    # ki sach line chime wali hai (9 AM schedule ka daava nahi).
+    assert "Step 6 me aayegi" not in settings
+    assert "settings.morning_report_sub" in settings
+    assert "subah ki report ka chime" in (
+        root / "app" / "i18n.py").read_text(encoding="utf-8")
 
     # Notification toggles ab JS sound/toast bhi gate karte hain (F-1)
     for attr in ("data-notif-approval", "data-notif-lead",
@@ -1964,7 +1989,7 @@ def test_dashboard_f5_testchat_isolation_file_asserts():
 
     File asserts: testchat.py marker ek hi jagah defined hai;
     dashboard.py har business query par F-5 filter lagata hai
-    (real_customer 9, Conversation.is_test 12, notin_ 15;
+    (real_customer 10, Conversation.is_test 13, notin_ 15;
     WS-C me inbound-sach, failed-jobs aur chat-fail queries bhi F-5
     scope me aayi; 2026-12-22 delta-q60 ki nayi queries — unread
     booking dates, approvals history, Report top-services/upcoming
@@ -1990,11 +2015,15 @@ def test_dashboard_f5_testchat_isolation_file_asserts():
     # Dashboard shared marker use karta hai (drift nahi)
     assert "from app.services.testchat import real_customer, test_customer_ids" in py
 
-    # Har group ka filter sahi ginati me
-    assert py.count("real_customer()") == 9
-    assert py.count("Conversation.is_test.is_not(True)") == 12
+    # Har group ka filter sahi ginati me. Audit-fix (28 Dec):
+    # is_test ginati 12 se 13 aur real_customer 9 se 10 hui —
+    # nayi queries (leads total count samet) bhi F-5 filter ke
+    # saath aayi hain, isolation kamzor nahi hua. Ginati ghate to
+    # test laal hoga (filter hata = pakda jayega).
+    assert py.count("real_customer()") == 10
+    assert py.count("Conversation.is_test.is_not(True)") == 13
     assert py.count("notin_(test_customer_ids())") == 15
-    assert py.count("# F-5") == 36
+    assert py.count("# F-5") == 37
 
     # Sound wale raaste bhi band hain: test booking se ding nahi,
     # test message se pop nahi, test lead se alert nahi
@@ -2460,7 +2489,8 @@ def test_dashboard_failed_jobs_live_counts_home_settings(monkeypatch):
 
 def test_dashboard_chat_failed_badge_and_retry(monkeypatch):
     """#5: failed outbound par badge (Chat + Handoff thread); retry
-    POST nayi sent row banaye, purani failed row barkarar, sender
+    POST nayi sent row banaye, purani row superseded ho (audit ke
+    liye barkarar, dobara retry duplicate nahi bhejega), sender
     ko wahi body jaye."""
     engine, Session = _make_client(monkeypatch)
     ids = asyncio.run(_seed_dashboard_rows(Session))
@@ -2515,8 +2545,20 @@ def test_dashboard_chat_failed_badge_and_retry(monkeypatch):
                     return {m.id: m.status for m in rows}
 
             rows = asyncio.run(_rows())
-            assert rows[failed_id] == "failed"  # purani row audit ke liye barkarar
+            # Purani row superseded: audit ke liye barkarar, par
+            # dobara retry ka raasta band (duplicate rok).
+            assert rows[failed_id] == "superseded"
             assert "sent" in rows.values()  # nayi row bani
+
+            # Wahi retry dobara: customer ko duplicate nahi jayega.
+            sent_before_dup = len(_FAKE_SENDER.texts)
+            dup = client.post(
+                f"/dashboard/chat/retry/{failed_id}",
+                data={"back": "chat"},
+                follow_redirects=True,
+            )
+            assert "Fail hua message nahi mila" in dup.text
+            assert len(_FAKE_SENDER.texts) == sent_before_dup
 
             # Galat id: sender ko kuch nahi jata
             sent_before = len(_FAKE_SENDER.texts)
@@ -2627,11 +2669,13 @@ def test_dashboard_no_show_and_reschedule(monkeypatch):
             page = client.get(f"/dashboard/bookings?date_q={cand_date.isoformat()}")
             assert page.status_code == 200
 
-            seed_day = (datetime.now(ZoneInfo("Asia/Kolkata"))).date().isoformat()
+            # Seed booking clash par dinon aage ja sakti hai —
+            # page usi ki asal date ka kholo, aaj/kal ka andaza
+            # nahi (warna no_show button dikhega hi nahi).
+            seed_day = ids["appointment_start"].astimezone(
+                ZoneInfo("Asia/Kolkata")).date().isoformat()
             today_page = client.get(f"/dashboard/bookings?date_q={seed_day}")
-            if ids["customer_name"] not in today_page.text:
-                tomorrow = (datetime.now(ZoneInfo("Asia/Kolkata")) + timedelta(days=1)).date().isoformat()
-                today_page = client.get(f"/dashboard/bookings?date_q={tomorrow}")
+            assert ids["customer_name"] in today_page.text
             assert 'value="no_show"' in today_page.text
             assert "Time badlo" in today_page.text
             assert f"/dashboard/bookings/{ids['appointment_id']}/reschedule" in today_page.text
@@ -2699,15 +2743,26 @@ def test_dashboard_closed_dates_and_booking_settings_preserve(monkeypatch):
 
         biz_name, settings_before, hours_before = asyncio.run(_biz_state())
         booking_before = dict(settings_before.get("booking") or {})
+        # Audit-fix niyam: band din aaj se 2 saal ke andar ka ho
+        # (2099 wali purani test date ab sahi reject hoti hai).
+        # Isliye date aaj se 300 din aage, label bhi usi se.
+        import calendar as _cal
+        from datetime import date as _date
+
+        _closed = _date.today() + timedelta(days=300)
+        _closed_iso = _closed.isoformat()
+        _closed_label = (
+            f"{_closed.day} {_cal.month_name[_closed.month]} "
+            f"{_closed.year}")
         with TestClient(app) as client:
             _login(client)
             add = client.post(
                 "/dashboard/settings/closed-dates",
-                data={"closed_date": "2099-01-15"},
+                data={"closed_date": _closed_iso},
                 follow_redirects=True,
             )
             assert "Band din jud gaya" in add.text
-            assert "15 January 2099" in add.text
+            assert _closed_label in add.text
 
             # Booking settings save — baaki form asal values ke saath
             # (AI/notifications/hours badle bina sirf booking badle)
@@ -2747,7 +2802,7 @@ def test_dashboard_closed_dates_and_booking_settings_preserve(monkeypatch):
             booking = settings_after.get("booking") or {}
             assert booking.get("min_lead_minutes") == 45
             assert booking.get("buffer_min") == 15
-            assert "2099-01-15" in (booking.get("closed_dates") or [])
+            assert _closed_iso in (booking.get("closed_dates") or [])
             # Baaki keys barkarar: ai/notifications purane jaise
             assert (settings_after.get("ai") or {}).get("discount_limit_inr") == (
                 (settings_before.get("ai") or {}).get("discount_limit_inr", 500)
@@ -2762,12 +2817,12 @@ def test_dashboard_closed_dates_and_booking_settings_preserve(monkeypatch):
 
             remove = client.post(
                 "/dashboard/settings/closed-dates/remove",
-                data={"closed_date": "2099-01-15"},
+                data={"closed_date": _closed_iso},
                 follow_redirects=True,
             )
             assert "Band din hat gaya" in remove.text
             _n, settings_final, _h = asyncio.run(_biz_state())
-            assert "2099-01-15" not in ((settings_final.get("booking") or {}).get("closed_dates") or [])
+            assert _closed_iso not in ((settings_final.get("booking") or {}).get("closed_dates") or [])
     finally:
         async def _restore():
             async with Session() as s:

@@ -18,10 +18,10 @@ Suraksha (hack pass, spec-step6-part2.md §5):
 """
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -44,27 +44,87 @@ from app.services.report_core import (
 
 router = APIRouter(tags=["n8n-report"])
 
+# Audit-fix (Low): report token par rate limit — brute-force/DoS rok.
+# In-memory per-IP: kul 30 request/minute, aur 10 galat token/15 minute
+# ke baad 429 (sahi token bhi us IP se rukega — n8n apne IP se aata hai,
+# hamlaawar ka IP alag hota hai). Process-memory hai (Render free ek
+# process); multi-worker par per-process lagega.
+_REPORT_HITS: dict[str, list] = {}
+_REPORT_FAILS: dict[str, list] = {}
 
-async def _business_for_token(db: AsyncSession, token: str) -> Business:
+
+def _report_ip(request: Request) -> str:
+    return (request.client.host if request.client else "") or "unknown"
+
+
+def _prune(store: dict, key: str, now: datetime, window_s: int) -> list:
+    hits = [t for t in store.get(key, [])
+            if (now - t).total_seconds() < window_s]
+    if len(store) > 10000:
+        store.clear()
+    store[key] = hits
+    return hits
+
+
+def _report_rate_check(request: Request) -> None:
+    now = datetime.now(timezone.utc)
+    ip = _report_ip(request)
+    fails = _prune(_REPORT_FAILS, ip, now, 900)
+    if len(fails) >= 10:
+        raise HTTPException(status_code=429,
+                            detail="Bahut zyada galat koshish, thoda ruko")
+    hits = _prune(_REPORT_HITS, ip, now, 60)
+    if len(hits) >= 30:
+        raise HTTPException(status_code=429,
+                            detail="Bahut zyada request, thoda ruko")
+    hits.append(now)
+
+
+def _report_fail(request: Request) -> None:
+    now = datetime.now(timezone.utc)
+    _prune(_REPORT_FAILS, _report_ip(request), now, 900).append(now)
+
+
+async def _business_for_token(
+    db: AsyncSession, token: str, request: Request | None = None,
+) -> Business:
     """Token se business dhoondho. Demo scale par saare business
     scan hote hain (hash compare constant-time hai); business
     badhein to token hash par index wala raasta spec me note hai."""
-    if not token:
+    if not token or len(token) > 200:
+        if request is not None:
+            _report_fail(request)
         raise HTTPException(status_code=401, detail="Token galat hai")
     businesses = (await db.execute(select(Business))).scalars().all()
     for biz in businesses:
         if token_matches_settings(biz.settings, token):
             return biz
+    if request is not None:
+        _report_fail(request)
     raise HTTPException(status_code=401, detail="Token galat hai")
 
 
 @router.get("/api/n8n/daily-report")
 async def daily_report(
+    request: Request,
     x_report_token: str = Header(default=""),
     report_date: date | None = Query(default=None, alias="date"),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    biz = await _business_for_token(db, x_report_token.strip())
+    _report_rate_check(request)
+    # Direct call (test/n8n helper) par report_date FastAPI ka
+    # Query default object reh sakta hai — asal HTTP request par
+    # hamesha date|None aata hai. Date na ho to aaj ki report.
+    if isinstance(report_date, datetime):
+        report_date = report_date.date()
+    elif not isinstance(report_date, date):
+        report_date = None
+    if report_date is not None and (
+        report_date.year < 2000
+        or report_date > date.today() + timedelta(days=366)
+    ):
+        raise HTTPException(status_code=422, detail="Date sahi nahi hai")
+    biz = await _business_for_token(db, x_report_token.strip(), request)
     return await build_report(db, biz, report_date)
 
 

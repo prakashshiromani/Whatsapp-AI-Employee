@@ -172,13 +172,19 @@ export function useActionError(): (e: unknown) => string {
         case 'high_discount_confirm_required':
           return t('app.err_high_discount');
         case 'network_error':
-          return `${t('app.err_network')} (${e.message})`;
+        case 'timeout':
+          return t('audit.err_network');
+        case 'rate_limited':
+          return t('audit.err_rate');
+        case 'forbidden':
+        case 'unauthorized':
+          return t('audit.err_forbidden');
         case 'server_error':
-          return e.message && !e.message.startsWith('Something went wrong')
-            ? e.message
-            : `${t('app.err_server')} (${e.status})`;
+          // Server ka angrezi message hu-bahu nahi (audit medium:
+          // error bhasha me).
+          return t('app.err_server');
         case 'validation_error':
-          return t('app.date_time_hint');
+          return t('audit.err_validation');
         default:
           return t('app.action_failed');
       }
@@ -194,6 +200,8 @@ export function refreshAfterAction(qc: QueryClient): void {
   void qc.invalidateQueries({ queryKey: ['home'] });
   void qc.invalidateQueries({ queryKey: ['approvals'] });
   void qc.invalidateQueries({ queryKey: ['notifications'] });
+  void qc.invalidateQueries({ queryKey: ['leads'] });
+  void qc.invalidateQueries({ queryKey: ['more'] });
 }
 
 /** Web _title_name jaisa: "prakash" -> "Prakash", number waisa hi. */

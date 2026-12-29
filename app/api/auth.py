@@ -1,5 +1,6 @@
 """Admin authentication endpoint: POST /auth/login (api.md §5.2)."""
 import hashlib
+import ipaddress
 import math
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -58,14 +59,44 @@ def _error_detail(code: str, message: str) -> dict[str, dict[str, str]]:
 # Sirf GALAT koshishein ginti hain; sahi login par counter reset ho jata
 # hai. (21 Dec: pehle ye helper har attempt ginta tha aur dashboard ka
 # apna alag helper tha — ab ek hi sach hai.)
-def _client_ip(request: Request) -> str:
-    """Asli client IP — Render proxy ke peeche X-Forwarded-For pehla hop."""
-    forwarded = request.headers.get("x-forwarded-for") or ""
-    first = forwarded.split(",")[0].strip()
-    if first:
-        return first
+def _client_ip(request: Request, trusted_hops: int | None = None) -> str:
+    """Asli client IP — X-Forwarded-For sirf trusted proxy par mano.
+
+    Audit-fix (28 Dec, High 4): pehle XFF ka PEHLA entry bina jaanch
+    client IP ban jata tha — har login attempt me alag nakli XFF
+    bhejo, 5/15min rate limit kabhi trigger hi nahi hota tha
+    (unlimited brute-force). Ab niyam:
+    - trusted_hops=0 (local/direct): XFF poori tarah ignore, socket
+      peer hi IP hai.
+    - trusted_hops>=1 (Render): hamara proxy asal client ko XFF ke
+      AAKHRI hisse me jodta hai; client ke bheje nakli entry usse
+      pehle rehte hain. Isliye entry number (kul - hops) lo — nakli
+      prefix badalne se IP nahi badlega, limit bypass band.
+    - Entry sahi IP na ho ya XFF chhota ho to socket peer par giro.
+    """
+    peer = ""
     if request.client and request.client.host:
-        return request.client.host
+        peer = str(request.client.host).strip()
+    if trusted_hops is None:
+        try:
+            trusted_hops = int(get_settings().trusted_proxy_hops)
+        except Exception:
+            trusted_hops = 0
+    hops = max(0, min(int(trusted_hops), 5))
+    if hops:
+        forwarded = request.headers.get("x-forwarded-for") or ""
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if len(parts) >= hops:
+            candidate = parts[len(parts) - hops]
+            try:
+                return str(ipaddress.ip_address(candidate))
+            except ValueError:
+                pass
+    if peer:
+        try:
+            return str(ipaddress.ip_address(peer))
+        except ValueError:
+            return peer
     return "unknown"
 
 

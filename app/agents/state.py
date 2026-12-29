@@ -1,9 +1,81 @@
 """LangGraph shared agent state (TRD §8)."""
+from datetime import datetime, timedelta, timezone
 from typing import Any, TypedDict
 
 
 MAX_HISTORY_TURNS = 12
 MAX_TOOL_LOOPS = 4
+
+# Audit-fix (28 Dec, Medium): pending_* par TTL. Pehle hafto purana
+# offer/order "haan" par resume ho jata tha (purani price/slot).
+# Har pending dict me "_created_at" (ISO, UTC) stamp lagta hai —
+# graph turn ke ant me stamp karta hai, agle turn ki shuruaat me
+# TTL se purana pending saaf ho jata hai. pending_approval is
+# list me nahi hai: uski umar DB Approval row (status/expiry)
+# se bandhi hai, checkpoint stamp se nahi.
+PENDING_TTL_KEYS = (
+    "pending_offer",
+    "pending_action",
+    "pending_order",
+    "pending_booking_context",
+    "pending_booking_service",
+    "discount_context",
+    "approval_switch_service",
+)
+PENDING_STAMP_KEY = "_created_at"
+DEFAULT_PENDING_TTL_HOURS = 24.0
+
+
+def _parse_stamp(value: Any) -> datetime | None:
+    if not isinstance(value, dict):
+        return None
+    raw = value.get(PENDING_STAMP_KEY)
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def stamp_pending(value: Any, now: datetime) -> Any:
+    """Pending dict par _created_at lagao (pehle se sahi stamp ho to
+    wahi rakho — umar asal banne ke samay se ginni jayegi).
+    Dict na ho / khaali ho to waisa hi wapas."""
+    if not isinstance(value, dict) or not value:
+        return value
+    if _parse_stamp(value) is not None:
+        return value
+    stamped = dict(value)
+    stamped[PENDING_STAMP_KEY] = now.astimezone(timezone.utc).isoformat()
+    return stamped
+
+
+def pending_expired(
+    value: Any,
+    now: datetime,
+    ttl_hours: float = DEFAULT_PENDING_TTL_HOURS,
+) -> bool:
+    """True = pending TTL se purana hai, resume mat karo.
+
+    Stamp na ho (purana checkpoint / dusre raaste se bana pending)
+    to expired NAHI mano — graph use usi turn stamp kar dega aur
+    umar wahan se chalegi; bina stamp ke turant saaf karne se
+    approval-resume card jaisa taaza pending bhi ud jayega.
+    Stamp ho aur TTL paar ho to pakka expired."""
+    stamp = _parse_stamp(value)
+    if stamp is None:
+        return False
+    try:
+        ttl = float(ttl_hours)
+    except (TypeError, ValueError):
+        ttl = DEFAULT_PENDING_TTL_HOURS
+    if ttl <= 0:
+        ttl = DEFAULT_PENDING_TTL_HOURS
+    return now.astimezone(timezone.utc) - stamp > timedelta(hours=ttl)
 
 
 class AgentState(TypedDict, total=False):

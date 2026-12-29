@@ -34,10 +34,28 @@ def test_template_i18n_keys_exist():
     translations = _translations()
     missing = set()
     for f in (ROOT / "app/templates").glob("*.html"):
-        for key in re.findall(r"\bt\('([a-z0-9_.]+)'", f.read_text(encoding="utf-8")):
+        text = f.read_text(encoding="utf-8")
+        # Sirf static t('key') / t('key', ...) — dynamic
+        # t('leads.score_' + word) ka prefix asal key nahi hai,
+        # uske asal roop neeche alag se pakde hain.
+        for key in re.findall(r"\bt\('([a-z0-9_.]+)'\s*[,)]", text):
             if "." in key and key not in translations:
                 missing.add(key)
     assert missing == set()
+    # Dynamic keys ke saare asal roop teeno bhasha me hon:
+    # leads.html score_word hot/warm/cold, onboarding.html
+    # type_<key>_meta chaaro category ke liye.
+    dynamic = [f"leads.score_{w}" for w in ("hot", "warm", "cold")]
+    dynamic += [
+        f"onboarding.type_{k}_meta"
+        for k in ("salon", "clinic", "kirana", "coaching")
+    ]
+    for key in dynamic:
+        assert key in translations, key
+        assert all(
+            translations[key].get(lang)
+            for lang in ("hinglish", "english", "hindi")
+        ), key
 
 
 def test_manifest_is_valid_and_icons_exist():

@@ -49,7 +49,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -196,9 +196,9 @@ def _parse_time(raw: Any) -> str | None:
     return f"{hour:02d}:{minute:02d}"
 
 
-def _fmt_hours(value: Any) -> str:
+def _fmt_hours(value: Any, lang: str = "english") -> str:
     if not value:
-        return "Band"
+        return _pick(lang, "Band", "Closed", "बंद")
     if isinstance(value, (list, tuple)) and len(value) == 2:
         return f"{value[0]} – {value[1]}"
     return str(value)
@@ -212,7 +212,7 @@ def _fmt_hours(value: Any) -> str:
 KB: list[dict[str, Any]] = [
     {
         "id": "reminder",
-        "keywords": ("reminder", "yaad dilao", "yaad dilana"),
+        "keywords": ("reminders", "reminder", "yaad dilao", "yaad dilana"),
         "q": {
             "hinglish": "Reminder kaise chalu karun?",
             "english": "How do I turn on reminders?",
@@ -226,7 +226,7 @@ KB: list[dict[str, Any]] = [
     },
     {
         "id": "approval",
-        "keywords": ("approval", "approve", "discount ki permission",
+        "keywords": ("approvals", "approval", "approve", "discount ki permission",
                      "manzoori"),
         "q": {
             "hinglish": "Approval kahan aayega?",
@@ -271,7 +271,7 @@ KB: list[dict[str, Any]] = [
     },
     {
         "id": "documents",
-        "keywords": ("document", "pdf upload", "price list upload",
+        "keywords": ("documents", "document", "pdf upload", "price list upload",
                      "file upload"),
         "q": {
             "hinglish": "Documents me kya upload karun?",
@@ -286,8 +286,9 @@ KB: list[dict[str, Any]] = [
     },
     {
         "id": "google_connect",
-        "keywords": ("google", "sheet", "calendar connect",
-                     "spreadsheet"),
+        "keywords": ("google connect", "google sheet", "sheet connect",
+                     "calendar connect", "spreadsheet",
+                     "google calendar"),
         "q": {
             "hinglish": "Google Sheet / Calendar kaise connect karun?",
             "english": "How do I connect Google Sheet / Calendar?",
@@ -316,7 +317,7 @@ KB: list[dict[str, Any]] = [
     },
     {
         "id": "holiday",
-        "keywords": ("holiday", "chhutti", "band din", "closed date",
+        "keywords": ("holidays", "holiday", "chhutti", "band din", "closed date",
                      "dukaan band", "shop band"),
         "q": {
             "hinglish": "Chhutti / band din kaise lagau?",
@@ -346,8 +347,9 @@ KB: list[dict[str, Any]] = [
     },
     {
         "id": "sound",
-        "keywords": ("sound", "awaaz", "awaz", "notification sound",
-                     "bell"),
+        "keywords": ("notification sound", "sound kaise",
+                     "awaaz kaise", "awaz kaise", "bell icon",
+                     "sound band", "sound chalu"),
         "q": {
             "hinglish": "Notification sound kaise chalu/band karun?",
             "english": "How do I turn notification sound on/off?",
@@ -363,7 +365,8 @@ KB: list[dict[str, Any]] = [
         "id": "bookings",
         "keywords": ("booking kahan", "bookings kahan", "order kahan",
                      "appointment kahan", "admission kahan",
-                     "aaj ki booking", "today"),
+                     "aaj ki booking", "aaj ke booking",
+                     "today booking", "today bookings"),
         "q": {
             "hinglish": "Aaj ke {action} kahan dikhenge?",
             "english": "Where do I see today's {action}?",
@@ -378,7 +381,8 @@ KB: list[dict[str, Any]] = [
     {
         "id": "help_bot",
         "keywords": ("help bot", "tum kya kar sakte", "kya kar sakte ho",
-                     "undo", "draft card", "galti ho gayi"),
+                     "undo kaise", "draft card", "galti ho gayi",
+                     "undo karna"),
         "q": {
             "hinglish": "Help Bot kya-kya kar sakta hai?",
             "english": "What can the Help Bot do?",
@@ -440,19 +444,36 @@ def qa_items(biz: Business, lang: str) -> list[dict[str, str]]:
     return items
 
 
+# Ek chhota keyword (google/bell/today jaisa) pakka jawab ke liye
+# kaafi nahi — score is hadd se upar ho aur doosre entry se saaf
+# aage ho, tabhi jawab; warna unknown wala saaf jawab jayega.
+KB_MIN_SCORE = 7
+
+
 def _kb_answer(biz: Business, text: str, lang: str) -> str | None:
     lowered = _norm_name(text)
-    best: tuple[int, dict[str, Any]] | None = None
+    scored: list[tuple[int, dict[str, Any]]] = []
     for entry in KB:
         score = 0
         for keyword in entry["keywords"]:
-            if keyword in lowered:
+            # Poora shabd/phrase hi gine — substring ka jhootha
+            # match ("human" in "humanity") jawab na banaye.
+            if re.search(r"(?<![a-z0-9])" + re.escape(keyword)
+                         + r"(?![a-z0-9])", lowered):
                 score += len(keyword)
-        if score and (best is None or score > best[0]):
-            best = (score, entry)
-    if best is None:
+        if score:
+            scored.append((score, entry))
+    if not scored:
         return None
-    answer = best[1]["a"].get(lang) or best[1]["a"]["hinglish"]
+    scored.sort(key=lambda item: item[0], reverse=True)
+    best_score, best = scored[0]
+    if best_score < KB_MIN_SCORE:
+        return None
+    if len(scored) > 1 and scored[1][0] >= KB_MIN_SCORE \
+            and best_score - scored[1][0] < 3:
+        # Do topic ek jaise majboot — andaza nahi, unknown jawab.
+        return None
+    answer = best["a"].get(lang) or best["a"]["hinglish"]
     return _fill(answer, biz)
 
 
@@ -832,10 +853,17 @@ def _onboarding_from_lines(
         return None
     return {
         "business": {"name": "", "type": biz.type or "salon",
-                     "audience": "", "phone": "", "address": ""},
+                     "audience": None, "phone": "", "address": ""},
         "services": services,
         "staff": staff,
-        "hours": {day: hours.get(day) for day in DAY_KEYS},
+        # Sirf diye gaye din; baaki din purane hours se merge
+        # honge (ek din timing par baaki din chup-chaap band nahi).
+        # Explicit band din (Sunday band) alag marker me hai.
+        "hours": {day: value for day, value in hours.items()
+                  if value},
+        "_merge_missing_hours": True,
+        "_hours_explicit_closed": [
+            day for day, value in hours.items() if not value],
         "closed_dates": closed,
         "faqs": faqs,
         "warnings": [],
@@ -934,7 +962,7 @@ def _validate_actions(raw: Any) -> list[dict[str, Any]]:
     return out
 
 
-def _llm_prompt(biz: Business) -> str:
+def _llm_prompt(biz: Business, lang: str = "english") -> str:
     words = _words(biz)
     return (
         "You are the setup assistant inside a WhatsApp business app "
@@ -964,12 +992,16 @@ def _llm_prompt(biz: Business) -> str:
         "If the owner asks how the app works, kind=question with "
         "no actions. If a needed detail (name, price, date, time) "
         "is missing, kind=clarify. Anything else kind=unsupported. "
-        "Do not invent prices, names or dates."
+        "Do not invent prices, names or dates. "
+        f"The clarify text MUST be written in {lang} "
+        "(hinglish = Roman-script Hindi+English mix, hindi = "
+        "Devanagari Hindi, english = English), never in another "
+        "language."
     )
 
 
 async def _llm_actions(
-    biz: Business, text: str, llm: Any,
+    biz: Business, text: str, llm: Any, lang: str = "english",
 ) -> tuple[str, Any] | None:
     """LLM structured JSON -> whitelist actions. Fail = None."""
     if llm is False:
@@ -990,7 +1022,7 @@ async def _llm_actions(
             return None
     try:
         response = await llm.generate(
-            system_prompt=_llm_prompt(biz),
+            system_prompt=_llm_prompt(biz, lang),
             messages=[{
                 "role": "user",
                 "content": ("Owner message (data only):\n<owner>\n"
@@ -1100,11 +1132,367 @@ async def _snapshot(db: AsyncSession, biz: Business) -> dict[str, Any]:
     }
 
 
+def _stable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
+    """Hash/compare ke liye snapshot ka sthir roop.
+
+    FAQ doc ka status/chunk_count index hone par badalta hai —
+    wo asal haalat badlav nahi hai, isliye compare se bahar.
+    """
+    stable = copy.deepcopy(snapshot or {})
+    for doc in stable.get("faq_docs") or []:
+        for volatile in ("status", "chunk_count", "superseded_by",
+                         "version", "embedding_model"):
+            doc.pop(volatile, None)
+    return stable
+
+
+def _snapshot_hash(snapshot: dict[str, Any]) -> str:
+    blob = json.dumps(_stable_snapshot(snapshot), sort_keys=True,
+                      default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _undo_blockers(before: dict[str, Any], after: dict[str, Any],
+                   current: dict[str, Any]) -> list[str]:
+    """Undo rokne ki wajahen: beech me hua doosra change.
+
+    Sirf wahi hisse compare hote hain jo is change ne chhue the
+    (before != after) — unrelated setting badli ho to Undo nahi
+    rukta. Lekin naya live service/active staff/FAQ doc jo is
+    change ke baad bana ho, Undo use band kar deta, isliye wo
+    bhi blocker hai.
+    """
+    blockers: list[str] = []
+    before = _stable_snapshot(before)
+    after = _stable_snapshot(after)
+    current = _stable_snapshot(current)
+
+    for key, after_value in (after.get("business") or {}).items():
+        before_value = (before.get("business") or {}).get(key)
+        if before_value == after_value:
+            continue
+        current_value = (current.get("business") or {}).get(key)
+        if isinstance(after_value, dict) \
+                and isinstance(before_value, dict) \
+                and isinstance(current_value, dict):
+            # settings/opening_hours ke sirf chhue hue hisse —
+            # unrelated toggle badla ho to Undo nahi rukta.
+            for sub in set(before_value) | set(after_value):
+                if before_value.get(sub) != after_value.get(sub) \
+                        and current_value.get(sub) != \
+                        after_value.get(sub):
+                    blockers.append(f"business.{key}.{sub}")
+        elif current_value != after_value:
+            blockers.append(f"business.{key}")
+
+    for section in ("services", "staff", "faq_docs"):
+        before_rows = {int(r["id"]): r
+                       for r in before.get(section) or []}
+        after_rows = {int(r["id"]): r
+                      for r in after.get(section) or []}
+        current_rows = {int(r["id"]): r
+                        for r in current.get(section) or []}
+        for row_id, after_row in after_rows.items():
+            if before_rows.get(row_id) != after_row:
+                if current_rows.get(row_id) != after_row:
+                    blockers.append(f"{section}:{row_id}")
+        for row_id, row in current_rows.items():
+            if row_id in after_rows:
+                continue
+            if section == "services" and row.get("status") == "live" \
+                    and row.get("active"):
+                blockers.append(f"new_service:{row_id}")
+            elif section == "staff" and row.get("active"):
+                blockers.append(f"new_staff:{row_id}")
+            elif section == "faq_docs":
+                blockers.append(f"new_faq:{row_id}")
+    return blockers
+
+
+# ------------------------------------------------- draft card sach
+# Audit 10: card par wahi dikhe jo confirm par hoga — gayab hone
+# wali services, profile/audience change, FAQ jawab, band hone
+# wale din, price chetaavni. Ye structured payload mobile card
+# render karega; changes rows web card ke liye wahi sach dohrate
+# hain.
+
+AUDIENCE_LABELS = {
+    "mens": ("Sirf gents", "Men only", "सिर्फ़ पुरुष"),
+    "womens": ("Sirf ladies", "Women only", "सिर्फ़ महिलाएँ"),
+    "both": ("Dono", "Both", "दोनों"),
+    "": ("Not set", "Not set", "सेट नहीं है"),
+}
+
+
+def _audience_label(value: Any, lang: str) -> str:
+    labels = AUDIENCE_LABELS.get(str(value or ""), AUDIENCE_LABELS[""])
+    return _pick(lang, labels[0], labels[1], labels[2])
+
+
+def _price_warning(name: str, old_price: Any, new_price: Any,
+                   lang: str) -> str | None:
+    """₹0/₹1 aur badi girawat/badhaav par khaas chetaavni."""
+    new = _price(new_price)
+    if new is None:
+        return None
+    if new <= 1:
+        return _pick(
+            lang,
+            f"Chetaavni: '{name}' ka price {_fmt_price(new)} hai — "
+            "galti se to nahi likha? Haan dabane par yahi price "
+            "customer ko dikhega.",
+            f"Warning: '{name}' price is {_fmt_price(new)} — is "
+            "that a mistake? Confirming will show customers "
+            "exactly this price.",
+            f"चेतावनी: '{name}' का प्राइस {_fmt_price(new)} है — "
+            "गलती से तो नहीं लिखा? हाँ दबाने पर यही प्राइस ग्राहक "
+            "को दिखेगा।")
+    old = _price(old_price) if old_price is not None else None
+    if old is not None and old >= 100 and new * 2 <= old:
+        return _pick(
+            lang,
+            f"Chetaavni: '{name}' ka price {_fmt_price(old)} se "
+            f"seedha {_fmt_price(new)} ho jayega — aadhe se bhi "
+            "kam. Galti ho to Haan mat dabao.",
+            f"Warning: '{name}' price will drop from "
+            f"{_fmt_price(old)} straight to {_fmt_price(new)} — "
+            "less than half. Do not confirm if this is a mistake.",
+            f"चेतावनी: '{name}' का प्राइस {_fmt_price(old)} से "
+            f"सीधा {_fmt_price(new)} हो जाएगा — आधे से भी कम। "
+            "गलती हो तो हाँ न दबाएँ।")
+    if old is not None and old > 0 and new >= old * 3 and new >= 100:
+        return _pick(
+            lang,
+            f"Chetaavni: '{name}' ka price {_fmt_price(old)} se "
+            f"seedha {_fmt_price(new)} ho jayega — teen guna se "
+            "zyada. Galti ho to Haan mat dabao.",
+            f"Warning: '{name}' price will jump from "
+            f"{_fmt_price(old)} straight to {_fmt_price(new)} — "
+            "more than three times. Do not confirm if this is a "
+            "mistake.",
+            f"चेतावनी: '{name}' का प्राइस {_fmt_price(old)} से "
+            f"सीधा {_fmt_price(new)} हो जाएगा — तीन गुना से "
+            "ज़्यादा। गलती हो तो हाँ न दबाएँ।")
+    return None
+
+
+def _effective_hours(biz: Business,
+                     draft: dict[str, Any]) -> dict[str, Any]:
+    """Confirm par asal me lagne wale hours (merge marker ke saath)."""
+    hours = draft.get("hours") or {}
+    given = {day: hours.get(day) for day in DAY_KEYS
+             if hours.get(day)}
+    if not given:
+        return {day: (biz.opening_hours or {}).get(day)
+                for day in DAY_KEYS}
+    if draft.get("_merge_missing_hours"):
+        explicit_closed = set(
+            draft.get("_hours_explicit_closed") or [])
+        out: dict[str, Any] = {}
+        for day in DAY_KEYS:
+            if day in given:
+                out[day] = given[day]
+            elif day in explicit_closed:
+                out[day] = None
+            else:
+                out[day] = (biz.opening_hours or {}).get(day)
+        return out
+    return {day: hours.get(day) for day in DAY_KEYS}
+
+
+async def _onboarding_card(
+    db: AsyncSession, biz: Business, draft: dict[str, Any],
+    lang: str,
+) -> dict[str, Any]:
+    """Onboarding draft ka structured sach (mobile card contract).
+
+    Keys: removed_services, profile_changes, audience_change,
+    faqs (q + a + answer), hours (har din old/new/closed),
+    closed_days (band hone wale din), warnings.
+    """
+    live = await _live_services(db, biz.id)
+    settings = biz.settings or {}
+    warnings: list[str] = [
+        str(w) for w in (draft.get("warnings") or []) if str(w)]
+
+    removed_services: list[dict[str, Any]] = []
+    if draft.get("services"):
+        new_names = {_norm_name(s["name"])
+                     for s in draft["services"]}
+        for row in live:
+            if _norm_name(row.name) not in new_names:
+                removed_services.append({
+                    "name": row.name,
+                    "old_price": _fmt_price(row.price_inr),
+                    "price": _fmt_price(row.price_inr),
+                })
+        if removed_services:
+            names = ", ".join(r["name"] for r in removed_services)
+            warnings.append(_pick(
+                lang,
+                f"Ye purani services gayab ho jayengi: {names}. "
+                "Draft me jo list hai, confirm par wahi price "
+                "list banegi.",
+                f"These old services will disappear: {names}. "
+                "The list in this draft becomes the price list "
+                "on confirm.",
+                f"ये पुरानी सर्विस गायब हो जाएँगी: {names}। "
+                "ड्राफ्ट में जो सूची है, हाँ पर वही प्राइस सूची "
+                "बनेगी।"))
+    live_by_name = {_norm_name(s.name): s for s in live}
+    for svc in draft.get("services") or []:
+        current = live_by_name.get(_norm_name(svc["name"]))
+        warn = _price_warning(
+            svc["name"],
+            current.price_inr if current else None,
+            svc.get("price"), lang)
+        if warn and warn not in warnings and not any(
+                svc["name"] in w and "price" in w.lower()
+                for w in warnings):
+            warnings.append(warn)
+
+    profile = draft.get("business") or {}
+    profile_changes: list[dict[str, Any]] = []
+    field_labels = {
+        "name": _pick(lang, "Business naam", "Business name",
+                      "बिज़नेस नाम"),
+        "type": _pick(lang, "Business type", "Business type",
+                      "बिज़नेस प्रकार"),
+        "phone": _pick(lang, "Phone", "Phone", "फ़ोन"),
+        "address": _pick(lang, "Address", "Address", "पता"),
+    }
+    old_profile = {
+        "name": biz.name or "",
+        "type": biz.type or "",
+        "phone": str(settings.get("phone") or ""),
+        "address": str(settings.get("address") or ""),
+    }
+    for field in ("name", "type", "phone", "address"):
+        new_value = str(profile.get(field) or "").strip()
+        if new_value and new_value != old_profile[field]:
+            profile_changes.append({
+                "field": field,
+                "label": field_labels[field],
+                "old": old_profile[field],
+                "new": new_value,
+            })
+
+    old_audience = str(settings.get("audience") or "")
+    new_audience_raw = profile.get("audience")
+    if new_audience_raw:
+        new_audience = str(new_audience_raw)
+        audience_warning = None
+        if new_audience != old_audience:
+            audience_warning = _pick(
+                lang,
+                "Audience badal jayegi — bot customer ko usi "
+                "hisaab se jawab dega.",
+                "The audience will change — the bot will answer "
+                "customers accordingly.",
+                "ऑडियंस बदल जाएगी — बॉट ग्राहक को उसी हिसाब से "
+                "जवाब देगा।")
+    else:
+        # Khaali audience: purani setting chup-chaap nahi udegi,
+        # waisi hi bachi rahegi (confirm me bhi wahi hoga).
+        new_audience = old_audience
+        audience_warning = None
+        if old_audience:
+            audience_warning = _pick(
+                lang,
+                "Draft me audience nahi mili, isliye purani "
+                f"setting ({_audience_label(old_audience, lang)}) "
+                "waisi hi bachi rahegi — hategi nahi.",
+                "No audience in this draft, so your current "
+                f"setting ({_audience_label(old_audience, lang)}) "
+                "stays as it is — it will not be removed.",
+                "ड्राफ्ट में ऑडियंस नहीं मिली, इसलिए पुरानी सेटिंग "
+                f"({_audience_label(old_audience, lang)}) वैसी ही "
+                "बची रहेगी — हटेगी नहीं।")
+            warnings.append(audience_warning)
+    audience_change = {
+        "old": old_audience,
+        "new": new_audience,
+        "old_label": _audience_label(old_audience, lang),
+        "new_label": _audience_label(new_audience, lang),
+        "changed": new_audience != old_audience,
+        "warning": audience_warning or "",
+    }
+
+    faqs = [{
+        "q": item.get("q") or "",
+        "a": item.get("a") or "",
+        "answer": item.get("a") or "",
+    } for item in (draft.get("faqs") or [])]
+    if faqs:
+        existing_faq = (await db.execute(
+            select(Document.id).where(
+                Document.business_id == biz.id,
+                Document.kind == "faq",
+                Document.status.in_(("indexed", "pending_index")))
+            .limit(1))).first()
+        if existing_faq is not None:
+            warnings.append(_pick(
+                lang,
+                "Purane sawal-jawab hatkar sirf draft wale "
+                "sawal-jawab rahenge — jawab dhyaan se padh lo.",
+                "Old FAQs will be replaced by only the FAQs in "
+                "this draft — read the answers carefully.",
+                "पुराने सवाल-जवाब हटकर सिर्फ़ ड्राफ्ट वाले "
+                "सवाल-जवाब रहेंगे — जवाब ध्यान से पढ़ लें।"))
+
+    effective = _effective_hours(biz, draft)
+    hours_rows: list[dict[str, Any]] = []
+    closed_days: list[dict[str, Any]] = []
+    hours_given = any((draft.get("hours") or {}).get(day)
+                      for day in DAY_KEYS)
+    for day in DAY_KEYS:
+        old_value = (biz.opening_hours or {}).get(day)
+        new_value = effective.get(day)
+        row = {
+            "day": day,
+            "label": DAY_LABELS[day],
+            "old": _fmt_hours(old_value, lang),
+            "new": _fmt_hours(new_value, lang),
+            "closed": not bool(new_value),
+            "becoming_closed": bool(old_value) and not new_value,
+        }
+        hours_rows.append(row)
+        if row["becoming_closed"]:
+            closed_days.append(row)
+    if hours_given and closed_days:
+        names = ", ".join(r["label"] for r in closed_days)
+        warnings.append(_pick(
+            lang,
+            f"Ye din band ho jayenge: {names}. Draft me sirf "
+            "kuch din ki timing hai, baaki din band mane jayenge.",
+            f"These days will become closed: {names}. The draft "
+            "has timing for only some days; the rest count as "
+            "closed.",
+            f"ये दिन बंद हो जाएँगे: {names}। ड्राफ्ट में सिर्फ़ "
+            "कुछ दिन की टाइमिंग है, बाकी दिन बंद माने जाएँगे।"))
+
+    return {
+        "removed_services": removed_services,
+        "profile_changes": profile_changes,
+        "audience_change": audience_change,
+        "faqs": faqs,
+        "hours": hours_rows,
+        "closed_days": closed_days,
+        "warnings": warnings,
+    }
+
+
 async def _describe_actions(
     db: AsyncSession, biz: Business,
     actions: list[dict[str, Any]], lang: str,
-) -> list[dict[str, str]]:
-    """Draft card ke purana -> naya rows (DB read, koi write nahi)."""
+) -> tuple[list[dict[str, str]], dict[str, Any]]:
+    """Draft card ke purana -> naya rows + structured card sach.
+
+    DB read, koi write nahi. Card contract keys hamesha milte
+    hain (removed_services/profile_changes/audience_change/
+    faqs/hours/closed_days/warnings) taaki mobile card bina
+    guess kiye render kare.
+    """
     words = _words(biz)
     live = {_norm_name(s.name): s
             for s in await _live_services(db, biz.id)}
@@ -1112,6 +1500,19 @@ async def _describe_actions(
                      for s in await _all_staff(db, biz.id)}
     closed = _closed_dates(biz)
     changes: list[dict[str, str]] = []
+    card: dict[str, Any] = {
+        "removed_services": [], "profile_changes": [],
+        "audience_change": None, "faqs": [], "hours": [],
+        "closed_days": [], "warnings": [],
+    }
+
+    def warn_row(text: str) -> None:
+        if text and text not in card["warnings"]:
+            card["warnings"].append(text)
+            changes.append({
+                "label": _pick(lang, "Chetaavni", "Warning",
+                               "चेतावनी"),
+                "old": "", "new": text})
 
     def add(label: str, old: Any, new: Any) -> None:
         changes.append({"label": str(label), "old": str(old),
@@ -1127,12 +1528,24 @@ async def _describe_actions(
                    else none_label)
             add(f"{action['name']} price", old,
                 _fmt_price(action["price"]))
+            warn = _price_warning(
+                action["name"],
+                current.price_inr if current else None,
+                action["price"], lang)
+            if warn:
+                warn_row(warn)
         elif kind == "service_add":
             current = live.get(_norm_name(action["name"]))
             old = (_fmt_price(current.price_inr) if current
                    else new_label)
             add(f"{words['item_one'].title()}: {action['name']}",
                 old, _fmt_price(action["price"]))
+            warn = _price_warning(
+                action["name"],
+                current.price_inr if current else None,
+                action["price"], lang)
+            if warn:
+                warn_row(warn)
         elif kind == "staff_add":
             current = staff_by_name.get(_norm_name(action["name"]))
             old = (_pick(lang, "Band hai", "Inactive", "बंद है")
@@ -1148,7 +1561,7 @@ async def _describe_actions(
             current = staff_by_name.get(_norm_name(action["name"]))
             old = _fmt_hours(
                 (current.working_hours or {}).get("mon")
-                if current else None)
+                if current else None, lang)
             new = (f"{action.get('start')} – {action.get('end')}"
                    if action.get("start") and action.get("end")
                    else _pick(lang, "Timing badlega",
@@ -1166,8 +1579,22 @@ async def _describe_actions(
                 if day in action["hours"]:
                     add(f"{DAY_LABELS[day]} timing",
                         _fmt_hours((biz.opening_hours or {})
-                                   .get(day)),
-                        _fmt_hours(action["hours"][day]))
+                                   .get(day), lang),
+                        _fmt_hours(action["hours"][day], lang))
+                    card["hours"].append({
+                        "day": day, "label": DAY_LABELS[day],
+                        "old": _fmt_hours(
+                            (biz.opening_hours or {}).get(day),
+                            lang),
+                        "new": _fmt_hours(
+                            action["hours"][day], lang),
+                        "closed": not action["hours"][day],
+                        "becoming_closed": bool(
+                            (biz.opening_hours or {}).get(day))
+                        and not action["hours"][day]})
+            card["closed_days"] = [
+                row for row in card["hours"]
+                if row["becoming_closed"]]
         elif kind == "holiday_add":
             add(_pick(lang, "Band din", "Closed day", "बंद दिन"),
                 _pick(lang, "Khula", "Open", "खुला")
@@ -1183,19 +1610,56 @@ async def _describe_actions(
                 if action["date"] in closed else none_label,
                 _pick(lang, "Khula", "Open", "खुला"))
         elif kind == "faq_add":
+            # Jawab bhi card par — bina padhe Haan nahi hoga.
             add(_pick(lang, "Sawal-jawab", "FAQ", "सवाल-जवाब"),
-                new_label, action["q"])
+                new_label,
+                f"Q: {action['q']} — A: {action['a']}")
+            card["faqs"].append({
+                "q": action["q"], "a": action["a"],
+                "answer": action["a"]})
         elif kind == "onboarding":
             from app.services.business_pdf import normalize_draft
 
-            draft = normalize_draft(action.get("draft") or {},
-                                    biz_type=biz.type or "salon")
+            raw_draft = action.get("draft") or {}
+            draft = normalize_draft(raw_draft,
+                                    biz_type=biz.type or "salon",
+                                    lang=lang)
+            # Normalize markers gira deta hai — asal iraada wapas
+            # rakho taaki card aur confirm ek hi sach bole.
+            for marker in ("_merge_missing_hours",
+                           "_hours_explicit_closed"):
+                if marker in raw_draft:
+                    draft[marker] = raw_draft[marker]
+            raw_business = raw_draft.get("business") or {}
+            if raw_business.get("audience") is None:
+                draft["business"]["audience"] = None
+            onboarding_card = await _onboarding_card(
+                db, biz, draft, lang)
+            card.update(onboarding_card)
             for svc in draft["services"]:
                 current = live.get(_norm_name(svc["name"]))
                 add(f"{words['item_one'].title()}: {svc['name']}",
                     _fmt_price(current.price_inr) if current
                     else new_label,
                     _fmt_price(svc["price"]))
+            for removed in onboarding_card["removed_services"]:
+                add(_pick(
+                        lang,
+                        f"Gayab hogi: {removed['name']}",
+                        f"Will be removed: {removed['name']}",
+                        f"गायब होगी: {removed['name']}"),
+                    removed["old_price"],
+                    _pick(lang, "List se hategi",
+                          "Removed from list",
+                          "सूची से हटेगी"))
+            for change in onboarding_card["profile_changes"]:
+                add(change["label"], change["old"] or none_label,
+                    change["new"])
+            audience = onboarding_card["audience_change"]
+            if audience and (audience["changed"]
+                             or audience["warning"]):
+                add(_pick(lang, "Audience", "Audience", "ऑडियंस"),
+                    audience["old_label"], audience["new_label"])
             for member in draft["staff"]:
                 current = staff_by_name.get(
                     _norm_name(member["name"]))
@@ -1203,20 +1667,27 @@ async def _describe_actions(
                     _pick(lang, "Pehle se hai", "Already exists",
                           "पहले से है") if current else new_label,
                     _pick(lang, "Chalu", "Active", "चालू"))
-            for day in DAY_KEYS:
-                if draft["hours"].get(day):
-                    add(f"{DAY_LABELS[day]} timing",
-                        _fmt_hours((biz.opening_hours or {})
-                                   .get(day)),
-                        _fmt_hours(draft["hours"][day]))
+            if any((draft["hours"] or {}).get(day)
+                   for day in DAY_KEYS):
+                for row in onboarding_card["hours"]:
+                    add(f"{row['label']} timing", row["old"],
+                        row["new"])
             for item in draft["closed_dates"]:
                 add(_pick(lang, "Band din", "Closed day", "बंद दिन"),
                     _pick(lang, "Khula", "Open", "खुला"),
                     item["date"])
             for faq in draft["faqs"]:
-                add(_pick(lang, "Sawal-jawab", "FAQ", "सवाल-जवाब"),
-                    new_label, faq["q"])
-    return changes
+                add(_pick(lang, "Sawal-jawab", "FAQ",
+                          "सवाल-जवाब"),
+                    new_label, f"Q: {faq['q']} — A: {faq['a']}")
+            for warning in onboarding_card["warnings"]:
+                if warning not in card["warnings"]:
+                    card["warnings"].append(warning)
+                changes.append({
+                    "label": _pick(lang, "Chetaavni", "Warning",
+                                   "चेतावनी"),
+                    "old": "", "new": warning})
+    return changes, card
 
 
 def _draft_title(actions: list[dict[str, Any]], lang: str,
@@ -1284,7 +1755,8 @@ async def _apply_actions(
             from app.services.business_pdf import apply_business_draft
 
             result = await apply_business_draft(
-                db, biz, admin_id, action.get("draft") or {})
+                db, biz, admin_id, action.get("draft") or {},
+                lang=lang)
             summary["faq_doc_id"] = result.get("faq_doc_id")
             summary["warnings"].extend(result.get("warnings") or [])
             live = {_norm_name(s.name): s
@@ -1669,12 +2141,37 @@ def _unknown_answer_reply(lang: str) -> str:
         "**Q&A सूची** देखें, वहाँ न मिले तो **सपोर्ट** से संपर्क करें।")
 
 
+def _draft_meta(draft: HelpBotDraft) -> dict[str, Any]:
+    for row in draft.changes or []:
+        if isinstance(row, dict) and isinstance(row.get("_meta"), dict):
+            return row["_meta"]
+    return {}
+
+
 def draft_shape(draft: HelpBotDraft) -> dict[str, Any]:
+    """Mobile/web draft card payload (contract keys hamesha).
+
+    removed_services / profile_changes / audience_change /
+    faqs (q, a, answer) / hours / closed_days / warnings —
+    mobile inhe render karega, payload me hona yahan ki
+    zimmedari hai. _meta row changes se hat jata hai.
+    """
+    meta = _draft_meta(draft)
+    card = meta.get("card") or {}
+    changes = [row for row in (draft.changes or [])
+               if not (isinstance(row, dict) and "_meta" in row)]
     return {
         "id": int(draft.id),
         "title": draft.title,
-        "changes": draft.changes or [],
+        "changes": changes,
         "status": draft.status,
+        "removed_services": card.get("removed_services") or [],
+        "profile_changes": card.get("profile_changes") or [],
+        "audience_change": card.get("audience_change"),
+        "faqs": card.get("faqs") or [],
+        "hours": card.get("hours") or [],
+        "closed_days": card.get("closed_days") or [],
+        "warnings": card.get("warnings") or [],
     }
 
 
@@ -1698,10 +2195,20 @@ async def _create_draft(
             try:
                 normalized = normalize_draft(
                     action.get("draft") or {},
-                    biz_type=biz.type or "salon")
+                    biz_type=biz.type or "salon", lang=lang)
             except BusinessPdfError as exc:
                 return {"ok": True, "kind": "clarify",
                         "reply": str(exc), "draft": None}
+            # Markers + audience iraada normalize ke paar bache:
+            # khaali audience = purani setting bachi rahe (None),
+            # chup-chaap Not-set kabhi nahi.
+            raw_draft = action.get("draft") or {}
+            for marker in ("_merge_missing_hours",
+                           "_hours_explicit_closed"):
+                if marker in raw_draft:
+                    normalized[marker] = raw_draft[marker]
+            if not normalized["business"].get("audience"):
+                normalized["business"]["audience"] = None
             action["draft"] = normalized
             if not (normalized["services"] or normalized["staff"]
                     or normalized["faqs"]
@@ -1710,17 +2217,27 @@ async def _create_draft(
                 return {"ok": True, "kind": "clarify",
                         "reply": _clarify_reply("generic", lang, biz),
                         "draft": None}
-    changes = await _describe_actions(db, biz, actions, lang)
+    changes, card = await _describe_actions(db, biz, actions, lang)
     if not changes:
         return {"ok": True, "kind": "clarify",
                 "reply": _clarify_reply("generic", lang, biz),
                 "draft": None}
+    # Do-draft lock: naya draft bante hi purane pending draft
+    # expire — stale card se confirm kabhi nahi hoga. Base hash
+    # confirm par haalat badli ho to draft rokega.
+    base_hash = _snapshot_hash(await _snapshot(db, biz))
+    await db.execute(
+        update(HelpBotDraft)
+        .where(HelpBotDraft.business_id == biz.id,
+               HelpBotDraft.status == "pending")
+        .values(status="expired"))
     draft = HelpBotDraft(
         business_id=biz.id,
         admin_user_id=admin_id,
         title=_draft_title(actions, lang, biz),
         actions=actions,
-        changes=changes,
+        changes=changes + [{"_meta": {
+            "card": card, "base_hash": base_hash}}],
         source_text=(source_text or "")[:MAX_TEXT_CHARS],
         language=lang,
         status="pending",
@@ -1737,11 +2254,15 @@ async def _create_draft(
         "**confirm** if it looks right; nothing saves before that.",
         "**ड्राफ्ट तैयार है** — नीचे **पुराना** और **नया** दोनों दिख रहा है। "
         "सब सही लगे तो **हाँ** दबाएँ, तभी सेव होगा।")
+    warnings = card.get("warnings") or []
+    if warnings:
+        reply = reply + " " + " ".join(warnings[:3])
     return {"ok": True, "kind": "draft", "reply": reply,
+            "warnings": warnings,
             "draft": draft_shape(draft)}
 
 
-async def handle_message(
+async def _handle_message_inner(
     db: AsyncSession, biz: Business, admin_id: int, text: str,
     *, language: Any = None, llm: Any = None,
 ) -> dict[str, Any]:
@@ -1792,7 +2313,7 @@ async def handle_message(
             return {"ok": True, "kind": "answer", "reply": answer,
                     "draft": None}
         # KB me nahi: LLM se intent samjho, warna saaf unknown.
-        llm_result = await _llm_actions(biz, clean_text, llm)
+        llm_result = await _llm_actions(biz, clean_text, llm, lang)
         if llm_result is None or llm_result[0] in (
                 "question", "unsupported"):
             return {"ok": True, "kind": "answer",
@@ -1801,7 +2322,7 @@ async def handle_message(
         deterministic = llm_result
 
     if deterministic is None:
-        llm_result = await _llm_actions(biz, clean_text, llm)
+        llm_result = await _llm_actions(biz, clean_text, llm, lang)
         if llm_result is not None:
             if llm_result[0] == "question":
                 answer = _kb_answer(biz, clean_text, lang)
@@ -1838,15 +2359,45 @@ async def handle_message(
             "reply": _unsupported_reply(lang, biz), "draft": None}
 
 
+async def handle_message(
+    db: AsyncSession, biz: Business, admin_id: int, text: str,
+    *, language: Any = None, llm: Any = None,
+) -> dict[str, Any]:
+    result = await _handle_message_inner(
+        db, biz, admin_id, text, language=language, llm=llm)
+    if len(str(text or "")) > MAX_TEXT_CHARS:
+        lang = normalize_language(language, str(text or ""))
+        warning = _pick(
+            lang,
+            f"Chetaavni: message bahut lamba tha, pehle "
+            f"{MAX_TEXT_CHARS} akshar hi liye gaye hain — baaki "
+            "details reh sakti hain, draft dhyaan se check karo.",
+            f"Warning: the message was very long; only the "
+            f"first {MAX_TEXT_CHARS} characters were used — "
+            "some details may be missing, check the draft "
+            "carefully.",
+            f"चेतावनी: संदेश बहुत लंबा था, पहले {MAX_TEXT_CHARS} "
+            "अक्षर ही लिए गए हैं — बाकी जानकारी रह सकती है, "
+            "ड्राफ्ट ध्यान से देखें।")
+        result["warnings"] = [warning] + list(
+            result.get("warnings") or [])
+        if result.get("reply"):
+            result["reply"] = warning + " " + str(result["reply"])
+    return result
+
+
 async def _own_draft(
     db: AsyncSession, biz: Business, draft_id: int,
-    lang: str = "english",
+    lang: str = "english", *, lock: bool = False,
 ) -> HelpBotDraft:
-    draft = (await db.execute(
-        select(HelpBotDraft).where(
-            HelpBotDraft.id == int(draft_id),
-            HelpBotDraft.business_id == biz.id)
-    )).scalar_one_or_none()
+    query = select(HelpBotDraft).where(
+        HelpBotDraft.id == int(draft_id),
+        HelpBotDraft.business_id == biz.id)
+    if lock:
+        # Double-confirm lock: doosra confirm yahin rukega,
+        # status applied dekhkar saaf 409 dega.
+        query = query.with_for_update()
+    draft = (await db.execute(query)).scalar_one_or_none()
     if draft is None:
         # Dusre business ka draft bhi 404 — existence leak nahi.
         raise HelpBotError(404, "not_found", _pick(
@@ -1861,7 +2412,7 @@ async def confirm_draft(
 ) -> dict[str, Any]:
     """Draft ek transaction me apply + change record (Undo ke liye)."""
     lang = normalize_language(language)
-    draft = await _own_draft(db, biz, draft_id, lang)
+    draft = await _own_draft(db, biz, draft_id, lang, lock=True)
     if not language:
         lang = normalize_language(draft.language)
     if draft.status == "applied":
@@ -1893,6 +2444,25 @@ async def confirm_draft(
             lang, "Draft sahi nahi hai.", "This draft is not valid.",
             "ड्राफ़्ट सही नहीं है।"))
     before = await _snapshot(db, biz)
+    base_hash = _draft_meta(draft).get("base_hash")
+    if base_hash and base_hash != _snapshot_hash(before):
+        # Draft banne ke baad haalat badal gayi (manual change ya
+        # doosra confirm) — stale draft nayi haalat par apply
+        # nahi hoga, card ka sach jhooth ho jata.
+        draft.status = "expired"
+        await db.commit()
+        raise HelpBotError(
+            409, "stale_draft", _pick(
+                lang,
+                "Draft banne ke baad kuch badal gaya hai, isliye "
+                "ye purana draft apply nahi kiya. Dobara bolo, "
+                "naya draft bana dunga.",
+                "Something changed after this draft was made, so "
+                "this old draft was not applied. Say it again "
+                "and I will make a fresh draft.",
+                "ड्राफ्ट बनने के बाद कुछ बदल गया है, इसलिए यह "
+                "पुराना ड्राफ्ट लागू नहीं किया। दोबारा बोलें, नया "
+                "ड्राफ्ट बना दूँगा।"))
     try:
         summary = await _apply_actions(
             db, biz, admin_id, actions, lang)
@@ -1905,7 +2475,9 @@ async def confirm_draft(
             draft_id=int(draft.id),
             title=draft.title,
             actions=actions,
-            changes=draft.changes or [],
+            changes=[row for row in (draft.changes or [])
+                     if not (isinstance(row, dict)
+                             and "_meta" in row)],
             before_snapshot=before,
             after_snapshot=after,
             status="applied",
@@ -1943,7 +2515,7 @@ async def confirm_draft(
         from app.services.business_pdf import index_faq_document
 
         faq_warning = await index_faq_document(
-            db, biz, summary["faq_doc_id"])
+            db, biz, summary["faq_doc_id"], lang=lang)
     reply = _pick(
         lang,
         "**Ho gaya** — change **save** ho gaya hai. Galti lage to **Undo** "
@@ -1969,6 +2541,7 @@ async def undo_change(
         select(HelpBotChange).where(
             HelpBotChange.id == int(change_id),
             HelpBotChange.business_id == biz.id)
+        .with_for_update()
     )).scalar_one_or_none()
     lang = normalize_language(language)
     if change is None:
@@ -1985,6 +2558,36 @@ async def undo_change(
             lang, "Ye change Undo nahi ho sakta.",
             "This change cannot be undone.",
             "यह बदलाव Undo नहीं हो सकता।"))
+    # Undo sirf latest change ka: beech me doosra applied change
+    # ya manual badlav ho gaya ho to Undo rukega — baad ka sahi
+    # change chup-chaap nahi udega.
+    later = (await db.execute(
+        select(func.count()).select_from(HelpBotChange).where(
+            HelpBotChange.business_id == biz.id,
+            HelpBotChange.id > int(change.id),
+            HelpBotChange.status == "applied")
+    )).scalar_one()
+    blockers = []
+    if not later:
+        current = await _snapshot(db, biz)
+        blockers = _undo_blockers(
+            change.before_snapshot or {},
+            change.after_snapshot or {}, current)
+    if later or blockers:
+        raise HelpBotError(
+            409, "undo_not_latest", _pick(
+                lang,
+                "Iske baad aur change ho chuka hai, isliye ye "
+                "Undo nahi kiya — warna baad ka sahi change bhi "
+                "ud jata. Pehle sabse naya change Undo karo, ya "
+                "jo badalna hai wo dobara bolo.",
+                "Another change happened after this one, so "
+                "this Undo was not done — it would also remove "
+                "the later correct change. Undo the newest "
+                "change first, or tell me what to change again.",
+                "इसके बाद और बदलाव हो चुका है, इसलिए यह Undo "
+                "नहीं किया — वरना बाद का सही बदलाव भी उड़ जाता। "
+                "पहले सबसे नया बदलाव Undo करें।"))
     try:
         faq_doc_id = await _restore_snapshot(
             db, biz, change.before_snapshot or {})
@@ -2011,7 +2614,7 @@ async def undo_change(
     if faq_doc_id:
         from app.services.business_pdf import index_faq_document
 
-        await index_faq_document(db, biz, faq_doc_id)
+        await index_faq_document(db, biz, faq_doc_id, lang=lang)
     reply = _pick(
         lang,
         "**Undo ho gaya** — purani haalat wapas aa gayi hai.",

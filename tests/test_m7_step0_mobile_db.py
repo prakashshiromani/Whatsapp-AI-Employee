@@ -1402,9 +1402,19 @@ def test_more_services_create_update_toggle_isolation():
                 f"/api/mobile/v1/services/{svc_id}/update",
                 json={"duration_min": 2}, headers=_auth(token))
             assert r.status_code == 422
-            # Toggle off/on
+            # Toggle: audit-fix ke baad active explicit lazmi —
+            # khaali body 422, haalat nahi badalti (retry par
+            # ulta flip wala khatra band).
             r = client.post(f"/api/mobile/v1/services/{svc_id}/toggle",
                             json={}, headers=_auth(token))
+            assert r.status_code == 422, r.text
+            r = client.post(f"/api/mobile/v1/services/{svc_id}/toggle",
+                            json={"active": False}, headers=_auth(token))
+            assert r.status_code == 200, r.text
+            assert r.json()["data"]["service"]["active"] is False
+            # Wahi desired state dobara: wahi result (idempotent)
+            r = client.post(f"/api/mobile/v1/services/{svc_id}/toggle",
+                            json={"active": False}, headers=_auth(token))
             assert r.json()["data"]["service"]["active"] is False
             r = client.post(f"/api/mobile/v1/services/{svc_id}/toggle",
                             json={"active": True}, headers=_auth(token))

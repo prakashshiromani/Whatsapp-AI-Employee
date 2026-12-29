@@ -2,7 +2,7 @@
 // badge, Open WhatsApp asal linking (wa.me + web wala prefill),
 // neeche Orders, badge wali note line.
 import { Ionicons } from '@expo/vector-icons';
-import { useQuery } from '@tanstack/react-query';
+import { useInfiniteQuery } from '@tanstack/react-query';
 import { Linking, StyleSheet, Text, View } from 'react-native';
 
 import { api } from '../api/client';
@@ -14,6 +14,7 @@ import {
   FxSlide,
   Ini,
   LoadingCard,
+  LoadMoreButton,
   money,
   NoteLine,
   PageTitle,
@@ -28,29 +29,38 @@ import { colors, fonts, radius } from '../theme';
 
 export function LeadsScreen() {
   const { t } = useI18n();
-  const q = useQuery({ queryKey: queryKeys.leads, queryFn: api.leads });
-  const items = q.data?.items ?? [];
-  const orders = q.data?.orders ?? [];
+  const q = useInfiniteQuery({
+    queryKey: queryKeys.leads,
+    queryFn: ({ pageParam }) => api.leads(50, pageParam),
+    initialPageParam: 0,
+    getNextPageParam: (last) =>
+      last.has_more ? last.offset + last.items.length : undefined,
+  });
+  const pages = q.data?.pages ?? [];
+  const items = pages.flatMap((pg) => pg.items ?? []);
+  const orders = pages[0]?.orders ?? [];
+  const total = pages[0]?.total ?? items.length;
+  const hotCount = pages[0]?.hot_count;
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle title={t('nav.leads')} sub={t('leads.sub')} />
       {!q.data && q.isPending ? <LoadingCard /> : null}
       {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
-      {q.data && items.length === 0 ? (
+      {q.data && items.length === 0 && orders.length === 0 ? (
         <EmptyCard big={t('leads.empty')} sub={t('leads.empty_sub')} />
       ) : null}
       {items.length ? (
         <>
           <Text style={styles.countLine}>
             {t('leads.count_line', {
-              total: String(q.data?.total ?? items.length),
-              hot: String(q.data?.hot_count ?? 0),
+              total: String(total),
+              hot: hotCount === undefined ? '—' : String(hotCount),
             })}
           </Text>
           <View style={styles.rows}>
             {items.map((lead, i) => {
-              const phone = lead.customer_phone.replace(/[^\d]/g, '');
+              const phone = (lead.customer_phone ?? '').replace(/[^\d]/g, '');
               const prefill = encodeURIComponent(
                 t('leads.wa_prefill', { interest: lead.interest }),
               );
@@ -68,20 +78,25 @@ export function LeadsScreen() {
                       <View style={styles.stageRow}>
                         <View style={styles.stageChip}>
                           <Text style={styles.stageText}>
-                            {t(`leads.stage_${lead.stage}`)}
+                            {['new', 'contacted', 'interested', 'converted', 'lost'].includes(lead.stage)
+                              ? t(`leads.stage_${lead.stage}`)
+                              : t('audit.unknown')}
                           </Text>
                         </View>
                         <Text style={styles.when}>{relTime(lead.created_at, t)}</Text>
                       </View>
                     </View>
                     <View style={styles.side}>
-                      <Badge kind={lead.score as BadgeKind} label={t(`leads.score_${lead.score}`)} />
+                      <Badge
+                        kind={(['hot', 'warm', 'cold'].includes(lead.score) ? lead.score : 'cold') as BadgeKind}
+                        label={['hot', 'warm', 'cold'].includes(lead.score) ? t(`leads.score_${lead.score}`) : t('audit.unknown')}
+                      />
                       {/* Tap ripple style (FAROS reel) */}
                       <FxButton
                         variant="spotlight"
-                        onPress={() =>
-                          void Linking.openURL(`https://wa.me/${phone}?text=${prefill}`)
-                        }
+                        onPress={() => {
+                          if (phone) void Linking.openURL(`https://wa.me/${phone}?text=${prefill}`);
+                        }}
                         accessibilityLabel={`${t('leads.open_whatsapp')} — ${lead.customer_name}`}
                         style={styles.waBtn}
                       >
@@ -119,13 +134,25 @@ export function LeadsScreen() {
                 </View>
                 <View style={styles.side}>
                   <Text style={styles.orderTotal}>{money(o.total_inr)}</Text>
-                  <Badge kind="cold" label={o.status} />
+                  <Badge
+                    kind="cold"
+                    label={
+                      ['confirmed', 'completed', 'cancelled', 'pending', 'delivered'].includes(o.status)
+                        ? t(`bookings.status_${o.status}`)
+                        : t('audit.unknown')
+                    }
+                  />
                 </View>
               </View>
             ))}
           </View>
         </>
       ) : null}
+      <LoadMoreButton
+        hasMore={!!q.hasNextPage}
+        busy={q.isFetchingNextPage}
+        onPress={() => void q.fetchNextPage()}
+      />
       <NoteLine
         text={`${t('leads.score_note_bold')}${t('leads.score_note_post')}`}
       />

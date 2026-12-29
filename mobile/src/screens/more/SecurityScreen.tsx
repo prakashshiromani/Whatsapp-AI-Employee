@@ -26,6 +26,7 @@ import {
   type BadgeKind,
 } from '../../components/DataUi';
 import { useI18n, type Lang } from '../../i18n';
+import { useSession } from '../../auth/session';
 import { colors, fonts, radius } from '../../theme';
 
 type Dict = Record<Lang, string>;
@@ -49,6 +50,7 @@ const L = {
   statusOk: { hinglish: 'Theek hai', english: 'OK', hindi: 'ठीक है' },
   statusWarn: { hinglish: 'Dhyaan do', english: 'Keep an eye', hindi: 'ध्यान दें' },
   statusBad: { hinglish: 'Gambheer', english: 'Serious', hindi: 'गंभीर' },
+  sevUnknown: { hinglish: 'Pata nahi — gambheer mano', english: 'Unknown — treat as serious', hindi: 'पता नहीं — गंभीर मानें' },
 } satisfies Record<string, Dict>;
 
 function tr(lang: Lang, d: Dict, vars?: Record<string, string>): string {
@@ -69,8 +71,9 @@ function pick(o: Obj, keys: string[]): unknown {
 const str = (v: unknown): string | undefined =>
   typeof v === 'string' && v.trim() !== '' ? v : typeof v === 'number' ? String(v) : undefined;
 
-type Severity = 'high' | 'medium' | 'low';
-type Filter = 'all' | Severity;
+type Severity = 'high' | 'medium' | 'low' | 'unknown';
+type FilterKey = 'all' | 'high' | 'medium' | 'low';
+type Filter = FilterKey;
 
 interface SecEvent {
   key: string;
@@ -95,13 +98,16 @@ function toSeverity(raw: string | undefined, okFlag: unknown): Severity {
   if (['low', 'minor', 'info', 'ok', 'pass', 'passed', 'good', 'success'].includes(s)) return 'low';
   if (okFlag === false) return 'high';
   if (okFlag === true) return 'low';
-  return 'low';
+  // Unknown severity halki nahi (audit 21) — saaf unknown,
+  // gambheer jaisa treat hoga.
+  return 'unknown';
 }
 
 const SEV_STYLE: Record<Severity, { bg: string; fg: string; badge: BadgeKind }> = {
   high: { bg: '#FDECEC', fg: '#DC2626', badge: 'bad' },
   medium: { bg: '#FEF3D8', fg: '#B45309', badge: 'warm' },
   low: { bg: colors.accentSoft, fg: colors.accentDeep, badge: 'info' },
+  unknown: { bg: '#FDECEC', fg: '#DC2626', badge: 'bad' },
 };
 
 
@@ -120,10 +126,13 @@ function BoldNote({ icon = 'information-circle-outline', children }: {
 
 export function SecurityScreen() {
   const { lang, t } = useI18n();
+  const { state } = useSession();
+  const isOwner = state.status === 'signedIn' && state.user?.role === 'owner';
   const [filter, setFilter] = useState<Filter>('all');
   const q = useQuery({
     queryKey: ['more', 'security'],
     queryFn: () => apiRequest<Obj>('/security'),
+    enabled: isOwner,
   });
 
   const events = useMemo<SecEvent[]>(() => {
@@ -158,10 +167,15 @@ export function SecurityScreen() {
     });
   }, [q.data, t]);
 
-  const shown = filter === 'all' ? events : events.filter((e) => e.severity === filter);
+  const shown =
+    filter === 'all'
+      ? events
+      : events.filter(
+          (e) => e.severity === filter || (filter === 'high' && e.severity === 'unknown'),
+        );
   const counts: Record<Filter, number> = {
     all: events.length,
-    high: events.filter((e) => e.severity === 'high').length,
+    high: events.filter((e) => e.severity === 'high' || e.severity === 'unknown').length,
     medium: events.filter((e) => e.severity === 'medium').length,
     low: events.filter((e) => e.severity === 'low').length,
   };
@@ -174,7 +188,11 @@ export function SecurityScreen() {
   ];
 
   const sevLabel = (e: SecEvent): string => {
-    if (e.severityLabel) return e.severityLabel;
+    if (e.severity === 'unknown') return tr(lang, L.sevUnknown);
+    if (e.severityLabel && ['high', 'medium', 'low'].includes(e.severity)) {
+      // Backend label bhasha se alag ho sakta hai — apni bhasha wala
+      // shabd hi dikhega, raw enum nahi.
+    }
     if (e.isCheck)
       return e.severity === 'high'
         ? tr(lang, L.statusBad)
@@ -189,8 +207,11 @@ export function SecurityScreen() {
   };
 
   return (
-    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()}>
+    <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
       <PageTitle title={tr(lang, L.title)} sub={tr(lang, L.sub)} />
+      {!isOwner ? (
+        <EmptyCard big={t('audit.owner_only')} sub={tr(lang, L.sub)} />
+      ) : null}
 
       <View style={styles.chips}>
         {chips.map((c) => {

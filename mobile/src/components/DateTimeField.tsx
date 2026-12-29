@@ -30,6 +30,7 @@ import { useMemo, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { colors, fonts } from '../theme';
+import { useI18n } from '../i18n';
 import { Gradient, GRADIENTS } from './Gradient';
 
 export interface DateTimeFieldProps {
@@ -107,6 +108,7 @@ export function DateTimeField({
   minimumDate,
   maximumDate,
 }: DateTimeFieldProps) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const today = useMemo(() => {
     const t = new Date();
@@ -121,7 +123,7 @@ export function DateTimeField({
     ? mode === 'date'
       ? formatDateLabel(value)
       : formatTimeLabel(value)
-    : placeholder ?? (mode === 'date' ? 'Choose a date' : 'Choose a time');
+    : placeholder ?? t(mode === 'date' ? 'audit.choose_date' : 'audit.choose_time');
 
   const openPicker = () => {
     if (disabled) return;
@@ -216,10 +218,10 @@ export function DateTimeField({
         <Pressable
           onPress={() => setOpen(false)}
           accessibilityRole="button"
-          accessibilityLabel="Done"
+          accessibilityLabel={t('audit.done')}
           style={styles.iosDone}
         >
-          <Text style={styles.iosDoneText}>Done</Text>
+          <Text style={styles.iosDoneText}>{t('audit.done')}</Text>
         </Pressable>
       ) : null}
 
@@ -228,7 +230,7 @@ export function DateTimeField({
           <Pressable
             style={styles.backdrop}
             accessibilityRole="button"
-            accessibilityLabel="Close calendar"
+            accessibilityLabel={t('common.close')}
             onPress={() => setOpen(false)}
           >
             <Pressable style={styles.card} onPress={() => undefined} accessibilityViewIsModal>
@@ -236,7 +238,7 @@ export function DateTimeField({
                 <Pressable
                   onPress={() => shiftMonth(-1)}
                   accessibilityRole="button"
-                  accessibilityLabel="Previous month"
+                  accessibilityLabel={t('audit.prev_month')}
                   style={styles.navBtn}
                 >
                   <Ionicons name="chevron-back" size={20} color={colors.brandDeep} />
@@ -247,7 +249,7 @@ export function DateTimeField({
                 <Pressable
                   onPress={() => shiftMonth(1)}
                   accessibilityRole="button"
-                  accessibilityLabel="Next month"
+                  accessibilityLabel={t('audit.next_month')}
                   style={styles.navBtn}
                 >
                   <Ionicons name="chevron-forward" size={20} color={colors.brandDeep} />
@@ -307,10 +309,10 @@ export function DateTimeField({
               <Pressable
                 onPress={() => setOpen(false)}
                 accessibilityRole="button"
-                accessibilityLabel="Cancel"
+                accessibilityLabel={t('audit.cancel')}
                 style={styles.cancelBtn}
               >
-                <Text style={styles.cancelText}>Cancel</Text>
+                <Text style={styles.cancelText}>{t('audit.cancel')}</Text>
               </Pressable>
             </Pressable>
           </Pressable>
@@ -341,7 +343,7 @@ const styles = StyleSheet.create({
   fieldPressed: { transform: [{ scale: 0.98 }] },
   fieldText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 15, color: colors.ink2 },
   fieldPlaceholder: { fontFamily: fonts.body, color: colors.faint },
-  iosDone: { alignSelf: 'flex-end', minHeight: 40, justifyContent: 'center', paddingHorizontal: 10 },
+  iosDone: { alignSelf: 'flex-end', minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 },
   iosDoneText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   backdrop: {
     flex: 1,

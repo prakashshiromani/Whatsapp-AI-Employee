@@ -241,22 +241,23 @@ def test_lead_alert_text_masked_bold():
 
 
 def test_settings_reminder_row_coming_soon_ke_bahar():
-    # Auto reminder chalu feature hai: row "Jald aa raha hai" section se
-    # pehle, chalu AI toggles ke saath. Step 7 se Memory bhi chalu
-    # feature hai (asal toggle, coming-soon ke bahar); sirf
-    # Voice/Photo uske baad, disabled aur is-coming dimming ke saath.
+    # Reminder/Memory/Voice/Photo chaaro asal chalu toggle hain
+    # (audit-fix: voice/photo bhi asal toggle bane) — "Jald aa
+    # raha hai" coming-soon section ab hai hi nahi, jhootha
+    # disabled/coming claim wapas nahi aana chahiye.
     from pathlib import Path
     html = (Path(__file__).resolve().parents[1]
             / "app" / "templates" / "settings.html").read_text(
                 encoding="utf-8")
     reminder = html.index("settings.reminder_title")
-    coming = html.index("coming-soon-head")
-    assert html.index('name="ai_enabled"') < reminder < coming
+    assert html.index('name="ai_enabled"') < reminder
     assert 'name="reminder" value="1"' in html
-    # Memory Step 7 me chalu hua: reminder ke saath, coming-soon se
-    # pehle, asal owner toggle ke saath.
-    assert reminder < html.index("settings.memory_title") < coming
+    assert reminder < html.index("settings.memory_title")
     assert 'name="memory" value="1"' in html
-    for key in ("settings.voice_title", "settings.photo_title"):
-        assert html.index(key) > coming
-    assert html.count("set-row is-coming") == 2
+    for key, name in (("settings.voice_title", "voice"),
+                      ("settings.photo_title", "photo")):
+        assert html.index(key) > reminder
+        assert f'name="{name}" value="1"' in html
+        assert f'<input type="hidden" name="{name}"' not in html
+    assert "coming-soon-head" not in html
+    assert "set-row is-coming" not in html

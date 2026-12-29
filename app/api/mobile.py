@@ -38,7 +38,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pwdlib import PasswordHash
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -62,6 +62,7 @@ from app.db.models import (
     Customer,
     DeliveryQueue,
     Document,
+    EvalCase,
     Handoff,
     Job,
     Lead,
@@ -169,12 +170,38 @@ def _user_shape(admin: AdminUser) -> dict[str, Any]:
     }
 
 
+def _ai_active(biz: Business) -> bool:
+    return bool(((biz.settings or {}).get("ai") or {}).get("enabled", True))
+
+
+def _whatsapp_connected(biz: Business) -> bool:
+    # Asal sach: is business ke naam live Number ID hai ya nahi.
+    # Pending claim connected nahi hai; env demo ID bhi nahi.
+    return bool(getattr(biz, "wa_phone_number_id", None))
+
+
+def _contract_fields(admin: AdminUser, biz: Business) -> dict[str, Any]:
+    """Mobile agent contract (audit-fix): ye fields /me aur /home
+    dono par pakke milenge, top-level par bhi aur nested me bhi."""
+    return {
+        "business_type": biz.type or "salon",
+        "timezone": biz.timezone or "Asia/Kolkata",
+        "ui_language": admin.ui_language or "hinglish",
+        "whatsapp_connected": _whatsapp_connected(biz),
+        "ai_active": _ai_active(biz),
+    }
+
+
 def _business_shape(biz: Business) -> dict[str, Any]:
     return {
         "id": biz.id,
         "name": biz.name,
         "type": biz.type,
+        "business_type": biz.type or "salon",
         "timezone": biz.timezone,
+        "whatsapp_connected": _whatsapp_connected(biz),
+        "ai_active": _ai_active(biz),
+        "wa_claim_status": getattr(biz, "wa_claim_status", None),
         "onboarding_status": biz.onboarding_status,
         # Logo app me har jagah dikhe (topbar + Settings) — web
         # wala hi cache-bust hash, taaki naya logo turant dikhe,
@@ -223,21 +250,65 @@ async def _counter_hit(
     Limit paar ho to bache seconds, warna None. Login wala counter
     isse nahi chalta — wo auth.py ka shared helper hi hai.
     """
+    # Audit-fix: atomic upsert — concurrent request race me count
+    # kho nahi hoga (admin upload counter wala hi pattern).
     now = _now()
-    row = await db.get(RateLimitCounter, key)
-    if row is None:
-        row = RateLimitCounter(key=key, window_start=now, count=0, updated_at=now)
-        db.add(row)
-        await db.flush()
-    if now - row.window_start >= timedelta(seconds=window_seconds):
-        row.window_start = now
-        row.count = 0
-    row.count += 1
-    row.updated_at = now
+    cutoff = now - timedelta(seconds=window_seconds)
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO rate_limit_counters
+                    (key, window_start, count, updated_at)
+                VALUES (:key, :now, 1, :now)
+                ON CONFLICT (key) DO UPDATE SET
+                    count = CASE
+                        WHEN rate_limit_counters.window_start <= :cutoff
+                        THEN 1
+                        ELSE rate_limit_counters.count + 1
+                    END,
+                    window_start = CASE
+                        WHEN rate_limit_counters.window_start <= :cutoff
+                        THEN :now
+                        ELSE rate_limit_counters.window_start
+                    END,
+                    updated_at = :now
+                RETURNING count, window_start
+                """
+            ),
+            {"key": key, "now": now, "cutoff": cutoff},
+        )
+    ).first()
     await db.commit()
-    if row.count > limit:
-        elapsed = (now - row.window_start).total_seconds()
+    count, window_start = int(row[0]), row[1]
+    if window_start is not None and window_start.tzinfo is None:
+        window_start = window_start.replace(tzinfo=timezone.utc)
+    if count > limit:
+        elapsed = (now - (window_start or now)).total_seconds()
         return max(1, int(window_seconds - elapsed))
+    return None
+
+
+# Audit-fix: har read request par DB write-commit band. Read rate
+# limit process-memory me hai (ek process = Render free ka sach);
+# refresh/signup jaise suraksha counter DB atomic hi rehte hain.
+_read_rate_state: dict[int, tuple[datetime, int]] = {}
+
+
+def _read_rate_hit(admin_id: int, *, limit: int = READ_RATE_LIMIT,
+                   window_seconds: int = 60) -> int | None:
+    now = _now()
+    start, count = _read_rate_state.get(admin_id, (now, 0))
+    if now - start >= timedelta(seconds=window_seconds):
+        start, count = now, 0
+    count += 1
+    _read_rate_state[admin_id] = (start, count)
+    if len(_read_rate_state) > 10000:  # memory cap, purane saaf
+        for key in [k for k, (s, _c) in _read_rate_state.items()
+                    if now - s >= timedelta(seconds=window_seconds)]:
+            _read_rate_state.pop(key, None)
+    if count > limit:
+        return max(1, int(window_seconds - (now - start).total_seconds()))
     return None
 
 
@@ -313,10 +384,10 @@ class SignupRequest(BaseModel):
     # Fields default khaali hain taaki missing/khaali value par
     # pydantic 422 ki jagah signup wala saaf validation jawab
     # (400, code "validation") jaye — web form jaisa hi.
-    business_name: str = Field(default="")
-    username: str = Field(default="")
-    password: str = Field(default="")
-    password2: str = Field(default="")
+    business_name: str = Field(default="", max_length=200)
+    username: str = Field(default="", max_length=64)
+    password: str = Field(default="", max_length=128)
+    password2: str = Field(default="", max_length=128)
     device_name: str | None = Field(default=None, max_length=80)
 
 
@@ -340,9 +411,9 @@ async def mobile_login(
         await db.execute(
             select(AdminUser).where(
                 func.lower(AdminUser.username) == username_clean.lower()
-            )
+            ).order_by(AdminUser.id.asc())
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     business_id = admin.business_id if admin is not None else None
     # Rate limit pehle, wahi shared counter jo website ka hai — app
     # alag darwaza bana kar limit bypass nahi hogi.
@@ -451,6 +522,8 @@ async def mobile_signup(
         )
     if len(body.password or "") < 8:
         await _fail("Password kam se kam 8 akshar ka rakho")
+    if len(body.password or "") > 128:
+        await _fail("Password zyada se zyada 128 akshar ka rakho")
     if body.password != body.password2:
         await _fail("Dono password ek jaise nahi hain")
     # Duplicate check case-insensitive: signup username lowercase
@@ -459,12 +532,28 @@ async def mobile_signup(
         await db.execute(
             select(AdminUser).where(
                 func.lower(AdminUser.username) == username_clean
-            )
+            ).order_by(AdminUser.id.asc())
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if existing is not None:
         await _fail("Ye username pehle se hai", status_code=409,
                     code="username_taken")
+    # Audit-fix: fake business rok — safal signup bhi ginti hai.
+    # Ek IP se din me 5 naye business kaafi hain; self-signup
+    # band NAHI hai, sirf cap hai. Counter naam mobile_ se hai
+    # taaki test reset use saaf kar sake.
+    ip_hash = hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16]
+    signup_retry = await _counter_hit(
+        db, f"mobile_signup_success:{ip_hash}",
+        limit=5, window_seconds=24 * 60 * 60,
+    )
+    if signup_retry:
+        raise MobileError(
+            429, "rate_limited",
+            "Aaj is network se bahut naye setup ban gaye. "
+            "Kal dobara try karo.",
+            retry_after=signup_retry,
+        )
     biz = Business(
         name=biz_name,
         type="salon",
@@ -645,10 +734,7 @@ async def require_mobile_admin(
         await db.commit()
         raise MobileError(403, "forbidden",
                           "Demo app abhi sirf owner ke liye hai.")
-    retry_after = await _counter_hit(
-        db, f"mobile_api:{admin.id}",
-        limit=READ_RATE_LIMIT, window_seconds=60,
-    )
+    retry_after = _read_rate_hit(admin.id)
     if retry_after:
         raise MobileError(429, "rate_limited",
                           "Bahut zyada request ho gayi. Thodi der baad try karo.",
@@ -659,11 +745,15 @@ async def require_mobile_admin(
 async def require_mobile_owner(
     ctx: MobileContext = Depends(require_mobile_admin),
 ) -> MobileContext:
-    """Step 4 write endpoints ke liye gate, Step 0 me hi taiyaar.
+    """Owner write gate — asal check (audit-fix).
 
-    Demo me require_mobile_admin hi owner-only hai, isliye ye usi
-    par tika hai; staff aane par owner check yahan alag se lagega.
+    Abhi staff login band hai (require_mobile_admin owner-only),
+    isliye kuch tootta nahi; staff login khulte hi owner write
+    staff ko nahi milega, ye gate pehle se sach hai.
     """
+    if (ctx.admin.role or "owner") != "owner":
+        raise MobileError(
+            403, "forbidden", "Ye kaam sirf owner kar sakta hai.")
     return ctx
 
 
@@ -706,7 +796,11 @@ async def mobile_logout(
 @router.get("/me")
 async def mobile_me(ctx: MobileContext = Depends(require_mobile_admin)) -> Any:
     return ok_body(
-        {"user": _user_shape(ctx.admin), "business": _business_shape(ctx.biz)}
+        {
+            **_contract_fields(ctx.admin, ctx.biz),
+            "user": _user_shape(ctx.admin),
+            "business": _business_shape(ctx.biz),
+        }
     )
 
 
@@ -744,6 +838,10 @@ async def mobile_push_token_register(
     if not _valid_expo_push_token(token):
         raise MobileError(422, "invalid_push_token",
                           "Push token sahi nahi hai.")
+    # Ek device, ek account: wahi token kisi aur session
+    # (doosra business bhi) par ho to wahan se saaf — warna
+    # is device par pichhle account ke push aate rahenge
+    # (leak). Token pesh karna hi device ka saboot hai.
     await db.execute(
         update(MobileSession)
         .where(
@@ -1033,8 +1131,11 @@ async def mobile_home(
     ).scalar_one()
     return ok_body(
         {
+            **_contract_fields(ctx.admin, ctx.biz),
             "date": today.isoformat(),
             "timezone": ctx.biz.timezone,
+            "business": _business_shape(ctx.biz),
+            "user": _user_shape(ctx.admin),
             "today": {
                 "bookings_count": len(active),
                 "cancelled_today": sum(
@@ -1236,28 +1337,28 @@ async def mobile_approvals(
         )
         or 500
     )
+    # Audit-fix N+1: page ke saare customer ka itihaas ek query me.
+    _cust_ids = sorted({c.id for _a, c in rows})
+    _history: dict[int, tuple[int, Any]] = {}
+    if _cust_ids:
+        for _cid, _cnt, _last in (
+            await db.execute(
+                select(
+                    Appointment.customer_id,
+                    func.count(Appointment.id),
+                    func.max(Appointment.starts_at),
+                ).where(
+                    Appointment.business_id == ctx.biz.id,
+                    Appointment.customer_id.in_(_cust_ids),
+                    Appointment.status.in_(["confirmed", "completed"]),
+                ).group_by(Appointment.customer_id)
+            )
+        ).all():
+            _history[int(_cid)] = (int(_cnt), _last)
     items = []
     for approval, customer in rows:
         action = approval.action or {}
-        # Web card wala customer itihaas (AP-6): pehle kitni booking.
-        visit_count = (
-            await db.execute(
-                select(func.count(Appointment.id)).where(
-                    Appointment.business_id == ctx.biz.id,
-                    Appointment.customer_id == customer.id,
-                    Appointment.status.in_(["confirmed", "completed"]),
-                )
-            )
-        ).scalar_one()
-        last_visit = (
-            await db.execute(
-                select(func.max(Appointment.starts_at)).where(
-                    Appointment.business_id == ctx.biz.id,
-                    Appointment.customer_id == customer.id,
-                    Appointment.status.in_(["confirmed", "completed"]),
-                )
-            )
-        ).scalar_one()
+        visit_count, last_visit = _history.get(customer.id, (0, None))
         parts = approval_price_parts(action)  # Q67 wala hi sach
         starts_at = action.get("starts_at")
         items.append(
@@ -1492,15 +1593,21 @@ async def mobile_leads(
             .limit(30)
         )
     ).all()
-    orders = []
-    for order, customer in order_rows:
-        item_rows = (
+    # Audit-fix N+1: saare order ke items ek query me.
+    _order_ids = [o.id for o, _c in order_rows]
+    _items_by_order: dict[int, list] = {}
+    if _order_ids:
+        for _it, _svc in (
             await db.execute(
                 select(OrderItem, Service)
                 .join(Service, Service.id == OrderItem.service_id)
-                .where(OrderItem.order_id == order.id)
+                .where(OrderItem.order_id.in_(_order_ids))
             )
-        ).all()
+        ).all():
+            _items_by_order.setdefault(_it.order_id, []).append((_it, _svc))
+    orders = []
+    for order, customer in order_rows:
+        item_rows = _items_by_order.get(order.id, [])
         orders.append(
             {
                 "id": order.id,
@@ -1519,7 +1626,18 @@ async def mobile_leads(
             "items": items,
             "orders": orders,
             "total": int(total),
-            "hot_count": sum(1 for x in items if x["score"] == "hot"),
+            "hot_count": int((
+                await db.execute(
+                    select(func.count(Lead.id))
+                    .join(Customer, Customer.id == Lead.customer_id)
+                    .where(
+                        Customer.business_id == ctx.biz.id,
+                        Lead.score == "hot",
+                        Lead.customer_id.notin_(test_customer_ids()),
+                    )
+                )
+            ).scalar_one()),
+            "orders_has_more": len(order_rows) >= 30,
             "limit": lim,
             "offset": off,
             "has_more": off + len(items) < int(total),
@@ -1538,16 +1656,16 @@ async def mobile_leads(
 # cloud-migrate nahi lagega.
 
 class BookingStatusRequest(BaseModel):
-    status: str
+    status: str = Field(max_length=20)
 
 
 class RescheduleRequest(BaseModel):
-    new_date: str
-    new_time: str
+    new_date: str = Field(max_length=10)
+    new_time: str = Field(max_length=8)
 
 
 class ApprovalDecideRequest(BaseModel):
-    decision: str
+    decision: str = Field(max_length=20)
     confirm_high_discount: bool = False
 
 
@@ -1605,8 +1723,26 @@ async def mobile_booking_status(
             409, "conflict",
             f"Ye booking pehle hi {appt.status} hai.",
         )
-    appt.status = status
+    # Audit-fix race: conditional UPDATE — do saath request me
+    # sirf ek jeetega, doosra saaf 409/idempotent jawab payega.
+    result = await db.execute(
+        update(Appointment)
+        .where(
+            Appointment.id == booking_id,
+            Appointment.business_id == ctx.biz.id,
+            Appointment.status == "confirmed",
+        )
+        .values(status=status)
+    )
     await db.commit()
+    if not result.rowcount:
+        fresh = await _own_booking(db, ctx.biz.id, booking_id)
+        if fresh.status == status:
+            item = await _booking_item(db, ctx.biz.id, booking_id)
+            return ok_body({"booking": item, "already": True})
+        raise MobileError(
+            409, "conflict", f"Ye booking pehle hi {fresh.status} hai.")
+    await db.refresh(appt)
     if status != "cancelled":
         try:
             from app.services.delivery import kick_delivery
@@ -1649,8 +1785,20 @@ async def mobile_booking_undo_complete(
     if updated is None or _now() - updated > timedelta(minutes=15):
         raise MobileError(
             409, "undo_expired", "Undo ka samay beet gaya (15 minute).")
-    appt.status = "confirmed"
+    result = await db.execute(
+        update(Appointment)
+        .where(
+            Appointment.id == booking_id,
+            Appointment.business_id == ctx.biz.id,
+            Appointment.status == "completed",
+            Appointment.updated_at >= _now() - timedelta(minutes=15),
+        )
+        .values(status="confirmed")
+    )
     await db.commit()
+    if not result.rowcount:
+        raise MobileError(409, "conflict", "Undo nahi ho saka.")
+    await db.refresh(appt)
     try:
         from app.services.delivery import kick_delivery
         from app.services.google_connect import queue_google_sync
@@ -1923,7 +2071,8 @@ class HandoffResolveBody(BaseModel):
     resolution_note: str | None = Field(default=None, max_length=500)
 
 
-async def _handoff_rows(db: AsyncSession, business_id: int):
+async def _handoff_rows(db: AsyncSession, business_id: int,
+                        *, limit: int = 50, offset: int = 0):
     return (
         await db.execute(
             select(Handoff, Conversation, Customer)
@@ -1935,24 +2084,60 @@ async def _handoff_rows(db: AsyncSession, business_id: int):
                 Conversation.is_test.is_not(True),  # F-5: test chat bahar
             )
             .order_by(Handoff.created_at.desc(), Handoff.id.desc())
+            .limit(limit)
+            .offset(offset)
         )
     ).all()
+
+
+async def _handoff_messages_batch(
+    db: AsyncSession, conv_ids: list[int], *, per_conv: int = 5
+) -> dict[int, list[Message]]:
+    """Audit-fix N+1: har conversation ke aakhri N message ek
+    window-function query me (per-handoff query band)."""
+    if not conv_ids:
+        return {}
+    rn = func.row_number().over(
+        partition_by=Message.conversation_id,
+        order_by=(Message.created_at.desc(), Message.id.desc()),
+    ).label("rn")
+    subq = (
+        select(Message.id.label("mid"), rn)
+        .where(Message.conversation_id.in_(conv_ids))
+        .subquery()
+    )
+    rows = (
+        await db.execute(
+            select(Message)
+            .join(subq, subq.c.mid == Message.id)
+            .where(subq.c.rn <= per_conv)
+            .order_by(Message.created_at.desc(), Message.id.desc())
+        )
+    ).scalars().all()
+    grouped: dict[int, list[Message]] = {}
+    for m in rows:
+        grouped.setdefault(m.conversation_id, []).append(m)
+    return grouped
 
 
 async def _handoff_shape(
     db: AsyncSession, ctx: MobileContext, h: Handoff,
     conv: Conversation, cust: Customer, *, message_limit: int = 5,
+    prefetched_messages: list[Message] | None = None,
 ) -> dict[str, Any]:
     dash = _dash()
     tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
-    msg_rows = (
-        await db.execute(
-            select(Message)
-            .where(Message.conversation_id == conv.id)
-            .order_by(Message.created_at.desc(), Message.id.desc())
-            .limit(message_limit)
-        )
-    ).scalars().all()
+    if prefetched_messages is not None:
+        msg_rows = prefetched_messages[:message_limit]
+    else:
+        msg_rows = (
+            await db.execute(
+                select(Message)
+                .where(Message.conversation_id == conv.id)
+                .order_by(Message.created_at.desc(), Message.id.desc())
+                .limit(message_limit)
+            )
+        ).scalars().all()
     messages = [
         {
             "id": m.id,
@@ -1998,18 +2183,41 @@ async def _handoff_shape(
 
 @router.get("/handoffs")
 async def mobile_handoffs(
+    limit: int | None = None,
+    offset: int | None = None,
     ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Web Handoffs page: sirf open, naya pehle, har card ke saath
-    aakhri 5 message (dashboard handoffs_page wala hi data)."""
-    rows = await _handoff_rows(db, ctx.biz.id)
+    aakhri 5 message. Audit-fix: pagination + has_more pakka."""
+    lim, off = clamp_pagination(limit, offset, default_limit=50,
+                                max_limit=100)
+    total = int((
+        await db.execute(
+            select(func.count(Handoff.id))
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Handoff.status == "open",
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).scalar_one())
+    rows = await _handoff_rows(db, ctx.biz.id, limit=lim, offset=off)
+    batch = await _handoff_messages_batch(
+        db, [conv.id for _h, conv, _c in rows])
     items = [
-        await _handoff_shape(db, ctx, h, conv, cust)
+        await _handoff_shape(
+            db, ctx, h, conv, cust,
+            prefetched_messages=batch.get(conv.id, []))
         for h, conv, cust in rows
     ]
-    return ok_body({"items": items, "total": len(items),
-                    "open_count": len(items)})
+    return ok_body({
+        "items": items, "total": total, "open_count": total,
+        "limit": lim, "offset": off,
+        "has_more": off + len(items) < total,
+    })
 
 
 @router.get("/handoffs/{handoff_id}")
@@ -2099,14 +2307,25 @@ async def mobile_handoff_resolve(
         )
     except HTTPException as exc:
         raise _http_to_mobile(exc, "Handoff nahi mila.") from None
-    rows = await _handoff_rows(db, ctx.biz.id)
+    open_total = int((
+        await db.execute(
+            select(func.count(Handoff.id))
+            .join(Conversation, Conversation.id == Handoff.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == ctx.biz.id,
+                Handoff.status == "open",
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).scalar_one())
     return ok_body({
         "id": result.get("id", handoff_id),
         "status": result.get("status", "resolved"),
         "resolved_at": result.get("resolved_at"),
         "resolution_note": result.get("resolution_note", note),
         "requeued_jobs": int(result.get("requeued_jobs") or 0),
-        "open_count": len(rows),
+        "open_count": open_total,
     })
 
 
@@ -2114,15 +2333,16 @@ async def mobile_handoff_resolve(
 
 class ServiceCreateBody(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    price_inr: Decimal = Field(ge=0)
-    duration_min: int | None = None
+    price_inr: Decimal = Field(ge=0, le=Decimal("10000000"))
+    duration_min: int | None = Field(default=None, ge=1, le=1440)
     unit_label: str | None = Field(default=None, max_length=40)
 
 
 class ServiceUpdateBody(BaseModel):
     name: str | None = Field(default=None, max_length=80)
-    price_inr: Decimal | None = Field(default=None, ge=0)
-    duration_min: int | None = None
+    price_inr: Decimal | None = Field(
+        default=None, ge=0, le=Decimal("10000000"))
+    duration_min: int | None = Field(default=None, ge=1, le=1440)
     unit_label: str | None = Field(default=None, max_length=40)
 
 
@@ -2340,14 +2560,16 @@ async def mobile_service_toggle(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """On/off switch — web toggle jaisa (body me active aaye to
-    wahi set, warna ulta). Web me service delete nahi hai,
-    isliye mobile me bhi delete endpoint nahi bana."""
+    """On/off switch — audit-fix: active explicit lazmi hai.
+    Retry par ulta flip nahi hoga; wahi desired state dobara
+    bhejne par wahi result (idempotent). App ko active bhejna
+    hoga (contract report me likha hai)."""
+    if body is None or body.active is None:
+        raise MobileError(
+            422, "validation_error",
+            "active true/false bhejo — switch ki haalat saaf rakho.")
     svc = await _own_service(db, ctx.biz.id, service_id)
-    if body is not None and body.active is not None:
-        svc.active = bool(body.active)
-    else:
-        svc.active = not svc.active
+    svc.active = bool(body.active)
     await db.commit()
     payload = await _services_payload(db, ctx)
     updated = next((i for i in payload["items"] if i["id"] == service_id), None)
@@ -2368,9 +2590,8 @@ async def _document_shape(
     dash = _dash()
     from app.services.price_draft import draft_panel_data
 
-    await db.refresh(ctx.biz)
-    await db.refresh(ctx.admin)
-    await db.refresh(d)
+    # Audit-fix N+1: har doc par 3 refresh band — caller ek baar
+    # refresh karta hai, doc row taaza query se aayi hai.
     tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
 
     def _status_line() -> str:
@@ -2421,16 +2642,33 @@ async def _document_shape(
 
 
 async def _documents_payload(
-    db: AsyncSession, ctx: MobileContext
+    db: AsyncSession, ctx: MobileContext,
+    *, limit: int = 50, offset: int = 0,
 ) -> dict[str, Any]:
     await db.refresh(ctx.biz)
     await db.refresh(ctx.admin)
+    total = int((
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == ctx.biz.id,
+                Document.status != "deleted")
+        )
+    ).scalar_one())
+    live_count = int((
+        await db.execute(
+            select(func.count(Document.id)).where(
+                Document.business_id == ctx.biz.id,
+                Document.status.notin_(["deleted", "superseded"]))
+        )
+    ).scalar_one())
     docs = (
         await db.execute(
             select(Document)
             .where(Document.business_id == ctx.biz.id,
                    Document.status != "deleted")
             .order_by(Document.id.desc())
+            .limit(limit)
+            .offset(offset)
         )
     ).scalars().all()
     items = [await _document_shape(db, ctx, d) for d in docs]
@@ -2441,9 +2679,12 @@ async def _documents_payload(
     )
     return {
         "items": items,
-        "total": len(items),
-        "live_count": sum(1 for i in items if i["status"] != "superseded"),
-        "old_count": sum(1 for i in items if i["status"] == "superseded"),
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "has_more": offset + len(items) < total,
+        "live_count": live_count,
+        "old_count": total - live_count,
         "can_rollback": rollback_doc is not None,
         "rollback_doc_id": rollback_doc,
         "tpl": _dash()._tpl(ctx.biz),
@@ -2487,12 +2728,16 @@ async def _latest_price_doc(
 
 @router.get("/documents")
 async def mobile_documents(
+    limit: int | None = None,
+    offset: int | None = None,
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Web Documents page: live + purane version, price-list ke
-    neeche draft panel ka asal data saath me."""
-    return ok_body(await _documents_payload(db, ctx))
+    neeche draft panel. Audit-fix: pagination + has_more."""
+    lim, off = clamp_pagination(limit, offset, default_limit=50,
+                                max_limit=100)
+    return ok_body(await _documents_payload(db, ctx, limit=lim, offset=off))
 
 
 @router.post("/documents/upload")
@@ -2513,9 +2758,8 @@ async def mobile_document_upload(
 
     if kind not in dash.DOC_KIND_LABELS:
         kind = dash._guess_doc_kind(file.filename or "")
-    if file.size is not None and file.size > 10 * 1024 * 1024:
-        raise MobileError(422, "validation_error",
-                          "File 10 MB se badi hai, chhoti file dalo.")
+    # Audit-fix: file.size par bharosa nahi — admin.upload_document
+    # stream padhkar 10 MB cap asal bytes par lagata hai.
     try:
         result = await upload_document(
             file=file,
@@ -2598,7 +2842,7 @@ async def mobile_document_delete(
 
 class DraftRowEditBody(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    price_inr: Decimal = Field(ge=0)
+    price_inr: Decimal = Field(ge=0, le=Decimal("10000000"))
     duration_min: int | None = None
 
 
@@ -2912,11 +3156,23 @@ async def mobile_report(
                       else today - timedelta(days=6))
             d_to = date.fromisoformat(date_to) if date_to else today
         except ValueError:
-            d_from, d_to = today - timedelta(days=6), today
+            # Audit-fix: galat date par chup-chaap week nahi, saaf 422.
+            raise MobileError(
+                422, "validation_error",
+                "Date sahi nahi hai (YYYY-MM-DD).") from None
     else:
         d_from, d_to, period = today - timedelta(days=6), today, "week"
     if d_to < d_from:
         d_from, d_to = d_to, d_from
+    # Audit-fix: range cap — poori history memory me nahi aayegi,
+    # 0001-01-01 jaisi date par OverflowError 500 bhi nahi.
+    if d_from.year < 2000 or (d_to - d_from).days > 365:
+        raise MobileError(
+            422, "validation_error",
+            "Report range zyada se zyada 366 din ka rakho.")
+    if d_to > today + timedelta(days=366):
+        raise MobileError(
+            422, "validation_error", "Date bahut aage ki hai.")
 
     range_start, _ = _day_bounds(d_from, tz)
     _, range_end = _day_bounds(d_to, tz)
@@ -3230,7 +3486,18 @@ async def mobile_evals(
     aakhri eval run file se, pass/fail, failed cases)."""
     dash = _dash()
     tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
-    eval_data = dash._load_latest_eval()
+    # Audit-fix: eval business-scoped — jis business ke eval case
+    # hi nahi, use doosre ka result nahi dikhega.
+    _eval_cases = int((
+        await db.execute(
+            select(func.count(EvalCase.id)).where(
+                EvalCase.business_id == ctx.biz.id)
+        )
+    ).scalar_one())
+    eval_data = (
+        dash._load_latest_eval(business_id=ctx.biz.id)
+        if _eval_cases else None
+    )
     if eval_data and eval_data.get("total"):
         eval_data["pct"] = round(
             int(eval_data.get("passed") or 0) * 100
@@ -3264,6 +3531,8 @@ async def mobile_evals(
 @router.get("/security")
 async def mobile_security(
     sev: str | None = None,
+    limit: int | None = None,
+    offset: int | None = None,
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -3294,11 +3563,17 @@ async def mobile_security(
     )
     if sev_filter != "all":
         query = query.where(SecurityEvent.severity == sev_filter)
+    lim, off = clamp_pagination(limit, offset, default_limit=50,
+                                max_limit=100)
+    total = int((
+        await db.execute(
+            select(func.count()).select_from(query.subquery()))
+    ).scalar_one())
     rows = (
         await db.execute(
             query.order_by(
                 SecurityEvent.created_at.desc(), SecurityEvent.id.desc()
-            ).limit(50)
+            ).limit(lim).offset(off)
         )
     ).all()
     lang = dash._admin_lang(ctx.admin)
@@ -3327,7 +3602,10 @@ async def mobile_security(
     ]
     return ok_body({
         "items": events,
-        "total": len(events),
+        "total": total,
+        "limit": lim,
+        "offset": off,
+        "has_more": off + len(events) < total,
         "sev_filter": sev_filter,
     })
 
@@ -3496,6 +3774,63 @@ async def mobile_test_chat(
     })
 
 
+@router.post("/test-chat/clear")
+async def mobile_test_chat_clear(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Test Chat Clear — sirf apni test history server se saaf.
+
+    Owner-only; business_id token se (ctx.biz), admin bhi token
+    se — client koi id nahi bhejta. Scope teen taale ek saath:
+    Customer.business_id == apna business, Customer.wa_id ==
+    test_wa_id(apna admin id), Conversation.is_test IS True.
+    Isliye asal customer conversation, doosre business ki test
+    chat, aur doosre admin ki test chat kabhi nahi udti.
+
+    Sirf messages nahi, poori test conversation delete hoti
+    hai (messages/tool-calls/pending approvals/handoffs ke
+    saath) — warna LangGraph checkpoint (thread conv:<id>) me
+    pending state reh jata aur "clear" ke baad bhi bot purani
+    baat yaad rakhta, jo jhootha clear hota. Agla send nayi
+    test conversation banayega. Booking/appointment rows
+    customer se bandhi hain, conversation se nahi — wo nahi
+    udti; usage/cost audit bhi barkarar rehta hai.
+    """
+    from app.db.models import ToolCall
+    from app.services.testchat import test_wa_id
+
+    scoped_conv_ids = (
+        select(Conversation.id)
+        .join(Customer, Customer.id == Conversation.customer_id)
+        .where(
+            Customer.business_id == ctx.biz.id,
+            Customer.wa_id == test_wa_id(ctx.admin.id),
+            Conversation.is_test.is_(True),
+        )
+    )
+    deleted_messages = int((
+        await db.execute(
+            select(func.count(Message.id)).where(
+                Message.conversation_id.in_(scoped_conv_ids)))
+    ).scalar_one() or 0)
+    for model in (Message, ToolCall, Approval, Handoff):
+        await db.execute(
+            delete(model).where(
+                model.conversation_id.in_(scoped_conv_ids)))
+    result = await db.execute(
+        delete(Conversation).where(
+            Conversation.id.in_(scoped_conv_ids)))
+    await db.commit()
+    return ok_body({
+        "cleared": True,
+        "deleted_messages": deleted_messages,
+        "deleted_conversations": int(result.rowcount or 0),
+        "conversation_id": None,
+        "messages": [],
+    })
+
+
 def get_mobile_chat_llm() -> Any:
     """Test hook: chat.py get_chat_llm wala hi pattern — test me
     FakeLLM override hoga, asal LLM test me nahi chalega."""
@@ -3525,17 +3860,20 @@ async def mobile_test_chat_send(
         raise MobileError(
             429, "rate_limited",
             "Test chat rate limit exceeded (30/hour)")
+    tw = test_wa_id(ctx.admin.id)
     if body.conversation_id is not None:
         conv = await db.get(Conversation, body.conversation_id)
         if conv is None or not conv.is_test:
             raise MobileError(404, "not_found",
                               "Test conversation nahi mili.")
         cust = await db.get(Customer, conv.customer_id)
-        if cust is None or cust.business_id != ctx.biz.id:
+        # Audit-fix: doosre admin ki test conversation nahi khulegi
+        # — sirf apni (test_wa_id me admin id bandha hai).
+        if (cust is None or cust.business_id != ctx.biz.id
+                or cust.wa_id != tw):
             raise MobileError(404, "not_found",
                               "Test conversation nahi mili.")
     else:
-        tw = test_wa_id(ctx.admin.id)
         cust = (
             await db.execute(
                 select(Customer).where(
@@ -3549,10 +3887,23 @@ async def mobile_test_chat_send(
                 business_id=ctx.biz.id, wa_id=tw, name="Admin Test Chat")
             db.add(cust)
             await db.flush()
-        conv = Conversation(customer_id=cust.id, status="bot", is_test=True)
-        db.add(conv)
-        await db.commit()
-        await db.refresh(conv)
+        # Audit-fix: har send par nayi conversation nahi — apni
+        # maujooda test conversation hi reuse hogi.
+        conv = (
+            await db.execute(
+                select(Conversation)
+                .where(Conversation.customer_id == cust.id,
+                       Conversation.is_test.is_(True))
+                .order_by(Conversation.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if conv is None:
+            conv = Conversation(
+                customer_id=cust.id, status="bot", is_test=True)
+            db.add(conv)
+            await db.commit()
+            await db.refresh(conv)
     result = await run_agent_turn(
         db,
         business=ctx.biz,
@@ -3621,6 +3972,20 @@ async def _resend_one_failed(
             422, "window_closed",
             "Customer ka 24h window band hai, message nahi gaya — "
             "customer ko WhatsApp par alag se bata dein.")
+    # Audit-fix (High 7): bhejne se PEHLE purani row conditional
+    # UPDATE se superseded claim karo. Dobara "Resend all" ya
+    # concurrent resend wahi message phir nahi bhejega; send fail
+    # ho to nayi failed row banti hai, wahi dobara try hogi.
+    claim = await db.execute(
+        update(Message)
+        .where(Message.id == message_id, Message.status == "failed")
+        .values(status="superseded")
+    )
+    await db.commit()
+    if not claim.rowcount:
+        raise MobileError(
+            409, "conflict",
+            "Ye message pehle hi dobara bheja ja chuka hai.")
     wa_sender = (
         sender if (sender is not None and hasattr(sender, "send_text"))
         else None
@@ -3942,6 +4307,14 @@ async def _settings_payload(
         },
         "whatsapp": {
             "connected": wa_connected,
+            "whatsapp_connected": _whatsapp_connected(biz),
+            "ai_active": _ai_active(biz),
+            "claim_status": getattr(biz, "wa_claim_status", None),
+            "pending_number_masked": (
+                "••••" + str(biz.wa_pending_phone_number_id)[-4:]
+                if getattr(biz, "wa_pending_phone_number_id", None)
+                else ""
+            ),
             "setup_pending": wa_setup_pending,
             "state": wa_display_state(
                 bool(wa_effective_id),
@@ -4017,9 +4390,23 @@ async def mobile_google_connect_url(
         db, biz=ctx.biz, service=body.service, settings=settings)
     if enabled is not None:
         return ok_body({"connected": True, "url": "", "google": enabled})
+    # Audit-fix wiring — mobile par jaan-bujh kar session bind
+    # NAHI: callback (app/api/google.py) phone ke browser me
+    # khulta hai, wahan mobile Bearer session hota hi nahi;
+    # verify sirf access_token cookie se fingerprint banata
+    # hai. Mobile session id/hash yahan bandh dein to callback
+    # par fingerprint kabhi match nahi hoga aur Google connect
+    # hamesha "is session ke liye nahi hai" par tootega.
+    # Mobile ki suraksha signed state + single-use nonce +
+    # expiry hai; session-bind chahiye to pehle callback ko
+    # mobile session pehchanna hoga (alag design), tabhi yahan
+    # session_fingerprint dena hai. Web dashboard par cookie
+    # bind laga hai kyunki wahan callback ko wahi cookie milti
+    # hai. Token ki asal value yahan/log me kabhi nahi aati.
     state = make_oauth_state(
         business_id=ctx.biz.id, admin_id=ctx.admin.id,
-        return_to="mobile", service=body.service, settings=settings)
+        return_to="mobile", service=body.service, settings=settings,
+        session_fingerprint=None)
     return ok_body({
         "connected": False,
         "url": GoogleClient(settings).auth_url(state),
@@ -4046,7 +4433,7 @@ class SettingsProfileBody(BaseModel):
     name: str | None = Field(default=None, max_length=120)
     phone: str | None = Field(default=None, max_length=30)
     address: str | None = Field(default=None, max_length=300)
-    biz_type: str | None = None
+    biz_type: str | None = Field(default=None, max_length=20)
     audience: str | None = Field(default=None, max_length=10)
 
 
@@ -4061,6 +4448,10 @@ async def mobile_settings_profile(
     from app.api.admin import BusinessPatch, BusinessTypeRequest, patch_business, set_business_type
 
     dash = _dash()
+    if body.audience is not None and body.audience not in (
+            "", "mens", "womens", "both"):
+        raise MobileError(422, "validation_error",
+                          "Audience sahi nahi hai.")
     if body.biz_type is not None:
         if body.biz_type not in dash.TYPE_TEMPLATES:
             raise MobileError(422, "validation_error",
@@ -4101,8 +4492,22 @@ async def mobile_settings_hours(
     from app.api.admin import BusinessPatch, patch_business
 
     dash = _dash()
-    hours: dict[str, Any] = {}
+    if not isinstance(body.hours, dict) or len(body.hours) > 7:
+        raise MobileError(422, "validation_error",
+                          "Hours sahi nahi hain.")
+    unknown = set(body.hours) - set(dash.DAY_KEYS)
+    if unknown:
+        raise MobileError(422, "validation_error",
+                          "Hours me galat din hai.")
+    if not body.hours:
+        raise MobileError(422, "validation_error",
+                          "Koi din nahi aaya.")
+    # Audit-fix: partial update par baaki din band nahi honge —
+    # sirf bheje hue din badlenge, baaki maujooda hours barkarar.
+    hours: dict[str, Any] = dict(ctx.biz.opening_hours or {})
     for key in dash.DAY_KEYS:
+        if key not in body.hours:
+            continue
         val = body.hours.get(key)
         if val is None:
             hours[key] = None
@@ -4187,7 +4592,7 @@ async def mobile_settings_toggles(
 
 
 class SettingsDiscountBody(BaseModel):
-    discount_limit_inr: int = Field(ge=0)
+    discount_limit_inr: int = Field(ge=0, le=1000000)
 
 
 @router.post("/settings/discount")
@@ -4245,7 +4650,7 @@ async def mobile_settings_booking(
 class SettingsDeviceBody(BaseModel):
     sound: bool | None = None
     volume: int | None = Field(default=None, ge=0, le=100)
-    motion: str | None = None
+    motion: str | None = Field(default=None, max_length=20)
 
 
 @router.post("/settings/device")
@@ -4275,7 +4680,7 @@ async def mobile_settings_device(
 
 
 class SettingsUiLanguageBody(BaseModel):
-    ui_language: str
+    ui_language: str = Field(max_length=20)
 
 
 @router.post("/settings/ui-language")
@@ -4292,13 +4697,18 @@ async def mobile_settings_ui_language(
                           "Bhasha sahi nahi hai.")
     ctx.admin.ui_language = lang
     await db.commit()
-    return ok_body({"ui_language": lang})
+    return ok_body({
+        **_contract_fields(ctx.admin, ctx.biz),
+        "ui_language": lang,
+        "user": _user_shape(ctx.admin),
+        "business": _business_shape(ctx.biz),
+    })
 
 
 # ------------------------------------------------------- Settings: WhatsApp
 
 class WhatsAppConnectBody(BaseModel):
-    wa_phone_number_id: str
+    wa_phone_number_id: str = Field(min_length=8, max_length=20)
 
 
 @router.post("/settings/whatsapp-connect")
@@ -4307,13 +4717,26 @@ async def mobile_settings_whatsapp_connect(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Meta Phone Number ID jodo — web wala hi niyam
-    (dashboard settings_whatsapp_connect). Token kabhi nahi
-    aata-jata, sirf Number ID."""
+    """Meta Phone Number ID claim — audit-fix (High 8).
+
+    Bina ownership proof ke naya claim live nahi hota: pending/
+    manual-approval state me jata hai. Maujooda connected number
+    waisa hi chalta rehta hai. Approval ka raasta faisla baki hai
+    (report me likha hai) — tab tak koi doosre ka number pehle
+    claim karke asal owner ko rok nahi sakta, kyunki live ID
+    sirf approval par milegi.
+    """
     number_id = body.wa_phone_number_id.strip()
     if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
         raise MobileError(422, "validation_error",
                           "Number ID sahi daalo (sirf ank).")
+    if ctx.biz.wa_phone_number_id == number_id:
+        ctx.biz.wa_pending_phone_number_id = None
+        ctx.biz.wa_claim_status = None
+        await db.commit()
+        payload = await _settings_payload(db, ctx)
+        payload["wa_claim_status"] = "already_connected"
+        return ok_body(payload)
     clash = (
         await db.execute(
             select(Business.id).where(
@@ -4321,14 +4744,37 @@ async def mobile_settings_whatsapp_connect(
                 Business.id != ctx.biz.id,
             )
         )
-    ).scalar_one_or_none()
+    ).scalars().first()
     if clash is not None:
         raise MobileError(
             409, "conflict",
             "Ye Number ID pehle se kisi aur business se judi hai.")
-    ctx.biz.wa_phone_number_id = number_id
+    pending_clash = (
+        await db.execute(
+            select(Business.id).where(
+                Business.wa_pending_phone_number_id == number_id,
+                Business.id != ctx.biz.id,
+            )
+        )
+    ).scalars().first()
+    if pending_clash is not None:
+        raise MobileError(
+            409, "conflict",
+            "Ye Number ID pehle se approval ke intezaar me hai.")
+    ctx.biz.wa_pending_phone_number_id = number_id
+    ctx.biz.wa_claim_status = "pending_approval"
+    db.add(_security_event(
+        ctx.biz.id, "owner_alert",
+        endpoint="/api/mobile/v1/settings/whatsapp-connect",
+        action="wa_number_claim_pending",
+        username=ctx.admin.username))
     await db.commit()
-    return ok_body(await _settings_payload(db, ctx))
+    payload = await _settings_payload(db, ctx)
+    payload["wa_claim_status"] = "pending_approval"
+    payload["message"] = (
+        "Number ID approval ke liye bhej diya gaya hai. "
+        "Approval ke baad hi WhatsApp judega.")
+    return ok_body(payload)
 
 
 @router.post("/settings/whatsapp-disconnect")
@@ -4337,6 +4783,8 @@ async def mobile_settings_whatsapp_disconnect(
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     ctx.biz.wa_phone_number_id = None
+    ctx.biz.wa_pending_phone_number_id = None
+    ctx.biz.wa_claim_status = None
     await db.commit()
     return ok_body(await _settings_payload(db, ctx))
 
@@ -4399,12 +4847,12 @@ class StaffAddBody(BaseModel):
 
 
 class StaffBreaksBody(BaseModel):
-    break_start: str | None = None
-    break_end: str | None = None
+    break_start: str | None = Field(default=None, max_length=8)
+    break_end: str | None = Field(default=None, max_length=8)
 
 
 class StaffServicesBody(BaseModel):
-    service_ids: list[int] = Field(default_factory=list)
+    service_ids: list[int] = Field(default_factory=list, max_length=200)
 
 
 async def _own_staff(
@@ -4583,7 +5031,7 @@ async def mobile_settings_staff_activate(
 # ------------------------------------------------------- Settings: closed days
 
 class ClosedDateBody(BaseModel):
-    closed_date: str
+    closed_date: str = Field(min_length=10, max_length=10)
     # Holiday ka naam (Christmas) — optional, settings JSON me
     # booking.closed_date_labels me rehta hai (morefix3).
     label: str | None = Field(default=None, max_length=80)
@@ -4605,7 +5053,24 @@ async def mobile_settings_closed_date_add(
 ) -> Any:
     dash = _dash()
     parsed = _parse_closed_date(body.closed_date)
+    # Audit-fix: beeta din band karna bekaar hai, list unlimited
+    # bhi nahi — aaj se 2 saal ke andar, zyada se zyada 60 din.
+    today = datetime.now(
+        ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")).date()
+    if parsed < today:
+        raise MobileError(
+            422, "validation_error",
+            "Beeta hua din band nahi kar sakte.")
+    if parsed > today + timedelta(days=730):
+        raise MobileError(
+            422, "validation_error",
+            "Band din 2 saal ke andar ka rakho.")
     cfg = dash._booking_settings(ctx.biz)
+    if (parsed.isoformat() not in cfg["closed_dates"]
+            and len(cfg["closed_dates"]) >= 60):
+        raise MobileError(
+            422, "validation_error",
+            "Band din zyada se zyada 60 ho sakte hain.")
     closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
     labels = dict(cfg["closed_date_labels"])
     clean_label = " ".join((body.label or "").split())[:80]
@@ -4641,13 +5106,13 @@ async def mobile_settings_closed_date_remove(
 
 class TeamLoginCreateBody(BaseModel):
     username: str = Field(min_length=3, max_length=32)
-    password: str = Field(min_length=8)
-    password2: str
+    password: str = Field(min_length=8, max_length=128)
+    password2: str = Field(max_length=128)
 
 
 class TeamLoginPasswordBody(BaseModel):
-    password: str = Field(min_length=8)
-    password2: str
+    password: str = Field(min_length=8, max_length=128)
+    password2: str = Field(max_length=128)
 
 
 async def _log_team_login(
@@ -4683,7 +5148,10 @@ async def mobile_settings_team_login_create(
 ) -> Any:
     """Dashboard access (team login) banao — web wala hi niyam
     (role='staff', password hash, security log)."""
-    username = body.username.strip()
+    # Audit-fix (High 9): username hamesha lowercase store —
+    # "Owner2" aur "owner2" ek hi login hai, duplicate banega hi
+    # nahi, dono ka login 500 bhi nahi hoga.
+    username = body.username.strip().lower()
     if not re.fullmatch(r"[A-Za-z0-9_.\-]{3,32}", username):
         raise MobileError(
             422, "validation_error",
@@ -4697,8 +5165,10 @@ async def mobile_settings_team_login_create(
                           "Dono password ek jaise nahi hain.")
     existing = (
         await db.execute(
-            select(AdminUser).where(AdminUser.username == username))
-    ).scalar_one_or_none()
+            select(AdminUser).where(
+                func.lower(AdminUser.username) == username
+            ).order_by(AdminUser.id.asc()))
+    ).scalars().first()
     if existing is not None:
         raise MobileError(409, "conflict",
                           "Ye username pehle se hai, doosra chuno.")
@@ -4754,6 +5224,17 @@ async def mobile_settings_team_login_password(
     target = await _own_team_login(db, ctx.biz.id, account_id)
     target_username = target.username
     target.password_hash = _password_hash.hash(body.password)
+    # Audit-fix: password badla to us account ke purane mobile
+    # sessions revoke — chori token nahi chalega.
+    await db.execute(
+        update(MobileSession)
+        .where(
+            MobileSession.admin_user_id == target.id,
+            MobileSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=_now(), expo_push_token=None,
+                push_platform=None, push_updated_at=None)
+    )
     await db.commit()
     await _log_team_login(
         db, request, ctx, "team_login_password_reset", target_username)
@@ -4791,9 +5272,9 @@ async def mobile_settings_team_login_delete(
 # ------------------------------------------------------- Settings: own password
 
 class OwnPasswordBody(BaseModel):
-    current_password: str
-    new_password: str
-    new_password2: str
+    current_password: str = Field(max_length=512)
+    new_password: str = Field(max_length=128)
+    new_password2: str = Field(max_length=128)
 
 
 @router.post("/settings/password")
@@ -4825,6 +5306,18 @@ async def mobile_settings_password(
         raise MobileError(422, "validation_error",
                           "Dono naye password ek jaise nahi hain.")
     ctx.admin.password_hash = _password_hash.hash(body.new_password)
+    # Audit-fix: baaki saare mobile sessions revoke (ye wala
+    # session chalta rahega taaki owner bahar na ho jaye).
+    await db.execute(
+        update(MobileSession)
+        .where(
+            MobileSession.admin_user_id == ctx.admin.id,
+            MobileSession.id != ctx.session.id,
+            MobileSession.revoked_at.is_(None),
+        )
+        .values(revoked_at=_now(), expo_push_token=None,
+                push_platform=None, push_updated_at=None)
+    )
     await db.commit()
     return ok_body({"password_changed": True,
                     "message": "Password badal gaya"})
@@ -4836,7 +5329,7 @@ async def mobile_settings_password(
 # Mobile naam setup-review hai; data/action web wala hi hai.
 
 class SetupTypeBody(BaseModel):
-    biz_type: str
+    biz_type: str = Field(max_length=20)
     audience: str | None = Field(default=None, max_length=10)
 
 
@@ -4989,6 +5482,10 @@ async def mobile_setup_review_type(
     if body.biz_type not in dash.TYPE_TEMPLATES:
         raise MobileError(422, "validation_error",
                           "Business type sahi nahi hai.")
+    if body.audience is not None and body.audience not in (
+            "", "mens", "womens", "both"):
+        raise MobileError(422, "validation_error",
+                          "Audience sahi nahi hai.")
     await set_business_type(
         payload=BusinessTypeRequest(type=body.biz_type),  # type: ignore[arg-type]
         admin=ctx.admin, db=db)
@@ -5035,11 +5532,21 @@ async def mobile_setup_business_pdf(
         BusinessPdfError, extract_business_draft,
     )
 
-    if file.size is not None and file.size > 10 * 1024 * 1024:
-        raise MobileError(
-            422, "validation_error",
-            "File 10 MB se badi hai, chhoti file dalo.")
-    raw = await file.read()
+    # Audit-fix: stream padho, cap asal bytes par — file.size
+    # par bharosa nahi, poori file pehle memory me bhi nahi.
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await file.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > 10 * 1024 * 1024:
+            raise MobileError(
+                422, "validation_error",
+                "File 10 MB se badi hai, chhoti file dalo.")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     try:
         draft = await extract_business_draft(
             file.filename or "business.pdf", raw,
@@ -5062,6 +5569,9 @@ async def mobile_setup_business_pdf_apply(
         BusinessPdfError, apply_business_draft, index_faq_document,
     )
 
+    if len(repr(body.draft)) > 500_000:
+        raise MobileError(
+            422, "validation_error", "Draft bahut bada hai.")
     try:
         summary = await apply_business_draft(
             db, ctx.biz, ctx.admin.id, body.draft)

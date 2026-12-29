@@ -19,6 +19,8 @@ export type ApiErrorCode =
   | 'username_taken'
   | 'server_error'
   | 'network_error'
+  | 'timeout'
+  | 'unauthorized'
   | 'conflict'
   | 'undo_expired'
   | 'slot_taken'
@@ -51,7 +53,13 @@ export interface BusinessInfo {
   id: number;
   name: string;
   type: string;
-  timezone: string;
+  // Backend contract (audit-fix): /me ya home payload me ye aayenge;
+  // na aaye to app surakshit fallback rakhta hai, jhooth nahi bolta.
+  business_type?: string;
+  timezone?: string;
+  ui_language?: string;
+  whatsapp_connected?: boolean;
+  ai_active?: boolean;
   onboarding_status?: string;
   has_logo?: boolean;
   // "/logo?v=<hash>" — MOBILE_API ke hisaab se, hash badalte hi
@@ -91,10 +99,18 @@ export async function logoImageSource(
   const cached = logoDataCache.get(logoUrl);
   if (cached) return { uri: cached };
   const url = logoUrl.startsWith('http') ? logoUrl : `${MOBILE_API}${logoUrl}`;
-  const fetchLogo = (token: string | null) =>
-    fetch(url, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+  const fetchLogo = async (token: string | null) => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    try {
+      return await fetch(url, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        signal: ctrl.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   let res = await fetchLogo(await getAccess());
   if (res.status === 401) {
     try {
@@ -114,7 +130,15 @@ export async function logoImageSource(
   return { uri };
 }
 
-export interface TokenPair {
+export interface SessionMeta {
+  business_type?: string;
+  timezone?: string;
+  ui_language?: string;
+  whatsapp_connected?: boolean;
+  ai_active?: boolean;
+}
+
+export interface TokenPair extends SessionMeta {
   access_token: string;
   refresh_token: string;
   access_expires_in: number;
@@ -177,6 +201,10 @@ async function rawRequest(
   init: { method?: string; body?: unknown; token?: string | null } = {},
 ): Promise<Json> {
   let res: Response;
+  // Har request par timeout (audit 14) — Render cold start par
+  // screen/button hamesha atke nahi; 45s ke baad saaf error.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 45000);
   try {
     res = await fetch(`${MOBILE_API}${path}`, {
       method: init.method ?? 'GET',
@@ -185,11 +213,20 @@ async function rawRequest(
         ...(init.token ? { Authorization: `Bearer ${init.token}` } : {}),
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: ctrl.signal,
     });
   } catch (err) {
     // Net band / server so raha hai — screen cache dikhayegi (Step 3).
     const why = err instanceof Error ? err.message : String(err);
-    throw new ApiError('network_error', `Network error: ${why}`, 0);
+    const timedOut =
+      (err instanceof Error && err.name === 'AbortError') || ctrl.signal.aborted;
+    throw new ApiError(
+      timedOut ? 'timeout' : 'network_error',
+      timedOut ? 'Request timeout' : `Network error: ${why}`,
+      0,
+    );
+  } finally {
+    clearTimeout(timer);
   }
   const body = await parseBody(res);
   if (!res.ok || body.ok !== true) throw toApiError(res.status, body);
@@ -332,11 +369,7 @@ export async function apiUpload<T>(
       };
       xhr.ontimeout = () => {
         reject(
-          new ApiError(
-            'network_error',
-            'Server ne jawab nahi diya (timeout). Dobara try karo ya type kar do.',
-            0,
-          ),
+          new ApiError('timeout', 'Upload timeout', 0),
         );
       };
       xhr.send(form);
@@ -418,7 +451,7 @@ export async function logout(): Promise<void> {
 export interface BookingItem {
   id: number;
   customer_name: string;
-  customer_phone: string;
+  customer_phone: string | null;
   service_name: string;
   staff_name: string | null;
   starts_at: string;
@@ -438,7 +471,11 @@ export interface BookingItem {
 
 export interface HomeData {
   date: string;
-  timezone: string;
+  timezone?: string;
+  business_type?: string;
+  ui_language?: string;
+  whatsapp_connected?: boolean;
+  ai_active?: boolean;
   today: {
     bookings_count: number;
     cancelled_today: number;
@@ -457,7 +494,7 @@ export interface HomeData {
     open_handoffs: number;
     hot_leads: number;
   };
-  today_bookings: BookingItem[];
+  today_bookings?: BookingItem[];
   week_chart?: { date: string; amount_inr: number; is_today: boolean }[];
 }
 
@@ -514,7 +551,7 @@ export interface DecidedApproval {
 export interface LeadItem {
   id: number;
   customer_name: string;
-  customer_phone: string;
+  customer_phone: string | null;
   interest: string;
   score: 'hot' | 'warm' | 'cold';
   score_num: number;
@@ -573,8 +610,12 @@ export interface SetupDraft {
   }[];
   hours: Record<string, [string, string] | null>;
   closed_dates: { _uid?: string; date: string; label: string }[];
-  faqs: { _uid?: string; q: string; a: string }[];
+  faqs: { _uid?: string; q: string; a: string; answer?: string }[];
   warnings: string[];
+  removed_services?: (string | { name?: string })[];
+  profile_changes?: HelpBotChange[] | Record<string, unknown>;
+  audience_change?: HelpBotChange | { old?: unknown; new?: unknown } | string | null;
+  can_confirm?: boolean;
 }
 
 // Help Bot (Step 7) — owner app ke andar bolkar change karwaye ya
@@ -593,6 +634,12 @@ export interface HelpBotDraft {
   title: string;
   changes: HelpBotChange[];
   status?: string;
+  // Backend contract (audit-fix): draft card me ye bhi dikhenge —
+  // hatne wali services, profile/audience badlav, FAQ jawab.
+  removed_services?: (string | { name?: string })[];
+  profile_changes?: HelpBotChange[] | Record<string, unknown>;
+  audience_change?: HelpBotChange | { old?: unknown; new?: unknown } | string | null;
+  faqs?: { q?: string; question?: string; a?: string; answer?: string }[];
 }
 
 export interface HelpBotReply {
@@ -608,12 +655,14 @@ export interface HelpBotQaItem {
 }
 
 export const api = {
-  me: () => apiRequest<{ user: UserInfo; business: BusinessInfo }>('/me'),
+  me: () => apiRequest<{ user: UserInfo; business: BusinessInfo } & SessionMeta>('/me'),
   home: () => apiRequest<HomeData>('/home'),
-  bookings: (date?: string, status?: string) => {
+  bookings: (date?: string, status?: string, limit = 50, offset = 0) => {
     const q = new URLSearchParams();
     if (date) q.set('date', date);
     if (status) q.set('status', status);
+    q.set('limit', String(limit));
+    q.set('offset', String(offset));
     const s = q.toString();
     return apiRequest<
       Page<BookingItem> & {
@@ -627,11 +676,18 @@ export const api = {
     );
   },
   booking: (id: number) => apiRequest<BookingItem>(`/bookings/${id}`),
-  approvals: () =>
+  approvals: (limit = 50, offset = 0) =>
     apiRequest<Page<ApprovalItem> & { decided?: DecidedApproval[] }>(
-      '/approvals',
+      `/approvals?limit=${limit}&offset=${offset}`,
     ),
-  leads: () => apiRequest<LeadsData>('/leads'),
+  leads: (limit = 50, offset = 0) =>
+    apiRequest<LeadsData>(`/leads?limit=${limit}&offset=${offset}`),
+  // App bhasha backend me save (audit 29) — web wali hi setting.
+  setUiLanguage: (uiLanguage: string) =>
+    apiRequest<Record<string, unknown>>('/settings/ui-language', {
+      method: 'POST',
+      body: { ui_language: uiLanguage },
+    }),
   notifications: (limit = 30, offset = 0) =>
     apiRequest<NotificationsData>(
       `/notifications?limit=${limit}&offset=${offset}`,

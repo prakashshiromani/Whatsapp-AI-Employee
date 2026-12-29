@@ -23,6 +23,7 @@
   {% endif %}
 </div>
 {% if notifications %}
+{% if notifications_total is defined and notifications_total > notifications|length %}<p class="scope-line">{{ t('notifications.showing', shown=notifications|length, total=notifications_total) }}</p>{% endif %}
 {% if notifications_action %}<div class="dash-sec"><b>{{ t('notifications.action_group') }}</b><span class="bk-sec-count">{{ notifications_action|length }}</span></div>
 <div class="rows">
   {% for n in notifications_action %}

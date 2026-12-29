@@ -1,6 +1,9 @@
 """LangGraph StateGraph + Postgres checkpointer + grounding & run_summary (TRD §8)."""
 import asyncio
+import contextvars
+import functools
 import hashlib
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -8,6 +11,7 @@ from typing import Any
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.graph import END, START, StateGraph
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agents.nodes import (
@@ -21,10 +25,16 @@ from app.agents.nodes import (
     confirm_node,
     support_node,
 )
-from app.agents.state import MAX_HISTORY_TURNS, AgentState
+from app.agents.state import (
+    PENDING_TTL_KEYS,
+    MAX_HISTORY_TURNS,
+    AgentState,
+    pending_expired,
+    stamp_pending,
+)
 from app.agents.supervisor import supervisor_node
 from app.config import get_settings
-from app.db.models import Approval, Business, Customer, SecurityEvent, UsageLog
+from app.db.models import Approval, Business, Customer, SecurityEvent, Service, UsageLog
 from app.providers.llm import LLMProvider, get_llm_client
 from app.security.grounding import extract_numbers, grounding_check, price_guard_check
 from app.services.handoff import (
@@ -35,7 +45,53 @@ from app.services.handoff import (
 from app.services.lang import detect_language, t as _lt
 from app.services.run_summary import RunSummary, build_run_summary
 from app.services.slots import parse_hinglish_datetime
-from app.tools.registry import ToolContext
+from app.tools import registry as _tool_registry
+from app.tools.registry import BOOKING_BUSINESS_TYPES, ToolContext
+
+# ------------------------------------------------------------------
+# Audit-fix wiring (28 Dec): search_kb DB status filter.
+# Asal tool call app/tools/registry.py me hai aur wahan db= pass
+# nahi hota tha — superseded/deleted FAQ ke vectors Qdrant me reh
+# jayein to purana jawab aa sakta tha. retrieve.search_kb db=
+# session mile to sirf status="indexed" doc ke chunk deta hai.
+# Graph ke paas asal session ctx.db hai; support/booking node
+# chalte samay wo session contextvar me rakha jata hai aur
+# registry ke rag_search_kb par laga ye patla wrapper use db=
+# bana kar aage deta hai. Registry kabhi khud db=ctx.db dene
+# lage to wrapper use override nahi karta (explicit db jeet-ta
+# hai) aur tab ye wrapper hataya ja sakta hai. Graph ke bahar
+# seedha execute_tool call ho to contextvar khaali rehta hai —
+# purana vyavhaar, koi nakli session nahi banta.
+# ------------------------------------------------------------------
+_KB_DB: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "audit_kb_db", default=None)
+
+
+def _wrap_search_kb(original: Any) -> Any:
+    @functools.wraps(original)
+    async def _search_kb_with_db(**kwargs: Any) -> Any:
+        if kwargs.get("db") is None:
+            session = _KB_DB.get()
+            if session is not None:
+                kwargs["db"] = session
+        return await original(**kwargs)
+
+    _search_kb_with_db._audit_wiring_db = True  # type: ignore[attr-defined]
+    return _search_kb_with_db
+
+
+if not getattr(_tool_registry.rag_search_kb, "_audit_wiring_db", False):
+    _tool_registry.rag_search_kb = _wrap_search_kb(
+        _tool_registry.rag_search_kb)
+
+
+async def _with_kb_db(ctx: ToolContext, coro_fn: Any) -> Any:
+    """Node chalate samay ctx.db ko search_kb ke liye uplabdh rakho."""
+    token = _KB_DB.set(ctx.db)
+    try:
+        return await coro_fn()
+    finally:
+        _KB_DB.reset(token)
 
 
 _checkpointer_setup_done = False
@@ -142,6 +198,267 @@ async def _mirror_state(checkpointer: Any, config: dict, state: dict, *, ctx: An
         )
     except Exception as exc:
         print(f"state mirror fail ({type(exc).__name__})", flush=True)
+
+# ------------------------------------------------------------------
+# Audit-fix (28 Dec, High 6 + Medium pending TTL): stale price aur
+# purana pending turn ki shuruaat me hi pakdo.
+# - price_outputs/kb_price_amounts har turn fresh (initial_input me
+#   khaali) — pichhle turn ki verified price is turn guard pass
+#   nahi karegi.
+# - pending_* me rakhi price live services table se milao; price
+#   badli ho / service band ho to wo pending saaf — resume purani
+#   price se kabhi nahi hoga, customer ko taaza offer milega.
+# - TTL se purana pending bhi saaf (state.pending_expired).
+# ------------------------------------------------------------------
+
+def _price_value(raw: Any) -> float | None:
+    try:
+        value = float(str(raw).replace(",", "").replace("₹", "").strip())
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value) or value < 0 or value > 1_000_000:
+        return None
+    return value
+
+
+def _pending_price_pairs(value: Any) -> list[tuple[int, str, float]]:
+    """Pending dict ke andar ke (service_id, service_name, price)
+    jode nikalo — upar wala dict aur items/services/chosen list.
+
+    Sirf pehchan ke liye hai (price hai ya nahi); stale ka faisla
+    _pending_price_stale anchor-aware tareeke se karta hai, kyunki
+    pending me price_inr har jagah live price nahi hota:
+    discount offer/order item me wo FINAL (discount ke baad wali)
+    rakam hai, multi/order me kul total hai, aur addon list ki
+    "Bas, aage badho" pseudo row ka price 0 hai. Purana seedha
+    live-se-milao wala check in sab ko stale bolkar negotiation/
+    discount pending saaf kar deta tha (28 Dec regression)."""
+    pairs: list[tuple[int, str, float]] = []
+    if not isinstance(value, dict):
+        return pairs
+    price = _price_value(value.get("price_inr"))
+    if price is not None and (value.get("service_id") or value.get("service_name") or value.get("name")):
+        try:
+            sid = int(value.get("service_id") or value.get("id") or 0)
+        except (TypeError, ValueError):
+            sid = 0
+        pairs.append((sid, str(value.get("service_name") or value.get("name") or ""), price))
+    for key in ("items", "services", "chosen"):
+        for item in list(value.get(key) or []):
+            pairs.extend(_pending_price_pairs(item))
+    return pairs
+
+
+def _pending_sid(value: dict) -> int:
+    try:
+        return int(value.get("service_id") or value.get("id") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _pending_is_pseudo_row(value: dict) -> bool:
+    """Addon list ki "Bas, aage badho" jaisi pseudo row — asal
+    service nahi, price 0 hai; live table me kabhi nahi milegi."""
+    return bool(value.get("row_id")) and _pending_sid(value) == 0
+
+
+def _pending_live_anchor(
+    value: dict,
+    live_by_id: dict[int, float],
+    live_by_name: dict[str, float],
+) -> tuple[float | None, bool]:
+    """(live anchor rakam, service-gayab?) — pending dict ki wo
+    rakam jo live services table se milni chahiye.
+
+    - service_ids / items: chuni services ki live price ka kul.
+    - ek service_id: usi ki live price (band/gayab ho to dusra
+      True — purana offer resume nahi hoga).
+    - sirf naam: naam live table me mile to uski price; composite
+      naam ("Keratin + Hair Spa", order-scope) table me hota hi
+      nahi — anchor None, faisla arithmetic/sibling se hoga.
+    """
+    ids: list[int] = []
+    for raw in list(value.get("service_ids") or []):
+        try:
+            sid = int(raw or 0)
+        except (TypeError, ValueError):
+            sid = 0
+        if sid and sid not in ids:
+            ids.append(sid)
+    if len(ids) > 1:
+        if any(sid not in live_by_id for sid in ids):
+            return None, True
+        return sum(live_by_id[sid] for sid in ids), False
+    items = [it for it in list(value.get("items") or []) if isinstance(it, dict)]
+    item_ids = [_pending_sid(it) for it in items if _pending_sid(it)]
+    if item_ids:
+        if any(sid not in live_by_id for sid in item_ids):
+            return None, True
+        return sum(live_by_id[sid] for sid in item_ids), False
+    sid = ids[0] if ids else _pending_sid(value)
+    if sid:
+        if sid not in live_by_id:
+            return None, True
+        return live_by_id[sid], False
+    name = str(value.get("service_name") or value.get("name") or "").strip().lower()
+    if name and name in live_by_name:
+        return live_by_name[name], False
+    return None, False
+
+
+def _pending_price_stale(
+    value: Any,
+    live_by_id: dict[int, float],
+    live_by_name: dict[str, float],
+    *,
+    anchor_hint: float | None = None,
+) -> bool:
+    """True = pending ki LIVE price sach me badal gayi / service
+    band hai — resume purani price se nahi hoga.
+
+    Anchor-aware jaanch (28 Dec regression fix): pending ke andar
+    price_inr aksar final/discounted ya kul total hota hai, isliye
+    use seedha live price se nahi milate. Live sach in se banta
+    hai — live_price_inr/live_total_inr field, service_ids/items
+    ki live kul rakam, ya ek service ki live price. Final rakam
+    anchor se zyada ho, discount arithmetic (anchor - discount =
+    final) toote, ya live anchor table se na mile — tab stale.
+    Order-scope discount_context (service_id 0, composite naam,
+    price = order kul) ka anchor sibling pending_order se
+    anchor_hint me aata hai; hint na ho to sirf arithmetic jaanch
+    hoti hai, naam na milne par pending saaf nahi hota.
+    """
+    if not isinstance(value, dict) or not value:
+        return False
+    if _pending_is_pseudo_row(value):
+        return False
+    # Andar ki lists (order items, context services/chosen) apni
+    # jagah jaanchi jayengi — ek bhi asal stale ho to poora stale.
+    for key in ("items", "services", "chosen"):
+        for item in list(value.get(key) or []):
+            if isinstance(item, dict) and _pending_price_stale(
+                item, live_by_id, live_by_name
+            ):
+                return True
+    anchor, service_gone = _pending_live_anchor(value, live_by_id, live_by_name)
+    if service_gone:
+        return True
+    if anchor is None:
+        anchor = anchor_hint
+    live_field = _price_value(value.get("live_price_inr"))
+    live_total_field = _price_value(value.get("live_total_inr"))
+    if live_field is not None:
+        if anchor is not None and abs(live_field - anchor) > 0.01:
+            return True
+        if anchor is None:
+            anchor = live_field
+    if live_total_field is not None:
+        # Order ka live_total aam taur par items ki live kul rakam
+        # hai; item-level discount override wale shape me wo
+        # override ke baad ka kul hota hai (anchor se chhota) —
+        # items apni jagah verify ho chuke hain, isliye chhota
+        # live_total stale nahi, anchor se bada zaroor stale hai.
+        if anchor is not None and live_total_field > anchor + 0.01:
+            return True
+        if live_field is None:
+            live_field = live_total_field
+    price = _price_value(value.get("price_inr"))
+    discount = _price_value(value.get("discount_inr"))
+    final = _price_value(value.get("final_price_inr"))
+    total = _price_value(
+        value.get("total_inr")
+        if value.get("total_inr") is not None
+        else value.get("total_price_inr")
+    )
+    # Discount arithmetic: final = anchor - discount. Anchor na
+    # mile to price_inr hi kul hai (order-scope dc me wahi hota
+    # hai); offer me price_inr final hota hai aur live_price_inr
+    # anchor deta hai, isliye pehle anchor/live_field jeet-ta hai.
+    base = anchor if anchor is not None else price
+    if final is not None and discount is not None and base is not None:
+        if abs((base - discount) - final) > 0.01:
+            return True
+    if final is not None and anchor is not None and final > anchor + 0.01:
+        return True
+    if price is not None and anchor is not None:
+        has_discount_shape = (
+            live_field is not None
+            or final is not None
+            or discount is not None
+            or value.get("price_override_inr") is not None
+        )
+        if has_discount_shape:
+            # price final/kul ho sakta hai — anchor se upar kabhi
+            # nahi. (Discount card/offer/order item yahi shape hai.)
+            if price > anchor + 0.01:
+                return True
+        elif abs(price - anchor) > 0.01:
+            return True
+    if total is not None and anchor is not None:
+        if total > anchor + 0.01:
+            return True
+        if discount is not None and abs((anchor - discount) - total) > 0.01:
+            # Order total discount ke baad wala hai; bina discount
+            # ke total anchor ke barabar hona chahiye (upar wali
+            # jaanch wahi pakadti hai jab discount na ho aur
+            # total chhota ho — wo bhi purani price ka sanket hai).
+            return True
+        if discount is None and live_field is None and abs(total - anchor) > 0.01:
+            return True
+    return False
+
+
+def _pending_verified_sources(
+    value: Any,
+    live_by_id: dict[int, float],
+    live_by_name: dict[str, float],
+    *,
+    anchor_hint: float | None = None,
+) -> list[str]:
+    """Stale-na-hone wale pending ki rakamien price guard ke liye
+    taaza source ke roop me — isi turn live table/arithmetic se
+    verify hui hain, purana carry nahi. Final/discount/total bhi
+    shamil hain taaki confirm jawab wahi rakam bole to guard sach
+    par pass ho."""
+    sources: list[str] = []
+    if not isinstance(value, dict) or not value:
+        return sources
+    if _pending_is_pseudo_row(value):
+        return sources
+    name = str(value.get("service_name") or value.get("name") or "").strip()
+    anchor, _gone = _pending_live_anchor(value, live_by_id, live_by_name)
+    if anchor is None:
+        anchor = anchor_hint
+    amounts: list[float] = []
+    for field in (
+        "live_price_inr", "live_total_inr", "price_inr",
+        "final_price_inr", "discount_inr", "total_inr",
+        "total_price_inr",
+    ):
+        amount = _price_value(value.get(field))
+        if amount is not None and amount not in amounts:
+            amounts.append(amount)
+    if anchor is not None and anchor not in amounts:
+        amounts.append(anchor)
+    for amount in amounts:
+        label = name or "Total"
+        sources.append(f"{label} {int(amount)}".strip())
+    for key in ("items", "services", "chosen"):
+        for item in list(value.get(key) or []):
+            sources.extend(
+                _pending_verified_sources(item, live_by_id, live_by_name)
+            )
+    return sources
+
+
+def _stamped_pendings(state: dict, now: datetime) -> dict[str, Any]:
+    """State ke pending_* stamp karke wapas do (checkpoint me
+    likhne ke liye) — umar yahin se ginni jayegi."""
+    out: dict[str, Any] = {}
+    for key in PENDING_TTL_KEYS:
+        if key in state:
+            out[key] = stamp_pending(state.get(key), now)
+    return out
 
 
 def _pg_conn_string() -> str:
@@ -492,10 +809,15 @@ def build_agent_graph(
     builder = StateGraph(AgentState)
 
     async def _booking(state: AgentState) -> AgentState:
-        return await booking_node(state, llm=llm, ctx=ctx)
+        return await _with_kb_db(
+            ctx, lambda: booking_node(state, llm=llm, ctx=ctx))
 
     async def _support(state: AgentState) -> AgentState:
-        return await support_node(state, llm=llm, ctx=ctx)
+        # search_kb yahin chalta hai — ctx.db contextvar se
+        # registry ke rag_search_kb tak db= ban kar jayega,
+        # superseded FAQ ka purana jawab kabhi nahi aayega.
+        return await _with_kb_db(
+            ctx, lambda: support_node(state, llm=llm, ctx=ctx))
 
     async def _confirm(state: AgentState) -> AgentState:
         return await confirm_node(state, ctx=ctx)
@@ -701,6 +1023,156 @@ async def run_agent_turn(
             )
             print(f"{jtag}opt_out_clear opted_out_at={_opted_at}", flush=True)
 
+
+        # Audit-fix: TTL + stale-price jaanch (turn shuru hone se
+        # pehle). _refresh me pehle se aaya pending (flow/opt-out)
+        # yahan dobara nahi chhuega.
+        try:
+            _ttl_hours = float(get_settings().pending_state_ttl_hours)
+        except Exception:
+            _ttl_hours = 24.0
+        for _key in PENDING_TTL_KEYS:
+            if _key in _refresh:
+                continue
+            _prev_pending = prev_values.get(_key)
+            if _prev_pending and pending_expired(_prev_pending, turn_now, _ttl_hours):
+                _refresh[_key] = None
+                print(f"{jtag}pending_ttl_clear {_key}", flush=True)
+                if _key == "pending_order":
+                    _refresh["discount_context"] = None
+        _fresh_price_sources: list[str] = []
+        _price_keys = [
+            _k for _k in PENDING_TTL_KEYS
+            if _pending_price_pairs(_refresh.get(_k, prev_values.get(_k)))
+        ]
+        if _price_keys:
+            try:
+                _live_rows = (
+                    await db.execute(
+                        select(Service).where(
+                            Service.business_id == business_id,
+                            Service.active.is_(True),
+                        )
+                    )
+                ).scalars().all()
+                _live_by_id: dict[int, float] = {}
+                _live_by_name: dict[str, float] = {}
+                for _svc in _live_rows:
+                    _live_price = _price_value(_svc_price_str(_svc))
+                    if _live_price is None:
+                        continue
+                    _live_by_id[int(_svc.id)] = _live_price
+                    _live_by_name[str(_svc.name or "").strip().lower()] = _live_price
+                # Order-scope discount_context ka anchor (order kul)
+                # sibling pending_order ke items ki live kul rakam
+                # hai; service-scope ka anchor pending_offer ki
+                # live price. Bina hint ke composite naam table me
+                # na milne par negotiation galat saaf ho jati thi.
+                _dc_anchor_hint: float | None = None
+                _sibling_order = _refresh.get(
+                    "pending_order", prev_values.get("pending_order"))
+                if isinstance(_sibling_order, dict):
+                    _dc_anchor_hint, _gone_hint = _pending_live_anchor(
+                        _sibling_order, _live_by_id, _live_by_name)
+                    if _gone_hint:
+                        _dc_anchor_hint = None
+                if _dc_anchor_hint is None:
+                    _sibling_offer = _refresh.get(
+                        "pending_offer", prev_values.get("pending_offer"))
+                    if isinstance(_sibling_offer, dict):
+                        _dc_anchor_hint, _gone_hint = _pending_live_anchor(
+                            _sibling_offer, _live_by_id, _live_by_name)
+                        if _gone_hint:
+                            _dc_anchor_hint = None
+                for _key in _price_keys:
+                    _pending_val = _refresh.get(_key, prev_values.get(_key))
+                    _hint = _dc_anchor_hint if _key == "discount_context" else None
+                    if not _pending_price_stale(
+                        _pending_val, _live_by_id, _live_by_name,
+                        anchor_hint=_hint,
+                    ):
+                        # Isi turn live table/arithmetic se verify
+                        # hui rakamien — guard ke liye taaza source
+                        # hai, purana carry nahi. Final/discount/
+                        # total bhi hai taaki confirm jawab wahi
+                        # rakam bole to guard sach par pass ho.
+                        _fresh_price_sources.extend(
+                            _pending_verified_sources(
+                                _pending_val, _live_by_id, _live_by_name,
+                                anchor_hint=_hint,
+                            )
+                        )
+                        continue
+                    if _key == "pending_booking_context" and isinstance(_pending_val, dict):
+                        # Context ki price taaza karke rakho — din/
+                        # samay ki pasand bach jayegi, rakam live
+                        # table wali hi dikhegi. Band service list
+                        # se hat jayegi.
+                        _ctx_new = dict(_pending_val)
+                        _ctx_services = []
+                        for _item in list(_ctx_new.get("services") or []):
+                            if not isinstance(_item, dict):
+                                continue
+                            if _pending_is_pseudo_row(_item):
+                                # "Bas, aage badho" row asal service
+                                # nahi hai — refresh me bhi waisi hi
+                                # rahegi, warna addon context har
+                                # turn badal jata tha.
+                                _ctx_services.append(dict(_item))
+                                continue
+                            try:
+                                _sid = int(_item.get("id") or _item.get("service_id") or 0)
+                            except (TypeError, ValueError):
+                                _sid = 0
+                            if _sid in _live_by_id:
+                                _item_new = dict(_item)
+                                _item_new["price_inr"] = str(int(_live_by_id[_sid]))
+                                _ctx_services.append(_item_new)
+                        _ctx_new["services"] = _ctx_services
+                        _ctx_chosen = []
+                        for _item in list(_ctx_new.get("chosen") or []):
+                            if not isinstance(_item, dict):
+                                continue
+                            try:
+                                _sid = int(_item.get("id") or _item.get("service_id") or 0)
+                            except (TypeError, ValueError):
+                                _sid = 0
+                            if _sid in _live_by_id:
+                                _item_new = dict(_item)
+                                _item_new["price_inr"] = str(int(_live_by_id[_sid]))
+                                _ctx_chosen.append(_item_new)
+                        if _ctx_new.get("chosen") is not None:
+                            _ctx_new["chosen"] = _ctx_chosen
+                            if _ctx_chosen and _ctx_new.get("total_inr") is not None:
+                                _ctx_new["total_inr"] = str(int(sum(
+                                    _live_by_id[int(_c.get("id") or _c.get("service_id") or 0)]
+                                    for _c in _ctx_chosen
+                                )))
+                        if _ctx_new.get("price_inr") is not None:
+                            try:
+                                _ctx_sid = int(_ctx_new.get("service_id") or 0)
+                            except (TypeError, ValueError):
+                                _ctx_sid = 0
+                            if _ctx_sid in _live_by_id:
+                                _ctx_new["price_inr"] = str(int(_live_by_id[_ctx_sid]))
+                        _refresh[_key] = _ctx_new
+                    else:
+                        _refresh[_key] = None
+                        if _key in ("pending_order", "pending_offer"):
+                            _refresh["discount_context"] = None
+                    print(f"{jtag}pending_stale_price_clear {_key}", flush=True)
+            except Exception as _exc:
+                # Jaanch fail ho to turn mat roko — price guard aur
+                # booking-time live clamp peeche khade hain.
+                print(
+                    f"{jtag}pending_price_check fail {type(_exc).__name__}",
+                    flush=True,
+                )
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
         initial_input: AgentState = {
             "business_id": business_id,
             "business_name": business_name,
@@ -730,11 +1202,14 @@ async def run_agent_turn(
             "approval_request": None,
             "messages": history,
             "tool_outputs": [],
-            # price_outputs / kb_price_amounts carry across turns via the
-            # checkpointer (a price verified last turn stays verified);
-            # kb_sources resets each turn and stays server-side only
-            # (tool_calls audit + step log) — never in the customer reply
-            # (user decision 2026-12-19).
+            # Audit-fix (High 6): price_outputs / kb_price_amounts
+            # har turn KHALI se shuru — pichhle turn ki verified
+            # price is turn ke guard ko pass nahi karegi. Is turn
+            # me price bolna hai to node ko live services table se
+            # taaza source dena hoga. kb_sources bhi reset, sirf
+            # server-side (user decision 2026-12-19).
+            "price_outputs": list(_fresh_price_sources),
+            "kb_price_amounts": [],
             "kb_sources": [],
             "tools_ran": [],
             "tool_events": [],
@@ -778,7 +1253,12 @@ async def run_agent_turn(
             )
             # pending_approval checkpoint me bhi rakho taaki agle
             # customer turn par approval_wait resume kaam kare.
-            await graph.aupdate_state(config, {"pending_approval": result["pending_approval"]})
+            _stamped = _stamped_pendings(result, turn_now)
+            result.update(_stamped)
+            await graph.aupdate_state(
+                config,
+                {"pending_approval": result["pending_approval"], **_stamped},
+            )
             print(f"{jtag}approval_interrupt approval_id={payload.get('approval_id')}", flush=True)
             return result
         # A2: switch-confirm / opt-out node ne approval DB me band
@@ -822,9 +1302,78 @@ async def run_agent_turn(
                     f"error_class={type(_exc).__name__}",
                     flush=True,
                 )
+        # Audit-fix: confirm safal (asal write hua) to kharch ho
+        # chuka pending yahin saaf — purana pending agle "haan"
+        # par dobara confirm nahi hoga. Write na hua ho
+        # (clarify/approval) to pending waisa hi rahega.
+        # Regression2 (matrix negotiating/pending-order +
+        # golden g3/category): order confirm par Order+Lead
+        # banta hai (changes>0) AUR node usi jawab me slot step
+        # ka naya pending_action/pending_offer +
+        # reply_kind="slot_list" deta hai. Purana blanket clear
+        # wahi naya slot pending mita deta tha — jawab me slot
+        # offer text, par pending_action None (invariant fail,
+        # agla haan/tap invalid). Isliye interactive next-step
+        # wala pending (slot/confirm/list jawab ke saath aaya
+        # action/offer) bachega; sirf kharch hua pending saaf
+        # hoga. Order card dobara aaya ho (reply_kind="order")
+        # to pending_order bhi waisa hi rahega. Discount context
+        # sirf tab bachega jab next-step offer usi service ka ho
+        # (discount wahi booking par lagna hai); order-scope /
+        # dusri service ka discount confirm ke saath khatm.
+        if (
+            result.get("intent") in ("confirm", "order_confirm")
+            and int(result.get("changes_made") or 0) > 0
+            and not result.get("pending_approval")
+        ):
+            _next_kind = str(result.get("reply_kind") or "")
+            _next_step = _next_kind in (
+                "slot_list", "confirm", "time_choice",
+                "staff_choice", "service_list",
+            ) and bool(
+                result.get("pending_action") or result.get("pending_offer")
+            )
+            if not (
+                _next_kind == "order" and result.get("pending_order")
+            ):
+                result["pending_order"] = None
+            if not _next_step:
+                result["pending_offer"] = None
+                result["pending_action"] = None
+            _dc_done = result.get("discount_context") or {}
+            _offer_done = result.get("pending_offer") or {}
+            _action_done = result.get("pending_action") or {}
+            _next_sids = {
+                int(_sid_done)
+                for _sid_done in (
+                    [_offer_done.get("service_id")]
+                    + list(_offer_done.get("service_ids") or [])
+                    + [
+                        (_action_done.get("arguments") or {}).get(
+                            "service_id"
+                        )
+                    ]
+                )
+                if str(_sid_done or "").isdigit() and int(_sid_done or 0)
+            }
+            _keep_dc = bool(
+                _next_step
+                and isinstance(_dc_done, dict)
+                and _dc_done.get("final_price_inr") is not None
+                and _dc_done.get("scope") != "order"
+                and str(_dc_done.get("service_id") or "").isdigit()
+                and int(_dc_done.get("service_id") or 0) in _next_sids
+            )
+            if not _keep_dc:
+                result["discount_context"] = None
+        _stamped = _stamped_pendings(result, turn_now)
+        result.update(_stamped)
         updated_history = list(result.get("messages", history))
         updated_history.append({"role": "assistant", "content": result.get("reply", "")})
-        await graph.aupdate_state(config, {"messages": updated_history[-MAX_HISTORY_TURNS:]})
+        await graph.aupdate_state(
+            config,
+            {"messages": updated_history[-MAX_HISTORY_TURNS:], **_stamped},
+        )
         return result
 
     global _checkpointer_setup_done
@@ -1523,6 +2072,11 @@ async def resume_approval_turn(
                 "approval_resume_clear_id": None,
                 "messages": _history[-MAX_HISTORY_TURNS:],
                 "tool_outputs": [],
+                # Audit-fix: rebuild turn me bhi purani verified
+                # price carry nahi — approval_node DB/live se
+                # taaza source dega.
+                "price_outputs": [],
+                "kb_price_amounts": [],
                 "kb_sources": [],
                 "tools_ran": [],
                 "tool_events": [],
@@ -1611,25 +2165,41 @@ async def resume_approval_turn(
                         {
                             "reply": _card["reply"],
                             "reply_kind": "order",
-                            "pending_order": _card["pending_order"],
+                            "pending_order": stamp_pending(
+                                _card["pending_order"], turn_now
+                            ),
                             "pending_approval": None,
                             "pending_offer": None,
                             "pending_action": None,
                             "pending_booking_context": None,
                             "pending_booking_service": None,
                             "approval_switch_service": None,
-                            "discount_context": _card.get("discount_context"),
+                            "discount_context": stamp_pending(
+                                _card.get("discount_context"), turn_now
+                            ),
                             "approval_request": None,
                             "messages": _hist[-MAX_HISTORY_TURNS:],
                         },
                     )
+                    _card["pending_order"] = stamp_pending(
+                        _card.get("pending_order"), turn_now
+                    )
+                    _card["discount_context"] = stamp_pending(
+                        _card.get("discount_context"), turn_now
+                    )
                     _card["messages"] = _hist[-MAX_HISTORY_TURNS:]
                     return _card
+            _stamped = _stamped_pendings(result, turn_now)
+            result.update(_stamped)
             history = list(result.get("messages", []))
             history.append({"role": "assistant", "content": result.get("reply", "")})
             await graph.aupdate_state(
                 config,
-                {"messages": history[-MAX_HISTORY_TURNS:], "approval_request": None},
+                {
+                    "messages": history[-MAX_HISTORY_TURNS:],
+                    "approval_request": None,
+                    **_stamped,
+                },
             )
             return result
 
@@ -1689,11 +2259,17 @@ async def resume_approval_turn(
                 flush=True,
             )
             return await _rebuild_from_db(snap)
+        _stamped = _stamped_pendings(result, turn_now)
+        result.update(_stamped)
         history = list(result.get("messages", []))
         history.append({"role": "assistant", "content": result.get("reply", "")})
         await graph.aupdate_state(
                 config,
-                {"messages": history[-MAX_HISTORY_TURNS:], "approval_request": None},
+                {
+                    "messages": history[-MAX_HISTORY_TURNS:],
+                    "approval_request": None,
+                    **_stamped,
+                },
             )
         return result
 

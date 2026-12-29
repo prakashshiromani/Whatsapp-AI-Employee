@@ -49,7 +49,8 @@ import { Gradient, GRADIENTS } from './src/components/Gradient';
 import { BusinessLogo } from './src/components/BusinessLogo';
 import { HelpBotLogo } from './src/components/HelpBotLogo';
 import { AiPulseDot, FxPop, FxScreen } from './src/components/fx';
-import { I18nProvider, useI18n } from './src/i18n';
+import { categoryWords, I18nProvider, useI18n } from './src/i18n';
+import { todayInTz } from './src/components/DataUi';
 import { LoginScreen } from './src/screens/LoginScreen';
 import { SignupScreen } from './src/screens/SignupScreen';
 import { ApprovalsScreen } from './src/screens/ApprovalsScreen';
@@ -120,6 +121,7 @@ const TAB_BAR_HEIGHT = 56;
 // sab ghul jata hai. Gol half-circle/pill bilkul nahi, sound nahi.
 function LightningTab({
   label,
+  displayLabel,
   focused,
   onPress,
   onLongPress,
@@ -127,6 +129,7 @@ function LightningTab({
   dot,
 }: {
   label: string;
+  displayLabel?: string;
   focused: boolean;
   onPress: () => void;
   onLongPress: () => void;
@@ -178,7 +181,7 @@ function LightningTab({
       onLongPress={onLongPress}
       onPressIn={strike}
       accessibilityRole="tab"
-      accessibilityLabel={t(TAB_LABEL_KEYS[label] ?? label)}
+      accessibilityLabel={displayLabel ?? t(TAB_LABEL_KEYS[label] ?? label)}
       accessibilityState={{ selected: focused }}
       style={styles.tab}
     >
@@ -256,7 +259,7 @@ function LightningTab({
             { color: focused ? colors.brandDeep : colors.faint },
           ]}
         >
-          {t(TAB_LABEL_KEYS[label] ?? label)}
+          {displayLabel ?? t(TAB_LABEL_KEYS[label] ?? label)}
         </Text>
       </Animated.View>
     </Pressable>
@@ -271,10 +274,12 @@ function LightningTabBar({
   onTabPress,
   approvalsBadge,
   moreDot,
+  bookingsLabel,
 }: BottomTabBarProps & {
   onTabPress?: () => void;
   approvalsBadge?: number;
   moreDot?: boolean;
+  bookingsLabel?: string;
 }) {
   const insets = useSafeAreaInsets();
   const [barWidth, setBarWidth] = useState(0);
@@ -331,6 +336,7 @@ function LightningTabBar({
           <LightningTab
             key={route.key}
             label={route.name}
+            displayLabel={route.name === 'Bookings' ? bookingsLabel : undefined}
             focused={focused}
             onPress={onPress}
             onLongPress={onLongPress}
@@ -366,7 +372,7 @@ type Detail =
 installGlobalCrashLogger();
 
 export default function App() {
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     Inter_400Regular,
     Inter_500Medium,
     Inter_600SemiBold,
@@ -375,7 +381,9 @@ export default function App() {
     PlayfairDisplay_700Bold,
   });
 
-  if (!fontsLoaded) {
+  // Font load fail ho to infinite loading nahi (audit medium) —
+  // system font ke saath app khulega.
+  if (!fontsLoaded && !fontError) {
     return (
       <View style={styles.loading}>
         <ActivityIndicator color={colors.brand} />
@@ -443,7 +451,7 @@ function HeaderIconButton({
       onPress={press}
       accessibilityRole="button"
       accessibilityLabel={label}
-      hitSlop={4}
+      hitSlop={10}
       style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
     >
       {/* Press wash — tab wali halki neeli roshni, dabte hi aati hai,
@@ -687,7 +695,7 @@ function initials(name: string): string {
 
 function Shell() {
   const { state, signOut } = useSession();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const { showToast } = useToast();
   const business = state.status === 'signedIn' ? state.business : null;
   const businessName = business?.name ?? 'WhatsApp AI OS';
@@ -709,7 +717,18 @@ function Shell() {
   );
   const detail = detailStack[detailStack.length - 1] ?? null;
   const pushDetail = (d: Detail) =>
-    setDetailStack((stack) => [...stack, d]);
+    setDetailStack((stack) => {
+      // Wahi screen dobara stack par nahi (audit medium) — upar
+      // wali hi wahi ho to kuch mat karo.
+      const top = stack[stack.length - 1];
+      const same =
+        top &&
+        top.kind === d.kind &&
+        (d.kind !== 'more' || (top.kind === 'more' && top.moreKey === d.moreKey)) &&
+        (d.kind !== 'booking' ||
+          (top.kind === 'booking' && top.bookingId === d.bookingId));
+      return same ? stack : [...stack, d];
+    });
   const popDetail = () => setDetailStack((stack) => stack.slice(0, -1));
   const clearDetail = () => setDetailStack([]);
 
@@ -771,11 +790,27 @@ function Shell() {
   });
   const approvalsQ = useQuery({
     queryKey: queryKeys.approvals,
-    queryFn: api.approvals,
+    queryFn: () => api.approvals(),
     refetchInterval: 30_000,
   });
   const pendingApprovals =
     homeQ.data?.today.pending_approvals ?? approvalsQ.data?.total ?? 0;
+  // Topbar AI status asal sach se (audit Critical 3): home payload
+  // pehle, phir /me business. Dono na mile to "pata nahi" — jhootha
+  // AI ON kabhi nahi. WhatsApp disconnect = AI band saaf dikhega.
+  const aiActive = homeQ.data?.ai_active ?? business?.ai_active;
+  const waConnected =
+    homeQ.data?.whatsapp_connected ?? business?.whatsapp_connected;
+  const aiOn = aiActive === true && waConnected !== false;
+  const aiKnown = aiActive !== undefined || waConnected !== undefined;
+  const aiLabel = aiOn
+    ? t('base.ai_on')
+    : aiKnown
+      ? t('audit.ai_off')
+      : t('audit.ai_unknown');
+  const bizType =
+    homeQ.data?.business_type ?? business?.business_type ?? business?.type;
+  const cat = categoryWords(bizType, lang);
   // Login ke baad saare tabs ka data pehle se la lo — pehla tab
   // switch bhi turant, cache se. Notifications sabse pehle.
   useEffect(() => {
@@ -789,16 +824,14 @@ function Shell() {
     });
     void queryClient.prefetchQuery({ queryKey: queryKeys.home, queryFn: api.home });
     void queryClient.prefetchQuery({
-      queryKey: queryKeys.bookings(
-        `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(new Date().getDate()).padStart(2, '0')}`,
-      ),
+      queryKey: queryKeys.bookings(todayInTz(business?.timezone)),
       queryFn: () => api.bookings(),
     });
     void queryClient.prefetchQuery({
       queryKey: queryKeys.approvals,
-      queryFn: api.approvals,
+      queryFn: () => api.approvals(),
     });
-    void queryClient.prefetchQuery({ queryKey: queryKeys.leads, queryFn: api.leads });
+    void queryClient.prefetchQuery({ queryKey: queryKeys.leads, queryFn: () => api.leads() });
   }, []);
   // Naya notification aaye to uske type ki awaaz — refetch par naye
   // id ka pata lagakar, purane par dobara kabhi nahi. Pehli list
@@ -876,15 +909,36 @@ function Shell() {
     else if (link.includes('/services')) openMore('nav.services');
     else if (link.includes('/report')) openMore('more.report');
     else if (link.includes('/settings')) openMore('nav.settings');
-    else openTab('Home');
+    else if (link.includes('/evals')) openMore('evals');
+    else if (link.includes('/security')) openMore('security');
+    else if (link.includes('/test-chat') || link.includes('/chat')) openMore('testchat');
+    else if (link.includes('/setup')) openMore('setup');
+    else if (link.includes('/notifications')) {
+      clearDetail();
+      pushDetail({ kind: 'notifications', titleKey: 'nav.notifications' });
+    } else {
+      // Unknown link par chup-chaap Home nahi — notifications list
+      // khulegi jahan asal baat dikhegi (audit medium).
+      clearDetail();
+      pushDetail({ kind: 'notifications', titleKey: 'nav.notifications' });
+    }
   };
 
   // Step 5 push: login ke baad permission + token register (Expo
   // Go me chup-chaap skip, crash nahi), tap par sambandhit
   // screen, foreground me web jaisa toast + type ki awaaz.
   useEffect(() => {
-    void registerPushToken().then((status) => {
-      if (status === 'denied') showToast(t('app.push_denied'), null);
+    void registerPushToken().then(async (status) => {
+      if (status !== 'denied') return;
+      // Har login par wahi toast nahi (audit low) — ek baar batao.
+      try {
+        const seen = await AsyncStorage.getItem('m7.push-denied-told');
+        if (seen) return;
+        await AsyncStorage.setItem('m7.push-denied-told', '1');
+      } catch {
+        // Storage fail ho to bhi toast ek baar chalega.
+      }
+      showToast(t('app.push_denied'), null);
     });
     const rollSub = watchPushTokenRoll();
     const openFromPush = (data: PushTapData) => {
@@ -893,6 +947,12 @@ function Shell() {
       else if (data.type === 'booking') openTab('Bookings');
       else if (data.type === 'lead') openTab('Leads');
       else if (data.type === 'handoff') openMore('more.handoffs');
+      else if (data.type === 'security') openMore('security');
+      else if (data.type === 'evals') openMore('evals');
+      else if (data.type === 'test_chat' || data.type === 'test-chat') openMore('testchat');
+      else if (data.type === 'setup') openMore('setup');
+      else if (data.type === 'document') openMore('more.documents');
+      else if (data.type === 'report') openMore('more.report');
       else pushDetail({ kind: 'notifications', titleKey: 'nav.notifications' });
       void queryClient.invalidateQueries();
     };
@@ -936,6 +996,7 @@ function Shell() {
                 {...props}
                 onTabPress={clearDetail}
                 approvalsBadge={pendingApprovals}
+                bookingsLabel={cat.list}
                 moreDot={
                   pendingApprovals > 0 ||
                   (badgeQ.data?.unread_count ?? 0) > 0
@@ -945,7 +1006,7 @@ function Shell() {
             screenOptions={{
               header: () => (
                 <View style={styles.headerWrap}>
-                <View style={[styles.topbar, { paddingTop: 44 }]}>
+                <View style={[styles.topbar, { paddingTop: insets.top + 10 }]}>
                   <View style={styles.brandWrap}>
                     <View>
                       {business?.logo_url ? (
@@ -955,13 +1016,33 @@ function Shell() {
                           <Text style={styles.avatarText}>{initials(businessName)}</Text>
                         </Gradient>
                       )}
-                      <View style={styles.presence} />
+                      <View
+                        style={[
+                          styles.presence,
+                          { backgroundColor: aiOn ? '#22C55E' : '#94A3B8' },
+                        ]}
+                      />
                     </View>
                     <View>
                       <Text style={styles.brandName} numberOfLines={1}>{businessName}</Text>
-                      <View style={styles.aiPill}>
-                        <AiPulseDot color="#15803D" size={6} />
-                        <Text style={styles.aiPillText}>{t('base.ai_on')}</Text>
+                      <View
+                        style={[
+                          styles.aiPill,
+                          !aiOn && styles.aiPillOff,
+                        ]}
+                        accessibilityRole="text"
+                        accessibilityLabel={aiLabel}
+                      >
+                        <AiPulseDot color={aiOn ? '#15803D' : '#64748B'} size={6} />
+                        <Text
+                          style={[
+                            styles.aiPillText,
+                            !aiOn && styles.aiPillTextOff,
+                          ]}
+                          numberOfLines={1}
+                        >
+                          {aiLabel}
+                        </Text>
                       </View>
                     </View>
                   </View>
@@ -1045,16 +1126,23 @@ function Shell() {
                 { bottom: TAB_BAR_HEIGHT + insets.bottom },
               ]}
             >
-              <View style={styles.detailHeader}>
+              <View style={[styles.detailHeader, { paddingTop: insets.top + 10 }]}>
                 <Pressable
                   onPress={popDetail}
                   accessibilityRole="button"
-                  accessibilityLabel="Back"
+                  accessibilityLabel={t('audit.back')}
                   hitSlop={10}
+                  style={styles.backBtn}
                 >
                   <Ionicons name="arrow-back" size={24} color={colors.brandInk} />
                 </Pressable>
-                <Text style={styles.detailTitle}>{t(detail.titleKey)}</Text>
+                <Text style={styles.detailTitle}>
+                  {detail.kind === 'booking'
+                    ? cat.list
+                    : detail.kind === 'more' && detail.moreKey === 'services'
+                      ? cat.services
+                      : t(detail.titleKey)}
+                </Text>
                 <View style={styles.detailSpacer} />
               </View>
               <FxScreen
@@ -1184,10 +1272,12 @@ const styles = StyleSheet.create({
   },
   aiDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#15803D' },
   aiPillText: { fontFamily: fonts.bodyBold, fontSize: 11.5, color: '#15803D' },
+  aiPillOff: { backgroundColor: '#F1F5F9' },
+  aiPillTextOff: { color: '#475569' },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   iconBtn: {
-    width: 42,
-    height: 42,
+    width: 44,
+    height: 44,
     borderRadius: 13,
     backgroundColor: '#fff',
     borderWidth: 1,
@@ -1263,7 +1353,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 14,
     backgroundColor: colors.surface,
-    paddingTop: 52,
     paddingBottom: 14,
     paddingHorizontal: 16,
   },
@@ -1273,7 +1362,8 @@ const styles = StyleSheet.create({
     fontSize: 20,
     color: colors.brandInk,
   },
-  detailSpacer: { width: 24 },
+  detailSpacer: { width: 44 },
+  backBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   splashMark: {
     width: 72,
     height: 72,

@@ -9,8 +9,9 @@ if sys.platform == "win32":
 
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi import FastAPI, Request
+from fastapi.exceptions import HTTPException as StarletteHTTPException
+from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.admin import router as admin_router
@@ -88,6 +89,80 @@ app = FastAPI(
 )
 
 
+# Audit-fix: global body limit. Upload routes ki apni 10 MB cap hai;
+# isse bada body server memory me aane se pehle ruk jayega. Webhook/
+# upload ke liye 12 MB, baaki sab ke liye 1 MB kaafi hai.
+_BODY_LIMIT_UPLOAD = 12 * 1024 * 1024
+_BODY_LIMIT_DEFAULT = 1 * 1024 * 1024
+_UPLOAD_PATH_MARKERS = (
+    "/documents/upload", "/documents", "/business-pdf", "/logo",
+    "/webhook", "/help-bot", "/upload",
+)
+
+
+def _body_limit_for(path: str) -> int:
+    if any(marker in path for marker in _UPLOAD_PATH_MARKERS):
+        return _BODY_LIMIT_UPLOAD
+    return _BODY_LIMIT_DEFAULT
+
+
+def _error_shape(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        {"ok": False, "error": {"code": code, "message": message}},
+        status_code=status_code,
+    )
+
+
+@app.middleware("http")
+async def body_limit_and_csrf(request, call_next):
+    # CSRF: SameSite=Lax ke aage ek aur parat — cookie-auth wale
+    # dashboard POST par Origin/Referer agar aaye aur host se alag
+    # ho to rok do. Header na ho (purana browser/test client) to
+    # SameSite hi bachaav hai, kaam nahi todega. Token wala poora
+    # CSRF bada badlav hai (har template/form) — baki rakha hai.
+    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        # Sirf cookie-auth dashboard par; webhook/mobile/admin API
+        # apne token/HMAC se surakshit hain, wahan ye check nahi.
+        origin = (
+            request.headers.get("origin") or ""
+            if request.url.path.startswith("/dashboard") else ""
+        )
+        referer = (
+            request.headers.get("referer") or ""
+            if request.url.path.startswith("/dashboard") else ""
+        )
+        host = request.headers.get("host") or ""
+        for header_value in (origin, referer):
+            if header_value and host:
+                from urllib.parse import urlparse
+
+                netloc = urlparse(header_value).netloc
+                if netloc and netloc != host:
+                    if request.url.path.startswith("/api/mobile/"):
+                        return _error_shape(
+                            403, "forbidden", "Request sahi nahi hai.")
+                    return JSONResponse(
+                        {"detail": "Request sahi nahi hai."},
+                        status_code=403,
+                    )
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                size = int(length)
+            except ValueError:
+                size = 0
+            if size > _body_limit_for(request.url.path):
+                if request.url.path.startswith("/api/mobile/"):
+                    return _error_shape(
+                        413, "payload_too_large",
+                        "File/request bahut bada hai.")
+                return JSONResponse(
+                    {"detail": "File/request bahut bada hai."},
+                    status_code=413,
+                )
+    return await call_next(request)
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
     response = await call_next(request)
@@ -119,6 +194,47 @@ app.include_router(help_bot_router)
 # check hai — /api/mobile/ ke bahar website ka default jawab hi jata hai.
 app.add_exception_handler(MobileError, mobile_error_handler)
 app.add_exception_handler(RequestValidationError, mobile_validation_handler)
+
+
+# Audit-fix: 404/405/500 par bhi ek jaisa error shape (mobile path
+# par mobile shape, baaki par FastAPI jaisa {"detail": ...} par
+# andar ki detail/str(exc) kabhi bahar nahi).
+async def _http_error_handler(request: Request, exc) -> JSONResponse:
+    status_code = getattr(exc, "status_code", 500) or 500
+    detail = getattr(exc, "detail", None)
+    if status_code >= 500:
+        message = "Server par dikkat aayi, dobara try karo."
+        code = "server_error"
+    elif status_code == 404:
+        message = detail if isinstance(detail, str) and detail else "Nahi mila."
+        code = "not_found"
+    elif status_code == 405:
+        message = "Ye raasta is tareeke se nahi chalta."
+        code = "method_not_allowed"
+    else:
+        message = detail if isinstance(detail, str) and detail else "Request sahi nahi hai."
+        code = "request_error"
+    if request.url.path.startswith("/api/mobile/"):
+        return _error_shape(status_code, code, message)
+    if isinstance(detail, (dict, list)) and status_code < 500:
+        return JSONResponse({"detail": detail}, status_code=status_code)
+    return JSONResponse({"detail": message}, status_code=status_code)
+
+
+async def _unhandled_error_handler(request: Request, exc) -> JSONResponse:
+    print(f"unhandled error path={request.url.path} "
+          f"error_class={type(exc).__name__}", flush=True)
+    if request.url.path.startswith("/api/mobile/"):
+        return _error_shape(
+            500, "server_error", "Server par dikkat aayi, dobara try karo.")
+    return JSONResponse(
+        {"detail": "Server par dikkat aayi, dobara try karo."},
+        status_code=500,
+    )
+
+
+app.add_exception_handler(StarletteHTTPException, _http_error_handler)
+app.add_exception_handler(Exception, _unhandled_error_handler)
 
 # M6 Step 2: dashboard CSS/JS (app/static) — sirf static files, koi data nahi
 app.mount(

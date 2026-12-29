@@ -1,6 +1,7 @@
 """Idempotent seed script for Demo Salon (database.md §6)."""
 import asyncio
 import hashlib
+import math
 import os
 from decimal import Decimal
 
@@ -35,6 +36,20 @@ SEED_SERVICES = [
 
 SEED_STAFF = ["Ravi", "Sana"]
 
+# Service price ki sane seema — seed data kabhi inf/NaN ya bekaar
+# badi rakam DB me na jaye (audit low: finite/upper check).
+MAX_SEED_PRICE_INR = Decimal("1000000")
+
+
+def _validate_seed_services() -> None:
+    for name, duration_min, price_inr in SEED_SERVICES:
+        if not math.isfinite(float(price_inr)) or not (
+            Decimal("0") < price_inr <= MAX_SEED_PRICE_INR
+        ):
+            raise ValueError(f"Seed service {name} ki price sahi nahi hai")
+        if not (1 <= int(duration_min) <= 1440):
+            raise ValueError(f"Seed service {name} ka duration sahi nahi hai")
+
 SEED_FAQ_CONTENT = (
     "Glow Studio Salon Timing: Monday to Saturday 10:00 AM - 7:00 PM. Sunday closed.\n"
     "Parking: Free two-wheeler and car parking available outside the studio.\n"
@@ -56,7 +71,16 @@ SEED_EVAL_CASES = [
 
 
 async def seed_demo_salon(session: AsyncSession) -> dict[str, int]:
-    """Seed fake salon data idempotently. Safe to run multiple times."""
+    """Seed fake salon data idempotently. Safe to run multiple times.
+
+    Audit-fix (28 Dec): (1) naya owner sirf SEED_ADMIN_PASSWORD env
+    se banta hai — env na mile to saaf error, code me default
+    credential nahi hai. Maujooda owner par reseed bina env ke
+    chalega. (2) Maujooda service ki price/duration/offer/active
+    reseed kabhi nahi badalta — owner ki live price hi sach hai,
+    sirf gayab service nayi insert hoti hai.
+    """
+    _validate_seed_services()
     res = await session.execute(
         select(Business).where(Business.wa_phone_number_id == "demo_salon_phone_id")
     )
@@ -79,7 +103,23 @@ async def seed_demo_salon(session: AsyncSession) -> dict[str, int]:
         select(AdminUser).where(AdminUser.username == "owner")
     )
     if admin_res.scalar_one_or_none() is None:
-        raw_pw = os.getenv("SEED_ADMIN_PASSWORD", "demo-admin-pass-change-me")
+        raw_pw = (os.getenv("SEED_ADMIN_PASSWORD") or "").strip()
+        if not raw_pw:
+            # .env wala raasta bhi dekho (local dev/test), par
+            # code me koi default password kabhi nahi hoga.
+            try:
+                from app.config import get_settings
+
+                raw_pw = (get_settings().seed_admin_password or "").strip()
+            except Exception:
+                raw_pw = ""
+        if not raw_pw:
+            raise RuntimeError(
+                "SEED_ADMIN_PASSWORD env set nahi hai — naya owner "
+                "seed nahi banega. Pehle env me apna password set "
+                "karo (value chat/code me kabhi mat likho), phir "
+                "seed dobara chalao."
+            )
         session.add(
             AdminUser(
                 business_id=business.id,
@@ -110,16 +150,11 @@ async def seed_demo_salon(session: AsyncSession) -> dict[str, int]:
                     active=True,
                 )
             )
-        else:
-            # Demo seed hermetic: ye seed sirf demo business
-            # (demo_salon_phone_id) ko chhuta hai, isliye seed
-            # service ka price har run me seed value par wapas —
-            # koi test price badal kar bhool jaye to agla test
-            # galat price par nahi chalta (21 Dec 33-fail sabak).
-            row.price_inr = price_inr
-            row.offer_price_inr = None
-            row.duration_min = duration_min
-            row.active = True
+        # else: maujooda service ko bilkul mat chhuo. Owner ne
+        # price/duration/offer badla ho ya service band ki ho —
+        # reseed (har cloud push par chalta hai) use chup-chaap
+        # purani seed value par wapas nahi karega (audit High 5).
+        # Test price badle to restore test ki apni zimmedari hai.
 
     existing_staff = {
         row[0]

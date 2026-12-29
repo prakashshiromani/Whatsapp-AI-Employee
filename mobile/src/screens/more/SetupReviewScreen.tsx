@@ -6,6 +6,7 @@
 // aage badhta hai; nakli tick/success kabhi nahi. Documents/Settings
 // ke button tabhi dikhte hain jab coordinator handler de.
 import { Ionicons } from '@expo/vector-icons';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import * as DocumentPicker from 'expo-document-picker';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -20,7 +21,7 @@ import {
   View,
 } from 'react-native';
 
-import { api, apiRequest, ApiError, type SetupDraft } from '../../api/client';
+import { api, apiRequest, type SetupDraft } from '../../api/client';
 import { API_BASE_URL } from '../../config';
 import { useSession } from '../../auth/session';
 import { useActionError } from '../../components/ActionUi';
@@ -325,7 +326,7 @@ const EXTRA: Record<string, Record<Lang, string>> = {
   add_faq: { hinglish: 'Sawal-jawab jodo', english: 'Add FAQ', hindi: 'सवाल-जवाब जोड़ें' },
   wa_number_id: { hinglish: 'WhatsApp Number ID', english: 'WhatsApp Number ID', hindi: 'WhatsApp Number ID' },
   wa_guide_pre: { hinglish: 'Meta dashboard me ', english: 'In the Meta dashboard go to ', hindi: 'Meta dashboard में ' },
-  wa_guide_bold: { hinglish: 'WhatsApp → API Setup', english: 'WhatsApp → API Setup', hindi: 'WhatsApp → API Setup' },
+  wa_guide_bold: { hinglish: 'Use cases → Connect on WhatsApp → Customize → Basic setup', english: 'Use cases → Connect on WhatsApp → Customize → Basic setup', hindi: 'Use cases → Connect on WhatsApp → Customize → Basic setup' },
   wa_guide_post: { hinglish: ' kholo — wahan Phone Number ID milega, wahi yahan dalo (sirf ank).', english: ' — you will find the Phone Number ID there; paste it here (digits only).', hindi: ' खोलें — वहाँ Phone Number ID मिलेगा, वही यहाँ डालें (सिर्फ़ अंक)।' },
   wa_id_bad: { hinglish: 'Number ID sahi dalo (sirf ank, 8–20 ank)', english: 'Enter a valid Number ID (digits only, 8–20 digits)', hindi: 'Number ID सही डालें (सिर्फ़ अंक, 8–20 अंक)' },
   wa_saved: { hinglish: 'Number ID save ho gaya', english: 'Number ID saved', hindi: 'Number ID save हो गया' },
@@ -408,8 +409,10 @@ function normalizeDraft(raw: unknown): SetupDraft {
       return {
         _uid: nextDraftUid(),
         name: str(o, 'name'),
-        price: num(o, 'price', 'price_inr') ?? 0,
-        duration_min: num(o, 'duration_min') ?? 30,
+        // Price na aaye to 0/Free jhooth nahi — NaN rahega,
+        // field khaali dikhega aur Confirm pehle sahi price mangega.
+        price: num(o, 'price', 'price_inr') ?? NaN,
+        duration_min: num(o, 'duration_min') ?? 0,
       };
     }),
     staff: arr(d.staff).map((r) => {
@@ -442,6 +445,12 @@ function normalizeDraft(raw: unknown): SetupDraft {
     warnings: arr(d.warnings).map((w) =>
       typeof w === 'string' ? w : str(obj(w), 'message', 'text'),
     ).filter(Boolean),
+    removed_services: arr(d.removed_services) as SetupDraft['removed_services'],
+    profile_changes: (Array.isArray(d.profile_changes) || (d.profile_changes && typeof d.profile_changes === 'object')
+      ? d.profile_changes
+      : undefined) as SetupDraft['profile_changes'],
+    audience_change: (d.audience_change ?? undefined) as SetupDraft['audience_change'],
+    can_confirm: typeof d.can_confirm === 'boolean' ? d.can_confirm : undefined,
   };
 }
 
@@ -531,6 +540,37 @@ export function SetupReviewScreen({
   const [waLocal, setWaLocal] = useState<'saved' | 'removed' | null>(null);
   const [confirmRemoveWa, setConfirmRemoveWa] = useState(false);
 
+  const businessId = state.status === 'signedIn' ? state.business?.id : undefined;
+  const draftKey = businessId ? `m7.setup-draft:${businessId}` : null;
+  const draftRestored = useRef(false);
+  useEffect(() => {
+    if (!draftKey || draftRestored.current) return;
+    draftRestored.current = true;
+    AsyncStorage.getItem(draftKey)
+      .then((raw) => {
+        if (!raw) return;
+        try {
+          const saved = JSON.parse(raw) as { draft?: unknown; file?: string };
+          if (saved.draft) {
+            setDraft(normalizeDraft(saved.draft));
+            setDraftFile(saved.file ?? '');
+          }
+        } catch {
+          // Kharab saved draft chup-chaap chhodo, crash nahi.
+        }
+      })
+      .catch(() => undefined);
+  }, [draftKey]);
+  useEffect(() => {
+    if (!draftKey || !draftRestored.current) return;
+    if (draft && !applied) {
+      void AsyncStorage.setItem(
+        draftKey,
+        JSON.stringify({ draft, file: draftFile }),
+      ).catch(() => undefined);
+    }
+  }, [draft, draftFile, draftKey, applied]);
+
   const waSaved =
     waLocal === 'saved'
       ? true
@@ -568,7 +608,7 @@ export function SetupReviewScreen({
         }, 650);
       } catch (e) {
         setBtnState((b) => ({ ...b, [key]: 'idle' }));
-        setError(e instanceof ApiError && e.code === 'validation_error' && e.message ? e.message : actionError(e));
+        setError(actionError(e));
         void playSound('error');
       } finally {
         lock.current.delete(key);
@@ -617,11 +657,7 @@ export function SetupReviewScreen({
       }, 650);
     } catch (e) {
       setBtnState((b) => ({ ...b, pdf: 'idle' }));
-      setError(
-        e instanceof ApiError && e.code === 'validation_error' && e.message
-          ? e.message
-          : actionError(e),
-      );
+      setError(actionError(e));
       void playSound('error');
     } finally {
       lock.current.delete('pdf');
@@ -630,6 +666,10 @@ export function SetupReviewScreen({
 
   async function applyDraft() {
     if (!draft || !isOwner || lock.current.has('apply')) return;
+    if (draft.can_confirm === false) {
+      setError(t('doc.blocked'));
+      return;
+    }
     const badService = draft.services.some(
       (sv) => !sv.name.trim() || !Number.isFinite(sv.price) || sv.price < 0,
     );
@@ -650,6 +690,7 @@ export function SetupReviewScreen({
       });
       setBtnState((b) => ({ ...b, apply: 'success' }));
       setApplied(true);
+      if (draftKey) void AsyncStorage.removeItem(draftKey).catch(() => undefined);
       showToast(s('draft_applied'), 'success');
       void qc.invalidateQueries({ queryKey: ['setup-review'] });
       void qc.invalidateQueries({ queryKey: ['settings'] });
@@ -662,11 +703,7 @@ export function SetupReviewScreen({
       }, 800);
     } catch (e) {
       setBtnState((b) => ({ ...b, apply: 'idle' }));
-      setError(
-        e instanceof ApiError && e.code === 'validation_error' && e.message
-          ? e.message
-          : actionError(e),
-      );
+      setError(actionError(e));
       void playSound('error');
     } finally {
       lock.current.delete('apply');
@@ -695,9 +732,7 @@ export function SetupReviewScreen({
       setTimeout(() => setBtnState((b) => ({ ...b, wa: 'idle' })), 900);
     } catch (e) {
       setBtnState((b) => ({ ...b, wa: 'idle' }));
-      setError(
-        e instanceof ApiError && e.message ? e.message : actionError(e),
-      );
+      setError(actionError(e));
       void playSound('error');
     } finally {
       lock.current.delete('wa');
@@ -810,7 +845,7 @@ export function SetupReviewScreen({
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={label}
-        hitSlop={8}
+        hitSlop={10}
         style={styles.deleteBtn}
       >
         <Ionicons name="trash-outline" size={19} color="#DC2626" />
@@ -855,6 +890,11 @@ export function SetupReviewScreen({
         {!isOwner ? (
           <NoteLine icon="lock-closed-outline" text={s('staff_note')} />
         ) : null}
+        {q.data && q.isError ? (
+          <NoteLine icon="cloud-offline-outline" text={t('audit.offline')} />
+        ) : q.data && q.dataUpdatedAt && Date.now() - q.dataUpdatedAt > 180000 ? (
+          <NoteLine icon="time-outline" text={t('audit.stale')} />
+        ) : null}
         {!q.data && q.isPending ? <LoadingCard /> : null}
         {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
 
@@ -868,10 +908,11 @@ export function SetupReviewScreen({
                 return (
                   <Pressable
                     key={label}
+                    disabled={n > step}
                     onPress={() => setStep(n)}
                     accessibilityRole="button"
                     accessibilityLabel={`${n}. ${label}`}
-                    accessibilityState={{ selected: active }}
+                    accessibilityState={{ selected: active, disabled: n > step }}
                     style={styles.dotWrap}
                   >
                     {active ? (
@@ -1040,6 +1081,45 @@ export function SetupReviewScreen({
                       </View>
                     ) : null}
 
+                    {(draft.removed_services ?? []).length ||
+                    draft.profile_changes ||
+                    draft.audience_change ? (
+                      <View style={styles.warnBox}>
+                        {(draft.removed_services ?? []).length ? (
+                          <Text style={styles.warnText}>
+                            {t('audit.removed_services')}:{' '}
+                            <Text style={styles.bold}>
+                              {(draft.removed_services ?? [])
+                                .map((r) => (typeof r === 'string' ? r : (r.name ?? '—')))
+                                .join(', ')}
+                            </Text>
+                          </Text>
+                        ) : null}
+                        {Array.isArray(draft.profile_changes)
+                          ? draft.profile_changes.map((c, i) => (
+                              <Text key={`pc${i}`} style={styles.warnText}>
+                                {t('audit.profile_changes')}: {c.label}{' '}
+                                {String(c.old ?? '—')} → {String(c.new ?? '—')}
+                              </Text>
+                            ))
+                          : draft.profile_changes
+                            ? Object.entries(draft.profile_changes).map(([k, v]) => (
+                                <Text key={`pc-${k}`} style={styles.warnText}>
+                                  {t('audit.profile_changes')}: {k} → {String(v ?? '—')}
+                                </Text>
+                              ))
+                            : null}
+                        {draft.audience_change ? (
+                          <Text style={styles.warnText}>
+                            {t('audit.audience_change')}:{' '}
+                            {typeof draft.audience_change === 'string'
+                              ? draft.audience_change
+                              : `${String(draft.audience_change.old ?? '—')} → ${String(draft.audience_change.new ?? '—')}`}
+                          </Text>
+                        ) : null}
+                      </View>
+                    ) : null}
+
                     {sectionHead(s('sec_business'))}
                     <View style={styles.card}>
                       <View style={styles.formBlock}>
@@ -1085,7 +1165,7 @@ export function SetupReviewScreen({
                               )}
                             </View>
                             <View style={styles.editRow}>
-                              {field(s('f_price'), String(sv.price || ''), (v) =>
+                              {field(s('f_price'), Number.isFinite(sv.price) ? String(sv.price) : '', (v) =>
                                 patchDraft((d) => ({
                                   ...d,
                                   services: d.services.map((x, j) =>
@@ -1109,7 +1189,7 @@ export function SetupReviewScreen({
                         {addBtn(s('add_service'), () =>
                           patchDraft((d) => ({
                             ...d,
-                            services: [...d.services, { _uid: nextDraftUid(), name: '', price: 0, duration_min: 30 }],
+                            services: [...d.services, { _uid: nextDraftUid(), name: '', price: NaN, duration_min: 0 }],
                           })),
                         )}
                       </View>
@@ -1233,8 +1313,8 @@ export function SetupReviewScreen({
                                 _uid: nextDraftUid(),
                                 name: '',
                                 services: [],
-                                start: '10:00',
-                                end: '19:00',
+                                start: '',
+                                end: '',
                                 break_start: null,
                                 break_end: null,
                                 weekly_off: null,
@@ -1414,7 +1494,7 @@ export function SetupReviewScreen({
                     {foot(
                       2,
                       isOwner
-                        ? primaryBtn('apply', s('draft_apply'), () => void applyDraft())
+                        ? primaryBtn('apply', s('draft_apply'), () => void applyDraft(), draft.can_confirm === false)
                         : primaryBtn('step3next', s('onboarding.next'), () => setStep(4)),
                     )}
                   </>
@@ -1523,7 +1603,25 @@ export function SetupReviewScreen({
                           <Text style={styles.rowTitle}>{item.label}</Text>
                           {item.note ? <Text style={styles.rowSub}>{item.note}</Text> : null}
                           {item.link && item.done === false && item.linkLabel ? (
-                            <Text style={styles.checkLink}>{item.linkLabel} ›</Text>
+                            <Pressable
+                              onPress={() => {
+                                const link = item.link.toLowerCase();
+                                if (link.startsWith('http')) {
+                                  void Linking.openURL(item.link).catch(() => undefined);
+                                } else if (link.includes('whatsapp') || link.includes('connect')) {
+                                  setStep(4);
+                                } else if (link.includes('document') || link.includes('pdf') || link.includes('price') || link.includes('service')) {
+                                  setStep(draft ? 3 : 2);
+                                } else {
+                                  setStep(1);
+                                }
+                              }}
+                              accessibilityRole="button"
+                              accessibilityLabel={item.linkLabel}
+                              style={styles.checkLinkBtn}
+                            >
+                              <Text style={styles.checkLink}>{item.linkLabel} ›</Text>
+                            </Pressable>
                           ) : null}
                         </View>
                         <Badge
@@ -1547,9 +1645,9 @@ export function SetupReviewScreen({
       </ScrollView>
       <ConfirmPopup
         visible={confirmRemoveWa}
-        title="Sure?"
+        title={t('hf.sure')}
         message={s('wa_remove_msg')}
-        confirmLabel="Yes, sure"
+        confirmLabel={t('doc.yes_sure')}
         cancelLabel={t('common.confirm_no')}
         danger
         busy={btnState.waRemove === 'busy'}
@@ -1606,7 +1704,8 @@ const styles = StyleSheet.create({
   tickCircle: { width: 32, height: 32, borderRadius: 16, backgroundColor: '#DCFCE7', alignItems: 'center', justifyContent: 'center' },
   successCardText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 14, lineHeight: 20, color: '#14532D' },
   pendingRow: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', marginTop: 4 },
-  checkLink: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brand, marginTop: 2 },
+  checkLink: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brand },
+  checkLinkBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
   foot: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
   backLink: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 6, minWidth: 84 },
   backLinkText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
@@ -1693,7 +1792,7 @@ const styles = StyleSheet.create({
     borderColor: '#F3C2C2',
     backgroundColor: '#FDECEC',
     borderRadius: 12,
-    minHeight: 40,
+    minHeight: 44,
     justifyContent: 'center',
     paddingHorizontal: 14,
   },

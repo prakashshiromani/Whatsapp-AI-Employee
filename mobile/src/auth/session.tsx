@@ -26,8 +26,37 @@ import {
   type BusinessInfo,
   type UserInfo,
 } from '../api/client';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
 import { queryClient } from '../cache/queryClient';
+import { clearHelpBotChat } from '../helpBotState';
+import { useI18n } from '../i18n';
 import { unregisterPushToken } from '../push';
+
+// Backend contract fields business par merge karo — chahe /me ke
+// top level par aaye ya business ke andar, app ek hi jagah padhe.
+function mergeMeta(payload: { business: BusinessInfo | null } & Record<string, unknown>): BusinessInfo | null {
+  const b = payload.business;
+  if (!b) return null;
+  return {
+    ...b,
+    business_type: (payload.business_type as string) ?? b.business_type ?? b.type,
+    timezone: (payload.timezone as string) ?? b.timezone,
+    ui_language: (payload.ui_language as string) ?? b.ui_language,
+    whatsapp_connected:
+      (payload.whatsapp_connected as boolean) ?? b.whatsapp_connected,
+    ai_active: (payload.ai_active as boolean) ?? b.ai_active,
+  };
+}
+async function clearSetupDrafts(): Promise<void> {
+  try {
+    const keys = await AsyncStorage.getAllKeys();
+    const mine = keys.filter((k) => k.startsWith('m7.setup-draft'));
+    if (mine.length) await AsyncStorage.multiRemove(mine);
+  } catch {
+    // Draft saaf fail ho to bhi logout nahi rukega.
+  }
+}
 
 export type SessionState =
   | { status: 'checking' }
@@ -72,13 +101,17 @@ export function useSession(): SessionApi {
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
+  const { applyBackendLang } = useI18n();
   const [state, setState] = useState<SessionState>({ status: 'checking' });
   const stateRef = useRef(state);
   stateRef.current = state;
 
   const toSignedOut = useCallback((notice?: string) => {
-    // Purane business ka cache naye login ko kabhi na dikhe.
+    // Purane business ka cache/chat/draft naye login ko kabhi na
+    // dikhe (audit Critical 2).
     queryClient.clear();
+    clearHelpBotChat();
+    void clearSetupDrafts();
     setState({ status: 'signedOut', notice });
   }, []);
 
@@ -102,7 +135,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         }
         const me = await api.me();
         if (alive) {
-          setState({ status: 'signedIn', user: me.user, business: me.business });
+          applyBackendLang(me.ui_language ?? me.user?.ui_language ?? me.business?.ui_language);
+          setState({ status: 'signedIn', user: me.user, business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
         }
       } catch (e) {
         if (!alive) return;
@@ -118,7 +152,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return () => {
       alive = false;
     };
-  }, [toSignedOut]);
+  }, [toSignedOut, applyBackendLang]);
 
   const signIn = useCallback(
     async (username: string, password: string, onAuthenticated?: () => void) => {
@@ -129,7 +163,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       onAuthenticated?.();
       await new Promise((resolve) => setTimeout(resolve, 650));
       queryClient.clear();
-      setState({ status: 'signedIn', user: pair.user, business: pair.business });
+      clearHelpBotChat();
+      applyBackendLang(pair.ui_language ?? pair.user?.ui_language ?? pair.business?.ui_language);
+      setState({ status: 'signedIn', user: pair.user, business: mergeMeta(pair as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
     },
     [],
   );
@@ -155,12 +191,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // chhota sa rukna (signIn jaisa hi).
       onAuthenticated?.();
       await new Promise((resolve) => setTimeout(resolve, 650));
-      // Purane business ka cache naye business ko kabhi na dikhe.
+      // Purane business ka cache/chat naye business ko kabhi na dikhe.
       queryClient.clear();
+      clearHelpBotChat();
+      applyBackendLang(pair.ui_language ?? pair.user?.ui_language ?? pair.business?.ui_language);
       setState({
         status: 'signedIn',
         user: pair.user,
-        business: pair.business,
+        business: mergeMeta(pair as unknown as { business: BusinessInfo | null } & Record<string, unknown>),
         justSignedUp: true,
       });
     },
@@ -184,9 +222,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
     try {
       const me = await api.me();
+      applyBackendLang(me.ui_language ?? me.user?.ui_language ?? me.business?.ui_language);
       setState((prev) =>
         prev.status === 'signedIn'
-          ? { ...prev, user: me.user, business: me.business }
+          ? { ...prev, user: me.user, business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) }
           : prev,
       );
     } catch {

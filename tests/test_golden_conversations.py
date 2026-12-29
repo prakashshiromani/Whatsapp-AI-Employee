@@ -249,12 +249,20 @@ async def _assert_enriched_booking(s, biz, reply, appt) -> None:
 
 
 def _assert_approval_fresh(appr) -> None:
-    """Approval bante hi expires_at lagbhag now+24h hona chahiye (F2)."""
+    """Approval bante hi expires_at lagbhag now+24h hona chahiye (F2).
+
+    Reference ghadi NOW hai (module import par freeze, turn bhi
+    now=NOW se chalta hai) — asal ghadi se milane par lambi suite
+    me collection se execution tak ka samay TTL se kat jata tha
+    aur sahi 24h approval bhi fail hota tha (28 Dec retest:
+    remaining 77725s, asal me import se 2h24m beet chuke the).
+    Threshold wahi >23h hai; sirf reference ghadi sahi ki hai.
+    """
     exp = appr.expires_at
     assert exp is not None, appr
     if exp.tzinfo is None:
         exp = exp.replace(tzinfo=timezone.utc)
-    remaining = exp - datetime.now(timezone.utc)
+    remaining = exp - NOW.astimezone(timezone.utc)
     assert remaining > timedelta(hours=23), (exp, remaining)
 
 
@@ -1621,8 +1629,9 @@ def test_g9_service_picker_then_typed_time_confirm():
     """Screenshot sequence: service pehle, slots baad me, typed time confirm.
 
     Hi -> Appointment -> date (service nahi) -> service list (slots
-    NAHI) -> service tap -> slot list -> typed time -> Haan/Nahi ->
-    booking. Beech me greeting sawal kabhi wapas nahi.
+    NAHI) -> service tap -> add-on loop -> "Bas, aage badho" ->
+    slot list -> typed time -> Haan/Nahi -> booking. Beech me
+    greeting sawal kabhi wapas nahi.
     """
 
     async def _case(s, biz, cust_ids):
@@ -1678,6 +1687,24 @@ def test_g9_service_picker_then_typed_time_confirm():
             s, biz, cust, conv, "Haircut",
             service_tap_id=build_service_row_id(haircut_id),
         )
+        # Multi-service add-on loop (Prakash feature): din context
+        # me hone par bhi service tap ke baad pehle "Kuch aur add
+        # karein?" aata hai, slot list "Bas, aage badho" ke baad.
+        assert r.get("reply_kind") == "service_list", r
+        assert "Kuch aur add karein" in r["reply"], r["reply"]
+        assert "Haircut" in r["reply"], r["reply"]
+        ctx = r.get("pending_booking_context") or {}
+        assert ctx.get("kind") == "addon_choice", ctx
+        assert ctx.get("service_ids") == [haircut_id], ctx
+        assert ctx.get("date_iso") == slot_ist.date().isoformat(), ctx
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert len(sender.lists) == 1, vars(sender)
+        _wa, _body, sections = sender.lists[0]
+        row_ids = [row["id"] for sec in sections for row in sec["rows"]]
+        assert any(i in ("addon_done", "service_0") for i in row_ids), row_ids
+        assert await _appointments(s, cust) == []
+
+        r = await _turn(s, biz, cust, conv, "Bas, aage badho", service_tap_id="addon_done")
         assert r.get("reply_kind") == "slot_list", r
         # Fix18 regression guard: service tap par service list
         # dobara nahi aati (fragment-resume tap ko nahi katega).
@@ -1818,9 +1845,29 @@ def test_g11_time_first_then_service_list():
             s, biz, cust, conv, "Haircut",
             service_tap_id=build_service_row_id(haircut_id),
         )
+        # Multi-service add-on loop (Prakash feature): samay
+        # context me hone par bhi service tap ke baad pehle "Kuch
+        # aur add karein?" aata hai, slot list "Bas, aage badho"
+        # ke baad — chuna samay context me bacha rehta hai.
+        assert r.get("reply_kind") == "service_list", r
+        assert "Kuch aur add karein" in r["reply"], r["reply"]
+        assert "Haircut" in r["reply"], r["reply"]
+        ctx = r.get("pending_booking_context") or {}
+        assert ctx.get("kind") == "addon_choice", ctx
+        assert ctx.get("service_ids") == [haircut_id], ctx
+        assert ctx.get("date_iso") == slot_ist.date().isoformat(), ctx
+        assert (ctx.get("time_cand") or {}).get("hour12") == slot_ist.hour - 12, ctx
+        sender = await _send_capture(s, biz, cust, conv, r)
+        assert len(sender.lists) == 1, vars(sender)
+        _wa, _body, sections = sender.lists[0]
+        row_ids = [row["id"] for sec in sections for row in sec["rows"]]
+        assert any(i in ("addon_done", "service_0") for i in row_ids), row_ids
+        assert await _appointments(s, cust) == []
+
+        r = await _turn(s, biz, cust, conv, "Bas, aage badho", service_tap_id="addon_done")
         assert r.get("reply_kind") == "slot_list", r
-        # Fix38 G: service chunte hi slot list aati hai; pehle chuna
-        # gaya samay proposed slot hai aur list me maujood hai.
+        # Fix38 G: "Bas, aage badho" par slot list aati hai; pehle
+        # chuna gaya samay proposed slot hai aur list me maujood hai.
         # Booking abhi nahi bani — slot tap par Confirm buttons
         # aayenge, booking sirf Haan ke baad.
         starts = datetime.fromisoformat(r["pending_action"]["arguments"]["starts_at"]).astimezone(IST)

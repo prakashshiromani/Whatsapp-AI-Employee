@@ -40,3 +40,6 @@ Thumbs.db
 *.bak*
 .neon
 node_modules/
+# Private keys kabhi git me nahi (audit-fix 28 Dec)
+*.pem
+*.key

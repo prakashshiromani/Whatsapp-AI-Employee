@@ -28,8 +28,10 @@ Suraksha (har feature par "hack kaise hoga" wala pass):
 """
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
+import logging
 import hmac
 import json
 import secrets
@@ -54,9 +56,13 @@ from app.db.models import (
     Staff,
 )
 
+# Kam se kam scope: spreadsheets (poori Drive ki saari sheet)
+# ki jagah drive.file — sirf app ki banayi Sheet. Calendar bhi
+# sirf events. Live Google proof par ye pakka hoga; 403 aaye to
+# needs_reconnect saaf dikhega, sync chup-chaap nahi marega.
 GOOGLE_SCOPES = (
     "openid email profile "
-    "https://www.googleapis.com/auth/spreadsheets "
+    "https://www.googleapis.com/auth/drive.file "
     "https://www.googleapis.com/auth/calendar.events"
 )
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -70,6 +76,14 @@ SHEET_COLUMNS = [
     "Date", "Time", "Status", "Price",
 ]
 STATE_TTL_SECONDS = 600
+log = logging.getLogger(__name__)
+# Nonce single-use registry (is process me). Replay par wahi
+# link dobara nahi chalega. Multi-instance par DB nonce table
+# lagegi — abhi ek instance par ye deewar kaam karti hai.
+_USED_NONCES: dict[str, int] = {}
+_ENCRYPTION_KEY_WARNED = False
+# Sheet banane ki race rokne ke liye per-business lock.
+_SHEET_LOCKS: dict[int, asyncio.Lock] = {}
 MAX_SYNC_ATTEMPTS = 8
 SERVICES = ("sheet", "calendar")
 
@@ -120,11 +134,24 @@ def _b64url_decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + pad)
 
 
+def _session_fingerprint(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return hashlib.sha256(str(raw).encode("utf-8")).hexdigest()[:32]
+
+
 def make_oauth_state(*, business_id: int, admin_id: int,
                      return_to: str, service: str,
                      settings: Any = None,
-                     now: datetime | None = None) -> str:
-    """Signed state: business/admin/return/service bandhe, expiry ke saath."""
+                     now: datetime | None = None,
+                     session_fingerprint: str | None = None) -> str:
+    """Signed state: business/admin/return/service bandhe, expiry ke saath.
+
+    session_fingerprint mile (web cookie / mobile session ka
+    hash) to state usi session se bandh jata hai — link leak ho
+    to doosre session se callback nahi chalega. Caller ko ye
+    pass karna hai; na mile to bhi nonce single-use hai.
+    """
     cfg = settings or get_settings()
     if return_to not in ("web", "mobile"):
         raise GoogleError("bad_return", "Galat return target.")
@@ -138,6 +165,9 @@ def make_oauth_state(*, business_id: int, admin_id: int,
         "nonce": secrets.token_urlsafe(16),
         "exp": int(_now(now).timestamp()) + STATE_TTL_SECONDS,
     }
+    fingerprint = _session_fingerprint(session_fingerprint)
+    if fingerprint:
+        payload["sfp"] = fingerprint
     body = _b64url(json.dumps(payload, separators=(",", ":")).encode())
     sig = _b64url(
         hmac.new(_state_key(cfg), body.encode(), hashlib.sha256).digest()
@@ -146,7 +176,9 @@ def make_oauth_state(*, business_id: int, admin_id: int,
 
 
 def verify_oauth_state(state: str, *, settings: Any = None,
-                       now: datetime | None = None) -> dict[str, Any]:
+                       now: datetime | None = None,
+                       session_fingerprint: str | None = None,
+                       consume_nonce: bool = True) -> dict[str, Any]:
     cfg = settings or get_settings()
     try:
         body, sig = (state or "").split(".", 1)
@@ -171,28 +203,78 @@ def verify_oauth_state(state: str, *, settings: Any = None,
         raise GoogleError("bad_state", "Google connect link sahi nahi hai.")
     if not payload.get("business_id") or not payload.get("admin_id"):
         raise GoogleError("bad_state", "Google connect link sahi nahi hai.")
+    expected_sfp = str(payload.get("sfp") or "")
+    if expected_sfp:
+        actual_sfp = _session_fingerprint(session_fingerprint)
+        if not actual_sfp or not hmac.compare_digest(
+                actual_sfp, expected_sfp):
+            raise GoogleError(
+                "bad_state",
+                "Google connect link is session ke liye nahi hai. "
+                "Settings se dobara try karo.")
+    if consume_nonce:
+        nonce = str(payload.get("nonce") or "")
+        if not nonce:
+            raise GoogleError(
+                "bad_state", "Google connect link sahi nahi hai.")
+        moment = int(_now(now).timestamp())
+        for used, exp in list(_USED_NONCES.items()):
+            if exp < moment:
+                _USED_NONCES.pop(used, None)
+        if nonce in _USED_NONCES:
+            raise GoogleError(
+                "state_reused",
+                "Google connect link pehle hi use ho chuka hai. "
+                "Settings se dobara try karo.")
+        _USED_NONCES[nonce] = int(payload.get("exp") or moment)
     return payload
 
 
 # ------------------------------------------------------------- encryption
 
-def _fernet(settings: Any):
+def encryption_key_configured(settings: Any = None) -> bool:
+    cfg = settings or get_settings()
+    return bool((getattr(cfg, "google_token_encryption_key", "")
+                 or "").strip())
+
+
+def _fernet_candidates(settings: Any) -> list:
+    """Pehle env key, phir purani derived key.
+
+    Env key baad me set ho to purane token derived key se khul
+    jayenge (data nahi tootega), naye token env key se bandhenge.
+    Env key na ho to derived chalegi par chetaavni log hogi —
+    chup-chaap kamzor haalat nahi rahegi.
+    """
+    global _ENCRYPTION_KEY_WARNED
     from cryptography.fernet import Fernet
 
+    candidates = []
     raw_key = (getattr(settings, "google_token_encryption_key", "")
                or "").strip()
     if raw_key:
         try:
-            return Fernet(raw_key.encode("utf-8"))
+            candidates.append(Fernet(raw_key.encode("utf-8")))
         except Exception:
             raise GoogleError(
                 "bad_encryption_key",
                 "Google setup me dikkat hai. Dobara try karo.") from None
+    elif not _ENCRYPTION_KEY_WARNED:
+        _ENCRYPTION_KEY_WARNED = True
+        log.warning(
+            "GOOGLE_TOKEN_ENCRYPTION_KEY set nahi hai — Google "
+            "refresh token JWT-derived key se encrypted hai. "
+            "Env key set karo; purane token phir bhi khulenge.")
     secret = (getattr(settings, "jwt_secret", "") or "").encode("utf-8")
     derived = base64.urlsafe_b64encode(
         hashlib.sha256(secret + b":google-refresh-token").digest()
     )
-    return Fernet(derived)
+    candidates.append(Fernet(derived))
+    return candidates
+
+
+def _fernet(settings: Any):
+    return _fernet_candidates(settings)[0]
 
 
 def encrypt_refresh_token(token: str, *, settings: Any = None) -> str:
@@ -202,15 +284,16 @@ def encrypt_refresh_token(token: str, *, settings: Any = None) -> str:
 
 def decrypt_refresh_token(cipher: str, *, settings: Any = None) -> str:
     cfg = settings or get_settings()
-    try:
-        return _fernet(cfg).decrypt(cipher.encode("ascii")).decode("utf-8")
-    except GoogleError:
-        raise
-    except Exception:
-        raise GoogleError(
-            "token_unreadable",
-            "Google connection dobara karna hoga.",
-            needs_reconnect=True) from None
+    for candidate in _fernet_candidates(cfg):
+        try:
+            return candidate.decrypt(
+                cipher.encode("ascii")).decode("utf-8")
+        except Exception:
+            continue
+    raise GoogleError(
+        "token_unreadable",
+        "Google connection dobara karna hoga.",
+        needs_reconnect=True) from None
 
 
 # ---------------------------------------------------------------- client
@@ -278,9 +361,34 @@ class GoogleClient:
                 "invalid_grant",
                 "Google connection dobara karna hoga.",
                 needs_reconnect=True)
+        if resp.status_code == 403:
+            # Permission gayi (doosra account, scope badla, Sheet
+            # share hati) — sync chup-chaap na mare, Settings me
+            # needs_reconnect saaf dikhe. Quota wala 403 retry
+            # se theek ho sakta hai, wo alag rakho.
+            detail = ""
+            if isinstance(err, dict):
+                detail = (str(err.get("message") or "") + " "
+                          + str(err.get("status") or "")).lower()
+            if "quota" in detail or "rate" in detail:
+                raise GoogleError(
+                    "http_403",
+                    "Google ne jawab nahi diya. Thodi der baad "
+                    "try hoga.")
+            raise GoogleError(
+                "permission_denied",
+                "Google permission nahi mili. Settings se "
+                "dobara connect karo.",
+                needs_reconnect=True)
         raise GoogleError(
             f"http_{resp.status_code}",
             "Google ne jawab nahi diya. Thodi der baad try hoga.")
+
+    async def revoke_token(self, token: str) -> None:
+        """Disconnect par Google taraf se bhi permission kaato."""
+        await self._request(
+            "POST", "https://oauth2.googleapis.com/revoke",
+            form={"token": token}, ok_statuses=(200, 400))
 
     async def exchange_code(self, code: str) -> dict[str, Any]:
         _status, body = await self._request("POST", TOKEN_URL, form={
@@ -334,7 +442,9 @@ class GoogleClient:
 
     async def sheet_find_row(self, access_token: str, spreadsheet_id: str,
                              booking_id: int) -> int | None:
-        rng = quote(f"{SHEET_TAB}!A2:A10000", safe="")
+        # Open-ended range: 9999+ row par bhi purani row milegi,
+        # duplicate nahi banega.
+        rng = quote(f"{SHEET_TAB}!A2:A", safe="")
         _status, body = await self._request(
             "GET",
             f"{SHEETS_API}/{spreadsheet_id}/values/{rng}",
@@ -344,6 +454,20 @@ class GoogleClient:
             if row and str(row[0]).strip() == str(booking_id):
                 return idx + 2
         return None
+
+    async def sheet_row_booking_id(self, access_token: str,
+                                   spreadsheet_id: str,
+                                   row: int) -> str:
+        """Ek row ke pehle cell ka Booking ID (verify ke liye)."""
+        rng = quote(f"{SHEET_TAB}!A{int(row)}", safe="")
+        _status, body = await self._request(
+            "GET",
+            f"{SHEETS_API}/{spreadsheet_id}/values/{rng}",
+            access_token=access_token)
+        values = body.get("values") or []
+        if values and values[0]:
+            return str(values[0][0]).strip()
+        return ""
 
     async def sheet_append_row(self, access_token: str,
                                spreadsheet_id: str,
@@ -414,9 +538,50 @@ async def get_connection(db: AsyncSession,
     ).scalar_one_or_none()
 
 
+def _reauth_services(conn: GoogleConnection | None) -> set[str]:
+    """Disconnect ke baad Allow lazmi wale service (marker).
+
+    Alag column nahi hai, isliye last_error me
+    "reauth_required:sheet" jaisa marker rehta hai; payload me
+    ye kabhi nahi dikhta.
+    """
+    raw = str(getattr(conn, "last_error", "") or "")
+    services: set[str] = set()
+    for part in raw.split(";"):
+        part = part.strip()
+        if part.startswith("reauth_required:"):
+            for name in part.split(":", 1)[1].split(","):
+                if name.strip() in SERVICES:
+                    services.add(name.strip())
+    return services
+
+
+def _set_last_error(conn: GoogleConnection,
+                    code: str | None) -> None:
+    marker_services = _reauth_services(conn)
+    parts: list[str] = []
+    if code:
+        parts.append(str(code))
+    if marker_services:
+        parts.append("reauth_required:"
+                     + ",".join(sorted(marker_services)))
+    conn.last_error = ";".join(parts) or None
+
+
+def _visible_last_error(conn: GoogleConnection | None) -> str:
+    raw = str(getattr(conn, "last_error", "") or "")
+    visible = [part.strip() for part in raw.split(";")
+               if part.strip()
+               and not part.strip().startswith("reauth_required:")]
+    return visible[0] if visible else ""
+
+
 def connection_payload(conn: GoogleConnection | None, *,
                        configured: bool,
-                       failed_syncs: int = 0) -> dict[str, Any]:
+                       failed_syncs: int = 0,
+                       pending_syncs: int = 0,
+                       encryption_key_set: bool = True,
+                       ) -> dict[str, Any]:
     """Settings ko jane wala sach — token kabhi isme nahi hota."""
     if conn is None:
         return {
@@ -428,8 +593,12 @@ def connection_payload(conn: GoogleConnection | None, *,
             "status": "not_connected",
             "needs_reconnect": False,
             "failed_syncs": 0,
+            "pending_syncs": 0,
+            "backfill_incomplete": False,
+            "encryption_key_configured": encryption_key_set,
             "last_error": "",
         }
+    last_error = _visible_last_error(conn)
     return {
         "configured": configured,
         "connected": bool(conn.sheet_enabled or conn.calendar_enabled),
@@ -439,7 +608,10 @@ def connection_payload(conn: GoogleConnection | None, *,
         "status": conn.status or "connected",
         "needs_reconnect": conn.status == "needs_reconnect",
         "failed_syncs": int(failed_syncs or 0),
-        "last_error": conn.last_error or "",
+        "pending_syncs": int(pending_syncs or 0),
+        "backfill_incomplete": last_error == "backfill_incomplete",
+        "encryption_key_configured": encryption_key_set,
+        "last_error": last_error,
     }
 
 
@@ -454,26 +626,31 @@ async def google_settings_payload(db: AsyncSession, business_id: int,
     cfg = settings or get_settings()
     try:
         conn = await get_connection(db, business_id)
-        failed = 0
+        failed = pending = 0
         if conn is not None:
-            failed = len((
-                await db.execute(
-                    select(GoogleBookingSync.id).where(
-                        GoogleBookingSync.business_id == int(business_id),
-                        GoogleBookingSync.status == "failed",
-                    ).limit(100)
-                )
-            ).scalars().all())
+            rows = (await db.execute(
+                select(GoogleBookingSync.status).where(
+                    GoogleBookingSync.business_id == int(business_id),
+                    GoogleBookingSync.status.in_(
+                        ("failed", "pending", "processing")),
+                ).limit(500))).scalars().all()
+            failed = sum(1 for r in rows if r == "failed")
+            pending = sum(1 for r in rows if r != "failed")
     except Exception as exc:  # noqa: BLE001 — Settings resilient rahe
         await db.rollback()
-        print(f"google settings payload fail biz={business_id}: "
-              f"{type(exc).__name__}: {exc}")
+        log.warning("google settings payload fail biz=%s: %s: %s",
+                    business_id, type(exc).__name__, exc)
         payload = connection_payload(
-            None, configured=google_configured(cfg))
+            None, configured=google_configured(cfg),
+            encryption_key_set=encryption_key_configured(cfg))
+        # Jhootha "Not connected" nahi — unavailable alag sach hai.
+        payload["status"] = "unavailable"
         payload["unavailable"] = True
         return payload
     payload = connection_payload(
-        conn, configured=google_configured(cfg), failed_syncs=failed)
+        conn, configured=google_configured(cfg),
+        failed_syncs=failed, pending_syncs=pending,
+        encryption_key_set=encryption_key_configured(cfg))
     payload["unavailable"] = False
     return payload
 
@@ -483,32 +660,127 @@ async def _ensure_spreadsheet(db: AsyncSession, conn: GoogleConnection,
                               client: GoogleClient) -> None:
     if conn.spreadsheet_id:
         return
-    title = f"{biz.name} Bookings"[:100]
-    conn.spreadsheet_id = await client.create_spreadsheet(
-        access_token, title)
-    conn.updated_at = _now()
-    await db.commit()
+    lock = _SHEET_LOCKS.setdefault(int(biz.id), asyncio.Lock())
+    async with lock:
+        # Lock ke andar DB se dobara dekho — doosri request ne
+        # Sheet bana di ho to doosri Sheet nahi banegi.
+        fresh = await get_connection(db, biz.id)
+        if fresh is not None and fresh.spreadsheet_id:
+            conn.spreadsheet_id = fresh.spreadsheet_id
+            return
+        title = f"{biz.name} Bookings"[:100]
+        sheet_id = await client.create_spreadsheet(
+            access_token, title)
+        result = await db.execute(
+            update(GoogleConnection)
+            .where(GoogleConnection.business_id == int(biz.id),
+                   (GoogleConnection.spreadsheet_id.is_(None))
+                   | (GoogleConnection.spreadsheet_id == ""))
+            .values(spreadsheet_id=sheet_id, updated_at=_now()))
+        await db.commit()
+        if result.rowcount:
+            conn.spreadsheet_id = sheet_id
+        else:
+            fresh = await get_connection(db, biz.id)
+            conn.spreadsheet_id = (
+                fresh.spreadsheet_id if fresh else sheet_id)
 
 
-async def _backfill_upcoming(db: AsyncSession, business_id: int) -> int:
-    """Connect hote hi aane wali bookings bhi Sheet/Calendar me jayein."""
-    ids = (
-        await db.execute(
-            select(Appointment.id).where(
-                Appointment.business_id == int(business_id),
-                Appointment.status == "confirmed",
-                Appointment.starts_at >= _now() - timedelta(days=1),
-            ).order_by(Appointment.starts_at.asc()).limit(200)
-        )
-    ).scalars().all()
+BACKFILL_MAX = 5000
+
+
+async def _backfill_upcoming(db: AsyncSession, business_id: int,
+                             *, force: bool = False) -> int:
+    """Connect hote hi bookings Sheet/Calendar me jayein.
+
+    force=True (band service dobara chalu / doosra account):
+    pichhle 30 din + aane wali saari bookings (cancelled bhi)
+    dobara queue hoti hain — band rehne ke dauran ke change
+    dobara chalu par sync ho jayenge. Bina force sirf aane
+    wali confirmed. 200 par chup-chaap rukna band: batch me
+    poora, hadd paar ho to last_error=backfill_incomplete
+    Settings payload me saaf dikhega.
+    """
+    if force:
+        conditions = [
+            Appointment.business_id == int(business_id),
+            Appointment.starts_at >= _now() - timedelta(days=30),
+        ]
+    else:
+        conditions = [
+            Appointment.business_id == int(business_id),
+            Appointment.status == "confirmed",
+            Appointment.starts_at >= _now() - timedelta(days=1),
+        ]
     made = 0
-    for appt_id in ids:
-        if await queue_google_sync(db, int(appt_id),
-                                   event="booking_created",
-                                   commit=False):
-            made += 1
+    offset = 0
+    incomplete = False
+    while True:
+        ids = (
+            await db.execute(
+                select(Appointment.id).where(*conditions)
+                .order_by(Appointment.starts_at.asc(),
+                          Appointment.id.asc())
+                .limit(200).offset(offset)
+            )
+        ).scalars().all()
+        if not ids:
+            break
+        for appt_id in ids:
+            if force:
+                if await _force_queue_sync(db, int(appt_id)):
+                    made += 1
+            elif await queue_google_sync(
+                    db, int(appt_id), event="booking_created",
+                    commit=False):
+                made += 1
+        offset += len(ids)
+        if offset >= BACKFILL_MAX:
+            incomplete = len(ids) == 200
+            break
+        if len(ids) < 200:
+            break
+    conn = await get_connection(db, business_id)
+    if conn is not None:
+        if incomplete:
+            _set_last_error(conn, "backfill_incomplete")
+            conn.updated_at = _now()
+        elif _visible_last_error(conn) == "backfill_incomplete":
+            _set_last_error(conn, None)
+            conn.updated_at = _now()
     await db.commit()
     return made
+
+
+async def _force_queue_sync(db: AsyncSession,
+                            appointment_id: int) -> bool:
+    """Dedupe bypass karke mapping pending karo (flush-only)."""
+    appt = await db.get(Appointment, int(appointment_id))
+    if appt is None:
+        return False
+    conn = await get_connection(db, appt.business_id)
+    if conn is None or not (conn.sheet_enabled
+                            or conn.calendar_enabled):
+        return False
+    mapping = (
+        await db.execute(
+            select(GoogleBookingSync).where(
+                GoogleBookingSync.appointment_id == int(appt.id))
+        )
+    ).scalar_one_or_none()
+    now = _now()
+    if mapping is None:
+        mapping = GoogleBookingSync(
+            business_id=int(appt.business_id),
+            appointment_id=int(appt.id))
+        db.add(mapping)
+    mapping.status = "pending"
+    mapping.attempts = 0
+    mapping.next_retry_at = now
+    mapping.last_error = None
+    mapping.updated_at = now
+    await db.flush()
+    return True
 
 
 async def complete_google_connect(db: AsyncSession, *, code: str,
@@ -533,6 +805,7 @@ async def complete_google_connect(db: AsyncSession, *, code: str,
     email = str(info.get("email") or "")
 
     conn = await get_connection(db, business_id)
+    existed_before = conn is not None
     if conn is None:
         if not refresh_token:
             raise GoogleError(
@@ -549,6 +822,27 @@ async def complete_google_connect(db: AsyncSession, *, code: str,
             "no_refresh",
             "Google ne dobara connect ki permission nahi di. "
             "Settings se phir Allow karo.")
+    old_email = (conn.google_email or "").strip().lower()
+    new_email = email.strip().lower()
+    account_changed = bool(
+        old_email and new_email and old_email != new_email)
+    was_disabled = not (
+        conn.sheet_enabled if service == "sheet"
+        else conn.calendar_enabled)
+    if account_changed:
+        # Doosra Google account: purani Sheet ID is account me
+        # hai hi nahi — atki ID par sync hamesha 403 marega.
+        # Nayi Sheet banegi, mapping ke purane row/event saaf.
+        conn.spreadsheet_id = None
+        conn.calendar_id = "primary"
+        await db.execute(
+            update(GoogleBookingSync)
+            .where(GoogleBookingSync.business_id == business_id)
+            .values(sheet_row=None, sheet_status=None,
+                    calendar_event_id=None,
+                    last_synced_status=None,
+                    last_synced_starts_at=None,
+                    updated_at=_now()))
     conn.google_email = email or conn.google_email
     conn.calendar_id = conn.calendar_id or "primary"
     if service == "sheet":
@@ -556,7 +850,11 @@ async def complete_google_connect(db: AsyncSession, *, code: str,
     else:
         conn.calendar_enabled = True
     conn.status = "connected"
-    conn.last_error = None
+    # Allow ho gaya — is service ka reauth marker hatao.
+    remaining = _reauth_services(conn) - {service}
+    conn.last_error = (
+        "reauth_required:" + ",".join(sorted(remaining))
+        if remaining else None)
     conn.connected_at = _now()
     conn.updated_at = _now()
     await db.commit()
@@ -566,11 +864,17 @@ async def complete_google_connect(db: AsyncSession, *, code: str,
         try:
             await _ensure_spreadsheet(db, conn, biz, access_token, google)
         except GoogleError as exc:
-            # Token save ho chuka hai; Sheet agli sync par ban jayegi.
-            conn.last_error = exc.code
+            # Token save ho chuka hai; Sheet agli sync par ban
+            # jayegi. 403 par needs_reconnect saaf dikhega.
+            if exc.needs_reconnect:
+                conn.status = "needs_reconnect"
+            _set_last_error(conn, exc.code)
             conn.updated_at = _now()
             await db.commit()
-    await _backfill_upcoming(db, business_id)
+    await _backfill_upcoming(
+        db, business_id,
+        force=account_changed
+        or (existed_before and was_disabled))
     return await google_settings_payload(db, business_id, cfg)
 
 
@@ -589,6 +893,13 @@ async def enable_existing_service(db: AsyncSession, *, biz: Business,
         return None
     if conn.status == "needs_reconnect":
         return None
+    if service in _reauth_services(conn):
+        # Owner ne ye service disconnect ki thi — bina Allow
+        # (OAuth) sync phir chalu nahi hoga.
+        return None
+    was_disabled = not (
+        conn.sheet_enabled if service == "sheet"
+        else conn.calendar_enabled)
     if service == "sheet":
         conn.sheet_enabled = True
     else:
@@ -606,25 +917,39 @@ async def enable_existing_service(db: AsyncSession, *, biz: Business,
         except GoogleError as exc:
             if exc.needs_reconnect:
                 conn.status = "needs_reconnect"
-            conn.last_error = exc.code
+            _set_last_error(conn, exc.code)
             conn.updated_at = _now()
             await db.commit()
             if exc.needs_reconnect:
                 return None
-    await _backfill_upcoming(db, biz.id)
+    # Band rehne ke dauran ke change bhi jayein.
+    await _backfill_upcoming(db, biz.id, force=was_disabled)
     return await google_settings_payload(db, biz.id, cfg)
 
 
 async def disconnect_service(db: AsyncSession, *, business_id: int,
                              service: str,
-                             settings: Any = None) -> dict[str, Any]:
+                             settings: Any = None,
+                             client: GoogleClient | None = None,
+                             ) -> dict[str, Any]:
     cfg = settings or get_settings()
+    google = client or GoogleClient(cfg)
     conn = await get_connection(db, business_id)
     if conn is not None:
         if service == "sheet":
             conn.sheet_enabled = False
         elif service == "calendar":
             conn.calendar_enabled = False
+        # Dobara chalu karne par Allow lazmi (ek tap par bina
+        # Allow sync phir chalu nahi hoga).
+        marker = _reauth_services(conn) | (
+            {service} if service in SERVICES else set())
+        visible = _visible_last_error(conn)
+        conn.last_error = ";".join(
+            part for part in (
+                visible,
+                "reauth_required:" + ",".join(sorted(marker))
+                if marker else "") if part) or None
         if not conn.sheet_enabled and not conn.calendar_enabled:
             conn.status = "disconnected"
             # Pending sync ab nahi jayegi — saaf skipped.
@@ -636,6 +961,24 @@ async def disconnect_service(db: AsyncSession, *, business_id: int,
                 )
                 .values(status="skipped", updated_at=_now())
             )
+            # Token Google taraf revoke + DB se delete — purana
+            # token kahin pada nahi rahega, dobara connect par
+            # Allow lazmi hai. Revoke fail ho to bhi local
+            # delete pakka hai.
+            encrypted = conn.refresh_token_encrypted
+            conn.refresh_token_encrypted = None
+            conn.spreadsheet_id = None
+            conn.calendar_id = None
+            if encrypted:
+                try:
+                    revoke = getattr(google, "revoke_token", None)
+                    if revoke is not None:
+                        await revoke(decrypt_refresh_token(
+                            encrypted, settings=cfg))
+                except Exception:
+                    log.warning(
+                        "google token revoke fail biz=%s "
+                        "(local delete ho gaya)", business_id)
         conn.updated_at = _now()
         await db.commit()
     return await google_settings_payload(db, business_id, cfg)
@@ -665,7 +1008,13 @@ async def queue_google_sync(db: AsyncSession, appointment_id: int, *,
         if mapping is not None and mapping.status == "synced":
             # Backstop sweep dobara bulaye to duplicate kaam nahi:
             # wahi status + wahi samay pehle sync ho chuka hai.
-            if (mapping.last_synced_status == appt.status
+            # Lekin Sheet band thi aur ab chalu hai (sheet_status
+            # purana) to queue lazmi hai.
+            sheet_done = (
+                not conn.sheet_enabled
+                or mapping.sheet_status == appt.status)
+            if (sheet_done
+                    and mapping.last_synced_status == appt.status
                     and mapping.last_synced_starts_at == appt.starts_at):
                 return False
         now = _now()
@@ -690,8 +1039,8 @@ async def queue_google_sync(db: AsyncSession, appointment_id: int, *,
             await db.rollback()
         except Exception:
             pass
-        print(f"google sync queue fail appt={appointment_id} "
-              f"{type(exc).__name__}", flush=True)
+        log.warning("google sync queue fail appt=%s %s",
+                    appointment_id, type(exc).__name__)
         return False
 
 
@@ -788,7 +1137,23 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
         if conn.sheet_enabled:
             await _ensure_spreadsheet(db, conn, biz, access, client)
             values = _sheet_values(appt, cust, svc, staff, biz)
+            # Row number par andha bharosa nahi: owner ne row
+            # delete/insert ki ho to galat booking overwrite ho
+            # jati. Pehle cell me Booking ID verify karo, na
+            # mile to poori column me dhoondho, phir bhi na mile
+            # to nayi row append.
             row_no = mapping.sheet_row
+            verify_row = getattr(
+                client, "sheet_row_booking_id", None)
+            if row_no and verify_row is not None:
+                found_id = await verify_row(
+                    access, conn.spreadsheet_id, int(row_no))
+                if found_id != str(int(appt.id)):
+                    row_no = None
+            elif row_no:
+                # Verify raasta na ho to find se pakka karo.
+                row_no = await client.sheet_find_row(
+                    access, conn.spreadsheet_id, int(appt.id))
             if not row_no:
                 row_no = await client.sheet_find_row(
                     access, conn.spreadsheet_id, int(appt.id))
@@ -822,7 +1187,7 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
         mapping.last_synced_status = appt.status
         mapping.last_synced_starts_at = appt.starts_at
         mapping.updated_at = now
-        conn.last_error = None
+        _set_last_error(conn, None)
         conn.updated_at = now
         await db.commit()
         return "synced"
@@ -840,18 +1205,23 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
             fresh.next_retry_at = now + timedelta(hours=6)
             if fresh_conn is not None:
                 fresh_conn.status = "needs_reconnect"
-                fresh_conn.last_error = exc.code
+                _set_last_error(fresh_conn, exc.code)
                 fresh_conn.updated_at = now
         elif fresh.attempts >= MAX_SYNC_ATTEMPTS:
             fresh.status = "failed"
             fresh.next_retry_at = now + timedelta(hours=6)
             if fresh_conn is not None:
-                fresh_conn.last_error = exc.code
+                _set_last_error(fresh_conn, exc.code)
                 fresh_conn.updated_at = now
         else:
             fresh.status = "pending"
             backoff = min(3600, 60 * (2 ** fresh.attempts))
             fresh.next_retry_at = now + timedelta(seconds=backoff)
+            if fresh_conn is not None:
+                # Sync chup-chaap na mare: retry ke dauran bhi
+                # Settings me last_error dikhe.
+                _set_last_error(fresh_conn, exc.code)
+                fresh_conn.updated_at = now
         await db.commit()
         return "failed"
     except Exception as exc:
@@ -867,8 +1237,8 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
                 seconds=min(3600, 60 * (2 ** fresh.attempts)))
             fresh.updated_at = now
             await db.commit()
-        print(f"google sync fail appt={appointment_id} "
-              f"{type(exc).__name__}", flush=True)
+        log.warning("google sync fail appt=%s %s",
+                    appointment_id, type(exc).__name__)
         return "failed"
 
 
