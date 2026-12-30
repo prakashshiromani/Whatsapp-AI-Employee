@@ -304,6 +304,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
 
       <Pressable
         onPress={() => setExpanded((v) => !v)}
+          hitSlop={6}
         accessibilityRole="button"
         accessibilityLabel={expanded ? t('hf.hide') : t('hf.view')}
         accessibilityState={{ expanded }}
@@ -558,6 +559,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   expandBtn: {
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -581,7 +584,8 @@ const styles = StyleSheet.create({
   threadLoading: { alignItems: 'center', gap: 8, paddingVertical: 8 },
   retryBtn: {
     minHeight: 44,
-    paddingHorizontal: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -622,6 +626,8 @@ const styles = StyleSheet.create({
   contactOuter: { flex: 1, borderRadius: 12 },
   contactBtn: {
     minHeight: 42,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -635,13 +641,13 @@ const styles = StyleSheet.create({
   contactText: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: colors.brandInk },
   replyLabel: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.brandInk },
   replyInput: {
-    minHeight: 64,
+    minHeight: 56,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
     backgroundColor: '#fff',
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
     fontFamily: fonts.body,
     fontSize: 15,
     color: colors.ink2,
@@ -659,6 +665,8 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
@@ -671,6 +679,8 @@ const styles = StyleSheet.create({
   successText: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: '#15803D' },
   resolveBtn: {
     minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,

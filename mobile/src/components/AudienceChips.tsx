@@ -63,7 +63,7 @@ export function AudienceChips({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', flexWrap: 'nowrap', gap: 5 },
+  row: { flexDirection: 'row', flexWrap: 'nowrap', gap: 8 },
   pressed: { transform: [{ scale: 0.97 }] },
   chip: {
     borderWidth: 1,

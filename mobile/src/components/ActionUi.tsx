@@ -109,6 +109,7 @@ export function ActionSheet({
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={opt.label}
+                hitSlop={6}
                 style={({ pressed }) => [
                   styles.option,
                   pressed && styles.optionPressed,
@@ -134,6 +135,7 @@ export function ActionSheet({
               onPress={onClose}
               accessibilityRole="button"
               accessibilityLabel={cancelLabel}
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.option,
                 styles.cancelOption,
@@ -229,21 +231,21 @@ const styles = StyleSheet.create({
     flex: 1,
     backgroundColor: colors.scrim,
     justifyContent: 'center',
-    padding: 24,
+    padding: 18,
   },
   sheet: {
     backgroundColor: colors.surface,
     borderRadius: radius.sheet,
-    padding: 20,
-    paddingTop: 12,
+    padding: 16,
+    paddingTop: 10,
     gap: 8,
     ...shadow.raised,
   },
   dialog: {
     backgroundColor: colors.surface,
     borderRadius: radius.sheet,
-    padding: 22,
-    gap: 8,
+    padding: 18,
+    gap: 6,
     width: '100%',
     maxWidth: 400,
     alignSelf: 'center',
@@ -264,7 +266,7 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     color: colors.ink3,
   },
-  dialogBtns: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  dialogBtns: { flexDirection: 'row', gap: 8, marginTop: 8 },
   dialogBtn: {
     flex: 1,
     minHeight: 44,
@@ -292,10 +294,11 @@ const styles = StyleSheet.create({
   option: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
-    minHeight: 56,
+    gap: 8,
+    minHeight: 48,
     borderRadius: radius.card,
-    paddingHorizontal: 14,
+    paddingVertical: 6,
+    paddingHorizontal: 13,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     backgroundColor: colors.surface,
@@ -316,7 +319,7 @@ const styles = StyleSheet.create({
     color: colors.brandInk,
   },
   dangerText: { color: colors.bad },
-  cancelOption: { justifyContent: 'center', borderColor: colors.line, minHeight: touch.min + 8 },
+  cancelOption: { justifyContent: 'center', borderColor: colors.line, minHeight: 44 },
   cancelText: {
     fontFamily: fonts.bodyBold,
     fontSize: type.title,

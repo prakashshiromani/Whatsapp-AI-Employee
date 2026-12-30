@@ -349,7 +349,7 @@ const styles = StyleSheet.create({
   fieldPressed: { transform: [{ scale: 0.98 }] },
   fieldText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 15, color: colors.ink2 },
   fieldPlaceholder: { fontFamily: fonts.body, color: colors.faint },
-  iosDone: { alignSelf: 'flex-end', minHeight: 42, justifyContent: 'center', paddingHorizontal: 10 },
+  iosDone: { alignSelf: 'flex-end', minHeight: 42, justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 12 },
   iosDoneText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   backdrop: {
     flex: 1,
@@ -409,6 +409,6 @@ const styles = StyleSheet.create({
   todayDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: colors.brand, marginTop: 1 },
   todayDotSelected: { backgroundColor: colors.brandInk },
   todayDotSpacer: { width: 5, height: 5, marginTop: 1 },
-  cancelBtn: { minHeight: 42, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
+  cancelBtn: { minHeight: 42, alignItems: 'center', justifyContent: 'center', marginTop: 2, paddingVertical: 9, paddingHorizontal: 12 },
   cancelText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
 });

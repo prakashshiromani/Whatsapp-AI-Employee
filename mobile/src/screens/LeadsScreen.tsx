@@ -186,6 +186,7 @@ const styles = StyleSheet.create({
   when: { fontFamily: fonts.body, fontSize: 12, color: '#45698C' },
   side: { alignItems: 'flex-end', gap: 8 },
   waBtn: {
+    paddingVertical: 9,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,

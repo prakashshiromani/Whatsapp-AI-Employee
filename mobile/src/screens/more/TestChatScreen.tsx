@@ -831,6 +831,7 @@ const styles = StyleSheet.create({
   failError: { fontFamily: fonts.body, fontSize: 12, lineHeight: 16, color: '#DC2626' },
   noFailed: { fontFamily: fonts.body, fontSize: 13.5, color: '#45698C' },
   resendBtn: {
+    paddingVertical: 9,
     minHeight: 44,
     borderRadius: 12,
     flexDirection: 'row',
@@ -921,6 +922,7 @@ const styles = StyleSheet.create({
   failText: { fontFamily: fonts.bodySemi, fontSize: 13.5, lineHeight: 20, color: '#B91C1C' },
   bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
   retryBtn: {
+    paddingVertical: 9,
     alignSelf: 'flex-start',
     minHeight: 44,
     paddingHorizontal: 13,
@@ -948,6 +950,7 @@ const styles = StyleSheet.create({
     borderBottomRightRadius: 18,
   },
   input: {
+    paddingVertical: 9,
     flex: 1,
     minWidth: 0,
     minHeight: 43,
@@ -960,6 +963,7 @@ const styles = StyleSheet.create({
     color: colors.ink2,
   },
   sendBtn: {
+    paddingVertical: 9,
     minHeight: 43,
     minWidth: 84,
     borderRadius: 12,
@@ -972,7 +976,8 @@ const styles = StyleSheet.create({
   btnRow: { flexDirection: 'row', gap: 8 },
   ghostBtn: {
     minHeight: 43,
-    paddingHorizontal: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,

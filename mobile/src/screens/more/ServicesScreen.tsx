@@ -863,6 +863,7 @@ const styles = StyleSheet.create({
     borderColor: colors.lineStrong,
     borderRadius: 12,
     backgroundColor: '#fff',
+    paddingVertical: 9,
     paddingHorizontal: 12,
     fontFamily: fonts.body,
     fontSize: 15,
@@ -881,6 +882,8 @@ const styles = StyleSheet.create({
   },
   primaryBtn: {
     minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
@@ -893,7 +896,8 @@ const styles = StyleSheet.create({
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
   ghostBtn: {
     minHeight: 44,
-    paddingHorizontal: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -916,6 +920,8 @@ const styles = StyleSheet.create({
   deleteText: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#DC2626' },
   addRow: {
     minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.line,

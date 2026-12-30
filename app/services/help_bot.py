@@ -1123,11 +1123,19 @@ def _staff_add_action(name: str, raw: str,
         b_start = _parse_time(break_m.group(1))
         b_end = _parse_time(break_m.group(2))
         if b_start and b_end:
+            # Break "1 to 2" dopahar hai, raat 1 baje nahi.
+            if int(b_start[:2]) <= 4 and int(b_end[:2]) <= 6:
+                b_start = f"{int(b_start[:2]) + 12:02d}:{b_start[3:]}"
+                b_end = f"{int(b_end[:2]) + 12:02d}:{b_end[3:]}"
             if b_end <= b_start and int(b_end[:2]) < 12:
                 b_end = f"{int(b_end[:2]) + 12:02d}:{b_end[3:]}"
             if b_end > b_start:
                 action["break_start"] = b_start
                 action["break_end"] = b_end
+    if kind == "staff_update" and re.search(
+            r"(?i)\b(active|chalu|activate)\b", raw) and not re.search(
+            r"(?i)\b(band|deactivate|inactive)\b", raw):
+        action["activate"] = True
     if _all_services_said(raw):
         action["services"] = []
         action["all_services"] = True
@@ -1344,11 +1352,42 @@ def _deterministic_actions(
 
     # Staff update: "Ravi ki timing 10 se 7 kar do" dukaan hours
     # nahi hai. Naam ke saath timing/off/services = staff_update.
+    # Chip/command shabd naam nahi: "Set timing 10 to 7" me
+    # "Set" staff nahi hai — bina naam timing aaye to poochho
+    # kis staff ki hai (pending kaam yaad rahega).
+    _cmd_name = {"set", "change", "update", "kar", "karo",
+                 "timing", "time", "break", "lunch"}
+    # Sirf chip wala English command ("Set timing 10 to 7")
+    # who-clarify hai. "timing 10 se 7 kar do" / onboarding
+    # "Timing: 10 se 7" dukaan ki timing hai (purana sach).
+    m_chip = re.match(
+        r"(?i)^(?:set|change|update)\s+(?:timing|time)\s+(.+)$",
+        raw)
+    if m_chip and _time_range_from_text(raw) and not re.search(
+            r"(?i)\b(dukaan|shop|business|salon|kar do|karo|"
+            r"rakho|badal do|sunday|monday|tuesday|wednesday|"
+            r"thursday|friday|saturday|ravivar|band)\b", raw):
+        _st, _en = _time_range_from_text(raw)
+        return "clarify", ("staff_timing_who",
+                           {"start": _st, "end": _en})
+    # Break alag kaam hai: "Aman ka break 1 to 2",
+    # "Aman kumar break time 1 se 2 set karo".
+    m_brk = re.match(
+        r"(?i)^([A-Za-z][A-Za-z .']{1,40}?)\s+(?:ka|ki|ke)?\s*"
+        r"(?:lunch\s+)?break(?:\s+time)?\b(.*)$", raw)
+    if m_brk and _norm_name(m_brk.group(1)) not in _cmd_name:
+        _act = _staff_add_action(m_brk.group(1), raw,
+                                 kind="staff_update")
+        _act.pop("start", None); _act.pop("end", None)
+        if _act.get("break_start"):
+            return "draft", [_act]
+        return "clarify", "break_time"
     m = re.match(
         r"(?i)^([A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .']{1,40}?)"
-        r"\s+(?:ki|ka|ke)?\s*timing\s+(.+)$", raw)
+        r"\s+(?:ki|ka|ke)?\s*(?:timing|time)\s+(.+)$", raw)
     if m and _norm_name(m.group(1)) not in (
-            "dukaan", "shop", "business", "timing") \
+            "dukaan", "shop", "business", "timing", "set",
+            "change", "update") \
             and not re.search(
                 r"(?i)\b(staff|teacher|doctor|add|jodo|naam)\b",
                 m.group(1)) \
@@ -2012,10 +2051,13 @@ def _validate_actions_with_warnings(
                 action["weekly_off"] = [
                     d for d in (str(x).strip().lower()[:3]
                                 for x in off) if d in DAY_KEYS]
+            if kind == "staff_update" and item.get("activate"):
+                action["activate"] = True
             if kind == "staff_update" and not any(
                     key in action for key in (
                         "start", "services", "weekly_off",
-                        "break_start", "all_services")):
+                        "break_start", "all_services",
+                        "activate")):
                 warn("Staff me kya badalna hai saaf nahi hai — "
                      "timing, off din ya kaam batao.",
                      "It is not clear what to change for the "
@@ -3413,10 +3455,32 @@ async def _describe_actions(
             add(f"{words['staff']} timing: {action['name']}",
                 old, new)
             if current is not None and not current.active:
-                add(_pick(lang, "Haalat", "Status", "हालत"),
-                    _pick(lang, "Band hai", "Inactive", "बंद है"),
-                    _pick(lang, "Chalu ho jayega",
-                          "Will become active", "चालू हो जाएगा"))
+                if action.get("activate"):
+                    add(_pick(lang, "Haalat", "Status", "हालत"),
+                        _pick(lang, "Band hai", "Inactive",
+                              "बंद है"),
+                        _pick(lang, "Chalu ho jayega",
+                              "Will become active",
+                              "चालू हो जाएगा"))
+                    warn_row(_pick(
+                        lang,
+                        f"Dhyaan do: Haan karne par "
+                        f"{action['name']} active bhi ho jayega.",
+                        f"Note: confirming will also make "
+                        f"{action['name']} active.",
+                        f"ध्यान दें: हाँ करने पर {action['name']} "
+                        "चालू भी हो जाएगा।"))
+                else:
+                    add(_pick(lang, "Haalat", "Status", "हालत"),
+                        _pick(lang, "Band hai", "Inactive",
+                              "बंद है"),
+                        _pick(lang,
+                              "Band hi rahega — sirf timing/"
+                              "break set hoga, active nahi hoga",
+                              "Stays inactive — only timing/"
+                              "break changes, not activated",
+                              "बंद ही रहेगा — सिर्फ़ टाइमिंग/"
+                              "ब्रेक सेट होगा"))
             staff_side_rows(action, current)
             if current is not None:
                 for _warn in await _staff_impact_warnings(
@@ -4247,7 +4311,8 @@ async def _apply_actions(
                 db.add(current)
                 await db.flush()
                 staff_by_name[_norm_name(action["name"])] = current
-            current.active = True
+            if kind == "staff_add" or action.get("activate"):
+                current.active = True
             # Audit3-C: sirf break/weekly-off wala change bhi
             # apply ho — pehle card par dikhta tha par timing
             # na ho to apply me chup-chaap gir jata tha.
@@ -4754,6 +4819,27 @@ def _clarify_reply(reason: str, lang: str, biz: Business) -> str:
             "example 'kal band rakho' or '30 Dec band rakho'.",
             "कौनसी **तारीख** बंद रखूँ? **तारीख** बताएँ — जैसे 'kal band "
             "rakho'।")
+    if reason == "staff_timing_who":
+        return _pick(
+            lang,
+            "**Kis staff ki timing** set karun? Naam bolo — "
+            "jaise 'Aman kumar'. Dukaan ki timing ho to "
+            "'dukaan' bolo. **Break time** alag hai — break "
+            "set karna ho to 'naam ka break 1 to 2' bolo.",
+            "**Which staff member's timing** should I set? "
+            "Say the name — for example 'Aman kumar'. For "
+            "business timing say 'dukaan'. **Break time** is "
+            "separate — say 'name ka break 1 to 2' for break.",
+            "**किस स्टाफ़ की टाइमिंग** सेट करूँ? नाम बताएँ। "
+            "दुकान की हो तो 'dukaan' बोलें। **ब्रेक** अलग है।")
+    if reason == "break_time":
+        return _pick(
+            lang,
+            "**Break ka samay** batao — jaise 'break 1 to 2'. "
+            "Ye timing se alag set hoga.",
+            "Tell me the **break time** — for example "
+            "'break 1 to 2'. It is set separately from timing.",
+            "**ब्रेक का समय** बताएँ — जैसे 'break 1 to 2'।")
     if reason == "staff_name":
         return _pick(
             lang,
@@ -4951,6 +5037,78 @@ def _pop_pending_clarify(biz_id, admin_id):
     return pending
 
 
+def _remember_pending_task(biz_id, admin_id, task):
+    _PENDING_CLARIFY[(int(biz_id), int(admin_id))] = {
+        "task": dict(task), "suggestion": "",
+        "expires": _now() + timedelta(
+            seconds=_PENDING_CLARIFY_TTL_SEC)}
+
+
+def _pending_reply_action(pending, text):
+    """Bot ke sawal ka jawab usi kaam me lage. Bare naam ->
+    wahi pending action naam ke saath; 'dukaan' -> hours."""
+    if not pending:
+        return None
+    task = pending.get("task") or {}
+    clean = " ".join(str(text or "").split())
+    norm = _norm_name(clean)
+    # Did-you-mean / Yes-No pending par "Yes"/"haan"/"nahi"
+    # naam nahi hai — purana yes/no raasta chalega (handle
+    # message verdict). Bare-naam correction sirf tab jab
+    # jawab sach me naam ho.
+    if _yes_no_reply(clean, pending.get("suggestion") or ""):
+        return None
+    if task.get("kind") == "staff_timing_who":
+        if norm in ("dukaan", "shop", "business"):
+            days = [d for d in DAY_KEYS if d != "sun"]
+            return [{"type": "working_hours", "hours": {
+                d: [task["start"], task["end"]] for d in days}}]
+        name = _clean_staff_name(clean)
+        if name and len(name.split()) <= 4 and not re.search(
+                r"(?i)\b(timing|time|break|set|kar|do|price)\b",
+                clean):
+            return [{"type": "staff_update", "name": name,
+                     "start": task["start"], "end": task["end"]}]
+        return None
+    action = pending.get("action")
+    if action and clean and len(clean.split()) <= 4 and \
+            not re.search(r"(?i)\b(timing|time|break|set|kar|"
+                          r"do|price|add|delete|band)\b", clean):
+        return [dict(action, name=_clean_staff_name(clean))]
+    return None
+
+
+async def _pending_from_history(db, biz, admin_id):
+    """Restart ke baad chat history se pending timing sawal
+    yaad karo (best-effort, galat draft kabhi nahi)."""
+    try:
+        from app.db.models import HelpBotChat, HelpBotChatMessage
+        rows = (await db.execute(
+            select(HelpBotChatMessage)
+            .join(HelpBotChat, HelpBotChatMessage.chat_id ==
+                  HelpBotChat.id)
+            .where(HelpBotChat.business_id == biz.id,
+                   HelpBotChat.admin_user_id == admin_id)
+            .order_by(HelpBotChatMessage.id.desc())
+            .limit(6))).scalars().all()
+    except Exception:
+        return None
+    texts = [(getattr(r, "role", ""), getattr(r, "text", "") or "")
+             for r in rows]
+    for i, (role, txt) in enumerate(texts):
+        if "kis staff ki timing" in txt.lower() or \
+                "which staff" in txt.lower():
+            for role2, txt2 in texts[i + 1:]:
+                rng = _time_range_from_text(txt2)
+                if rng:
+                    return {"task": {"kind": "staff_timing_who",
+                                     "start": rng[0],
+                                     "end": rng[1]},
+                            "suggestion": ""}
+            return None
+    return None
+
+
 def _yes_no_reply(text: str, suggestion: str = "") -> str:
     """'Yes'/'haan'/'Yes prakash hai' -> yes; 'nahi' -> no."""
     norm = " ".join(re.sub(
@@ -5091,9 +5249,8 @@ async def _create_draft(
                     f" Did you mean '{suggestion}'?",
                     f" क्या आपका मतलब '{suggestion}' था?") \
                     if suggestion else ""
-                if suggestion:
-                    _remember_pending_clarify(
-                        biz.id, admin_id, action, suggestion)
+                _remember_pending_clarify(
+                    biz.id, admin_id, action, suggestion or "")
                 return clarify_reply(_pick(
                     lang,
                     f"'{name}' price list me nahi mili — nayi "
@@ -5109,9 +5266,8 @@ async def _create_draft(
                 f" Did you mean '{suggestion}'?",
                 f" क्या आपका मतलब '{suggestion}' था?") \
                 if suggestion else ""
-            if suggestion:
-                _remember_pending_clarify(
-                    biz.id, admin_id, action, suggestion)
+            _remember_pending_clarify(
+                biz.id, admin_id, action, suggestion or "")
             return clarify_reply(_pick(
                 lang,
                 f"'{name}' naam ka staff nahi mila." + hint +
@@ -5159,6 +5315,40 @@ async def _create_draft(
                     "address": str(settings.get("address") or "")}
             noop = all(olds[field] == action[field]
                        for field in olds if action.get(field))
+        elif kind == "staff_update":
+            current = staff_by_name.get(_norm_name(action["name"]))
+            if current is not None:
+                _cur = (current.working_hours or {}).get("mon")
+                _same_timing = not action.get("start") or (
+                    _cur and list(_cur)[:2] ==
+                    [action.get("start"), action.get("end")])
+                _br = (current.working_hours or {}).get(
+                    "breaks") or []
+                _cur_break = list(_br[0]) if _br else None
+                _same_break = not action.get("break_start") or \
+                    _cur_break == [action.get("break_start"),
+                                   action.get("break_end")]
+                noop = bool(_same_timing and _same_break
+                            and not action.get("weekly_off")
+                            and not action.get("services")
+                            and not action.get("all_services")
+                            and not (action.get("activate")
+                                     and not current.active))
+                if noop and action.get("start"):
+                    noop_notes.append(_pick(
+                        lang,
+                        f"{action['name']} ki timing pehle se "
+                        f"{action['start']} – {action['end']} "
+                        "hai — kuch badalna nahi hai. Break set "
+                        "karna ho to bolo '"
+                        f"{action['name']} ka break 1 to 2'.",
+                        f"{action['name']}'s timing is already "
+                        f"{action['start']} – {action['end']} — "
+                        "nothing to change. For break, say '"
+                        f"{action['name']} ka break 1 to 2'.",
+                        f"{action['name']} की टाइमिंग पहले से "
+                        "वैसी ही है — कुछ बदलना नहीं है।"))
+                    continue
         elif kind == "working_hours":
             opening = biz.opening_hours or {}
             noop = all(
@@ -5295,7 +5485,14 @@ async def _handle_message_inner(
     if pending and _now() > pending["expires"]:
         _pop_pending_clarify(biz.id, admin_id)
         pending = None
+    if not pending:
+        pending = await _pending_from_history(db, biz, admin_id)
     if pending:
+        _acts = _pending_reply_action(pending, clean_text)
+        if _acts:
+            _pop_pending_clarify(biz.id, admin_id)
+            return await _create_draft(
+                db, biz, admin_id, _acts, lang, clean_text)
         verdict = _yes_no_reply(
             clean_text, pending.get("suggestion") or "")
         if verdict == "yes":
@@ -5400,6 +5597,11 @@ async def _handle_message_inner(
             db, biz, admin_id, payload, lang, clean_text,
             warnings=draft_warnings)
     if kind == "clarify":
+        if isinstance(payload, tuple):
+            _remember_pending_task(
+                biz.id, admin_id,
+                dict(payload[1], kind=payload[0]))
+            payload = payload[0]
         return {"ok": True, "kind": "clarify",
                 "reply": _clarify_reply(str(payload), lang, biz),
                 "draft": None}

@@ -75,11 +75,11 @@ export function ConfirmPopup({
           {icon ? (
             danger ? (
               <View style={[styles.iconTile, styles.iconTileDanger]}>
-                <Ionicons name={icon} size={26} color="#fff" />
+                <Ionicons name={icon} size={22} color="#DC2626" />
               </View>
             ) : (
               <Gradient colors={GRADIENTS.primary} style={styles.iconTile}>
-                <Ionicons name={icon} size={26} color="#fff" />
+                <Ionicons name={icon} size={22} color="#fff" />
               </Gradient>
             )
           ) : null}
@@ -145,17 +145,17 @@ const styles = StyleSheet.create({
     backgroundColor: 'rgba(20, 48, 84, 0.45)',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 22,
+    paddingHorizontal: 18,
   },
   card: {
     width: '100%',
-    maxWidth: 420,
+    maxWidth: 400,
     backgroundColor: colors.surface,
-    borderRadius: 24,
-    paddingHorizontal: 22,
-    paddingTop: 24,
-    paddingBottom: 20,
-    gap: 8,
+    borderRadius: 20,
+    paddingHorizontal: 18,
+    paddingTop: 18,
+    paddingBottom: 16,
+    gap: 6,
     shadowColor: '#14509E',
     shadowOpacity: 0.25,
     shadowRadius: 18,
@@ -163,28 +163,28 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   iconTile: {
-    width: 54,
-    height: 54,
-    borderRadius: 17,
+    width: 46,
+    height: 46,
+    borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
     alignSelf: 'center',
-    marginBottom: 4,
+    marginBottom: 2,
     shadowColor: '#1D7FE0',
     shadowOpacity: 0.3,
     shadowRadius: 10,
     shadowOffset: { width: 0, height: 4 },
     elevation: 4,
   },
-  iconTileDanger: { backgroundColor: '#DC2626', shadowColor: '#DC2626' },
-  title: { fontFamily: fonts.bodyBold, fontSize: 19, color: colors.brandInk },
-  message: { fontFamily: fonts.body, fontSize: 15, lineHeight: 22, color: colors.ink2 },
+  iconTileDanger: { backgroundColor: '#FDECEC', shadowColor: '#DC2626', shadowOpacity: 0.12 },
+  title: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk },
+  message: { fontFamily: fonts.body, fontSize: 14, lineHeight: 20, color: colors.ink2 },
   centered: { textAlign: 'center' },
-  btnRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
+  btnRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
   btnOuter: { flex: 1 },
   btn: {
     minHeight: 44,
-    borderRadius: 14,
+    borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: 9,
@@ -194,6 +194,6 @@ const styles = StyleSheet.create({
   btnCancel: { backgroundColor: '#EEF2F7' },
   btnBusy: { opacity: 0.65 },
   btnPressed: { transform: [{ scale: 0.97 }] },
-  btnTextLight: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: '#fff' },
-  btnTextCancel: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: colors.brandDeep },
+  btnTextLight: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: '#fff' },
+  btnTextCancel: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
 });

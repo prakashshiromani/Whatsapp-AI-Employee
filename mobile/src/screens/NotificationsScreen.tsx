@@ -319,6 +319,7 @@ const styles = StyleSheet.create({
   headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   headMain: { flex: 1 },
   clearBtn: {
+    paddingVertical: 9,
     minHeight: 44,
     borderRadius: 12,
     borderWidth: 1.5,

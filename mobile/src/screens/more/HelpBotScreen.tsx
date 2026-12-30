@@ -1262,6 +1262,8 @@ export function HelpBotScreen() {
   const toggleQa = () => {
     const next = !qaOpen;
     setQaOpen(next);
+    // Ek time ek hi panel select — Q&A khule to History band.
+    if (next) setHistoryOpen(false);
     if (next && qaItems === null && !qaBusy) void loadQa();
   };
 
@@ -1853,6 +1855,7 @@ export function HelpBotScreen() {
                 disabled={state === 'undoing' || busy}
                 accessibilityRole="button"
                 accessibilityLabel={t('help.undo')}
+                hitSlop={6}
                 style={({ pressed }) => [styles.undoBtn, pressed && styles.pressed]}
               >
                 {state === 'undoing' ? (
@@ -2123,6 +2126,7 @@ export function HelpBotScreen() {
             onPress={cancelBusy}
             accessibilityRole="button"
             accessibilityLabel={t('help.cancel')}
+            hitSlop={6}
             style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
           >
             <Text style={styles.retryText}>{t('help.cancel')}</Text>
@@ -2143,6 +2147,7 @@ export function HelpBotScreen() {
             }}
             accessibilityRole="button"
             accessibilityLabel={t('help.session_login')}
+            hitSlop={6}
             style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
           >
             <Text style={styles.retryText}>{t('help.session_login')}</Text>
@@ -2270,6 +2275,7 @@ export function HelpBotScreen() {
                 onPress={() => void loadQa()}
                 accessibilityRole="button"
                 accessibilityLabel={t('help.retry')}
+                hitSlop={6}
                 style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
               >
                 <Text style={styles.retryText}>{t('help.retry')}</Text>
@@ -2310,6 +2316,7 @@ export function HelpBotScreen() {
             }}
             accessibilityRole="button"
             accessibilityLabel={t('help.retry')}
+            hitSlop={6}
             style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
           >
             <Text style={styles.retryText}>{t('help.retry')}</Text>
@@ -2983,6 +2990,7 @@ const styles = StyleSheet.create({
     color: colors.muted,
   },
   draftAgainBtn: {
+    paddingVertical: 9,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -3004,6 +3012,7 @@ const styles = StyleSheet.create({
   draftBtns: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   haanWrap: { flex: 1, minWidth: 150 },
   haanBtn: {
+    paddingVertical: 9,
     minHeight: 44,
     borderRadius: radius.md,
     flexDirection: 'row',
@@ -3014,6 +3023,7 @@ const styles = StyleSheet.create({
   },
   haanText: { fontFamily: fonts.bodyBold, fontSize: type.title, color: '#fff' },
   nahiBtn: {
+    paddingVertical: 9,
     flex: 1,
     minHeight: 44,
     minWidth: 120,
@@ -3041,6 +3051,7 @@ const styles = StyleSheet.create({
   },
   donePillText: { fontFamily: fonts.bodyBold, fontSize: type.small, color: colors.ok },
   undoBtn: {
+    paddingVertical: 9,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
@@ -3136,6 +3147,7 @@ const styles = StyleSheet.create({
   },
   failText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.bad },
   retryBtn: {
+    paddingVertical: 9,
     minHeight: 44,
     justifyContent: 'center',
     borderRadius: radius.sm,
@@ -3329,16 +3341,16 @@ const styles = StyleSheet.create({
   sheetRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 14,
-    minHeight: 68,
-    paddingVertical: 10,
-    paddingHorizontal: 8,
+    gap: 8,
+    minHeight: 60,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 16,
   },
   sheetRowPressed: { backgroundColor: colors.surface2 },
   sheetIconTile: {
-    width: 48,
-    height: 48,
+    width: 44,
+    height: 44,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',

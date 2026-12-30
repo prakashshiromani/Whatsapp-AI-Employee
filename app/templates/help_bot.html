@@ -287,7 +287,7 @@
   .hb-online.off { color: var(--bad); }
   /* Dusri line ke button barabar chaade (flex: 1 1 0), 44px unche,
      label ek line me — History judne par teeno barabar ho jayenge. */
-  .hb-qa-btn, .hb-new-btn, .hb-history-btn { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 8px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb-qa-btn, .hb-new-btn, .hb-history-btn { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 42px; padding: 9px 8px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb-qa-btn svg, .hb-new-btn svg, .hb-history-btn svg { width: 17px; height: 17px; stroke: currentColor; flex: 0 0 auto; }
   .hb-qa-btn.on, .hb-history-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; }
   .hb-qa-btn:hover, .hb-new-btn:hover, .hb-history-btn:hover { background: var(--accent-soft); }
@@ -307,7 +307,7 @@
   .hb-chips-wrap { margin-left: 34px; }
   .hb-chips-label { font-size: 12.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--ink-2); margin-bottom: 8px; }
   .hb-chips { display: flex; flex-wrap: wrap; gap: 8px; }
-  .hb-chip { min-height: 44px; padding: 8px 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 600; font-size: 13.5px; cursor: pointer; }
+  .hb-chip { min-height: 42px; padding: 9px 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 600; font-size: 13.5px; cursor: pointer; }
   .hb-chip:hover { background: var(--accent-soft); }
   .hb-typing { display: inline-flex; align-items: center; gap: 9px; color: var(--muted); font-weight: 500; font-size: 13.5px; }
   .hb-draft { background: #fff; border: 1.5px solid var(--line-strong); border-radius: 16px; padding: 14px; box-shadow: var(--shadow-card); }
@@ -333,15 +333,15 @@
   .hb-expires { font-size: 13px; font-weight: 600; color: var(--ink-2); margin-top: 10px; }
   .hb-draft-note { font-size: 13.5px; line-height: 1.55; color: var(--ink-2); margin: 12px 0 0; }
   .hb-draft-note b { color: var(--brand-ink); }
-  .hb-draft-btns { display: flex; align-items: stretch; gap: 10px; flex-wrap: wrap; margin-top: 12px; }
-  .hb-haan, .hb-nahi { flex: 1 1 140px; min-height: 50px; border-radius: 12px; font-weight: 700; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; cursor: pointer; }
+  .hb-draft-btns { display: flex; align-items: stretch; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .hb-haan, .hb-nahi { flex: 1 1 140px; min-height: 44px; border-radius: 12px; font-weight: 700; font-size: 15px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 9px 14px; cursor: pointer; }
   .hb-haan { border: 1.5px solid #1d7fe0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; box-shadow: 0 6px 16px rgba(29,127,224,.22); }
   .hb-haan:hover { background: linear-gradient(135deg, #38a5e8, #1973cc); }
   .hb-nahi { border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); }
   .hb-nahi:hover, .hb-undo:hover { background: var(--brand-soft); }
   .hb-haan[disabled], .hb-nahi[disabled], .hb-undo[disabled] { opacity: .55; cursor: not-allowed; }
   .hb-done-pill { display: inline-flex; align-items: center; gap: 6px; background: var(--ok-bg); color: var(--ok); font-weight: 700; font-size: 13.5px; border-radius: 999px; padding: 8px 12px; min-height: 44px; }
-  .hb-undo { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; border-radius: 12px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 14px; cursor: pointer; }
+  .hb-undo { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 42px; border-radius: 12px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 9px 14px; cursor: pointer; }
   .hb-state-text { font-size: 13.5px; font-weight: 500; color: var(--ink-2); margin-top: 10px; line-height: 1.55; }
   .hb-spin { width: 16px; height: 16px; border-radius: 50%; border: 2.5px solid rgba(255,255,255,.45); border-top-color: #fff; animation: hbSpin .7s linear infinite; flex: 0 0 auto; }
   .hb-nahi .hb-spin, .hb-undo .hb-spin { border-color: var(--line-strong); border-top-color: var(--brand-deep); }
@@ -367,7 +367,7 @@
   .hb-modal-yes.danger { border-color: #c0392b; background: linear-gradient(135deg, #e57373, #c0392b); }
   .hb-fail { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; background: var(--bad-bg); border: 1px solid #f5c6c6; border-radius: 12px; padding: 9px 12px; }
   .hb-fail-text { flex: 1; font-weight: 600; font-size: 13.5px; color: var(--bad); }
-  .hb-retry { min-height: 44px; border-radius: 10px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 12px; cursor: pointer; }
+  .hb-retry { min-height: 42px; border-radius: 10px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 9px 12px; cursor: pointer; }
   .hb-fail-close { width: 44px; height: 44px; border: 0; background: none; color: var(--muted); font-size: 20px; line-height: 1; cursor: pointer; flex: 0 0 auto; }
   .hb-photo-bar { display: flex; align-items: center; gap: 11px; margin: 10px 12px 0; background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 10px; }
   .hb-photo-bar img { width: 52px; height: 52px; object-fit: cover; border-radius: 10px; }
@@ -379,10 +379,10 @@
      badhta text beech me, right side gol send. */
   .hb-composer { display: flex; align-items: center; gap: 2px; min-height: 56px; background: #fff; border: 1px solid var(--line-strong); border-radius: 28px; padding: 6px; box-shadow: 0 3px 10px rgba(15,45,90,.08); }
   .hb-composer:focus-within { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(29,127,224,.16); }
-  .hb-photo-btn { min-width: 76px; min-height: 44px; border-radius: 999px; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; flex: 0 0 auto; color: var(--brand-deep); font-weight: 700; font-size: 12px; padding: 0 8px; }
+  .hb-photo-btn { min-width: 76px; min-height: 42px; border-radius: 999px; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; gap: 4px; cursor: pointer; flex: 0 0 auto; color: var(--brand-deep); font-weight: 700; font-size: 12px; padding: 9px 8px; }
   .hb-photo-btn svg { width: 20px; height: 20px; stroke: var(--brand-deep); flex: 0 0 auto; }
   .hb-photo-btn:hover { background: var(--accent-soft); }
-  .hb-text { flex: 1; min-width: 0; min-height: 44px; max-height: 104px; resize: none; border: 0; padding: 10px 6px; font: inherit; font-size: 15px; line-height: 21px; color: var(--ink-2); background: transparent; }
+  .hb-text { flex: 1; min-width: 0; min-height: 44px; max-height: 104px; resize: none; border: 0; padding: 9px 6px; font: inherit; font-size: 15px; line-height: 21px; color: var(--ink-2); background: transparent; }
   .hb-text:focus { outline: none; }
   .hb-send { width: 44px; height: 44px; border-radius: 50%; border: 0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; box-shadow: 0 6px 16px rgba(29,127,224,.22); cursor: pointer; }
   .hb-send svg { width: 19px; height: 19px; stroke: #fff; fill: #fff; }
@@ -397,8 +397,8 @@
   .hb-modal { background: #fff; border-radius: 16px; padding: 20px; max-width: 400px; width: 100%; box-shadow: 0 18px 44px rgba(10,30,60,.28); }
   .hb-modal-title { font-weight: 700; font-size: 17px; color: var(--brand-ink); }
   .hb-modal-body { font-size: 14px; line-height: 1.6; color: var(--ink-2); margin-top: 8px; }
-  .hb-modal-btns { display: flex; gap: 10px; margin-top: 16px; }
-  .hb-modal-btns button { flex: 1; min-height: 48px; border-radius: 12px; font-weight: 700; font-size: 14.5px; cursor: pointer; }
+  .hb-modal-btns { display: flex; gap: 8px; margin-top: 16px; }
+  .hb-modal-btns button { flex: 1; min-height: 44px; padding: 9px 12px; border-radius: 12px; font-weight: 700; font-size: 14.5px; cursor: pointer; }
   .hb-modal-cancel { border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); }
   .hb-modal-yes { border: 1.5px solid #1d7fe0; background: linear-gradient(135deg, #4db2f0, #1d7fe0); color: #fff; }
 </style>

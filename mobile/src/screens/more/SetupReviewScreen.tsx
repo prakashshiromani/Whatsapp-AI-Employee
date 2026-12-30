@@ -888,7 +888,7 @@ export function SetupReviewScreen({
         }
       >
         {onBack ? (
-          <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={s('back')} style={styles.backBtn}>
+          <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={s('back')} hitSlop={6} style={styles.backBtn}>
             <Ionicons name="chevron-back" size={20} color={colors.brandDeep} />
             <Text style={styles.backText}>{s('back')}</Text>
           </Pressable>
@@ -1634,6 +1634,7 @@ export function SetupReviewScreen({
                               }}
                               accessibilityRole="button"
                               accessibilityLabel={item.linkLabel}
+                              hitSlop={6}
                               style={styles.checkLinkBtn}
                             >
                               <Text style={styles.checkLink}>{item.linkLabel} ›</Text>
@@ -1705,9 +1706,9 @@ const styles = StyleSheet.create({
   rowSub: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C' },
   bodyText: { fontFamily: fonts.body, fontSize: 13.5, lineHeight: 20, color: '#45698C', marginBottom: 12 },
   formBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 8 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
-  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 },
-  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 }, // elevation nahi: Android chaukor shadow-box,
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 13 },
+  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 13 }, // elevation nahi: Android chaukor shadow-box,
   chipPressed: { transform: [{ scale: 0.97 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
   chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
@@ -1721,13 +1722,13 @@ const styles = StyleSheet.create({
   successCardText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 14, lineHeight: 20, color: '#14532D' },
   pendingRow: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', marginTop: 4 },
   checkLink: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brand },
-  checkLinkBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
+  checkLinkBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingVertical: 9, paddingHorizontal: 12 },
   foot: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
-  backLink: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6, minWidth: 84 },
+  backLink: { minHeight: 44, justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 12, minWidth: 84 },
   backLinkText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
   primaryOuter: { flex: 1, marginBottom: 10 },
-  primaryBtn: { minHeight: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13, overflow: 'hidden' },
-  ghostBtn: { minHeight: 44, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13 },
+  primaryBtn: { minHeight: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 13, overflow: 'hidden' },
+  ghostBtn: { minHeight: 44, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', paddingVertical: 9, paddingHorizontal: 13 },
   ghostText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
@@ -1789,12 +1790,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 7,
+    gap: 8,
     minHeight: 42,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     backgroundColor: colors.surface2,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
   },
   addRowText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   hoursHead: {
@@ -1810,6 +1813,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     minHeight: 44,
     justifyContent: 'center',
+    paddingVertical: 9,
     paddingHorizontal: 14,
   },
   greenDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#22C55E' },
@@ -1823,6 +1827,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 9,
     paddingHorizontal: 13,
     overflow: 'hidden',
   },

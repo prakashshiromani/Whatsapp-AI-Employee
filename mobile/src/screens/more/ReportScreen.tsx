@@ -373,6 +373,7 @@ export function ReportScreen({
             <Pressable
               key={p.key}
               onPress={() => setPeriod(p.key)}
+              hitSlop={6}
               accessibilityRole="tab"
               accessibilityState={{ selected: active }}
               accessibilityLabel={p.label}
@@ -401,6 +402,7 @@ export function ReportScreen({
         </Text>
         <Pressable
           onPress={() => setCustomOpen((v) => !v)}
+          hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel={tr(lang, L.custom)}
           accessibilityState={{ expanded: customOpen }}
@@ -664,14 +666,16 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
   },
   periodTabActive: {
     minHeight: 44,
     borderRadius: 10,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 6,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     shadowColor: colors.brand,
     shadowOpacity: 0.28,
     shadowRadius: 6,
@@ -684,7 +688,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 12,
+    gap: 8,
   },
   rangeLabel: {
     flex: 1,
@@ -712,7 +716,7 @@ const styles = StyleSheet.create({
     borderColor: colors.line,
     borderRadius: radius.card,
     padding: 14,
-    gap: 10,
+    gap: 8,
   },
   rangeFields: { flexDirection: 'row', gap: 8 },
   field: { flex: 1, gap: 5 },
@@ -722,6 +726,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
+    paddingVertical: 9,
     paddingHorizontal: 12,
     fontFamily: fonts.body,
     fontSize: 14.5,
@@ -732,6 +737,8 @@ const styles = StyleSheet.create({
   rangeError: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: '#DC2626' },
   viewBtn: {
     minHeight: 43,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',

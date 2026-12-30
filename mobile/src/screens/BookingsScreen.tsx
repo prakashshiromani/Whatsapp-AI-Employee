@@ -298,6 +298,7 @@ export function BookingsScreen({
           <Text style={styles.undoText}>{t('bookings.undo_done')}</Text>
           <Pressable
             onPress={() => void doUndo()}
+            hitSlop={6}
             disabled={undoBusy}
             accessibilityRole="button"
             accessibilityLabel={t('bookings.undo')}
@@ -476,6 +477,7 @@ function CalendarModal({
           <View style={styles.calHead}>
             <Pressable
               onPress={() => move(-1)}
+              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={t('audit.prev_month')}
               style={styles.calNav}
@@ -485,6 +487,7 @@ function CalendarModal({
             <Text style={styles.calTitle}>{monthName}</Text>
             <Pressable
               onPress={() => move(1)}
+              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={t('audit.next_month')}
               style={styles.calNav}
@@ -510,6 +513,7 @@ function CalendarModal({
                 <Pressable
                   key={iso}
                   onPress={() => onPick(iso)}
+                  hitSlop={{ top: 4, bottom: 4 }}
                   accessibilityRole="button"
                   accessibilityLabel={iso}
                   accessibilityState={{ selected: iso === selected }}
@@ -813,6 +817,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
               <Text style={styles.undoText}>{t('bookings.undo_done')}</Text>
               <Pressable
                 onPress={() => void doUndo()}
+                hitSlop={6}
                 accessibilityRole="button"
                 accessibilityLabel={t('bookings.undo')}
                 style={({ pressed }) => [styles.undoBtn, pressed && styles.pressed]}
@@ -891,12 +896,12 @@ const styles = StyleSheet.create({
   chipPress: { flex: 1 },
   chipWrap: { position: 'relative' },
   chip: {
-    height: 54,
+    height: 50,
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 1,
-    paddingVertical: 5,
+    paddingVertical: 4,
   },
   chipOff: {
     backgroundColor: '#fff',
@@ -940,12 +945,12 @@ const styles = StyleSheet.create({
   undoBanner: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 8,
     backgroundColor: '#fff',
     borderWidth: 1.5,
     borderColor: '#15803D',
     borderRadius: 14,
-    paddingVertical: 10,
+    paddingVertical: 9,
     paddingHorizontal: 13,
   },
   undoText: {
@@ -957,7 +962,8 @@ const styles = StyleSheet.create({
   undoBtn: {
     minHeight: 44,
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
     borderRadius: 10,
     backgroundColor: '#E7F6EC',
   },
@@ -1063,7 +1069,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   rsTitle: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
-  rsRow: { flexDirection: 'row', gap: 10 },
+  rsRow: { flexDirection: 'row', gap: 8 },
   rsField: { flex: 1, gap: 5 },
   rsLabel: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: '#45698C' },
   rsInput: {
@@ -1139,7 +1145,7 @@ const styles = StyleSheet.create({
   },
   calCell: {
     width: '14.28%',
-    height: 46,
+    height: 44,
     alignItems: 'center',
     justifyContent: 'center',
   },

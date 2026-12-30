@@ -471,7 +471,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#F8FBFF',
     borderWidth: 1.5, borderColor: colors.line,
     borderRadius: 16, minHeight: 44,
-    paddingLeft: 9, paddingRight: 10, marginBottom: 16,
+    paddingLeft: 12, paddingRight: 12, marginBottom: 16,
   },
   iconTile: {
     width: 38, height: 38, borderRadius: 12,
@@ -515,7 +515,7 @@ const styles = StyleSheet.create({
   infoText: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 18, color: colors.brandInk },
   fieldSpacer: { height: 12 },
   rememberRow: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
     minHeight: 44, paddingHorizontal: 2, paddingVertical: 4, marginTop: 4,
   },
   checkbox: {

@@ -601,7 +601,7 @@ const styles = StyleSheet.create({
   breakValue: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   expiry: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   expiryText: { fontFamily: fonts.bodySemi, fontSize: 13, color: '#B45309' },
-  actionRow: { flexDirection: 'row', gap: 10, marginTop: 2 },
+  actionRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
   approveOuter: {
     flex: 1.25,
     borderRadius: 14,

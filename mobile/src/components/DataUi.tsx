@@ -446,7 +446,7 @@ const styles = StyleSheet.create({
   staleBanner: {
     flexDirection: 'row', gap: 8, alignItems: 'center',
     backgroundColor: colors.warnBg, borderWidth: 1, borderColor: colors.warn,
-    borderRadius: radius.md, paddingVertical: 10, paddingHorizontal: 12,
+    borderRadius: radius.md, paddingVertical: 9, paddingHorizontal: 12,
   },
   staleText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.warn, lineHeight: 19 },
   loadMoreBtn: {

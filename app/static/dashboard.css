@@ -1977,3 +1977,41 @@ button[disabled] { opacity: .55; cursor: not-allowed; }
 @media (min-width: 1024px) { .help-fab { right: 24px; bottom: 24px; } }
 @media (max-width: 1023px) { .container { padding-bottom: 104px; } }
 @media (prefers-reduced-motion: reduce) { .help-fab { transition: none; } }
+
+/* rectcompact2 (31 Dec): bache rectangular rounded chip/button/input
+   compact — min-height 42-44, padding 9px/12-14px, gap 8px.
+   Bade card/row (card, staff-card, type-card, row-item, more-opt,
+   data-row) jaan-bujh kar nahi chhuye. Do jagah horizontal padding
+   kam rakha hai jahan 4-column grid me text ek line me rehna hai
+   (type/audience chip) aur date-strip chip do-line hai (60 -> 52). */
+input, select, textarea { padding: 9px 13px; }
+.chips { gap: 8px; }
+.chips .chip-btn { min-height: 42px; padding: 9px 12px; border-radius: 12px; }
+.period-tabs { gap: 8px; }
+.period-tab { display: flex; align-items: center; justify-content: center;
+  min-height: 42px; padding: 9px 12px; }
+.range-form { gap: 8px; }
+.range-form input:not([data-dt-display]) { padding: 9px 12px; }
+.range-toggle { min-height: 42px; padding: 9px 14px; }
+.staff-sec .svc-chip-row .chip,
+.staff-svc-form .svc-chip-row .chip,
+form[action$="/ui-language"] .svc-chip-row .chip,
+.more-lang-chips .chip,
+.lang-chips .chip-btn,
+.snd-tests .chip-btn,
+.chip:has(input[name="confirm_with_bookings"]) { min-height: 42px; padding: 9px 12px; border-radius: 12px; }
+.type-block .type-chips.audience-chips,
+.type-block .type-chips { gap: 8px; }
+.type-block .type-chips .chip { min-height: 42px; padding: 9px 4px; }
+.bk-chip { min-height: 52px; padding: 6px 8px; }
+.bk-cal-form .dt-btn { height: 52px; min-height: 52px; }
+.bk-cal-form input[type="date"] { min-height: 52px; }
+.bk-menu-item { min-height: 44px; padding: 9px 12px; gap: 8px; }
+.list-refresh { padding: 9px 12px; gap: 8px; }
+.appr-btns .hd-confirm { min-height: 44px; padding: 9px 12px; gap: 8px; }
+.tc-input { padding: 9px; gap: 8px; }
+.btn-draft { min-height: 42px; padding: 9px 14px; }
+.username-suggest { padding: 9px 14px; }
+.draft-save { padding: 9px 14px; }
+.draft-confirm, .draft-discard { padding: 9px 12px; }
+.draft-field > input { padding: 9px 12px; }
