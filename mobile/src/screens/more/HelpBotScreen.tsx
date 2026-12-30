@@ -2022,6 +2022,7 @@ export function HelpBotScreen() {
                   disabled={busy}
                   accessibilityRole="button"
                   accessibilityLabel={chip}
+                  hitSlop={6}
                   style={({ pressed }) => [styles.chip, pressed && styles.pressed]}
                 >
                   <Text style={styles.chipText}>{chip}</Text>
@@ -2384,6 +2385,7 @@ export function HelpBotScreen() {
               accessibilityRole="button"
               accessibilityLabel={chip}
               accessibilityState={{ disabled: busy }}
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.chip,
                 busy && styles.composerBtnOff,
@@ -2837,7 +2839,7 @@ const styles = StyleSheet.create({
     color: '#fff',
   },
   bubblePhoto: { width: 200, height: 150, borderRadius: radius.md },
-  chipsWrap: { marginLeft: 34, gap: 8 },
+  chipsWrap: { marginLeft: 34, gap: 6 },
   chipsLabel: {
     fontFamily: fonts.bodyBold,
     fontSize: type.caption,
@@ -2845,18 +2847,18 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     color: colors.muted,
   },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: {
-    minHeight: touch.min,
+    minHeight: 36,
     justifyContent: 'center',
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 5,
     borderRadius: radius.chip,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     backgroundColor: colors.surface,
   },
-  chipText: { fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.brandDeep },
+  chipText: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.brandDeep },
   typingBubble: { flexDirection: 'row', alignItems: 'center', gap: 9 },
   typingRow: { flexDirection: 'row', gap: 4, alignItems: 'center' },
   typingDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.brand },
@@ -2898,9 +2900,9 @@ const styles = StyleSheet.create({
   chipsRowScroll: { flexGrow: 0, backgroundColor: colors.surface },
   chipsRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
     paddingHorizontal: 12,
-    paddingTop: 10,
+    paddingTop: 7,
     paddingBottom: 2,
   },
   counterText: {

@@ -228,6 +228,7 @@ export function SecurityScreen() {
               accessibilityRole="button"
               accessibilityLabel={`${c.label} (${counts[c.key]})`}
               accessibilityState={{ selected: on }}
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.chip,
                 on && styles.chipOn,
@@ -324,10 +325,10 @@ const styles = StyleSheet.create({
   boldNote: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', paddingHorizontal: 4 },
   boldNoteText: { flex: 1, fontFamily: fonts.body, fontSize: 13, lineHeight: 19, color: '#45698C' },
   bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   chip: {
-    minHeight: 44,
-    paddingHorizontal: 16,
+    minHeight: 36,
+    paddingHorizontal: 12,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: colors.lineStrong,
@@ -337,7 +338,7 @@ const styles = StyleSheet.create({
   },
   chipOn: { backgroundColor: colors.brand, borderColor: colors.brand },
   chipPressed: { backgroundColor: colors.accentSoft, transform: [{ scale: 0.97 }] },
-  chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
+  chipText: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.ink2 },
   chipTextOn: { color: '#fff', fontFamily: fonts.bodyBold },
   rows: {
     backgroundColor: colors.surface,

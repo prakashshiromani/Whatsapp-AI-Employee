@@ -2123,6 +2123,7 @@ export function SettingsScreen({
                     accessibilityRole="button"
                     accessibilityLabel={label}
                     accessibilityState={{ selected: active }}
+                    hitSlop={6}
                     style={({ pressed }) => [styles.navChip, active && styles.navChipActive, pressed && styles.chipPressed]}
                   >
                     <Text style={[styles.navChipText, active && styles.navChipTextActive]}>{label}</Text>
@@ -3437,9 +3438,9 @@ const styles = StyleSheet.create({
   content: { padding: 16, paddingBottom: 32, gap: 12, width: '100%', maxWidth: 560, alignSelf: 'center' },
   backBtn: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 44, alignSelf: 'flex-start' },
   backText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
-  navChips: { gap: 8, paddingVertical: 2 },
-  navChip: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff' },
-  navChipText: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.brandDeep },
+  navChips: { gap: 6, paddingVertical: 2 },
+  navChip: { minHeight: 36, justifyContent: 'center', paddingHorizontal: 11, borderRadius: 999, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  navChipText: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.brandDeep },
   navChipActive: { backgroundColor: colors.brand, borderColor: colors.brand },
   navChipTextActive: { fontFamily: fonts.bodyBold, color: '#fff' },
   secHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 10, marginTop: 8, marginBottom: 6, paddingHorizontal: 2 },

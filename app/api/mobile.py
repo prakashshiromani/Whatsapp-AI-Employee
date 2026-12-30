@@ -1150,17 +1150,12 @@ async def mobile_home(
                    UsageLog.conversation_id.is_not(None))
         )
     ).scalar_one()
-    failed_jobs = (
-        await db.execute(
-            select(func.count(Job.id))
-            .join(Message, Message.id == Job.message_id)
-            .join(Conversation, Conversation.id == Message.conversation_id)
-            .join(Customer, Customer.id == Conversation.customer_id)
-            .where(Customer.business_id == ctx.biz.id,
-                   Job.status == "failed",
-                   Conversation.is_test.is_not(True))
-        )
-    ).scalar_one()
+    # Ek hi sach (2026-12-31): strip "messages failed — resend"
+    # kehti hai, isliye count bhi failed MESSAGE ka hoga, failed
+    # Job ka nahi. Pehle Job ginne se Home 2 aur Test Chat 0
+    # dikhata tha. Wahi helper Test Chat/Settings bhi use karte
+    # hain, teeno jagah ek count.
+    failed_jobs = await _failed_messages_count(db, ctx.biz.id)
     return ok_body(
         {
             **_contract_fields(ctx.admin, ctx.biz),
@@ -1191,6 +1186,7 @@ async def mobile_home(
                 "docs_processing": int(docs_processing),
                 "docs_stuck": docs_stuck,
                 "failed_jobs": int(failed_jobs),
+                "failed_messages": int(failed_jobs),
                 "ai_cost_today_inr": float(cost_today),
                 "ai_cost_7d_inr": float(cost_7d),
                 "conversations_today": int(conv_count or 0),
@@ -3725,6 +3721,26 @@ class TestChatResendBody(BaseModel):
     message_id: int | None = Field(default=None, gt=0)
 
 
+async def _failed_messages_count(db: AsyncSession, biz_id: int) -> int:
+    """Failed outbound message ka asal count — Home strip, Test
+    Chat aur Settings teeno ka ek hi sach. _failed_messages_payload
+    wali hi shartein (asal customer, test chat bahar), bina limit
+    ke taaki 20 se zyada par bhi count list se alag na ho."""
+    return int((
+        await db.execute(
+            select(func.count(Message.id))
+            .join(Conversation, Conversation.id == Message.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == biz_id,
+                Message.direction == "out",
+                Message.status == "failed",
+                Conversation.is_test.is_not(True),
+            )
+        )
+    ).scalar_one() or 0)
+
+
 async def _failed_messages_payload(
     db: AsyncSession, ctx: MobileContext
 ) -> list[dict[str, Any]]:
@@ -3872,7 +3888,7 @@ async def mobile_test_chat(
         "conversation_id": history["conversation_id"],
         "messages": history["messages"],
         "failed_messages": failed,
-        "failed_count": len(failed),
+        "failed_count": await _failed_messages_count(db, ctx.biz.id),
         "delivery_messages": delivery,
         "delivery_count": len(delivery),
     })
@@ -4177,7 +4193,7 @@ async def mobile_test_chat_resend_failed(
         return ok_body({
             "results": [result],
             "sent_count": 1,
-            "failed_count": len(failed),
+            "failed_count": await _failed_messages_count(db, ctx.biz.id),
             "failed_messages": failed,
         })
     failed_before = await _failed_messages_payload(db, ctx)
@@ -4196,7 +4212,7 @@ async def mobile_test_chat_resend_failed(
     return ok_body({
         "results": results,
         "sent_count": sum(1 for r in results if r["status"] == "sent"),
-        "failed_count": len(failed_after),
+        "failed_count": await _failed_messages_count(db, ctx.biz.id),
         "failed_messages": failed_after,
     })
 
@@ -4466,7 +4482,8 @@ async def _settings_payload(
                 dash._fmt_dt(last_inbound + timedelta(hours=24), tz, admin)
                 if last_inbound and wa_window_open else ""),
             "template_needed": not wa_window_open,
-            "failed_jobs": await dash._failed_jobs_count(db, biz.id),
+            "failed_jobs": await _failed_messages_count(db, biz.id),
+            "failed_messages": await _failed_messages_count(db, biz.id),
         },
         "google": await _google_payload(db, biz.id),
         "staff": staff,

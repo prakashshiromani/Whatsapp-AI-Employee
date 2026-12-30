@@ -382,6 +382,7 @@ function UploadCard() {
               accessibilityRole="button"
               accessibilityLabel={t(k.labelKey)}
               accessibilityState={{ selected: activeKind }}
+              hitSlop={6}
               style={({ pressed }) => [pressed && styles.chipPressed]}
             >
               {activeKind ? (
@@ -1134,17 +1135,17 @@ const styles = StyleSheet.create({
     borderColor: colors.lineStrong,
     backgroundColor: '#fff',
     borderRadius: 999,
-    minHeight: 44,
+    minHeight: 36,
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 11,
   },
   kindChipActive: {
     borderWidth: 1,
     borderColor: 'transparent',
     borderRadius: 999,
-    minHeight: 44,
+    minHeight: 36,
     justifyContent: 'center',
-    paddingHorizontal: 14,
+    paddingHorizontal: 11,
     shadowColor: colors.brand,
     shadowOpacity: 0.22,
     shadowRadius: 6,
@@ -1152,8 +1153,8 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   chipPressed: { transform: [{ scale: 0.96 }] },
-  kindText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
-  kindTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
+  kindText: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.ink2 },
+  kindTextActive: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: '#fff' },
   warnNote: {
     fontFamily: fonts.bodySemi,
     fontSize: 12.5,

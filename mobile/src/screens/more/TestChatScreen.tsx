@@ -618,6 +618,7 @@ export function TestChatScreen({
                   }}
                   accessibilityRole="button"
                   accessibilityLabel={tr(lang, chip.label)}
+                  hitSlop={6}
                   style={({ pressed }) => [styles.chip, pressed && styles.chipPressed]}
                 >
                   <Text style={styles.chipText}>{tr(lang, chip.label)}</Text>
@@ -856,10 +857,10 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     color: colors.brandInk,
   },
-  chips: { flexDirection: 'row', gap: 8, paddingVertical: 2, paddingRight: 8 },
+  chips: { flexDirection: 'row', gap: 6, paddingVertical: 2, paddingRight: 8 },
   chip: {
-    minHeight: 44,
-    paddingHorizontal: 16,
+    minHeight: 36,
+    paddingHorizontal: 12,
     borderRadius: 999,
     borderWidth: 1,
     borderColor: colors.lineStrong,
@@ -868,7 +869,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   chipPressed: { backgroundColor: colors.accentSoft, transform: [{ scale: 0.97 }] },
-  chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
+  chipText: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.ink2 },
   browserBar: {
     flexDirection: 'row',
     alignItems: 'center',
