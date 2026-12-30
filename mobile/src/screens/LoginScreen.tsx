@@ -29,7 +29,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ApiError } from '../api/client';
+import { ApiError, forgotPassword } from '../api/client';
 import { useSession } from '../auth/session';
 import { FxButton } from '../components/FxButton';
 import { useI18n } from '../i18n';
@@ -88,6 +88,11 @@ export function LoginScreen({
   const [loginDone, setLoginDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focused, setFocused] = useState<'username' | 'password' | null>(null);
+  // Audit3-D forgot password: username/email par reset link.
+  const [forgotOpen, setForgotOpen] = useState(false);
+  const [forgotId, setForgotId] = useState('');
+  const [forgotBusy, setForgotBusy] = useState(false);
+  const [forgotMsg, setForgotMsg] = useState<string | null>(null);
   const usernameRef = useRef<any>(null);
   const passwordRef = useRef<any>(null);
   const shake = useRef(new Animated.Value(0)).current;
@@ -317,6 +322,66 @@ export function LoginScreen({
                 <Ionicons name="arrow-forward" size={18} color="#fff" />
               </FxButton>
             </View>
+
+            {/* Audit3-D: password bhool gaye — reset link email par
+                (account par recovery email set ho tabhi jayega,
+                jawab hamesha ek jaisa generic hai). */}
+            <Pressable
+              onPress={() => {
+                setForgotOpen((v) => !v);
+                setForgotId(username.trim());
+                setForgotMsg(null);
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={t('auth.forgot')}
+              accessibilityState={{ expanded: forgotOpen }}
+              style={({ pressed }) => [styles.signupBtn, pressed && styles.signupPressed]}
+            >
+              <Text style={styles.signupText}>{t('auth.forgot')}</Text>
+            </Pressable>
+            {forgotOpen ? (
+              <View>
+                <Text style={styles.fieldHint}>{t('auth.forgot_sub')}</Text>
+                <View style={styles.field}>
+                  <View style={styles.iconTile} pointerEvents="none"><Ionicons name="mail-outline" size={18} color={colors.brandDeep} /></View>
+                  <TextInput
+                    style={styles.input}
+                    value={forgotId}
+                    onChangeText={setForgotId}
+                    placeholder={t('auth.forgot_sub')}
+                    placeholderTextColor={WEB.faint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="username"
+                    returnKeyType="send"
+                    accessibilityLabel={t('auth.forgot')}
+                  />
+                </View>
+                <Pressable
+                  disabled={forgotBusy || !forgotId.trim()}
+                  onPress={() => {
+                    setForgotBusy(true);
+                    setForgotMsg(null);
+                    forgotPassword(forgotId.trim())
+                      .then(() => setForgotMsg(t('auth.forgot_sent')))
+                      .catch(() => setForgotMsg(t('login.network')))
+                      .finally(() => setForgotBusy(false));
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('auth.forgot')}
+                  style={({ pressed }) => [styles.signupBtn, pressed && styles.signupPressed]}
+                >
+                  <Text style={styles.signupText}>
+                    {forgotBusy ? t('common.loading') : t('auth.forgot')}
+                  </Text>
+                </Pressable>
+                {forgotMsg ? (
+                  <Text style={styles.fieldHint} accessibilityRole="alert">
+                    {forgotMsg}
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
 
             {/* Web .login-hint */}
             <Text style={styles.hint}>{t('login.hint')}</Text>

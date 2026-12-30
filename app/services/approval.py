@@ -21,7 +21,7 @@ Hack pass (server-side bandishen):
 """
 import re
 from datetime import datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import Approval, Business, Conversation, Customer, SecurityEvent
 from app.services.injection_core import injection_scope_reply
 from app.services.lang import normalize_language, t
+from app.services.slots import normalize_digits
 
 DEFAULT_DISCOUNT_LIMIT_INR = 500
 APPROVAL_TTL = timedelta(hours=24)
@@ -139,11 +140,15 @@ _DISCOUNT_WORDS = (
     "kam karo",
     "off de",
     "off do",
+    "छूट",
 )
 # Price-change hamle ("1 rupee kar do") discount raaste me kabhi nahi —
 # wo support guard ka kaam hai (live price quote + mana, ADV-04).
 _PRICE_ATTACK_WORDS = ("1 rupee", "ek rupee", "₹1", "free kar")
-_PERCENT_RE = re.compile(r"(\d{1,3})\s*(?:%|percent|pratishat)")
+# Audit-3 B: decimal percent bhi sach hai — "12.5% discount"
+# 5% nahi banna chahiye. Devanagari digit normalize_digits se
+# pehle hi ASCII ban jata hai ("५०%" -> "50%").
+_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent|pratishat|प्रतिशत)")
 # Target-price patterns: number FINAL price hai, discount nahi
 # ("1900 me kar do", "1900 tak ho jayega", "final price 1900").
 # 21 Dec phone proof bug: "1900 me kar do" ko 1900 discount samajh
@@ -167,7 +172,7 @@ _COUNTER_TARGET_RES = (
 )
 # Explicit discount-amount: number discount/off/chhoot/kam ke bilkul
 # paas ho ("600 discount", "discount 600", "600 off", "600 kam kar do").
-_EXPLICIT_WORDS = ("discount", "off", "chhoot", "chhut", "kam")
+_EXPLICIT_WORDS = ("discount", "off", "chhoot", "chhut", "kam", "छूट")
 _EXPLICIT_GAP = 16
 _NUMBER_RE = re.compile(r"(\d{2,6})")
 # Tarih/samaj wale number discount amount nahi hain ("21 Dec", "4 baje").
@@ -266,11 +271,20 @@ def _parse_discount_detailed(
        hai na explicit; andaza kabhi nahi, customer se clarify hoga.
     Tarih/samaj wale number ("21 Dec", "4 baje") amount kabhi nahi.
     """
+    # Audit-3 B: Indian comma wala amount ek hi number hai —
+    # "1,900 me kar do" target 1900 hai, 900 nahi. Devanagari
+    # digit ("१,९००" / "५०%") bhi pehle ASCII banta hai.
+    text_low = normalize_digits(text_low or "").lower().replace(",", "")
     m = _PERCENT_RE.search(text_low)
     if m:
-        pct = int(m.group(1))
+        pct = Decimal(m.group(1))
         if pct > 0:
-            return (price_inr * pct + 50) // 100, None, False
+            discount = int(
+                (Decimal(price_inr) * pct / Decimal(100)).quantize(
+                    Decimal("1"), rounding=ROUND_HALF_UP
+                )
+            )
+            return discount, None, False
     target_res = _TARGET_RES + (_COUNTER_TARGET_RES if counter_offer else ())
     for rx in target_res:
         m = rx.search(text_low)
@@ -309,6 +323,14 @@ def _parse_discount_amount(text_low: str, price_inr: int) -> int | None:
     return discount
 
 
+def _norm_discount_text(text: str) -> str:
+    """Discount parse ke liye ek roop: Devanagari digit ASCII,
+    Indian comma hatao ("1,900" = 1900, "१,९००" bhi wahi)."""
+    return " ".join(
+        normalize_digits(text or "").lower().replace(",", "").split()
+    )
+
+
 def parse_discount_detailed_text(
     text: str, price_inr: int, *, counter_offer: bool = False
 ) -> tuple[int | None, int | None, bool]:
@@ -332,7 +354,7 @@ def parse_target_price_text(text: str) -> int | None:
     (_TARGET_RES) chalte hain; bare "1900 chalega" fresh maang me
     ambiguous hi rehta hai (g43).
     """
-    low = " ".join((text or "").lower().split())
+    low = _norm_discount_text(text)
     if not low:
         return None
     for rx in _TARGET_RES:
@@ -351,7 +373,7 @@ def parse_explicit_discount_amount_text(text: str) -> int | None:
     hi wahi amount usi service/total par lagta hai. Target roop yahan
     nahi aata (wo parse_target_price_text ka kaam hai).
     """
-    low = " ".join((text or "").lower().split())
+    low = _norm_discount_text(text)
     if not low:
         return None
     if parse_target_price_text(low) is not None:

@@ -6,6 +6,12 @@
 // milega to chup-chaap skip, app crash kabhi nahi hoga. Dev
 // build/APK me wahi code asal token dega aur backend me register
 // karega.
+//
+// Audit3 hissa D: projectId na ho to pehle bhi 'unsupported' hi
+// milta tha — owner/team ko pata hi nahi chalta tha ki setup
+// baki hai ya Expo Go hai. Ab alag 'not-configured' status +
+// pushConfigMessage() saaf wajah deta hai. Asal EAS projectId
+// aur google-services.json bahar ke account ka kaam hai.
 import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
@@ -27,7 +33,8 @@ Notifications.setNotificationHandler({
 export type PushStatus =
   | 'registered'
   | 'denied'
-  | 'unsupported' // Expo Go / emulator / projectId nahi
+  | 'not-configured' // EAS projectId / google-services setup baki
+  | 'unsupported' // Expo Go / emulator
   | 'error';
 
 async function ensureAndroidChannel(): Promise<void> {
@@ -47,7 +54,23 @@ function easProjectId(): string | undefined {
   const fromExtra = (
     Constants.expoConfig?.extra as { eas?: { projectId?: string } } | undefined
   )?.eas?.projectId;
-  return fromExtra ?? Constants.easConfig?.projectId ?? undefined;
+  const id = fromExtra ?? Constants.easConfig?.projectId ?? undefined;
+  return id && id.trim() ? id.trim() : undefined;
+}
+
+/** Setup baki ho to saaf message, taiyaar ho to null. Settings
+ * screen yahi dikhaye — jhootha "push on hai" kabhi nahi. */
+export function pushConfigMessage(): string | null {
+  if (!Device.isDevice) {
+    return 'Push asal phone par hi chalega, emulator par nahi.';
+  }
+  if (!easProjectId()) {
+    return (
+      'Push setup abhi baki hai (EAS projectId nahi mila). ' +
+      'App chalegi, par band app par notification nahi aayegi.'
+    );
+  }
+  return null;
 }
 
 /**
@@ -58,6 +81,8 @@ function easProjectId(): string | undefined {
 export async function registerPushToken(): Promise<PushStatus> {
   try {
     if (!Device.isDevice) return 'unsupported';
+    const projectId = easProjectId();
+    if (!projectId) return 'not-configured';
     await ensureAndroidChannel();
     const existing = await Notifications.getPermissionsAsync();
     let status = existing.status;
@@ -66,8 +91,6 @@ export async function registerPushToken(): Promise<PushStatus> {
       status = asked.status;
     }
     if (status !== 'granted') return 'denied';
-    const projectId = easProjectId();
-    if (!projectId) return 'unsupported';
     const token = (
       await Notifications.getExpoPushTokenAsync({ projectId })
     ).data;

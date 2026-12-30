@@ -265,30 +265,43 @@ async def receive_webhook(
                 select(Business).where(Business.wa_phone_number_id == msg.phone_number_id)
             )
         ).scalar_one_or_none()
-        if biz is None:
-            # Audit-2 ownership proof PEHLE: pending claim wale
-            # number par sahi code aaya to approve. Ye check
-            # platform-number fallback se pehle hai, warna
-            # platform number ka claim kabhi approve hi nahi
-            # hota (fallback pehla business utha leta tha).
-            # Pending claim hai to message demo/fallback ko bhi
-            # nahi jayega — galat guess sirf attempt ginega
-            # (proof_matches settings me count badhata hai,
-            # neeche wala commit use DB me bachayega).
-            from app.services.wa_claim import approve_claim, proof_matches
+        if settings.wa_phone_number_id \
+                and msg.phone_number_id == settings.wa_phone_number_id \
+                and len("".join(
+                    ch for ch in (msg.body or "")
+                    if ch.isdigit())) == 6:
+            # Audit-3 ownership proof: code BUSINESS number se
+            # (Meta display number, claim par Graph se liya gaya)
+            # hamare platform number par aaye tabhi approve.
+            # Business number PAR code bhejna proof nahi hai —
+            # code claim karne wale ko hi pata hota hai, koi bhi
+            # unclaimed Number ID aise hijack ho jati thi.
+            from app.services.wa_claim import (
+                approve_claim, claim_display_number,
+                is_platform_number_id, proof_matches,
+                sender_matches_display)
 
-            pending_biz = (
+            _pending = (
                 await db.execute(
                     select(Business).where(
-                        Business.wa_pending_phone_number_id
-                        == msg.phone_number_id,
                         Business.wa_claim_status
                         == "pending_approval",
-                    )
+                        Business.wa_pending_phone_number_id.is_not(None),
+                    ).with_for_update()
                 )
-            ).scalar_one_or_none()
-            if pending_biz is not None:
-                if proof_matches(pending_biz, msg.body):
+            ).scalars().all()
+            pending_biz = next(
+                (b for b in _pending
+                 if sender_matches_display(
+                     msg.wa_id, claim_display_number(b))),
+                None)
+            if pending_biz is not None and not is_platform_number_id(
+                    pending_biz.wa_pending_phone_number_id, settings):
+                # Sender = business number pakka; ab code jaancho.
+                # msg.wa_id yahan Meta HMAC wala sach hai, user
+                # ka bola hua number kabhi nahi.
+                if proof_matches(
+                        pending_biz, msg.body, record_attempt=False):
                     approve_claim(pending_biz)
                     db.add(SecurityEvent(
                         business_id=pending_biz.id,
@@ -297,7 +310,52 @@ async def receive_webhook(
                         details={"action": "wa_number_claim_approved",
                                  "endpoint": "/webhook"}))
                     await db.commit()
-                    print("wa claim approved by proof code", flush=True)
+                    print("wa claim approved by sender proof",
+                          flush=True)
+                    continue
+                _digits = "".join(
+                    ch for ch in (msg.body or "") if ch.isdigit())
+                if len(_digits) == 6:
+                    # Galat guess count atomic: jsonb_set se
+                    # wa_claim_attempts + 1 ek hi UPDATE me, row
+                    # lock (FOR UPDATE upar) ke saath — parallel
+                    # guess seema tod nahi sakte. Sirf sahi
+                    # sender ka guess ginta hai, bahar wala owner
+                    # ka code jala nahi sakta.
+                    await db.execute(
+                        text(
+                            "UPDATE businesses SET settings = "
+                            "jsonb_set(COALESCE(settings, '{}'::jsonb), "
+                            "'{wa_claim_attempts}', "
+                            "to_jsonb(COALESCE("
+                            "(settings->>'wa_claim_attempts')::int, 0)"
+                            " + 1)) "
+                            "WHERE id = :bid AND COALESCE("
+                            "(settings->>'wa_claim_attempts')::int, 0)"
+                            " < :max_attempts"
+                        ),
+                        {"bid": pending_biz.id,
+                         "max_attempts": 5},
+                    )
+                    await db.commit()
+                    continue
+                # Code nahi hai (aam message) — demo raaste par
+                # aage badho, claim ko haath mat lagao.
+        if biz is None:
+            # Pending claim wale number PAR aaya message approve
+            # kabhi nahi karega (upar wala sender proof hi ek
+            # raasta hai) aur demo/fallback ko bhi nahi jayega.
+            pending_claim = (
+                await db.execute(
+                    select(Business.id).where(
+                        Business.wa_pending_phone_number_id
+                        == msg.phone_number_id,
+                        Business.wa_claim_status
+                        == "pending_approval",
+                    )
+                )
+            ).scalar_one_or_none()
+            if pending_claim is not None:
                 continue
         if biz is None and settings.wa_phone_number_id and msg.phone_number_id == settings.wa_phone_number_id:
             # Platform (.env) number ka message sirf demo

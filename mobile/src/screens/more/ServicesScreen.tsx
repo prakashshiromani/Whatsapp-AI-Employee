@@ -39,10 +39,11 @@ import { colors, fonts, radius } from '../../theme';
 export interface ServiceItem {
   id: number;
   name?: string | null;
-  price_inr?: number | null;
-  price?: number | null;
-  offer_price_inr?: number | null;
-  offer_price?: number | null;
+  // Backend price string bhejta hai ("300.00") — number bhi chalega.
+  price_inr?: number | string | null;
+  price?: number | string | null;
+  offer_price_inr?: number | string | null;
+  offer_price?: number | string | null;
   duration_min?: number | null;
   duration_label?: string | null;
   unit_label?: string | null;
@@ -62,13 +63,19 @@ interface ServicesData {
   business_type?: string;
 }
 
+function numOf(v: number | string | null | undefined): number | null {
+  // Backend Decimal ko string ("300.00") bhejta hai; string ko
+  // Number.isFinite reject kar deta tha, isliye dash dikhta tha.
+  if (v === null || v === undefined || v === '') return null;
+  const n = typeof v === 'number' ? v : Number(v);
+  return Number.isFinite(n) ? n : null;
+}
 function priceOf(s: ServiceItem): number | null {
   // Price na aaye to jhootha Free/₹0 nahi (audit medium).
-  const v = s.price_inr ?? s.price ?? null;
-  return v === null || v === undefined || !Number.isFinite(v) ? null : v;
+  return numOf(s.price_inr ?? s.price);
 }
 function offerOf(s: ServiceItem): number | null {
-  const o = s.offer_price_inr ?? s.offer_price ?? null;
+  const o = numOf(s.offer_price_inr ?? s.offer_price);
   const price = priceOf(s);
   return o !== null && o !== undefined && price !== null && o < price ? o : null;
 }

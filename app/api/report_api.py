@@ -124,12 +124,17 @@ async def daily_report(
         report_date = report_date.date()
     elif not isinstance(report_date, date):
         report_date = None
+    biz = await _business_for_token(db, x_report_token.strip(), request)
+    # Audit3-D: "aaj" server ki date nahi, business timezone ka
+    # din hai (raat 12:30 IST par UTC date peeche hoti hai).
+    from app.services.day_bounds import business_today
+
     if report_date is not None and (
         report_date.year < 2000
-        or report_date > date.today() + timedelta(days=366)
+        or report_date
+        > business_today(biz.timezone) + timedelta(days=366)
     ):
         raise HTTPException(status_code=422, detail="Date sahi nahi hai")
-    biz = await _business_for_token(db, x_report_token.strip(), request)
     return await build_report(db, biz, report_date)
 
 

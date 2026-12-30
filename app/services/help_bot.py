@@ -175,7 +175,12 @@ def _words(biz: Business) -> dict[str, str]:
 
 
 def _norm_name(raw: Any) -> str:
-    return " ".join(str(raw or "").strip().lower().split())
+    # Audit3-C: duplicate pehchan ek hi sach — "Hair-Spa"/
+    # "Hair Spa"/"Massage."/zero-width wala naam ek hi hai
+    # (audit2_core.norm_service_name; app/web/PDF bhi wahi).
+    from app.services.audit2_core import norm_service_name
+
+    return norm_service_name(str(raw or ""))
 
 
 def _clean(raw: Any, limit: int) -> str:
@@ -677,7 +682,7 @@ def _biz_today(biz: Business) -> date:
 
 
 def _parse_date_hint(text: str, biz: Business) -> date | None:
-    lowered = _norm_name(_devanagari_normalize(text))
+    lowered = _devanagari_normalize(text).lower()  # _norm_name slash/hyphen kha jata hai, date toot ti hai
     today = _biz_today(biz)
     if re.search(r"\bparso\b|\bparson\b", lowered):
         return today + timedelta(days=2)
@@ -725,7 +730,7 @@ def _parse_date_range(text: str, biz: Business) -> list[date] | None:
     Range mile to saari datein; range na ho to None. Bahut lambi
     range (>31 din) par khaali list = clarify ka sanket.
     """
-    lowered = _norm_name(_devanagari_normalize(text))
+    lowered = _devanagari_normalize(text).lower()  # _norm_name slash/hyphen kha jata hai, date toot ti hai
     today = _biz_today(biz)
     has_kal = bool(re.search(r"\bkal\b|\btomorrow\b", lowered))
     has_parso = bool(re.search(r"\bparso\b|\bparson\b", lowered))
@@ -2735,6 +2740,103 @@ def _effective_hours(biz: Business,
     return {day: hours.get(day) for day in DAY_KEYS}
 
 
+def _impact_warn(lang: str, bookings: list[dict[str, Any]],
+                 subject_hi: str, subject_en: str,
+                 subject_dev: str) -> str:
+    """Booking phasne ki chetaavni — card par naam ke saath."""
+    from app.services.audit2_guards import booking_list_text
+
+    return _pick(
+        lang,
+        f"Chetaavni: {subject_hi} par {len(bookings)} aane "
+        f"wali booking phas jayegi: "
+        f"{booking_list_text(bookings)}. Haan bolne par change "
+        "lagega, booking waisi ki waisi rahegi — pehle unhe "
+        "cancel/reschedule karo.",
+        f"Warning: {subject_en} affects {len(bookings)} "
+        f"upcoming bookings: {booking_list_text(bookings)}. "
+        "Confirming applies the change; bookings stay as "
+        "they are — cancel or reschedule them first.",
+        f"चेतावनी: {subject_dev} पर {len(bookings)} आने वाली "
+        "बुकिंग फँस जाएगी। हाँ बोलने पर बदलाव लगेगा, बुकिंग "
+        "वैसी रहेगी।")
+
+
+def _staff_new_working(current_working: Any,
+                       member: dict[str, Any],
+                       biz_hours: Any) -> dict[str, Any]:
+    """Staff action ke baad ki asal working_hours (apply wala
+    hi sach, taaki card warning aur apply ek baat bole).
+
+    Timing di ho to _staff_working_hours; sirf break/weekly-off
+    diya ho to purani timing par wahi merge hoga — pehle break
+    card par dikhta tha par apply me chup-chaap gir jata tha.
+    """
+    member = {
+        "start": member.get("start"), "end": member.get("end"),
+        "break_start": member.get("break_start"),
+        "break_end": member.get("break_end"),
+        "weekly_off": member.get("weekly_off") or [],
+    }
+    if member["start"] and member["end"]:
+        from app.services.business_pdf import _staff_working_hours
+
+        return _staff_working_hours(
+            member, biz_hours or {}, current_working or {})
+    working = dict(current_working or {})
+    if not working:
+        working = {
+            day: (list((biz_hours or {})[day])
+                  if (biz_hours or {}).get(day) else None)
+            for day in DAY_KEYS
+        }
+    for day in member["weekly_off"]:
+        if day in DAY_KEYS:
+            working[day] = None
+    if member["break_start"] and member["break_end"]:
+        working["breaks"] = [[member["break_start"],
+                               member["break_end"]]]
+    return working
+
+
+async def _staff_impact_warnings(
+        db: AsyncSession, biz: Business, lang: str,
+        current: Staff, member: dict[str, Any],
+        new_working: dict[str, Any]) -> list[str]:
+    """Staff timing chhota/weekly-off/break se phasne wali
+    booking ki chetaavni (audit3-C chhed)."""
+    from app.services.audit2_guards import (
+        staff_break_impact_bookings, staff_break_window,
+        staff_hours_impact_bookings)
+
+    warnings: list[str] = []
+    _days, _bk = await staff_hours_impact_bookings(
+        db, biz.id, biz.timezone, int(current.id),
+        current.working_hours or {}, new_working)
+    if _bk:
+        warnings.append(_impact_warn(
+            lang, _bk,
+            f"{current.name} ki nayi timing/weekly-off",
+            f"{current.name}'s new timing/weekly off",
+            f"{current.name} की नई टाइमिंग"))
+    if member.get("break_start") and member.get("break_end"):
+        _bk = await staff_break_impact_bookings(
+            db, biz.id, biz.timezone, int(current.id),
+            member["break_start"], member["break_end"],
+            old_break=staff_break_window(current.working_hours))
+        if _bk:
+            warnings.append(_impact_warn(
+                lang, _bk,
+                f"{current.name} ke break "
+                f"({member['break_start']} – "
+                f"{member['break_end']})",
+                f"{current.name}'s break "
+                f"({member['break_start']} – "
+                f"{member['break_end']})",
+                f"{current.name} के ब्रेक"))
+    return warnings
+
+
 async def _onboarding_card(
     db: AsyncSession, biz: Business, draft: dict[str, Any],
     lang: str,
@@ -2905,6 +3007,53 @@ async def _onboarding_card(
             "closed.",
             f"ये दिन बंद हो जाएँगे: {names}। ड्राफ्ट में सिर्फ़ "
             "कुछ दिन की टाइमिंग है, बाकी दिन बंद माने जाएँगे।"))
+    # Audit3-C: band/chhoti timing, band din aur staff
+    # break/timing me phasne wali booking Haan se PEHLE card
+    # par — pehle ye warning sirf apply ke baad aati thi ya
+    # aati hi nahi thi.
+    if hours_given:
+        from app.services.audit2_guards import hours_impact_bookings
+
+        _days, _bk = await hours_impact_bookings(
+            db, biz.id, biz.timezone, biz.opening_hours, effective)
+        if _bk:
+            warnings.append(_impact_warn(
+                lang, _bk, "nayi dukaan timing",
+                "the new business timing", "नई दुकान टाइमिंग"))
+    if draft.get("closed_dates"):
+        from datetime import date as _date
+
+        from app.services.audit2_guards import bookings_on_date
+
+        _already_closed = set(_closed_dates(biz))
+        for item in draft["closed_dates"]:
+            if str(item.get("date")) in _already_closed:
+                continue
+            try:
+                _bk = await bookings_on_date(
+                    db, biz.id,
+                    _date.fromisoformat(str(item["date"])),
+                    biz.timezone)
+            except Exception:
+                _bk = []
+            if _bk:
+                warnings.append(_impact_warn(
+                    lang, _bk, f"band din {item['date']}",
+                    f"closed day {item['date']}",
+                    f"बंद दिन {item['date']}"))
+    if draft.get("staff"):
+        from app.services.business_pdf import _staff_working_hours
+
+        _staff_rows = {_norm_name(m.name): m
+                       for m in await _all_staff(db, biz.id)}
+        for member in draft["staff"]:
+            _current = _staff_rows.get(_norm_name(member["name"]))
+            if _current is None:
+                continue
+            _new_working = _staff_working_hours(
+                member, effective, _current.working_hours or {})
+            warnings.extend(await _staff_impact_warnings(
+                db, biz, lang, _current, member, _new_working))
 
     # Removed staff / purani holidays card par bhi — bina dekhe
     # Haan nahi hoga. Apply ka asal bartav jo bhi ho, owner ko
@@ -3245,6 +3394,13 @@ async def _describe_actions(
                           "Default timing will apply (business hours)",
                           "डिफ़ॉल्ट टाइमिंग लगेगी (दुकान की टाइमिंग)"))
             staff_side_rows(action, current)
+            if current is not None:
+                for _warn in await _staff_impact_warnings(
+                        db, biz, lang, current, action,
+                        _staff_new_working(
+                            current.working_hours, action,
+                            biz.opening_hours)):
+                    warn_row(_warn)
         elif kind == "staff_update":
             current = staff_by_name.get(_norm_name(action["name"]))
             old = _fmt_hours(
@@ -3262,6 +3418,13 @@ async def _describe_actions(
                     _pick(lang, "Chalu ho jayega",
                           "Will become active", "चालू हो जाएगा"))
             staff_side_rows(action, current)
+            if current is not None:
+                for _warn in await _staff_impact_warnings(
+                        db, biz, lang, current, action,
+                        _staff_new_working(
+                            current.working_hours, action,
+                            biz.opening_hours)):
+                    warn_row(_warn)
         elif kind in ("staff_deactivate", "staff_delete"):
             current = staff_by_name.get(_norm_name(action["name"]))
             old = (_pick(lang, "Chalu", "Active", "चालू")
@@ -3399,6 +3562,23 @@ async def _describe_actions(
             card["closed_days"] = [
                 row for row in card["hours"]
                 if row["becoming_closed"]]
+            # Audit3-C: band din ke saath timing chhota karne
+            # par bhi phasne wali booking card par pehle dikhe.
+            from app.services.audit2_guards import (
+                hours_impact_bookings)
+
+            _merged_hours = dict(biz.opening_hours or {})
+            for _day, _value in action["hours"].items():
+                _merged_hours[_day] = list(_value) if _value \
+                    else None
+            _days, _bk = await hours_impact_bookings(
+                db, biz.id, biz.timezone, biz.opening_hours,
+                _merged_hours)
+            if _bk:
+                warn_row(_impact_warn(
+                    lang, _bk, "nayi dukaan timing",
+                    "the new business timing",
+                    "नई दुकान टाइमिंग"))
             if all_staff:
                 add(_pick(lang, "Staff timing sync",
                           "Staff timing sync", "स्टाफ टाइमिंग सिंक"),
@@ -4068,28 +4248,12 @@ async def _apply_actions(
                 await db.flush()
                 staff_by_name[_norm_name(action["name"])] = current
             current.active = True
-            if action.get("start") and action.get("end"):
-                from app.services.business_pdf import (
-                    _staff_working_hours)
-
-                member = {
-                    "name": action["name"],
-                    "services": action.get("services") or [],
-                    "start": action["start"], "end": action["end"],
-                    "break_start": action.get("break_start"),
-                    "break_end": action.get("break_end"),
-                    "weekly_off": action.get("weekly_off") or [],
-                }
-                current.working_hours = _staff_working_hours(
-                    member, biz.opening_hours or {},
-                    current.working_hours or {})
-            elif not current.working_hours:
-                current.working_hours = {
-                    day: (list((biz.opening_hours or {})[day])
-                          if (biz.opening_hours or {}).get(day)
-                          else None)
-                    for day in DAY_KEYS
-                }
+            # Audit3-C: sirf break/weekly-off wala change bhi
+            # apply ho — pehle card par dikhta tha par timing
+            # na ho to apply me chup-chaap gir jata tha.
+            # _staff_new_working card warning wala hi sach hai.
+            current.working_hours = _staff_new_working(
+                current.working_hours, action, biz.opening_hours)
             if action.get("all_services"):
                 # Khaali mapping = saare kaam; purani mapping
                 # hatana bhi card par dikh chuka hai.

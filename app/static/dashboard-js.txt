@@ -643,6 +643,53 @@
     });
   }
 
+  /* Audit3-C: audience chip tap = turant auto-save (app jaisa).
+     Chip bade settings form ke andar hai aur Save button page me
+     bahut neeche tha — tap karke owner samajhta tha save ho gaya,
+     asal me kuch save nahi hota tha. Ab /dashboard/settings/field
+     par wahi DB write turant hota hai; fail ho to chip purani
+     value par wapas aur saaf error. Bina JS ke purana Save button
+     wala raasta waisa hi chalta hai. */
+  function initFieldAutosave() {
+    document.querySelectorAll('[data-autosave-field]').forEach(function (box) {
+      var field = box.getAttribute('data-autosave-field');
+      var radios = Array.prototype.slice.call(
+        box.querySelectorAll('input[type="radio"]'));
+      var status = box.querySelector('[data-autosave-status]');
+      var checked = radios.filter(function (r) { return r.checked; })[0];
+      var savedValue = checked ? checked.value : '';
+      radios.forEach(function (radio) {
+        radio.addEventListener('change', function () {
+          if (!radio.checked || radio.value === savedValue) return;
+          var value = radio.value;
+          radios.forEach(function (r) { r.disabled = true; });
+          if (status) status.textContent = txt('saving', 'Save ho raha hai…');
+          fetch('/dashboard/settings/field', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ field: field, value: value }),
+          }).then(function (resp) {
+            return resp.json().catch(function () { return {}; }).then(function (data) {
+              if (!resp.ok || !data.ok) {
+                throw new Error(data.message || txt('save-fail', 'Save nahi hua — dobara try karo'));
+              }
+              savedValue = value;
+              if (status) status.textContent = txt('saved', 'Save ho gaya');
+              showToast(txt('saved', 'Save ho gaya'), true);
+            });
+          }).catch(function (err) {
+            radios.forEach(function (r) { r.checked = r.value === savedValue; });
+            if (status) status.textContent = err.message;
+            showToast(err.message, true);
+          }).then(function () {
+            radios.forEach(function (r) { r.disabled = false; });
+          });
+        });
+      });
+    });
+  }
+
   /* Q60: settings section dirty dots + save-bar note. */
   function initDirtyDots() {
     var form = document.getElementById('settings-form');
@@ -650,6 +697,9 @@
     var note = document.querySelector('[data-save-note]');
     var noteDefault = note ? note.textContent : '';
     function markDirty(target) {
+      /* Auto-save wala field (audience chip) save ho chuka hai —
+         use unsaved mat dikhao. */
+      if (target.closest && target.closest('[data-autosave-field]')) return;
       var sec = target.closest('[id^="sec-"], #wa-connect, #staff');
       if (sec && sec.id) {
         var dot = document.querySelector('[data-dirty-for="' + sec.id + '"]');
@@ -916,8 +966,14 @@
       if (seen.indexOf(form) !== -1) return;
       seen.push(form);
       var dirty = false;
-      form.addEventListener('input', function () { dirty = true; });
-      form.addEventListener('change', function () { dirty = true; });
+      function mark(ev) {
+        /* Auto-save field (audience) turant save hota hai —
+           page chhodne ki warning us par nahi lagegi. */
+        if (ev.target.closest && ev.target.closest('[data-autosave-field]')) return;
+        dirty = true;
+      }
+      form.addEventListener('input', mark);
+      form.addEventListener('change', mark);
       form.addEventListener('submit', function () { dirty = false; });
       window.addEventListener('beforeunload', function (ev) {
         if (dirty) { ev.preventDefault(); ev.returnValue = ''; }
@@ -1090,6 +1146,7 @@
     initApprovalCountdown();
     initSendingForms();
     initAutosave();
+    initFieldAutosave();
     initDirtyDots();
     initValidate();
     initAuditGuards();
@@ -2040,4 +2097,14 @@
     vv.addEventListener('resize', fixGap);
     vv.addEventListener('scroll', fixGap);
     fixGap();
+  })();
+
+  /* Audit-3 CSP: inline onclick band hai (script-src-attr
+     'none') — Google button ka disable yahan se hota hai. */
+  (function () {
+    document.querySelectorAll('[data-disable-on-click]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        setTimeout(function () { b.disabled = true; }, 0);
+      });
+    });
   })();

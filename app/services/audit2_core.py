@@ -9,16 +9,54 @@ caller hi laata hai — yahan koi invent nahi hota.
 import calendar
 import re
 
+# Audit-3 B bhasha normalize: Devanagari digits/shabd, curly
+# apostrophe ("don’t") ek hi roop me, taaki neeche ke saare
+# pattern Hinglish/English/Devanagari teeno par chalein.
+_DEV_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+_DEV_WORDS = {
+    "कर दो": "kar do", "कर दीजिए": "kar dijiye",
+    "मेरी": "meri", "मेरा": "mera", "मुझे": "mujhe",
+    "बुकिंग": "booking", "अपॉइंटमेंट": "appointment",
+    "बुक": "book", "कैंसल": "cancel", "रद्द": "radd",
+    "नहीं": "nahi", "नही": "nahi", "मत": "mat", "ना": "na",
+    "करना": "karna", "करनी": "karni", "करने": "karne",
+    "करो": "karo", "कर": "kar", "चाहिए": "chahiye",
+    "करवानी": "karwani", "करवाना": "karwana",
+    "करानी": "karani", "कराना": "karana",
+    "बजे": "baje", "कल": "kal", "आज": "aaj", "परसों": "parso",
+    "परसो": "parso", "मालिश": "malish", "मेहंदी": "mehndi",
+    "वैक्सिंग": "waxing", "थ्रेडिंग": "threading",
+    "फेशियल": "facial", "हेयरकट": "haircut", "दाढ़ी": "beard",
+    "समय": "samay", "कब": "kab", "खुलता": "khulta",
+    "खुलती": "khulti", "खुलते": "khulte", "खुला": "khula",
+    "खुले": "khule", "बंद": "band", "पता": "pata",
+    "क्या": "kya", "है": "hai", "कहाँ": "kahan", "कहां": "kahan",
+    "किधर": "kidhar", "दूसरी": "dusri", "दूसरा": "dusra",
+    "नयी": "nayi", "नई": "nayi", "नया": "naya",
+    "बदल": "badal", "बदलो": "badlo",
+}
+
+
+def _norm_bhasha(text: str) -> str:
+    out = (text or "").translate(_DEV_DIGITS)
+    out = out.replace("’", "'").replace("‘", "'")
+    out = out.replace("​", "").replace("‌", "").replace("‍", "")
+    for dev, hin in sorted(_DEV_WORDS.items(), key=lambda kv: -len(kv[0])):
+        out = out.replace(dev, hin)
+    return " ".join(out.lower().split())
+
+
 # ---------------------------------------------------------------- negation
 # "cancel nahi karni" / "book mat karna" ulta na samjha jaye.
 # Negation action se chipka hona chahiye: "kal nahi, parso book
 # kar do" aur "4 baje nahi, 5 baje" revision hain, mana nahi.
 _ACTION_WORDS = {
-    "cancel": r"(?:cancel|radd|रद्द|कैंसल)",
+    "cancel": r"(?:cancel|radd)",
     "book": r"(?:book|booking|appointment)",
     "reschedule": r"(?:reschedule|shift|badal|badlo)",
 }
 _KAR = r"(?:karna|karni|karne|karo|kar|kardo|karna\s+hai|karni\s+hai|chahiye)"
+_NEG = r"(?:nahi|nahin|mat|na)"
 
 
 def negated_actions(text: str) -> set[str]:
@@ -28,25 +66,36 @@ def negated_actions(text: str) -> set[str]:
     Mixed line ("cancel nahi, reschedule kar do") me sirf mana
     wala action aata hai — dusra positive action caller chalata hai.
     """
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     out: set[str] = set()
     if not low:
         return out
     for name, act in _ACTION_WORDS.items():
-        # ACTION + nahi/mat + kar-family/chahiye
-        if re.search(rf"\b{act}\s+(?:nahi|mat|na)\s+{_KAR}\b", low):
+        # ACTION + nahi/nahin/mat + kar-family/chahiye
+        # ("cancel nahin karni", "कैंसल नहीं करना", "बुक मत करो")
+        if re.search(rf"\b{act}\s+{_NEG}\s+{_KAR}\b", low):
+            out.add(name)
+            continue
+        # ACTION + karna/karni + nahi (+hai): "cancel karna nahi hai"
+        if re.search(
+            rf"\b{act}\s+(?:karna|karni|karne)\s+(?:nahi|nahin)\b", low
+        ):
             out.add(name)
             continue
         # ACTION + nahi/mat + comma/aakhir ("cancel nahi, reschedule...")
-        if re.search(rf"\b{act}\s+(?:nahi|mat)\s*(?:,|$)", low):
+        if re.search(rf"\b{act}\s+(?:nahi|nahin|mat)\s*(?:,|$)", low):
             out.add(name)
             continue
         # nahi/mat + ACTION + kar-family — comma beech me ho to
         # revision hai ("nahi, book kar do"), mana nahi.
-        if re.search(rf"\b(?:nahi|mat)\s+{act}\s+{_KAR}\b", low):
+        if re.search(rf"\b(?:nahi|nahin|mat)\s+{act}\s+{_KAR}\b", low):
             out.add(name)
             continue
-        # English: "don't cancel" / "do not book"
+        # mat karo/karna + ACTION: "mat karo cancel"
+        if re.search(rf"\bmat\s+(?:karo|karna|karni|kar)\s+{act}\b", low):
+            out.add(name)
+            continue
+        # English: "don't cancel" (curly ’ bhi) / "do not book"
         if re.search(rf"\b(?:don't|dont|do\s+not|never)\s+{act}\b", low):
             out.add(name)
     return out
@@ -87,36 +136,64 @@ def has_positive_action(text: str, negated: set[str]) -> bool:
     "cancel mat karo par time badal do" aur "cancel nahi, 4 baje
     kar do" me reschedule positive hai — sirf cancel mana hai.
     """
-    low = " ".join((text or "").lower().split())
-    # Reschedule mana na ho aur saaf badlaav maang ho to positive.
-    # Samay+kar-do wala roop sirf tab, jab mana sirf cancel ka ho
-    # ("book mat karna, 4 baje kar do" ulta hai, positive nahi).
-    if "reschedule" not in negated and _positive_reschedule_signal(low):
-        if re.search(
-            r"\b(?:reschedule|shift|badal|badlo|badalna|change|move)\b",
-            low,
-        ) or not (negated - {"cancel"}):
-            return True
-    for name, act in _ACTION_WORDS.items():
-        if name in negated:
-            continue
-        if re.search(rf"\b{act}\b[^.,]{{0,20}}\b{_KAR}\b", low):
-            return True
-        if name == "book" and re.search(
-            r"\b(?:karwana|karani|chahiye|want|need)\b", low
-        ) and not re.search(r"\b(?:nahi|mat)\s+(?:karwana|chahiye)\b", low):
-            # Service maang ("haircut karwana hai") bhi positive hai.
-            if "book" not in negated:
+    low = _norm_bhasha(text)
+    # Audit-3 B mixed wahi-action: mana ek clause ka, positive
+    # dusre clause ka ho sakta hai — "haircut book mat karna,
+    # beard book kar do" / "ye booking cancel nahi karni, dusri
+    # booking cancel kar do". Isliye positive har clause me usi
+    # clause ke negation se jaancha jata hai, poore message ke
+    # negated set se nahi.
+    clauses = [
+        c.strip()
+        for c in re.split(r"[,;]|\bpar\b|\blekin\b|\baur\b", low)
+        if c.strip()
+    ] or [low]
+    for clause in clauses:
+        clause_neg = negated_actions(clause)
+        # Reschedule signal: saaf badal/shift shabd ho to clause
+        # ka negation hi gate hai; samay+kar-do wala roop sirf
+        # tab, jab kul mana sirf cancel ka ho ("book mat karna,
+        # 4 baje kar do" ulta hai, positive nahi).
+        if "reschedule" not in clause_neg and _positive_reschedule_signal(
+            clause
+        ):
+            if re.search(
+                r"\b(?:reschedule|shift|badal|badlo|badalna|change|move)\b",
+                clause,
+            ) or not (negated - {"cancel"}):
+                return True
+        for name, act in _ACTION_WORDS.items():
+            if name in clause_neg:
+                continue
+            # Beech me nahi/mat/cancel ho to wo kar-family us
+            # action ka positive nahi hai ("booking cancel nahi
+            # karni" me booking+karni positive book nahi hai).
+            if re.search(
+                rf"\b{act}\b"
+                rf"(?:(?!\b(?:nahi|nahin|mat|cancel|radd)\b)[^.,]){{0,20}}"
+                rf"\b{_KAR}\b",
+                clause,
+            ):
+                return True
+            if name == "book" and re.search(
+                r"\b(?:karwana|karwani|karani|chahiye|want|need)\b", clause
+            ) and not re.search(
+                r"\b(?:nahi|nahin|mat)\s+(?:karwana|karwani|chahiye)\b",
+                clause,
+            ):
+                # Service maang ("haircut karwana hai") bhi positive hai.
                 return True
     return False
 
 
 # ------------------------------------------------------- implicit reschedule
 _TIME_SIGNAL = re.compile(
-    r"\b\d{1,2}\s*(?:baje|bje|bajey|am|pm)\b"
+    r"\b\d{1,2}\s*(?:baje|baaje|bajey|bajay|bajaye|bje|bjae|am|pm)\b"
     r"|\b\d{1,2}:\d{0,2}\b"
+    r"|\b\d{1,2}\s*o'?clock\b"
     r"|\b(?:saade|saadhe|sava|sawa|paune|poune|dedh|dhai)\b"
-    r"|\b(?:ek|do|teen|chaar|char|paanch|panch|chhe|saat|aath|nau|das|gyarah|barah)\s*baje\b"
+    r"|\b(?:ek|do|teen|chaar|char|paanch|panch|chhe|saat|aath|nau|das|gyarah|barah)"
+    r"\s*(?:baje|bajay|bjae|bje)\b"
 )
 _DATE_SIGNAL = re.compile(
     r"\b(?:kal|parso|aaj|tomorrow|today|tareekh|tarikh)\b"
@@ -134,7 +211,7 @@ def is_implicit_reschedule_request(text: str) -> bool:
     caller tay karta hai (booking na ho to purana bartav).
     Nayi booking, cancel, price sawal aur negation isme nahi aate.
     """
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     if not low:
         return False
     _neg = negated_actions(low)
@@ -160,8 +237,13 @@ def is_implicit_reschedule_request(text: str) -> bool:
         return False
     if re.search(r"\b(?:nayi|naya|new|dusri|dusra)\s+(?:booking|appointment)\b", low):
         return False
-    if any(w in low for w in ("cancel", "radd", "price", "kitna", "kitne")):
+    if any(w in low for w in ("cancel", "radd")):
         return False
+    # Audit-3 B do-kaam: "meri booking 4 baje kar do aur haircut
+    # price batao" — price sawal saath ho tab bhi reschedule
+    # maang sach hai (price jawab nodes prefix me dega). Sirf
+    # price sawal ("booking price kitna hai") me samay+kar-do
+    # hai hi nahi, wo neeche ke pattern se khud bahar hai.
     if not re.search(r"\b(?:booking|appointment)\b", low):
         return False
     if not (_TIME_SIGNAL.search(low) or _DATE_SIGNAL.search(low)):
@@ -204,9 +286,24 @@ def invalid_date_phrase(text: str, *, year: int | None = None) -> str | None:
     is saal ya agle saal (parser ke dono candidate) me padti ho
     to galat nahi maani jayegi.
     """
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     if not low:
         return None
+    # Audit-3 B sudhaar: "31 february nahi, 28 february" me dusri
+    # date hi sach hai — tail me date ho to sirf tail jaancho.
+    _rev = re.split(
+        r"\bnahi+n?\b(?!\s+to\b)|\bgalat\s+(?:bola|bol\s+diya)\b|\bsorry\b",
+        low,
+    )
+    if len(_rev) > 1:
+        _tail = _rev[-1].strip(" ,;")
+        if re.search(
+            r"\b\d{1,2}(?:st|nd|rd|th)?\s*(?:"
+            + "|".join(sorted(_MONTHS, key=len, reverse=True))
+            + r")\b|\b\d{1,2}[/\-]\d{1,2}\b",
+            _tail,
+        ):
+            low = _tail
     month_alt = "|".join(sorted(_MONTHS, key=len, reverse=True))
     # Explicit saal bola ho to wahi saal sach hai: "29 February
     # 2027" galat hai chahe agla saal leap ho, aur "29 February
@@ -246,8 +343,10 @@ def invalid_date_phrase(text: str, *, year: int | None = None) -> str | None:
             return f"{day} {_MONTH_NAMES[mon]}"
         return None
     m = re.search(
-        rf"\b(\d{{1,2}})\s*({month_alt})\b", low
-    ) or re.search(rf"\b({month_alt})\s+(\d{{1,2}})\b", low)
+        rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s*({month_alt})\b", low
+    ) or re.search(
+        rf"\b({month_alt})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", low
+    )
     if m:
         if m.group(1).isdigit():
             day, mon_name = int(m.group(1)), m.group(2)
@@ -276,19 +375,22 @@ def invalid_date_phrase(text: str, *, year: int | None = None) -> str | None:
 
 # ------------------------------------------------- galat samay sudhaar
 _TIME_TOKEN = re.compile(
-    r"\b(?:saade|saadhe|sava|sawa|paune|poune|pauna)?\s*"
-    r"(\d{1,2})(?::(\d{2}))?\s*(?:baje|bje|bajey|bjae|am|pm)\b"
+    r"\b(?:saade|saadhe|sava|sawa|paune|poune|pauna)\s+"
+    r"(\d{1,2})(?::(\d{2}))?\s*(?:baje|bje|bajey|bajay|bjae|am|pm)?\b"
+    r"|\b(\d{1,2})(?::(\d{2}))?\s*(?:baje|bje|bajey|bajay|bjae|am|pm)\b"
     r"|\b(\d{1,2}):(\d{2})\b",
     re.IGNORECASE,
 )
 
 
 def _time_token_valid(m: re.Match) -> bool:
-    if m.group(3) is not None:
-        hour, minute = int(m.group(3)), int(m.group(4))
+    if m.group(5) is not None:
+        hour, minute = int(m.group(5)), int(m.group(6))
         return 0 <= hour <= 23 and minute <= 59
-    hour = int(m.group(1))
-    minute = int(m.group(2)) if m.group(2) else 0
+    raw_hour = m.group(1) or m.group(3)
+    raw_minute = m.group(2) or m.group(4)
+    hour = int(raw_hour)
+    minute = int(raw_minute) if raw_minute else 0
     return 1 <= hour <= 12 and minute <= 59
 
 
@@ -302,13 +404,17 @@ def corrected_invalid_time_text(text: str) -> str | None:
     error waisa hi chalega, purana sahi samay chupchaap booking
     nahi banega.
     """
-    raw = text or ""
+    # Devanagari digit/baje/nahi bhi wahi sudhaar hai
+    # ("२५ बजे नहीं, ४ बजे"); saaf kiya text Hinglish roop me
+    # laut-ta hai, parser dono roop samajhta hai.
+    raw = _norm_bhasha(text)
     tokens = list(_TIME_TOKEN.finditer(raw))
     for i, tok in enumerate(tokens):
         if _time_token_valid(tok):
             continue
         neg = re.match(
-            r"\s*(?:mat|nahi|na)\b"
+            r"\s*(?:mat|nahi|nahin|na|galat\s+(?:bola|bol\s+diya|bol\s+di)"
+            r"|sorry|mera\s+matlab)\b"
             r"(?:\s+(?:karna|karo|karni|karne|chahiye|kar\s+do|kardo|kar))?"
             r"\s*[,;]?\s*",
             raw[tok.end():],
@@ -331,24 +437,29 @@ def corrected_invalid_time_text(text: str) -> str | None:
 
 # ------------------------------------------------------ timing / address
 def is_timing_question(text: str) -> bool:
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     return any(
         p in low
         for p in (
             "kab tak khule", "kab tak khula", "kab khulta", "kab khulti",
-            "kab band", "kitne baje khulta", "kitne baje band",
+            "kab khulte", "kab band", "kitne baje khulta",
+            "kitne baje khulte", "kitne baje khul", "kitne baje band",
             "timing", "timings", "opening hours", "open hours",
-            "khule ho", "khula hai kya", "khula rehta", "open hai kya",
-            "open rehta", "what time do you open", "when do you close",
+            "khule ho", "khulte ho", "khula hai", "khula rehta",
+            "open hai kya", "open rehta", "are you open",
+            "open today", "your hours", "hours kya",
+            "kab se kab tak", "samay kya", "time kya hai khul",
+            "what time do you open", "when do you close",
             "when do you open", "opening time", "closing time",
             "khulne ka time", "band hone ka time", "khulne ka samay",
-            "band hone ka samay",
+            "band hone ka samay", "band kab", "close kab",
+            "shop kab", "salon kab khul",
         )
     )
 
 
 def is_address_question(text: str) -> bool:
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     return any(
         p in low
         for p in (
@@ -356,13 +467,18 @@ def is_address_question(text: str) -> bool:
             "address bata", "address aur", "aur address", "pata kya",
             "pata bata", "location kya",
             "location bata", "where are you", "your address",
+            "location bhejo", "location bhej", "address bhejo",
+            "pata bhejo", "map bhejo", "location share",
+            "kahan aana", "aana kahan", "kidhar padega",
+            "kahan padega", "where is your", "where is the salon",
+            "salon kahan", "shop kahan", "dukaan kahan",
         )
     )
 
 
 def is_price_question(text: str) -> bool:
     """Price sawal hai kya ("massage price kitna hai")."""
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     return any(
         w in low
         for w in (
@@ -462,16 +578,33 @@ _SALON_SERVICE_WORDS = (
     "cleanup", "bleach", "detan", "keratin", "facial", "haircut",
     "beard", "shave", "trim", "spa", "colour", "color",
 )
+# Audit-3 B: aam typo/Hinglish roop bhi wahi service hai —
+# "malish/masage/मालिश karwana hai" chupchaap girna nahi chahiye.
+_SERVICE_ALIASES = {
+    "malish": "massage", "masage": "massage", "massag": "massage",
+    "masaj": "massage", "menicure": "manicure",
+    "pedicuree": "pedicure", "wax": "waxing",
+    "thread": "threading", "mehandi": "mehndi",
+    "facail": "facial", "feshial": "facial",
+    "haircutt": "haircut", "balayaj": "balayage",
+    "smoothning": "smoothening", "rebond": "rebonding",
+    "clean-up": "cleanup", "clean up": "cleanup",
+}
 
 
 def unknown_salon_service(
     text: str, live_service_names: list[str]
 ) -> str | None:
     """Bola gaya salon service jo live list me nahi hai, warna None."""
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     live_tokens: set[str] = set()
     for name in live_service_names or []:
         live_tokens.update(re.findall(r"[a-z]+", (name or "").lower()))
+    for alias, canonical in _SERVICE_ALIASES.items():
+        if re.search(rf"\b{re.escape(alias)}\b", low) and (
+            canonical not in live_tokens and alias not in live_tokens
+        ):
+            return canonical.title()
     for word in _SALON_SERVICE_WORDS:
         if re.search(rf"\b{word}\b", low) and word not in live_tokens:
             return word.title()
@@ -479,11 +612,12 @@ def unknown_salon_service(
 
 
 def is_booking_request_text(text: str) -> bool:
-    low = " ".join((text or "").lower().split())
+    low = _norm_bhasha(text)
     return bool(
         re.search(
-            r"\b(?:book|booking|appointment|karwana|karani|chahiye"
-            r"|kar\s+do|kardo|want|need)\b",
+            r"\b(?:book|booking|appointment|karwana|karwani|karvani"
+            r"|karani|chahiye|kar\s+do|kardo|want|need|schedule"
+            r"|can\s+i\s+get|katwana|banwana)\b",
             low,
         )
     )
@@ -511,7 +645,30 @@ MAX_SANE_PRICE_INR = _Dec("100000")
 
 
 def norm_service_name(name: str) -> str:
-    return " ".join((name or "").strip().lower().split())
+    """Duplicate pehchan ka ek hi sach (audit3 B+C merge).
+
+    "Hair-Spa" = "Hair Spa" = "hair  spa", "Massage." = "Massage",
+    zero-width wala naam bhi wahi, aur "HairSpa" (camel, B wala
+    roop) bhi "Hair Spa" hi hai. NFKC + casefold, format/
+    zero-width character (category Cf) gayab, punctuation/symbol
+    ki jagah space. Akshar/ank aur combining mark (Devanagari
+    matra) bache rehte hain, isliye Hindi naam khaali nahi hota.
+    DB index (audit3c) camel wala roop nahi pakadta — app guard
+    yahi pehla sach hai, index race par backstop hai.
+    """
+    import unicodedata
+
+    text = unicodedata.normalize("NFKC", str(name or ""))
+    text = "".join(
+        ch for ch in text if unicodedata.category(ch) != "Cf")
+    # Camel split casefold se pehle (B): HairSpa -> Hair Spa.
+    text = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", text)
+    text = "".join(
+        ch if (ch.isalnum()
+               or unicodedata.category(ch).startswith("M"))
+        else " "
+        for ch in text.casefold())
+    return " ".join(text.split())
 
 
 def sane_service_warning(name, price, duration_min):
@@ -520,11 +677,19 @@ def sane_service_warning(name, price, duration_min):
         p = _Dec(str(price)) if price is not None else None
     except Exception:
         p = None
-    if p is not None and p > MAX_SANE_PRICE_INR:
+    if p is not None and p < 0:
+        bits.append(f"price \u20b9{p:,.0f} negative hai")
+    elif p is not None and p > MAX_SANE_PRICE_INR:
         bits.append(f"price \u20b9{p:,.0f} bahut zyada hai")
-    if duration_min is not None and int(duration_min) > MAX_SANE_DURATION_MIN:
-        bits.append(f"duration {int(duration_min)} minute "
-                    f"({int(duration_min) // 60} ghante) bahut lamba hai")
+    try:
+        dur = int(duration_min) if duration_min is not None else None
+    except (TypeError, ValueError):
+        dur = None
+    if dur is not None and dur <= 0:
+        bits.append(f"duration {dur} minute sahi nahi hai")
+    elif dur is not None and dur > MAX_SANE_DURATION_MIN:
+        bits.append(f"duration {dur} minute "
+                    f"({dur // 60} ghante) bahut lamba hai")
     if not bits:
         return None
     return (f"Chetaavni: '{name}' ka " + " aur ".join(bits) +

@@ -25,6 +25,7 @@ import {
 } from '../components/DataUi';
 import { FxButton } from '../components/FxButton';
 import { useI18n } from '../i18n';
+import { dedupeById } from '../listHelpers';
 import { colors, fonts, radius } from '../theme';
 
 export function LeadsScreen() {
@@ -37,8 +38,8 @@ export function LeadsScreen() {
       last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
   });
   const pages = q.data?.pages ?? [];
-  const items = pages.flatMap((pg) => pg.items ?? []);
-  const orders = pages[0]?.orders ?? [];
+  const items = dedupeById(pages.flatMap((pg) => pg.items ?? []));
+  const orders = dedupeById(pages[0]?.orders ?? []);
   const total = pages[0]?.total ?? items.length;
   const hotCount = pages[0]?.hot_count;
 
@@ -65,7 +66,7 @@ export function LeadsScreen() {
                 t('leads.wa_prefill', { interest: lead.interest }),
               );
               return (
-                <FxSlide key={lead.id} index={i}>
+                <FxSlide key={`lead-${lead.id}`} index={i}>
                   <View style={[styles.row, i < items.length - 1 && styles.rowBorder]}>
                     <Ini name={lead.customer_name} />
                     <View style={styles.who}>
@@ -120,7 +121,7 @@ export function LeadsScreen() {
           <View style={styles.rows}>
             {orders.map((o, i) => (
               <View
-                key={o.id}
+                key={`order-${o.id}`}
                 style={[styles.row, i < orders.length - 1 && styles.rowBorder]}
               >
                 <Ini name={o.customer_name} />

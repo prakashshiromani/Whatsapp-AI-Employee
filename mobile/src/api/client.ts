@@ -5,7 +5,12 @@
 // (Step 2 me session state se judega; yahan sirf error phenka jata hai).
 import * as SecureStore from 'expo-secure-store';
 
-import { MOBILE_API } from '../config';
+import { API_BASE_URL, MOBILE_API } from '../config';
+import {
+  enqueueWrite,
+  flushQueue,
+  type QueuedWrite,
+} from '../offlineQueue';
 
 export type ApiErrorCode =
   | 'invalid_credentials'
@@ -19,6 +24,7 @@ export type ApiErrorCode =
   | 'username_taken'
   | 'server_error'
   | 'network_error'
+  | 'offline_queued'
   | 'timeout'
   | 'unauthorized'
   | 'conflict'
@@ -35,7 +41,9 @@ export type ApiErrorCode =
   | 'duplicate_service'
   | 'closed_day_has_bookings'
   | 'staff_has_bookings'
-  | 'weekday_has_bookings';
+  | 'break_has_bookings'
+  | 'weekday_has_bookings'
+  | 'google_setup_pending';
 
 export class ApiError extends Error {
   code: ApiErrorCode;
@@ -301,29 +309,163 @@ export async function apiRequest<T>(
   init: {
     method?: string; body?: unknown;
     headers?: Record<string, string>; signal?: AbortSignal;
+    // Queue se dobara bhejte waqt phir queue nahi hoga.
+    _fromQueue?: boolean;
+    _idempotencyKey?: string;
   } = {},
 ): Promise<T> {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const isWrite = ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method);
+  // Audit3-D offline queue: write par idempotency key pehle se
+  // banti hai — net fail par wahi key queue me save hogi, server
+  // (main.py middleware) dobara bhejne par wahi jawab dega,
+  // kaam do baar nahi hoga. Auth/help-bot raaste queue nahi
+  // honge (unka apna niyam hai, server idempotency wahan nahi).
+  const queueable =
+    isWrite &&
+    !init._fromQueue &&
+    !path.includes('/auth/') &&
+    !path.includes('help-bot') &&
+    // Password wala kaam queue me kabhi nahi (AsyncStorage me
+    // password plain nahi rakhenge) — net fail par saaf error.
+    !path.includes('password') &&
+    !path.includes('team-logins');
+  const idempotencyKey =
+    init._idempotencyKey ??
+    (isWrite
+      ? `mw-${Date.now().toString(36)}-${Math.random()
+          .toString(36)
+          .slice(2, 12)}`
+      : undefined);
+  const headers = {
+    ...(init.headers ?? {}),
+    ...(idempotencyKey && isWrite
+      ? { 'Idempotency-Key': idempotencyKey }
+      : {}),
+  };
   const token = await getAccess();
   try {
-    return (await rawRequest(path, { ...init, token })) as T;
+    return (await rawRequest(path, { ...init, headers, token })) as T;
   } catch (e) {
     if (e instanceof ApiError && e.code === 'token_expired') {
       try {
         const pair = await refreshTokens();
-        return (await rawRequest(path, { ...init, token: pair.access_token })) as T;
+        return (await rawRequest(path, {
+          ...init, headers, token: pair.access_token,
+        })) as T;
       } catch (e2) {
         if (e2 instanceof ApiError && e2.code === 'token_invalid') {
           authLostHandler?.();
         }
-        throw e2;
+        throw await maybeQueue(e2);
       }
     }
     if (e instanceof ApiError && e.code === 'token_invalid') {
       await clearTokens();
       authLostHandler?.();
     }
-    throw e;
+    throw await maybeQueue(e);
   }
+
+  async function maybeQueue(e: unknown): Promise<unknown> {
+    if (
+      queueable &&
+      e instanceof ApiError &&
+      (e.code === 'network_error' || e.code === 'timeout')
+    ) {
+      try {
+        await enqueueWrite({
+          method: method as QueuedWrite['method'],
+          path,
+          body: init.body,
+          idempotencyKey,
+          label: path,
+        });
+        return new ApiError(
+          'offline_queued',
+          'Net band hai — kaam save ho gaya, net aate hi bhej denge',
+          0,
+        );
+      } catch {
+        return e; // queue bhar gayi — asal net error hi dikhe
+      }
+    }
+    return e;
+  }
+}
+
+/** Net wapas aane par ruka kaam bhejo (App.tsx bulata hai). */
+export async function flushOfflineQueue(): Promise<{
+  sent: number; dead: number; remaining: number;
+}> {
+  return flushQueue(async (item) => {
+    await apiRequest(item.path, {
+      method: item.method,
+      body: item.body,
+      _fromQueue: true,
+      _idempotencyKey: item.idempotencyKey,
+    });
+  });
+}
+
+// --- Audit3-D password reset / recovery email / sessions ---
+// Ye endpoint /auth par hain (mobile API ke bahar), isliye
+// API_BASE_URL se seedha fetch. Jawab generic hai — account hai
+// ya nahi, bahar se pata nahi chalega.
+export async function forgotPassword(
+  identifier: string,
+): Promise<void> {
+  const res = await fetch(`${API_BASE_URL}/auth/forgot-password`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ identifier }),
+  });
+  if (!res.ok && res.status !== 429) {
+    throw new ApiError('server_error', 'Request failed', res.status);
+  }
+}
+
+export async function setRecoveryEmail(email: string): Promise<{
+  email_ready?: boolean; message?: string;
+}> {
+  const token = await getAccess();
+  const res = await fetch(`${API_BASE_URL}/auth/recovery-email`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({ email }),
+  });
+  const body = (await res.json().catch(() => ({}))) as Record<
+    string, unknown
+  >;
+  if (!res.ok) {
+    const detail = body.detail as { message?: string } | string;
+    throw new ApiError(
+      'validation_error',
+      typeof detail === 'object' && detail?.message
+        ? detail.message
+        : 'Email save nahi hua',
+      res.status,
+    );
+  }
+  return body as { email_ready?: boolean; message?: string };
+}
+
+export async function fetchSessions(): Promise<{
+  conflict_warning?: boolean; message?: string;
+  sessions?: unknown[];
+}> {
+  const token = await getAccess();
+  const res = await fetch(`${API_BASE_URL}/auth/sessions`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!res.ok) return {};
+  return (await res.json().catch(() => ({}))) as {
+    conflict_warning?: boolean; message?: string;
+    sessions?: unknown[];
+  };
 }
 
 // Multipart upload (Documents PDF, Settings logo, ek-PDF onboarding)
@@ -665,6 +807,7 @@ export interface HelpBotChange {
 
 export interface HelpBotDraft {
   id: number | string;
+  chat_id?: number | null;
   title: string;
   changes: HelpBotChange[];
   status?: string;
@@ -680,17 +823,69 @@ export interface HelpBotDraft {
 
 export interface HelpBotReply {
   reply: string;
-  kind: 'answer' | 'draft' | 'clarify' | 'unsupported' | 'rejected';
+  kind: 'answer' | 'draft' | 'clarify' | 'unsupported' | 'rejected'
+    | 'confirmed' | 'undone' | 'message' | 'qa' | 'photo' | 'pdf'
+    | 'voice';
   draft: HelpBotDraft | null;
   transcript?: string;
   warnings?: string[];
   change_id?: number | string;
+  draft_id?: number | string;
   can_undo?: boolean;
+  // Chat history: har jawab apni chat_id ke saath aata hai —
+  // agli baat usi chat me jayegi, app band karke kholo to
+  // purani baat server se wapas milegi.
+  chat_id?: number;
+  chat_title?: string;
 }
 
 export interface HelpBotCallOpts {
   idempotencyKey?: string;
   signal?: AbortSignal;
+  chatId?: number | null;
+}
+
+export interface HelpBotChat {
+  id: number;
+  title: string;
+  language?: string;
+  message_count: number;
+  preview?: string;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface HelpBotHistoryMessage {
+  id: number;
+  role: 'owner' | 'bot';
+  kind: string;
+  text: string;
+  payload?: Partial<HelpBotReply> & {
+    draft_status?: string;
+    change_status?: string;
+    source_text?: string;
+  };
+  draft?: HelpBotDraft | null;
+  draft_id?: number | null;
+  draft_status?: string | null;
+  change_id?: number | null;
+  change_status?: string | null;
+  can_undo?: boolean | null;
+  warnings?: string[];
+  source_text?: string;
+  created_at?: string | null;
+}
+
+export interface HelpBotStateData {
+  pending_draft: HelpBotDraft | null;
+  last_change: {
+    id: number | string; title?: string; can_undo?: boolean;
+    changes?: HelpBotChange[]; chat_id?: number | null;
+  } | null;
+  chats?: HelpBotChat[];
+  active_chat_id?: number | null;
+  messages?: HelpBotHistoryMessage[];
+  chat?: HelpBotChat;
 }
 
 const hbHeaders = (opts?: HelpBotCallOpts): Record<string, string> =>
@@ -798,8 +993,17 @@ export const api = {
     }),
   // Step 4 Connect WhatsApp — mobile router ka asal endpoint
   // (web settings wala hi niyam, sirf Number ID jata hai).
+  // Audit-3: jawab me wa_claim_code aata hai — app use owner ko
+  // dikhayegi, bina code claim approve nahi hoga.
   whatsappConnect: (waPhoneNumberId: string) =>
-    apiRequest<Record<string, unknown>>('/settings/whatsapp-connect', {
+    apiRequest<{
+      wa_claim_code?: string;
+      wa_claim_status?: string;
+      wa_claim_send_to?: string;
+      wa_claim_meta_verified?: boolean;
+      message?: string;
+      [key: string]: unknown;
+    }>('/settings/whatsapp-connect', {
       method: 'POST',
       body: { wa_phone_number_id: waPhoneNumberId },
     }),
@@ -823,20 +1027,42 @@ export const api = {
     apiRequest<{ items: HelpBotQaItem[] }>(
       `/help-bot/qa?language=${encodeURIComponent(language)}`),
   helpBotState: (language: string, opts?: HelpBotCallOpts) =>
-    apiRequest<{
-      pending_draft: HelpBotDraft | null;
-      last_change: {
-        id: number | string; title?: string; can_undo?: boolean;
-        changes?: HelpBotChange[];
-      } | null;
-    }>(`/help-bot/state?language=${encodeURIComponent(language)}`, {
-      headers: hbHeaders(opts),
+    apiRequest<HelpBotStateData>(
+      `/help-bot/state?language=${encodeURIComponent(language)}`
+      + (opts?.chatId ? `&chat_id=${opts.chatId}` : ''), {
+        headers: hbHeaders(opts),
+        signal: opts?.signal,
+      }),
+  helpBotChats: () =>
+    apiRequest<{ chats: HelpBotChat[] }>('/help-bot/chats'),
+  helpBotNewChat: (language: string) =>
+    apiRequest<{ chat: HelpBotChat; chat_id: number }>(
+      '/help-bot/chats', { method: 'POST', body: { language } }),
+  helpBotChat: (chatId: number, language: string) =>
+    apiRequest<HelpBotStateData>(
+      `/help-bot/chats/${chatId}`
+      + `?language=${encodeURIComponent(language)}`),
+  helpBotDeleteChat: (chatId: number, language: string) =>
+    apiRequest<{ deleted_chat_id: number }>(
+      `/help-bot/chats/${chatId}`
+      + `?language=${encodeURIComponent(language)}`,
+      { method: 'DELETE' }),
+  helpBotQaSave: (
+    question: string, answer: string, language: string,
+    opts?: HelpBotCallOpts,
+  ) =>
+    apiRequest<HelpBotReply>('/help-bot/qa/save', {
+      method: 'POST',
+      body: {
+        question, answer, language,
+        chat_id: opts?.chatId ?? null,
+      },
       signal: opts?.signal,
     }),
   helpBotMessage: (text: string, language: string, opts?: HelpBotCallOpts) =>
     apiRequest<HelpBotReply>('/help-bot/message', {
       method: 'POST',
-      body: { text, language },
+      body: { text, language, chat_id: opts?.chatId ?? null },
       headers: hbHeaders(opts),
       signal: opts?.signal,
     }),
@@ -877,6 +1103,7 @@ export const api = {
       await appendFilePart(form, 'file', file, 'image/jpeg');
       form.append('caption', caption);
       form.append('language', language);
+      if (opts?.chatId) form.append('chat_id', String(opts.chatId));
       return form;
     }, 60000, opts),
   // PDF attachment: text server par nikalta hai, draft banta hai,
@@ -892,6 +1119,7 @@ export const api = {
       await appendFilePart(form, 'file', file, 'application/pdf');
       form.append('caption', caption);
       form.append('language', language);
+      if (opts?.chatId) form.append('chat_id', String(opts.chatId));
       return form;
     }, 60000, opts),
   helpBotDraftConfirm: (
@@ -900,7 +1128,8 @@ export const api = {
     apiRequest<HelpBotReply>(
       `/help-bot/drafts/${encodeURIComponent(String(draftId))}/confirm`,
       {
-        method: 'POST', body: { language },
+        method: 'POST',
+        body: { language, chat_id: opts?.chatId ?? null },
         headers: hbHeaders(opts), signal: opts?.signal,
       },
     ),
@@ -910,7 +1139,8 @@ export const api = {
     apiRequest<HelpBotReply>(
       `/help-bot/drafts/${encodeURIComponent(String(draftId))}/reject`,
       {
-        method: 'POST', body: { language },
+        method: 'POST',
+        body: { language, chat_id: opts?.chatId ?? null },
         headers: hbHeaders(opts), signal: opts?.signal,
       },
     ),
@@ -920,7 +1150,8 @@ export const api = {
     apiRequest<HelpBotReply>(
       `/help-bot/changes/${encodeURIComponent(String(changeId))}/undo`,
       {
-        method: 'POST', body: { language },
+        method: 'POST',
+        body: { language, chat_id: opts?.chatId ?? null },
         headers: hbHeaders(opts), signal: opts?.signal,
       },
     ),

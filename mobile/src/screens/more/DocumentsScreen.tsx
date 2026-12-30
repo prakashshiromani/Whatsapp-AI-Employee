@@ -26,6 +26,7 @@ import {
   ErrorCard,
   FxSlide,
   LoadingCard,
+  LoadMoreButton,
   money,
   PageTitle,
   relTime,
@@ -37,6 +38,7 @@ import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
 import { useI18n } from '../../i18n';
+import { dedupeById, useVisibleCount } from '../../listHelpers';
 import { colors, fonts, radius } from '../../theme';
 
 // Backend field naam thode alag ho sakte hain — sab optional.
@@ -157,9 +159,16 @@ export function DocumentsScreen({
       return items.some(isProcessing) ? 5000 : false;
     },
   });
-  const items = q.data?.items ?? q.data?.documents ?? [];
+  const items = dedupeById(q.data?.items ?? q.data?.documents ?? []);
   const live = items.filter((d) => d.status !== 'superseded');
   const old = items.filter((d) => d.status === 'superseded');
+  // Audit3-D: pehle 30-30, "Aur dikhao" par badhe.
+  const liveVisible = useVisibleCount(30);
+  const oldVisible = useVisibleCount(30);
+  const { shown: shownLive, hasMore: hasMoreLive } =
+    liveVisible.slice(live);
+  const { shown: shownOld, hasMore: hasMoreOld } =
+    oldVisible.slice(old);
   // Draft upar wale field me ya kisi document ke andar — dono chalega.
   const draft =
     q.data?.draft ?? items.find((d) => d.draft)?.draft ?? null;
@@ -198,34 +207,36 @@ export function DocumentsScreen({
         <View>
           <SectionHead title={t('doc.uploaded_docs', { n: String(live.length) })} />
           <View style={styles.rows}>
-            {live.map((d, i) => (
-              <FxSlide key={d.id} index={i}>
+            {shownLive.map((d, i) => (
+              <FxSlide key={`doc-${d.id}`} index={i}>
                 <DocRow
                   doc={d}
                   isOwner={isOwner}
-                  last={i === live.length - 1}
+                  last={i === shownLive.length - 1}
                   onOpenTestChat={onOpenTestChat}
                 />
               </FxSlide>
             ))}
           </View>
+          <LoadMoreButton hasMore={hasMoreLive} onPress={liveVisible.showMore} />
         </View>
       ) : null}
       {old.length ? (
         <View>
           <SectionHead title={t('doc.old_versions')} />
           <View style={styles.rows}>
-            {old.map((d, i) => (
-              <FxSlide key={d.id} index={i}>
+            {shownOld.map((d, i) => (
+              <FxSlide key={`doc-old-${d.id}`} index={i}>
                 <DocRow
                   doc={d}
                   isOwner={isOwner}
-                  last={i === old.length - 1}
+                  last={i === shownOld.length - 1}
                   onOpenTestChat={onOpenTestChat}
                 />
               </FxSlide>
             ))}
           </View>
+          <LoadMoreButton hasMore={hasMoreOld} onPress={oldVisible.showMore} />
         </View>
       ) : null}
       <BoldNote icon="shield-checkmark-outline">

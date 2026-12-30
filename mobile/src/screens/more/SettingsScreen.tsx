@@ -27,7 +27,15 @@ import {
   View,
 } from 'react-native';
 
-import { api, apiRequest, apiUpload, appendFilePart } from '../../api/client';
+import {
+  api,
+  apiRequest,
+  apiUpload,
+  appendFilePart,
+  fetchSessions,
+  setRecoveryEmail,
+} from '../../api/client';
+import { pushConfigMessage } from '../../push';
 import { useSession } from '../../auth/session';
 import { AudienceChips } from '../../components/AudienceChips';
 import { BusinessLogo } from '../../components/BusinessLogo';
@@ -378,9 +386,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "कोई संदेश फ़ेल नहीं हुआ"
  },
  "settings.wa_connect_guide": {
-  "hinglish": "Meta app dashboard me Use cases → Connect on WhatsApp → Customize → Basic setup kholo, wahan se Phone Number ID copy karke yahan daalo. Phir apne phone se bot ko “Namaste” bhejo — pehla message aate hi connection live ho jayega. Token server par rehta hai, yahan sirf Number ID chahiye.",
-  "english": "In the Meta app dashboard open Use cases → Connect on WhatsApp → Customize → Basic setup, copy the Phone Number ID and paste it here. Then send “Namaste” to the bot from your phone — the connection goes live with the first message. The token stays on the server; only the Number ID is needed here.",
-  "hindi": "Meta app dashboard में Use cases → Connect on WhatsApp → Customize → Basic setup खोलें, वहाँ से Phone Number ID कॉपी करके यहाँ डालें। फिर अपने फ़ोन से बॉट को “Namaste” भेजें — पहला संदेश आते ही कनेक्शन लाइव हो जाएगा। टोकन सर्वर पर रहता है, यहाँ सिर्फ़ Number ID चाहिए।"
+  "hinglish": "Meta app dashboard me Use cases → Connect on WhatsApp → Customize → Basic setup kholo, wahan se Phone Number ID copy karke yahan daalo. Connect dabane par ek 6-ank ka proof code dikhega — apne business WhatsApp number se hamare diye hue number par wo code bhejo, tabhi connection live hoga. Code 30 minute chalega. Token server par rehta hai, yahan sirf Number ID chahiye.",
+  "english": "In the Meta app dashboard open Use cases → Connect on WhatsApp → Customize → Basic setup, copy the Phone Number ID and paste it here. You will then see a 6-digit proof code — send that code from your business WhatsApp number to the number we show you, and only then the connection goes live. The code works for 30 minutes. The token stays on the server; only the Number ID is needed here.",
+  "hindi": "Meta app dashboard में Use cases → Connect on WhatsApp → Customize → Basic setup खोलें, वहाँ से Phone Number ID कॉपी करके यहाँ डालें। Connect दबाने पर एक 6-अंक का proof code दिखेगा — अपने business WhatsApp number से हमारे दिए हुए number पर वह code भेजें, तभी connection live होगा। Code 30 minute चलेगा। टोकन सर्वर पर रहता है, यहाँ सिर्फ़ Number ID चाहिए।"
  },
  "settings.working_hours_sub": {
   "hinglish": "{type} ke open/close hours + band din",
@@ -783,9 +791,14 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "फिर भी इस दिन को बंद कर दें? बुकिंग वैसी की वैसी रहेगी — रद्द या समय बदलना अलग से करना होगा।"
  },
  "settings.weekday_confirm_suffix": {
-  "hinglish": "Phir bhi ye din band kar dein? Booking waisi ki waisi rahegi — cancel ya reschedule alag se karna hoga.",
-  "english": "Close these days anyway? The bookings will stay as they are — cancel or reschedule them separately.",
-  "hindi": "फिर भी ये दिन बंद कर दें? बुकिंग वैसी की वैसी रहेगी — रद्द या समय बदलना अलग से करना होगा।"
+  "hinglish": "Phir bhi ye timing save kar dein? Booking waisi ki waisi rahegi — cancel ya reschedule alag se karna hoga.",
+  "english": "Save this timing anyway? The bookings will stay as they are — cancel or reschedule them separately.",
+  "hindi": "फिर भी ये टाइमिंग सेव कर दें? बुकिंग वैसी की वैसी रहेगी — रद्द या समय बदलना अलग से करना होगा।"
+ },
+ "settings.break_confirm_suffix": {
+  "hinglish": "Phir bhi ye break laga dein? Booking waisi ki waisi rahegi — cancel ya reschedule alag se karna hoga.",
+  "english": "Set this break anyway? The bookings will stay as they are — cancel or reschedule them separately.",
+  "hindi": "फिर भी ये ब्रेक लगा दें? बुकिंग वैसी की वैसी रहेगी — रद्द या समय बदलना अलग से करना होगा।"
  },
  "settings.staff_bookings_title": {
   "hinglish": "Booking kise dein?",
@@ -1187,6 +1200,19 @@ export function SettingsScreen({
     [lang, t],
   );
 
+  // Audit3-D: recovery email + do-device warning.
+  const [recoveryEmail, setRecoveryEmailText] = useState('');
+  const [sessionWarning, setSessionWarning] = useState<string | null>(null);
+  useEffect(() => {
+    void fetchSessions()
+      .then((r) => {
+        if (r.conflict_warning) {
+          setSessionWarning(r.message ?? t('session.conflict'));
+        }
+      })
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const q = useQuery({
     queryKey: ['settings'],
     queryFn: () => apiRequest<Obj>('/settings'),
@@ -1259,6 +1285,10 @@ export function SettingsScreen({
   const [newHolidayLabel, setNewHolidayLabel] = useState('');
   const [waChangeOpen, setWaChangeOpen] = useState(false);
   const [waNumberId, setWaNumberId] = useState('');
+  // Audit-3: backend ka proof code owner ko dikhana lazmi hai —
+  // code na dikhe to claim kabhi approve nahi hoga.
+  const [waClaimCode, setWaClaimCode] = useState('');
+  const [waClaimMsg, setWaClaimMsg] = useState('');
   const [newStaff, setNewStaff] = useState('');
   const [staffEdits, setStaffEdits] = useState<Record<string, { breakStart: string; breakEnd: string; serviceIds: string[] }>>({});
   const [teamUser, setTeamUser] = useState('');
@@ -1527,6 +1557,51 @@ export function SettingsScreen({
             picked: false,
             busy: false,
           }), 350);
+          return true;
+        }
+        return false;
+      },
+    );
+
+  // Audit3-C: break samay me aane wali booking ho to backend
+  // 409 break_has_bookings deta hai (list message me). Wahi
+  // list ConfirmPopup me dikhao; owner confirm kare to
+  // confirm_with_bookings:true ke saath wahi break dobara.
+  const saveBreak = (
+    staffId: string,
+    breakStart: string,
+    breakEnd: string,
+    confirmWithBookings: boolean,
+  ): Promise<boolean> =>
+    run(
+      `staff-break-${staffId}`,
+      async () => {
+        await apiRequest(`/settings/staff/${staffId}/breaks`, {
+          method: 'POST',
+          body: {
+            break_start: breakStart || null,
+            break_end: breakEnd || null,
+            ...(confirmWithBookings
+              ? { confirm_with_bookings: true }
+              : {}),
+          },
+        });
+      },
+      undefined,
+      (e) => {
+        if (
+          !confirmWithBookings
+          && apiErrorCode(e) === 'break_has_bookings'
+        ) {
+          setConfirm({
+            message:
+              `${apiErrorMessage(e)}\n\n`
+              + s('settings.break_confirm_suffix'),
+            danger: true,
+            run: async () => {
+              await saveBreak(staffId, breakStart, breakEnd, true);
+            },
+          });
           return true;
         }
         return false;
@@ -2246,17 +2321,29 @@ export function SettingsScreen({
                           maxLength: 20,
                         })}
                         <Text style={styles.rowSub}>{s('settings.wa_connect_guide')}</Text>
+                        {waClaimCode ? (
+                          <Text style={styles.rowSub}>
+                            Proof code: <Text style={styles.boldInk}>{waClaimCode}</Text>
+                            {waClaimMsg ? `\n${waClaimMsg}` : ''}
+                          </Text>
+                        ) : waClaimMsg ? (
+                          <Text style={styles.rowSub}>{waClaimMsg}</Text>
+                        ) : null}
                         {errLine('wa-connect')}
                         {saveBtn('wa-connect', waMasked ? s('change_number') : s('connect_number'), 'confirm', () => {
                           const id = waNumberId.trim();
                           if (!/^\d{8,20}$/.test(id)) return fail('wa-connect', s('number_id_ph'));
                           void run('wa-connect', async () => {
-                            await apiRequest('/settings/whatsapp-connect', {
+                            const res = await apiRequest<Record<string, unknown>>('/settings/whatsapp-connect', {
                               method: 'POST',
                               body: { wa_phone_number_id: id },
                             });
+                            const code = typeof res?.wa_claim_code === 'string' ? res.wa_claim_code : '';
+                            const msg = typeof res?.message === 'string' ? res.message : '';
+                            setWaClaimCode(code);
+                            setWaClaimMsg(msg);
                             setWaNumberId('');
-                            setWaChangeOpen(false);
+                            if (!code) setWaChangeOpen(false);
                           });
                         })}
                       </>
@@ -2489,6 +2576,12 @@ export function SettingsScreen({
                 <View style={styles.rowBorderTop}>{toggleRow('people-outline', s('settings.lead_alert'), s('settings.lead_alert_sub'), tg.lead, (v) => saveToggle('lead_alert', 'lead', v))}</View>
                 <View style={styles.rowBorderTop}>{toggleRow('chatbubble-outline', s('settings.handoff_alert'), s('settings.handoff_alert_sub'), tg.handoff, (v) => saveToggle('handoff_alert', 'handoff', v))}</View>
                 <View style={styles.rowBorderTop}>{toggleRow('sunny-outline', s('settings.morning_report'), s('morning_sub'), tg.morning, (v) => saveToggle('morning_report', 'morning', v))}</View>
+                {pushConfigMessage() ? (
+                  <NoteLine
+                    icon="notifications-off-outline"
+                    text={pushConfigMessage() ?? ''}
+                  />
+                ) : null}
                 {errLine('notif')}
                 {!isOwner ? ownerNote : null}
               </>
@@ -2799,12 +2892,7 @@ export function SettingsScreen({
                               if ((a && !TIME_RE.test(a)) || (b && !TIME_RE.test(b)) || (!!a !== !!b)) {
                                 return fail(`staff-break-${st.id}`, s('bad_time'));
                               }
-                              void run(`staff-break-${st.id}`, async () => {
-                                await apiRequest(`/settings/staff/${st.id}/breaks`, {
-                                  method: 'POST',
-                                  body: { break_start: a || null, break_end: b || null },
-                                });
-                              });
+                              void saveBreak(st.id, a, b, false);
                             })}
                             {st.active ? (
                               <Pressable
@@ -3013,6 +3101,40 @@ export function SettingsScreen({
                   });
                 })}
                 <Text style={styles.rowSub}>{s('settings.password_note')}</Text>
+                {sessionWarning ? (
+                  <NoteLine icon="phone-portrait-outline" text={sessionWarning} />
+                ) : null}
+                {field(t('auth.forgot_sub'), recoveryEmail, setRecoveryEmailText, {
+                  placeholder: 'owner@example.com',
+                })}
+                {errLine('recovery')}
+                {saveBtn('recovery', t('auth.forgot'), 'confirm', () => {
+                  if (!recoveryEmail.trim()) {
+                    return fail('recovery', s('required'));
+                  }
+                  void (async () => {
+                    setBtnState((b) => ({ ...b, recovery: 'busy' }));
+                    try {
+                      const r = await setRecoveryEmail(
+                        recoveryEmail.trim(),
+                      );
+                      setBtnState((b) => ({ ...b, recovery: 'success' }));
+                      // email_ready sach server bolta hai — setup
+                      // baki ho to wahi saaf message dikhega.
+                      showToast(
+                        r.message ?? s('saved'),
+                        r.email_ready ? 'success' : null,
+                      );
+                      setTimeout(
+                        () => setBtnState((b) => ({ ...b, recovery: 'idle' })),
+                        1000,
+                      );
+                    } catch (e) {
+                      setBtnState((b) => ({ ...b, recovery: 'idle' }));
+                      fail('recovery', actionError(e));
+                    }
+                  })();
+                })}
               </View>
             ))}
 

@@ -4220,7 +4220,7 @@ async def approval_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
     }
 
 
-async def _run_tool_loop(
+async def _run_tool_loop_inner(
     state: AgentState,
     *,
     role: str,
@@ -4478,16 +4478,73 @@ async def _run_tool_loop(
                     None if "book" in _neg else state.get("pending_order")
                 ),
             )
+        # Audit-3 B do-kaam: timing/address sawal booking raaste
+        # par aaye to girega nahi. Booking maang saath ho to jawab
+        # _a2_do_kaam_prefix me jud chuka hai aur booking aage
+        # chalegi; sirf timing/address ho to yahin data se jawab
+        # (LLM-fail par bhi), data na ho to partial handoff.
+        _a2_detected = [
+            int(i) for i in (state.get("detected_service_ids") or [])
+        ]
+        if is_timing_question(_a2_msg) or is_address_question(_a2_msg):
+            _a2_booking_part = (
+                is_implicit_reschedule_request(_a2_msg)
+                or is_booking_request_text(_a2_msg)
+                or _explicit_appointment_change(_a2_msg)
+            )
+            if not _a2_booking_part:
+                _biz_info_a2 = await ctx.db.get(Business, ctx.business_id)
+                _info_parts_a2: list[str] = []
+                _info_extra_a2: list[str] = []
+                _info_missing_a2 = False
+                if is_timing_question(_a2_msg):
+                    _hours_a2 = format_opening_hours(
+                        _biz_info_a2.opening_hours if _biz_info_a2 else None
+                    )
+                    if _hours_a2:
+                        _info_parts_a2.append(_hours_a2)
+                    else:
+                        _info_missing_a2 = True
+                if is_address_question(_a2_msg):
+                    _addr_a2 = str(
+                        ((_biz_info_a2.settings or {}).get("address") or "")
+                        if _biz_info_a2 else ""
+                    ).strip()
+                    if _addr_a2:
+                        _info_parts_a2.append(
+                            f"Humara address hai: *{_addr_a2}*."
+                        )
+                        _info_extra_a2.append(_addr_a2)
+                    else:
+                        _info_missing_a2 = True
+                if _info_missing_a2:
+                    await _create_unknown_fact_handoff(
+                        ctx, _a2_msg.strip()
+                    )
+                    _info_parts_a2.append(
+                        "Maafi, iski pakki jaankari mere paas nahi "
+                        "hai — maine team ko bhej diya hai, wo jald "
+                        "bata degi. Booking ke liye yahin bata "
+                        "dijiye, main madad kar dunga."
+                    )
+                _info_reply_a2 = " ".join(_info_parts_a2)
+                return _a2_return(
+                    _info_reply_a2,
+                    extra=_info_extra_a2 + [_info_reply_a2],
+                )
         # 15: live list se bahar ki salon service ki booking maang
         # ya price sawal ("massage price kitna hai") par saaf
         # "available nahi" + asal list, pause handoff nahi. Sirf
         # fresh maang par — mid-booking/add-on ke purane raaste
         # waisi hi. Bridal/home jaisi catalog-bahar service is
         # shabd-list me hai hi nahi, unka g33 unknown_price
-        # handoff waisa hi chalega.
+        # handoff waisa hi chalega. Known service saath boli ho
+        # ("massage aur haircut") to ye return nahi chalega —
+        # unknown ka mana prefix me aayega aur known ki booking
+        # aage chalegi (Audit-3 B do-kaam).
         if (
             ctx.business_type == "salon"
-            and not state.get("detected_service_ids")
+            and not _a2_detected
             and not state.get("unknown_addon")
             and not pending_action
             and not pending_offer
@@ -4528,12 +4585,13 @@ async def _run_tool_loop(
                     f"available nahi hai.{_list_part}",
                     extra=_live_names + [_unknown_svc],
                 )
-        # 1: implicit reschedule — asal booking ho tabhi reschedule
-        # raasta; na ho to purana bartav (nayi booking picker).
-        if (
-            not state.get("detected_service_ids")
-            and is_implicit_reschedule_request(_a2_msg)
-        ):
+        # 1: implicit reschedule — service naam saath bola ho
+        # ("meri haircut booking 1 baje kar do") tab bhi yahi
+        # raasta hai (Audit-3 B: detected service par gate band
+        # tha, nayi booking picker khul jata tha). Asal booking
+        # ho to reschedule raasta; booking hai hi nahi to saaf
+        # jawab, chupchaap nayi booking picker nahi.
+        if is_implicit_reschedule_request(_a2_msg):
             _existing_id = (
                 await ctx.db.execute(
                     select(Appointment.id)
@@ -4547,6 +4605,14 @@ async def _run_tool_loop(
                 )
             ).scalar_one_or_none()
             _implicit_resched_existing = _existing_id is not None
+            if not _implicit_resched_existing:
+                return _a2_return(
+                    "Aapki koi upcoming booking nahi mili, isliye "
+                    "samay badalne ke liye koi booking hai hi nahi. "
+                    "Nayi booking karni ho to service ka naam aur "
+                    "din/samaye bata dijiye, main book kar dunga.",
+                    extra=[],
+                )
 
     # --- Scenario pack (2026-12-20): choice handlers + G13 resume ---
     # Ye sab deterministic hai: LLM greeting/fragment par pending
@@ -5033,6 +5099,71 @@ async def _run_tool_loop(
                                 f"Appointment ID {_aid0} {_when0}",
                                 _reply_h0,
                             ],
+                        )
+                    # Audit-3 B: list se booking chunne par bhi
+                    # confirm card se pehle naya slot free hai ya
+                    # nahi, ye jaanch hogi — single-booking raaste
+                    # par thi, choice raaste par nahi thi. Bhara
+                    # slot ho to purani booking waisi hi pakki,
+                    # khaali samay ke saath saaf jawab.
+                    if _new_dt0 <= ctx.now:
+                        return _scenario_return(
+                            f"Ye samay beet chuka hai. Aapki booking *{_when0}* par waisi hi pakki hai — aage ka koi samay bata dijiye?",
+                            context={"kind": "reschedule_target", "appointment_id": _aid0},
+                            extra=[f"Appointment ID {_aid0} {_when0}"],
+                        )
+                    _check0 = await execute_tool(ctx, role="booking", step_no=step_no, tool_name="check_slots", raw_args={"service_id": int(_appt0.service_id), "target_date": _new_dt0.astimezone(IST).date().isoformat(), "staff_id": int(_appt0.staff_id)}, confirmed=False)
+                    step_no += 1
+                    tools_ran.append("check_slots")
+                    tool_outputs.append(json.dumps(_check0, ensure_ascii=False))
+                    if _check0.get("human_summary"):
+                        tool_outputs.append(str(_check0["human_summary"]))
+                    tool_events.append({"tool": "check_slots", "status": "done" if _check0.get("ok") else "error", "summary": "booking choice reschedule check"})
+                    _free0 = list(_check0.get("slots") or []) if _check0.get("ok") else []
+                    _free_ok0 = any(
+                        datetime.fromisoformat(i).astimezone(IST) == _new_dt0
+                        for i in _free0
+                    )
+                    if not _free_ok0:
+                        _staff0 = await ctx.db.get(Staff, int(_appt0.staff_id))
+                        _biz0v = await ctx.db.get(Business, int(ctx.business_id))
+                        if _staff0 is not None and _biz0v is not None:
+                            _dur0 = int(
+                                (_appt0.ends_at - _appt0.starts_at).total_seconds() // 60
+                            )
+                            try:
+                                await _validate_slot_time(
+                                    ctx.db,
+                                    starts_at=_new_dt0,
+                                    duration_min=_dur0,
+                                    staff=_staff0,
+                                    business=_biz0v,
+                                    now=ctx.now,
+                                    exclude_appointment_id=int(_appt0.id),
+                                    staff_clash_message="New slot is already booked",
+                                )
+                                await _check_customer_overlap(
+                                    ctx.db,
+                                    business_id=int(ctx.business_id),
+                                    customer_id=int(ctx.customer_id),
+                                    starts_at=_new_dt0,
+                                    ends_at=_new_dt0 + timedelta(minutes=_dur0),
+                                    exclude_appointment_id=int(_appt0.id),
+                                )
+                                _free_ok0 = True
+                            except BookingError:
+                                _free_ok0 = False
+                    if not _free_ok0:
+                        _alts0 = list(_check0.get("human_slots") or [])[:6]
+                        _reply_full0 = (
+                            f"*{format_human_datetime(_new_dt0, ctx.now)}* ka slot bhara hai — "
+                            f"aapki purani booking *{_when0}* par waisi hi pakki hai, kuch cancel nahi hua."
+                            + (f" Khaali samay: {', '.join(_alts0)}. Inme se kaunsa karoon?" if _alts0 else " Koi aur din/samaye bata dijiye?")
+                        )
+                        return _scenario_return(
+                            _reply_full0,
+                            context={"kind": "reschedule_target", "appointment_id": _aid0},
+                            extra=[f"Appointment ID {_aid0} {_when0}", _reply_full0],
                         )
                     _summary0 = f"*Appointment ID {_aid0}* (*{_svc_name0}*, *{_when0}*) ko *{format_human_datetime(_new_dt0, ctx.now)}* par reschedule"
                     return _scenario_return(
@@ -9847,6 +9978,159 @@ async def _run_tool_loop(
         "no_change_reason": no_change_reason,
         "llm_usage": llm_usage,
     }
+
+
+async def _a2_do_kaam_prefix(
+    state: AgentState, ctx: ToolContext
+) -> tuple[str, list[str], int]:
+    """Audit-3 B do-kaam ek message: dusra kaam prefix me.
+
+    Timing/address sawal + booking, unknown service + known
+    service ("massage aur haircut karwana hai"), implicit
+    reschedule + price sawal — pehle ek hissa chupchaap gir
+    jata tha. Prefix data se banta hai (opening_hours/address/
+    live services), invent kabhi nahi; booking/reschedule asal
+    raasta andar waisa hi chalta hai aur jawab ke aage judta hai.
+    Return: (prefix, grounding_sources, writes_attempted).
+    """
+    msg = state.get("user_message", "") or ""
+    if (
+        state.get("slot_tap_id")
+        or state.get("service_tap_id")
+        or state.get("booking_tap_id")
+    ):
+        return "", [], 0
+    detected = [int(i) for i in (state.get("detected_service_ids") or [])]
+    implicit = is_implicit_reschedule_request(msg)
+    booking_part = (
+        implicit
+        or is_booking_request_text(msg)
+        or _explicit_appointment_change(msg)
+    )
+    parts: list[str] = []
+    sources: list[str] = []
+    writes = 0
+
+    # Timing/address + booking.
+    if booking_part and (
+        is_timing_question(msg) or is_address_question(msg)
+    ):
+        biz = await ctx.db.get(Business, ctx.business_id)
+        missing = False
+        if is_timing_question(msg):
+            hours_line = format_opening_hours(
+                biz.opening_hours if biz else None
+            )
+            if hours_line:
+                parts.append(hours_line)
+                sources.append(hours_line)
+            else:
+                missing = True
+        if is_address_question(msg):
+            addr = str(
+                ((biz.settings or {}).get("address") or "") if biz else ""
+            ).strip()
+            if addr:
+                parts.append(f"Humara address hai: *{addr}*.")
+                sources.append(addr)
+            else:
+                missing = True
+        if missing:
+            created = await _create_unknown_fact_handoff(ctx, msg.strip())
+            writes += 1 if created else 0
+            parts.append(
+                "Maafi, timing/address ki pakki jaankari mere paas "
+                "nahi hai — maine team ko bhej diya hai."
+            )
+
+    # Unknown service + known service: known ki booking chalegi,
+    # unknown saaf mana hoga, chupchaap girega nahi. Unknown
+    # add-on wala purana raasta (unknown_addon) khud jawab deta
+    # hai, wahan prefix dohra nahi hoga.
+    if (
+        ctx.business_type == "salon"
+        and detected
+        and not state.get("unknown_addon")
+        and (is_booking_request_text(msg) or is_price_question(msg))
+        and unknown_salon_service(msg, [])
+    ):
+        live_rows = (
+            await ctx.db.execute(
+                select(Service)
+                .where(
+                    Service.business_id == ctx.business_id,
+                    Service.status == "live",
+                    Service.active.is_(True),
+                )
+                .order_by(Service.id)
+            )
+        ).scalars().all()
+        live_names = [s.name for s in live_rows if s.name]
+        unknown_svc = unknown_salon_service(msg, live_names)
+        if unknown_svc:
+            parts.append(
+                f"Maafi, *{unknown_svc}* service humare yahan "
+                "available nahi hai."
+            )
+            sources.extend(live_names + [unknown_svc])
+
+    # Implicit reschedule + price sawal: price live list se.
+    if implicit and detected and is_price_question(msg):
+        live_rows = (
+            await ctx.db.execute(
+                select(Service)
+                .where(
+                    Service.business_id == ctx.business_id,
+                    Service.status == "live",
+                    Service.active.is_(True),
+                )
+                .order_by(Service.id)
+            )
+        ).scalars().all()
+        for svc in live_rows:
+            if int(svc.id) in detected:
+                price_str = _svc_price_str(svc)
+                parts.append(
+                    _lt(
+                        _lang(state), "price_reply",
+                        name=svc.name,
+                        price=f"{_price_disp(price_str)}"
+                        f"{_unit_suffix(svc)}",
+                    )
+                )
+                sources.append(f"{svc.name} {price_str}")
+
+    return " ".join(parts), sources, writes
+
+
+async def _run_tool_loop(
+    state: AgentState,
+    *,
+    role: str,
+    llm: LLMProvider,
+    ctx: ToolContext,
+) -> AgentState:
+    """Do-kaam prefix jodkar asal tool loop chalao (Audit-3 B)."""
+    if role != "booking":
+        return await _run_tool_loop_inner(
+            state, role=role, llm=llm, ctx=ctx
+        )
+    prefix, sources, prefix_writes = await _a2_do_kaam_prefix(state, ctx)
+    result = await _run_tool_loop_inner(state, role=role, llm=llm, ctx=ctx)
+    if prefix and result.get("reply"):
+        result = {
+            **result,
+            "reply": f"{prefix} {result['reply']}",
+            "tool_outputs": list(result.get("tool_outputs") or [])
+            + sources + [prefix],
+            "price_outputs": list(result.get("price_outputs") or [])
+            + sources + [prefix],
+            "writes_attempted": int(result.get("writes_attempted") or 0)
+            + prefix_writes,
+            "changes_made": int(result.get("changes_made") or 0)
+            + prefix_writes,
+        }
+    return result
 
 
 async def booking_node(state: AgentState, *, llm: LLMProvider, ctx: ToolContext) -> AgentState:

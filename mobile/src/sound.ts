@@ -15,6 +15,11 @@
 // nahi rehta. expo-audio SDK 58 types se verify: createAudioPlayer,
 // player.play(), player.remove(), playbackStatusUpdate event me
 // didJustFinish (Audio.types.d.ts).
+//
+// Audit3 hissa D — notification do awaaz band: ek hi notification
+// par poll wala raasta bhi bajata tha aur push wala bhi, do
+// awaaz ek saath aati thi. Ab ek hi naam ki awaaz 2.5 second ke
+// andar dobara nahi bajegi (preview/force par rok nahi hai).
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAudioPlayer, setAudioModeAsync } from 'expo-audio';
 
@@ -44,6 +49,17 @@ let soundOn = true;
 let volume = 0.7;
 let loaded = false;
 let loading: Promise<void> | null = null;
+const lastPlayedAt: Partial<Record<SoundName, number>> = {};
+const DEDUPE_MS: Record<SoundName, number> = {
+  booking: 2500,
+  approval: 2500,
+  handoff: 2500,
+  order: 2500,
+  report: 2500,
+  error: 1200,
+  success: 800,
+  pop: 300,
+};
 
 async function ensureLoaded(): Promise<void> {
   if (loaded) return;
@@ -123,6 +139,13 @@ export async function playSound(name: SoundName, force = false): Promise<void> {
   try {
     await ensureLoaded();
     if (!soundOn && !force) return;
+    // Do awaaz band: wahi notification poll + push dono se aaye
+    // to dusri baar chup. Force (preview) par ye rok nahi hai.
+    const now = Date.now();
+    if (!force && now - (lastPlayedAt[name] ?? 0) < DEDUPE_MS[name]) {
+      return;
+    }
+    lastPlayedAt[name] = now;
     // 27 Dec 2026 raat fix — preview phir bhi chup tha. Trace:
     // Expo Go me require() wala WAV Metro ke http URL se stream
     // hota hai; player bante hi play() load se pehle padta tha aur

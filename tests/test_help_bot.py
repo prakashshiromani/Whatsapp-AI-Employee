@@ -1659,3 +1659,100 @@ def test_staff_delete_with_history_deactivate_proposal():
         asyncio.run(_main())
     finally:
         _cleanup(ids)
+
+
+@db_only
+def test_chat_history_save_list_delete_isolation():
+    """Chat history server par: message save, reopen par wapas,
+    purani list, delete, dusre business ko 404, draft chat se
+    juda aur delete ke baad bhi pending draft bacha rahe."""
+    from types import SimpleNamespace as NS
+
+    from app.api import help_bot as api_hb
+    from app.db.models import Business, HelpBotDraft
+    from app.services.help_bot import HelpBotError, handle_message
+
+    mine = _seed()
+    other = _seed()
+    try:
+        async def _main():
+            engine, session_local = _db()
+            async with session_local() as db:
+                biz = await db.get(Business, mine["biz_id"])
+                other_biz = await db.get(
+                    Business, other["biz_id"])
+                # Pehla message -> nayi chat + draft link.
+                result = await handle_message(
+                    db, biz, mine["admin_id"],
+                    "Haircut 600 kar do", llm=False)
+                result = await api_hb._finalize(
+                    db, biz, result, "hinglish")
+                saved = await api_hb._save_exchange(
+                    db, biz, mine["admin_id"], None, "hinglish",
+                    "Haircut 600 kar do", "message", result,
+                    source_text="Haircut 600 kar do")
+                chat_id = saved["chat_id"]
+                assert chat_id
+                draft = await db.get(
+                    HelpBotDraft, result["draft"]["id"])
+                assert draft.chat_id == chat_id
+                # Reopen: state me wahi chat + message + pending.
+                state = await api_hb._help_bot_state(
+                    db, biz, mine["admin_id"], None, "hinglish")
+                assert state["active_chat_id"] == chat_id
+                assert [m["role"] for m in state["messages"]] == [
+                    "owner", "bot"]
+                assert state["messages"][1]["draft"]["id"] == \
+                    result["draft"]["id"]
+                assert state["pending_draft"]["chat_id"] == chat_id
+                assert state["chats"][0]["id"] == chat_id
+                assert state["chats"][0]["message_count"] == 2
+                # Dusra message usi chat me aage badhe.
+                result2 = await handle_message(
+                    db, biz, mine["admin_id"],
+                    "reminder kaise chalu karun", llm=False)
+                saved2 = await api_hb._save_exchange(
+                    db, biz, mine["admin_id"], chat_id,
+                    "hinglish", "reminder kaise chalu karun",
+                    "message", result2)
+                assert saved2["chat_id"] == chat_id
+                msgs = await api_hb._chat_messages(
+                    db, biz.id, chat_id)
+                assert len(msgs) == 4
+                # Dusre business/admin ko chat 404.
+                with pytest.raises(HelpBotError) as exc:
+                    await api_hb._own_chat(
+                        db, other_biz.id, other["admin_id"],
+                        chat_id, "hinglish")
+                assert exc.value.status_code == 404
+                # Q&A save sirf asal KB jodi.
+                item = api_hb.hb.qa_items(biz, "hinglish")[0]
+                qa = await api_hb._save_qa(
+                    db, biz, mine["admin_id"],
+                    NS(question=item["q"], answer=item["a"],
+                       chat_id=chat_id),
+                    "hinglish")
+                assert qa["chat_id"] == chat_id
+                with pytest.raises(HelpBotError):
+                    await api_hb._save_qa(
+                        db, biz, mine["admin_id"],
+                        NS(question="x", answer="y",
+                           chat_id=chat_id),
+                        "hinglish")
+                # Delete: chat gayab, pending draft bacha rahe.
+                await api_hb._delete_chat(
+                    db, biz, mine["admin_id"], chat_id,
+                    "hinglish")
+                assert await api_hb._list_chats(
+                    db, biz.id, mine["admin_id"]) == []
+                await db.refresh(draft)
+                assert draft.chat_id is None
+                assert draft.status == "pending"
+                state = await api_hb._help_bot_state(
+                    db, biz, mine["admin_id"], None, "hinglish")
+                assert state["pending_draft"] is not None
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _cleanup(mine, other)

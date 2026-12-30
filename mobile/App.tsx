@@ -27,6 +27,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
+  AppState,
   BackHandler,
   Keyboard,
   PanResponder,
@@ -43,7 +44,7 @@ import {
 } from 'react-native-safe-area-context';
 
 import { SessionProvider, useSession } from './src/auth/session';
-import { api, type BookingItem } from './src/api/client';
+import { api, flushOfflineQueue, type BookingItem } from './src/api/client';
 import { persister, queryClient, queryKeys } from './src/cache/queryClient';
 import { Gradient, GRADIENTS } from './src/components/Gradient';
 import { BusinessLogo } from './src/components/BusinessLogo';
@@ -996,6 +997,35 @@ function Shell() {
       rollSub.remove();
       tapSub.remove();
       recvSub.remove();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Audit3-D offline queue: net wapas aane ka koi NetInfo
+  // package nahi hai — app khulne/foreground par aur har 30
+  // second me ruka kaam bhejne ki koshish hogi. Server
+  // idempotency se dohra kaam nahi hoga.
+  useEffect(() => {
+    let alive = true;
+    const flush = () => {
+      void flushOfflineQueue()
+        .then((r) => {
+          if (alive && r.sent > 0) {
+            showToast(t('offline.sent'), 'success');
+            void queryClient.invalidateQueries();
+          }
+        })
+        .catch(() => undefined);
+    };
+    flush();
+    const timer = setInterval(flush, 30000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') flush();
+    });
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      sub.remove();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

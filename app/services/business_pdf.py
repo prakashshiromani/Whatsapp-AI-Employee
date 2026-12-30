@@ -54,7 +54,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Business, Document, SecurityEvent, Service, Staff, StaffService
 from app.services.audit2_core import (
-    MAX_SANE_DURATION_MIN, MAX_SANE_PRICE_INR)
+    MAX_SANE_DURATION_MIN, MAX_SANE_PRICE_INR, norm_service_name)
 
 DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_LABELS = {
@@ -127,7 +127,9 @@ def _clean_str(raw: Any, limit: int) -> str:
 
 
 def _norm_name(raw: Any) -> str:
-    return " ".join(str(raw or "").strip().lower().split())
+    # Audit3-C: ek hi duplicate norm (Hair-Spa = Hair Spa,
+    # Massage. = Massage, zero-width gayab).
+    return norm_service_name(str(raw or ""))
 
 
 def _parse_time(raw: Any) -> str | None:
@@ -678,9 +680,20 @@ async def extract_business_draft(
         raise BusinessPdfError("Sirf PDF file chalegi.")
     try:
         # PDF extraction sync CPU kaam hai — threadpool me chalao,
-        # event loop (baaki requests) atke nahi.
-        _safe_name, text = await asyncio.to_thread(
-            validate_and_extract_text, filename, raw)
+        # event loop (baaki requests) atke nahi. Audit3-D:
+        # pdf_guard wala 30s timeout bhi yahin lagega.
+        from app.services.pdf_guard import (
+            EXTRACT_TIMEOUT_SECONDS,
+            UploadTimeout,
+            extract_text_guarded,
+        )
+
+        try:
+            _safe_name, text = await extract_text_guarded(
+                filename, raw,
+                timeout_seconds=EXTRACT_TIMEOUT_SECONDS)
+        except UploadTimeout as exc:
+            raise BusinessPdfError(str(exc)) from exc
     except DocumentValidationError as exc:
         raise BusinessPdfError(_pick(
             lang,
@@ -865,16 +878,40 @@ async def apply_business_draft(
                     merged[day] = None
                 else:
                     merged[day] = (biz.opening_hours or {}).get(day)
-            biz.opening_hours = merged
-            hours = merged
+            new_hours = merged
         else:
             # Onboarding screen/LLM draft: null din band hi mana
             # jayega — card par band din saaf dikhte hain, wahi
             # yahan hota hai.
-            biz.opening_hours = {
+            new_hours = {
                 day: (list(hours[day]) if hours[day] else None)
                 for day in DAY_KEYS
             }
+        # Audit3-C: band/chhoti timing me phasne wali booking
+        # ki chetaavni summary me — booking waisi rahegi,
+        # cancel/reschedule owner ko karna hoga. (Help Bot
+        # card par yehi warning Haan se pehle bhi dikhti hai.)
+        from app.services.audit2_guards import (
+            booking_list_text, hours_impact_bookings)
+
+        _days, _bk = await hours_impact_bookings(
+            db, biz.id, biz.timezone, biz.opening_hours,
+            new_hours)
+        if _bk:
+            warnings.append(_pick(
+                lang,
+                f"Chetaavni: nayi timing par {len(_bk)} aane "
+                f"wali booking phas gayi hai: "
+                f"{booking_list_text(_bk)}. Booking waisi "
+                "rahegi — unhe cancel/reschedule karna hoga.",
+                f"Warning: {len(_bk)} upcoming bookings fall "
+                f"outside the new timing: "
+                f"{booking_list_text(_bk)}. Bookings stay — "
+                "cancel or reschedule them.",
+                f"चेतावनी: नई टाइमिंग पर {len(_bk)} आने वाली "
+                "बुकिंग फँस गई है।"))
+        biz.opening_hours = new_hours
+        hours = new_hours
         summary["hours_set"] = True
 
     # ---- services: nayi list aaye to wahi price truth hai
@@ -943,6 +980,7 @@ async def apply_business_draft(
     draft_staff_ids: set[int] = set()
     for member in draft["staff"]:
         row = staff_by_name.get(_norm_name(member["name"]))
+        _existed = row is not None
         if row is None:
             row = Staff(business_id=biz.id, name=member["name"],
                         working_hours={}, active=True)
@@ -950,9 +988,43 @@ async def apply_business_draft(
             await db.flush()
             staff_by_name[_norm_name(member["name"])] = row
         row.active = True
-        row.working_hours = _staff_working_hours(
+        _new_working = _staff_working_hours(
             member, hours if hours_given else (biz.opening_hours or {}),
             row.working_hours or {})
+        if _existed:
+            # Audit3-C: staff timing chhota/weekly-off/break
+            # me phasne wali booking ki chetaavni summary me.
+            from app.services.audit2_guards import (
+                booking_list_text, staff_break_impact_bookings,
+                staff_break_window, staff_hours_impact_bookings)
+
+            _days, _bk = await staff_hours_impact_bookings(
+                db, biz.id, biz.timezone, int(row.id),
+                row.working_hours or {}, _new_working)
+            if member.get("break_start") and \
+                    member.get("break_end"):
+                _bk = _bk + await staff_break_impact_bookings(
+                    db, biz.id, biz.timezone, int(row.id),
+                    member["break_start"], member["break_end"],
+                    old_break=staff_break_window(
+                        row.working_hours))
+            if _bk:
+                warnings.append(_pick(
+                    lang,
+                    f"Chetaavni: {row.name} ki nayi "
+                    f"timing/break par {len(_bk)} aane wali "
+                    f"booking phas gayi hai: "
+                    f"{booking_list_text(_bk)}. Booking waisi "
+                    "rahegi — unhe cancel/reschedule karna "
+                    "hoga.",
+                    f"Warning: {len(_bk)} upcoming bookings "
+                    f"fall outside {row.name}'s new "
+                    f"timing/break: {booking_list_text(_bk)}. "
+                    "Bookings stay — cancel or reschedule "
+                    "them.",
+                    f"चेतावनी: {row.name} की नई टाइमिंग/ब्रेक "
+                    f"पर {len(_bk)} बुकिंग फँस गई है।"))
+        row.working_hours = _new_working
         draft_staff_ids.add(int(row.id))
         summary["staff"] += 1
         if member["services"]:

@@ -31,6 +31,37 @@
       <p class="field-hint">{{ t('login.remember_off') }}</p>
       <button class="btn-primary btn-block" type="submit" data-login-btn{% if locked %} disabled{% endif %}>{{ t('login.submit') }}</button>
     </form>
+    {# Audit3 D: password self-reset. Jawab generic hai — account
+       hai ya nahi, bahar se pata nahi chalega. Shabd login.forgot*
+       i18n key se aate hain (merge wiring). #}
+    <details class="login-forgot">
+      <summary>{{ t('login.forgot') }}</summary>
+      <form id="forgot-form">
+        <label class="field"><span>{{ t('login.forgot_id') }}</span>
+          <input id="forgot-id" type="text" required autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="{{ t('login.forgot_ph') }}">
+        </label>
+        <button class="btn-ghost btn-block" type="submit">{{ t('login.forgot_send') }}</button>
+        <p class="field-hint" id="forgot-msg" role="status"></p>
+      </form>
+    </details>
+    <script>
+      document.getElementById('forgot-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        var msg = document.getElementById('forgot-msg');
+        var ident = document.getElementById('forgot-id').value.trim();
+        if (!ident) return;
+        msg.textContent = {{ t('login.forgot_sending')|tojson }};
+        fetch('/auth/forgot-password', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: ident })
+        }).then(function () {
+          msg.textContent = {{ t('login.forgot_sent')|tojson }};
+        }).catch(function () {
+          msg.textContent = {{ t('login.forgot_net')|tojson }};
+        });
+      });
+    </script>
     <p class="login-hint">{{ t('login.hint') }}</p>
     <div class="login-divider" aria-hidden="true"><span></span></div>
     <p class="login-alt">{{ t('login.new_here') }}</p>

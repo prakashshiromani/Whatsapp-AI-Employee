@@ -713,6 +713,25 @@ async def sweep_stuck_jobs(db: AsyncSession, *, startup: bool = False) -> int:
         {"cutoff": cutoff, "max_attempts": MAX_JOB_ATTEMPTS},
     )
     await db.commit()
+    # Audit3-D wiring: atke document (pending_index, 10 min se
+    # purana, price_list draft kabhi nahi) yahi sweep dobara
+    # index karega. Sweep cache throttle pehle se hai, isliye
+    # har webhook par bhaari kaam nahi hoga. Fail ho to job
+    # sweep ka jawab nahi rukega.
+    try:
+        from app.services.doc_requeue import requeue_stuck_documents
+
+        _doc_summary = await requeue_stuck_documents(db)
+        if _doc_summary.get("checked"):
+            print(f"doc requeue sweep {_doc_summary}", flush=True)
+    except Exception as exc:
+        print(
+            f"doc requeue sweep fail {type(exc).__name__}",
+            flush=True)
+        try:
+            await db.rollback()
+        except Exception:
+            pass
     return (done_res.rowcount or 0) + len(dead_rows) + (res.rowcount or 0)
 
 
@@ -2695,6 +2714,10 @@ async def _finish_jobs(
     Sibling jobs 'coalesced_into_<id>' nishan ke saath done hote hain
     taaki audit me saaf dikhe ki unka jawab pehle job ke turn me gaya.
 
+    Audit-3: status guard lazmi hai — sirf 'processing' job hi
+    band hoga. Sweep se pending hua ya doosre turn ka job is
+    UPDATE se done/skipped overwrite nahi hoga.
+
     Fix18: CAST(:first_id AS text) likho, :first_id::text kabhi nahi —
     SQLAlchemy text() bindparam ke baad ::cast ko bindparam nahi
     maanta, dusri jagah literal ':first_id::text' SQL me reh jata hai
@@ -2716,6 +2739,7 @@ async def _finish_jobs(
                 END,
                 updated_at = now()
             WHERE id IN :ids
+              AND status = 'processing'
             """
         ).bindparams(bindparam("ids", expanding=True)),
         {

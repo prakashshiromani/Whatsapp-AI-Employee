@@ -904,12 +904,21 @@ async def _week_collection_chart(
         )
     ).all()
     totals = [Decimal("0")] * 7
+    # Audit3-C: chart par aane wale din expected (pale) dikhte
+    # rahenge, par "Is hafte ka collection" wala total sirf
+    # beeti booking ka hoga — future paisa collection nahi.
+    _now = datetime.now(timezone.utc)
+    collected_total = Decimal("0")
     for starts_at, snap_price, price, offer in rows:
         idx = (starts_at.astimezone(tz).date() - monday).days
         if 0 <= idx < 7:
             # Q49: snapshot pehle, warna live service price.
             _amt = snap_price if snap_price is not None else (offer if offer is not None else price or 0)
             totals[idx] += Decimal(str(_amt))
+            _starts = starts_at if starts_at.tzinfo \
+                else starts_at.replace(tzinfo=timezone.utc)
+            if _starts < _now:
+                collected_total += Decimal(str(_amt))
     # P17: preview jaise din ke naam (Mon..Sun), aaj wale par "Aaj".
     # Q66: bar ki unchai/rakam ka usool pure helper me hai —
     # zero din par unchai 0 (stub nahi), rakam amount_display se
@@ -922,7 +931,7 @@ async def _week_collection_chart(
     ]
     day_labels = [_msg(admin, _DAYFULL_KEYS_I18N[i]) for i in range(7)]
     chart = _q60_week_chart(totals, labels, day_labels, today.weekday(), _money)
-    return chart, sum(totals, Decimal("0"))
+    return chart, collected_total
 
 
 _SERVICE_ICONS = {
@@ -1224,6 +1233,36 @@ async def login_page(
             "next_path": _safe_next(next),
             "session_expired": expired == "1",
             # P14: login se pehle admin nahi hai — bhasha default.
+            "lang": "hinglish",
+            "t": make_t("hinglish"),
+        },
+    )
+
+
+@router.get("/reset-password", response_class=HTMLResponse)
+async def reset_password_page(
+    request: Request,
+    token: str = "",
+    db: AsyncSession = Depends(get_db),
+) -> HTMLResponse:
+    """Audit3 merge: email reset link ka page.
+
+    Token yahan jaancha nahi jata (galat/sahi ka pata page se
+    nahi chalega) — asal jaanch POST /auth/reset-password par
+    hai, token ek baar + 30 minute wala wahi niyam.
+    """
+    branding = await _login_branding(db)
+    return _templates.TemplateResponse(
+        request,
+        "reset_password.html",
+        {
+            "title": "Naya password",
+            "admin": None,
+            "business": None,
+            "tpl": branding["tpl"],
+            "business_name": branding["business_name"],
+            "initials": branding["initials"],
+            "token": token,
             "lang": "hinglish",
             "t": make_t("hinglish"),
         },
@@ -2074,20 +2113,31 @@ async def bookings_page(
     # Q60-3: na-padhi booking wali dates par chip new-dot.
     _unread_dates = await _unread_booking_dates(db, admin.id)
     chips: list[dict[str, Any]] = []
+    # Audit3-D N+1: 8 din ke count 8 query me nahi, ek range
+    # query me (business timezone ke din par group).
+    _chip_start, _ = _day_bounds(today - timedelta(days=1), tz)
+    _, _chip_end = _day_bounds(today + timedelta(days=6), tz)
+    _chip_day = func.date(
+        func.timezone(str(tz), Appointment.starts_at))
+    _chip_counts = {
+        _d: int(_c or 0)
+        for _d, _c in (
+            await db.execute(
+                select(_chip_day, func.count(Appointment.id))
+                .where(
+                    Appointment.business_id == biz.id,
+                    Appointment.starts_at >= _chip_start,
+                    Appointment.starts_at < _chip_end,
+                    Appointment.customer_id.notin_(test_customer_ids()),  # F-5
+                )
+                .group_by(_chip_day)
+            )
+        ).all()
+    }
     # A-BK7: kal ka chip bhi — owner peeche bhi dekh sake.
     for i in range(-1, 7):
         d = today + timedelta(days=i)
-        ds, de = _day_bounds(d, tz)
-        cnt = (
-            await db.execute(
-                select(func.count(Appointment.id)).where(
-                    Appointment.business_id == biz.id,
-                    Appointment.starts_at >= ds,
-                    Appointment.starts_at < de,
-                    Appointment.customer_id.notin_(test_customer_ids()),  # F-5
-                )
-            )
-        ).scalar_one()
+        cnt = _chip_counts.get(d, 0)
         chips.append(
             {
                 "date": d.isoformat(),
@@ -3297,6 +3347,11 @@ async def report_page(
         }.get(period, "report.delta_prev_range")
         delta_label = _msg(admin, _delta_key, delta=f"{_delta_n:+d}")
     delta_class = _q60_delta_class(_delta_n)
+    # Audit3-C: Collection = aaya hua paisa. Range ke andar ki
+    # future confirmed (aaj shaam / custom aage ki date) paisa
+    # collection me nahi — wo neeche "Upcoming expected" me
+    # alag dikhega. Isliye starts_at < now ki hadd hai.
+    now = datetime.now(timezone.utc)
     total_revenue = (
         await db.execute(
             select(
@@ -3314,6 +3369,7 @@ async def report_page(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= range_start,
                 Appointment.starts_at < range_end,
+                Appointment.starts_at < now,
                 Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),  # F-5
             )
@@ -3400,8 +3456,10 @@ async def report_page(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= range_start,
                 Appointment.starts_at < range_end,
-                # Q62-1: Top services Collection wale basis par —
-                # cancelled ka paisa kabhi nahi judta.
+                # Q62-1 + audit3-C: Top services Collection wale
+                # basis par — cancelled aur future confirmed ka
+                # paisa kabhi nahi judta.
+                Appointment.starts_at < now,
                 Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),  # F-5
             )
@@ -3421,15 +3479,24 @@ async def report_page(
         for name, cnt, rev in top_rows
     ]
     week_chart, week_total = await _week_collection_chart(db, biz.id, tz, admin)
-    # Q62-2: range ke bahar ki future confirmed bookings alag
+    # Q62-2 + audit3-C: future confirmed bookings alag
     # "Upcoming expected" line me — Collection me kabhi nahi.
+    # Range ke BAHAR wali (purana niyam) aur range ke ANDAR
+    # future wali (aaj shaam / custom aage) dono yahin aayengi,
+    # warna andar wali na collection me dikhti, na upcoming me.
     _up_rows = (
         await db.execute(
             select(Appointment.price_inr, Service.offer_price_inr, Service.price_inr)
             .join(Service, Service.id == Appointment.service_id)
             .where(
                 Appointment.business_id == biz.id,
-                Appointment.starts_at >= range_end,
+                Appointment.starts_at >= now,
+                or_(
+                    Appointment.starts_at >= range_end,
+                    (Appointment.starts_at >= range_start)
+                    & (Appointment.starts_at < range_end)
+                    & (Appointment.starts_at >= now),
+                ),
                 Appointment.status == "confirmed",
                 Appointment.customer_id.notin_(test_customer_ids()),  # F-5
             )
@@ -4609,10 +4676,18 @@ async def settings_page(
     if wa_claim_flash and not msg:
         _flash_biz, _, _flash_code = wa_claim_flash.partition(":")
         if _flash_biz == str(biz.id) and _flash_code.isdigit():
+            _send_to = str(getattr(
+                get_settings(), "wa_platform_display_number", "")
+                or "").strip()
             msg = (
-                f"Proof code {_flash_code} hai. Apne WhatsApp se "
-                "business number par ye code bhejo, tabhi WhatsApp "
-                "judega. Code 30 minute chalega.")
+                f"Proof code {_flash_code} hai. Apne business "
+                "WhatsApp number se "
+                + (f"{_send_to} par " if _send_to else
+                   "hamare diye hue WhatsApp number par ")
+                + "ye code bhejo, tabhi WhatsApp judega. "
+                "Code 30 minute chalega. Meta se number verify "
+                "na hua ho to approve nahi hoga — Number ID "
+                "check karke dobara connect karo.")
     settings = biz.settings or {}
     ai = settings.get("ai") or {}
     notif = settings.get("notifications") or {}
@@ -4905,27 +4980,31 @@ async def settings_save(
         if not 0 <= _buffer_val <= 480:
             return RedirectResponse(url="/dashboard/settings?err=Do+booking+ke+beech+ka+samay+0+se+480+minute+ke+beech+rakho", status_code=303)
         _booking_updates["buffer_min"] = _buffer_val
-    # Weekday band + us din aane wali booking = warning,
-    # confirm bina kuch save nahi (app wala hi niyam; check
-    # biz_type/patch_business mutation se pehle hai).
+    # Audit3-C: weekday band YA timing chhota karne par
+    # phasne wali booking = warning, confirm bina kuch save
+    # nahi (app wala hi niyam; check biz_type/patch_business
+    # mutation se pehle hai).
     if confirm_with_bookings.strip().lower() not in (
             "1", "true", "yes", "on"):
-        from app.services.audit2_guards import booking_list_text
-        from app.services.help_bot import closed_weekday_bookings
+        from app.services.audit2_guards import (
+            booking_list_text, hours_impact_bookings)
 
-        _closed_days, _bk = await closed_weekday_bookings(
-            db, biz, biz.opening_hours, hours)
+        _impact_days, _bk = await hours_impact_bookings(
+            db, biz.id, biz.timezone, biz.opening_hours, hours)
         if _bk:
             _labels = ", ".join(
-                DAY_LABELS[d] for d in _closed_days
+                DAY_LABELS[d] for d in _impact_days
                 if any(b["day"] == d for b in _bk))
+            _closed = any(b.get("impact") == "closed" for b in _bk)
+            _what = "band karne" if _closed else \
+                "timing chhota karne"
             _warn = (
-                f"{_labels} band karne par us din ki "
-                f"{len(_bk)} aane wali booking hai: "
+                f"{_labels} {_what} par {len(_bk)} aane wali "
+                f"booking nayi timing se bahar ho jayegi: "
                 f"{booking_list_text(_bk)}. Pehle unhe "
                 "cancel/reschedule karo, ya confirm tick karke "
                 "phir save karo — confirm bina kuch save nahi "
-                "hua.")
+                "hua, booking waisi ki waisi rahegi.")
             return RedirectResponse(
                 url=f"/dashboard/settings?err={quote_plus(_warn)}",
                 status_code=303)
@@ -5123,6 +5202,11 @@ async def settings_whatsapp_connect(
     number_id = wa_phone_number_id.strip()
     if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
         return RedirectResponse(url="/dashboard/settings?err=Number+ID+sahi+daalo+%28sirf+ank%29#wa-connect", status_code=303)
+    # Audit-3: platform/demo Number ID claim band.
+    from app.services.wa_claim import is_platform_number_id
+
+    if is_platform_number_id(number_id, get_settings()):
+        return RedirectResponse(url="/dashboard/settings?err=Ye+platform%2Fdemo+number+hai.+Apne+business+ki+Number+ID+daalo#wa-connect", status_code=303)
     if biz.wa_phone_number_id == number_id:
         from app.services.wa_claim import clear_claim
 
@@ -5177,9 +5261,13 @@ async def settings_whatsapp_connect(
     # Audit-fix (High 8): bina proof naya claim live nahi —
     # pending/manual-approval. Maujooda connected number chalta
     # rahega. Proof code wala raasta wa_claim me hai.
-    from app.services.wa_claim import set_claim
+    from app.services.wa_claim import fetch_display_number, set_claim
 
-    code = set_claim(biz, number_id)
+    # Audit-3 Meta-side proof: display number Graph se, owner
+    # ke bole number se kabhi nahi. Na mile to approve band.
+    display_number = await fetch_display_number(
+        number_id, get_settings())
+    code = set_claim(biz, number_id, display_number)
     try:
         await db.commit()
     except IntegrityError:
@@ -5532,6 +5620,7 @@ async def settings_staff_breaks(
     request: Request,
     break_start: str = Form(default=""),
     break_end: str = Form(default=""),
+    confirm_with_bookings: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -5581,6 +5670,32 @@ async def settings_staff_breaks(
             url="/dashboard/settings?err=Break+ka+ant+shuruaat+se+baad+rakho",
             status_code=303,
         )
+    if confirm_with_bookings.strip().lower() not in (
+            "1", "true", "yes", "on"):
+        # Audit3-C: naye break me phasne wali booking par
+        # warning pehle — confirm tick bina break save nahi.
+        from app.services.audit2_guards import (
+            booking_list_text, staff_break_impact_bookings,
+            staff_break_window)
+
+        _bk = await staff_break_impact_bookings(
+            db, biz.id, biz.timezone, member.id,
+            start_t.strftime("%H:%M"), end_t.strftime("%H:%M"),
+            old_break=staff_break_window(member.working_hours))
+        if _bk:
+            _warn = (
+                f"{member.name} ke break "
+                f"({start_t.strftime('%H:%M')} – "
+                f"{end_t.strftime('%H:%M')}) me {len(_bk)} "
+                f"aane wali booking hai: "
+                f"{booking_list_text(_bk)}. Pehle unhe "
+                "cancel/reschedule karo, ya break form me "
+                "confirm tick karke phir save karo — confirm "
+                "bina break save nahi hua, booking waisi ki "
+                "waisi rahegi.")
+            return RedirectResponse(
+                url=f"/dashboard/settings?err={quote_plus(_warn)}",
+                status_code=303)
     hours["breaks"] = [[start_t.strftime("%H:%M"), end_t.strftime("%H:%M")]]
     member.working_hours = hours
     await db.commit()
@@ -6471,19 +6586,24 @@ async def onboarding_business_pdf_upload(
         db, request, admin, biz, "/dashboard/onboarding/business-pdf")
     if forbidden is not None:
         return forbidden
-    _chunks: list[bytes] = []
-    _total = 0
-    while True:
-        _chunk = await file.read(1024 * 1024)
-        if not _chunk:
-            break
-        _total += len(_chunk)
-        if _total > 10 * 1024 * 1024:
-            return RedirectResponse(
-                url="/dashboard/onboarding?err=File+10+MB+se+badi+hai,+chhoti+file+dalo",
-                status_code=303)
-        _chunks.append(_chunk)
-    raw = b"".join(_chunks)
+    # Audit3-D pdf_guard wiring (dashboard raasta).
+    from app.services.pdf_guard import (
+        UploadTimeout,
+        UploadTooLarge,
+        body_too_large,
+        read_upload_limited,
+    )
+
+    if body_too_large(request.headers.get("content-length")):
+        return RedirectResponse(
+            url="/dashboard/onboarding?err=File+10+MB+se+badi+hai,+chhoti+file+dalo",
+            status_code=303)
+    try:
+        raw = await read_upload_limited(file)
+    except (UploadTooLarge, UploadTimeout) as exc:
+        return RedirectResponse(
+            url="/dashboard/onboarding?err=" + quote_plus(str(exc)),
+            status_code=303)
     try:
         draft = await extract_business_draft(
             file.filename or "business.pdf", raw,

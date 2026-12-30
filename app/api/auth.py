@@ -1,4 +1,9 @@
-"""Admin authentication endpoint: POST /auth/login (api.md §5.2)."""
+"""Admin authentication endpoint: POST /auth/login (api.md §5.2).
+
+Audit3 hissa D: password self-reset (forgot/reset), recovery email
+set karna, aur do-device session warning ke liye GET /auth/sessions
+jode gaye. Login wala hissa waisa hi hai.
+"""
 import hashlib
 import ipaddress
 import math
@@ -14,7 +19,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.connection import get_db
 from app.db.models import AdminUser, SecurityEvent
-from app.security.jwt_auth import create_token
+from app.security.jwt_auth import create_token, verify_token_payload
+from app.services.password_reset import (
+    consume_password_reset,
+    email_provider_status,
+    request_password_reset,
+    valid_email,
+)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 _password_hash = PasswordHash.recommended()
@@ -292,3 +303,171 @@ async def login(
     admin.last_login_at = datetime.now(timezone.utc)
     await db.commit()
     return TokenResponse(access_token=token, expires_in=ttl_minutes * 60)
+
+
+# ------------------------------------------------ Audit3 D: self-reset
+class ForgotPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    identifier: str = Field(min_length=1, max_length=254)
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=10, max_length=200)
+    new_password: str = Field(min_length=8, max_length=200)
+
+
+class RecoveryEmailRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    email: str = Field(min_length=3, max_length=254)
+
+
+async def _bearer_admin(request: Request, db: AsyncSession) -> AdminUser:
+    """Bearer JWT + token_version jaanch (purana token reset ke baad
+    yahan bhi marega)."""
+    header = request.headers.get("authorization") or ""
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    payload = verify_token_payload(token, get_settings().jwt_secret) if token else None
+    if not payload or not payload.get("sub"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_error_detail("AUTH_FAILED", "Login phir se karo"))
+    admin = await db.get(AdminUser, int(payload["sub"]))
+    if admin is None or int(payload.get("tv") or 0) != int(
+            getattr(admin, "token_version", 0) or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail=_error_detail("AUTH_FAILED", "Login phir se karo"))
+    return admin
+
+
+@router.post("/forgot-password")
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Jawab hamesha ek jaisa — account hai ya nahi, email set hai ya
+    nahi, provider taiyaar hai ya nahi, bahar se pata nahi chalega.
+    Asal wajah server log me hai (password_reset.py)."""
+    client_ip = _client_ip(request)
+    attempts, _remaining = await _reserve_login_attempt(db, client_ip)
+    if attempts <= LOGIN_LIMIT:
+        await request_password_reset(db, payload.identifier)
+    return {
+        "ok": True,
+        "message": (
+            "Agar is account par email set hai to reset link bhej "
+            "diya gaya hai. 30 minute ke andar use karo."),
+    }
+
+
+@router.post("/reset-password")
+async def reset_password(
+    payload: ResetPasswordRequest,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    ok = await consume_password_reset(
+        db, payload.token, _password_hash.hash(payload.new_password))
+    if not ok:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_error_detail(
+                "RESET_INVALID",
+                "Reset link galat hai ya 30 minute beet gaye. "
+                "Naya link maango."))
+    return {
+        "ok": True,
+        "message": "Password badal gaya. Purane sab session band "
+                   "ho gaye hain, naye password se login karo.",
+    }
+
+
+@router.post("/recovery-email")
+async def set_recovery_email(
+    payload: RecoveryEmailRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Login haalat me recovery email set karo — bina iske forgot
+    wala raasta kaam nahi karega (saaf message, jhootha vaada nahi)."""
+    admin = await _bearer_admin(request, db)
+    email = valid_email(payload.email)
+    if not email:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_error_detail("VALIDATION", "Sahi email dalo"))
+    try:
+        await db.execute(
+            text("UPDATE admin_users SET email = :email WHERE id = :aid"),
+            {"email": email, "aid": admin.id},
+        )
+        await db.commit()
+    except Exception:
+        # Doosre account par wahi email (unique index) — 500
+        # nahi, saaf wajah. Email kiski hai ye nahi batayenge.
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=_error_detail(
+                "EMAIL_TAKEN",
+                "Ye email kisi aur account par set hai, "
+                "doosra email dalo")) from None
+    ready, detail = email_provider_status()
+    return {
+        "ok": True,
+        "email": email,
+        "email_ready": ready,
+        "message": (
+            "Recovery email save ho gaya."
+            if ready else
+            "Recovery email save ho gaya, par email bhejne ka setup "
+            f"abhi baki hai ({detail}). Setup hone tak reset link "
+            "nahi jayega."),
+    }
+
+
+@router.get("/sessions")
+async def list_sessions(
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """Do-device conflict warning ka data: ek se zyada zinda mobile
+    session ho to app saaf chetaavni dikhaye (khud band nahi kare —
+    owner ka dusra phone bhi ho sakta hai)."""
+    admin = await _bearer_admin(request, db)
+    rows = (
+        await db.execute(
+            text(
+                "SELECT id, device_name, push_platform, created_at, "
+                "last_used_at, expires_at FROM mobile_sessions "
+                "WHERE admin_user_id = :aid AND revoked_at IS NULL "
+                "AND expires_at > now() ORDER BY last_used_at DESC NULLS LAST"
+            ),
+            {"aid": admin.id},
+        )
+    ).all()
+    sessions = [
+        {
+            "id": int(r[0]),
+            "device_name": r[1],
+            "platform": r[2],
+            "created_at": r[3].isoformat() if r[3] else None,
+            "last_used_at": r[4].isoformat() if r[4] else None,
+            "expires_at": r[5].isoformat() if r[5] else None,
+        }
+        for r in rows
+    ]
+    return {
+        "sessions": sessions,
+        "active_count": len(sessions),
+        "conflict_warning": len(sessions) > 1,
+        "message": (
+            "Ye account ek se zyada phone par login hai. Agar dusra "
+            "phone aapka nahi hai to password badal do — saare "
+            "session band ho jayenge."
+            if len(sessions) > 1 else None),
+    }

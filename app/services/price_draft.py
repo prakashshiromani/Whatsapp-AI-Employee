@@ -194,7 +194,11 @@ def format_price(value: Decimal | None) -> str | None:
 
 
 def _norm(name: str) -> str:
-    return " ".join((name or "").strip().lower().split())
+    # Audit3-C: ek hi duplicate norm (Hair-Spa = Hair Spa,
+    # Massage. = Massage, zero-width gayab).
+    from app.services.audit2_core import norm_service_name
+
+    return norm_service_name(name or "")
 
 
 # ---------------------------------------------------------------- queries

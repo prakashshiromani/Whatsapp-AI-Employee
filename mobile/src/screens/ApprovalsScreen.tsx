@@ -39,6 +39,7 @@ import { FxButton, type FxButtonState } from '../components/FxButton';
 import { Gradient } from '../components/Gradient';
 import { useToast } from '../components/Toast';
 import { useI18n } from '../i18n';
+import { dedupeById } from '../listHelpers';
 import { colors, fonts, radius } from '../theme';
 
 export function ApprovalsScreen({
@@ -55,8 +56,10 @@ export function ApprovalsScreen({
       last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
   });
   const pages = q.data?.pages ?? [];
-  const items = pages.flatMap((pg) => pg.items ?? []);
-  const decided = pages[0]?.decided ?? [];
+  // Audit3-D: offset pagination me wahi id do page me aa sakta
+  // tha — duplicate key warning ki jad yahi thi.
+  const items = dedupeById(pages.flatMap((pg) => pg.items ?? []));
+  const decided = dedupeById(pages[0]?.decided ?? []);
   const total = pages[0]?.total;
 
   return (
@@ -83,7 +86,7 @@ export function ApprovalsScreen({
         </View>
       ) : null}
       {items.map((a, i) => (
-        <FxSlide key={a.id} index={i}>
+        <FxSlide key={`approval-${a.id}`} index={i}>
           <ApprovalCard item={a} />
         </FxSlide>
       ))}
@@ -92,7 +95,7 @@ export function ApprovalsScreen({
           <SectionHead title={t('approvals.decided')} />
           <View style={styles.rows}>
             {decided.map((d, i) => (
-              <DecidedRow key={d.id} item={d} last={i === decided.length - 1} />
+              <DecidedRow key={`decided-${d.id}`} item={d} last={i === decided.length - 1} />
             ))}
           </View>
         </View>

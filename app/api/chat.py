@@ -90,7 +90,11 @@ async def chat_stream(
         if conv is None or not conv.is_test:
             raise HTTPException(status_code=404, detail="Test conversation not found")
         cust = await db.get(Customer, conv.customer_id)
-        if cust is None or cust.business_id != business.id:
+        # Audit-3: sirf APNI test conversation — ek hi business
+        # ka staff owner ki test chat nahi khol sakta. Marker
+        # test_wa_id(admin.id) hai, cust.wa_id usi se mile.
+        if cust is None or cust.business_id != business.id \
+                or cust.wa_id != test_wa_id(admin.id):
             raise HTTPException(status_code=404, detail="Test conversation not found")
     else:
         # F-5: test customer ka marker ek hi jagah (services/testchat.py)

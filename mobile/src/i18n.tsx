@@ -3,6 +3,8 @@
 // phone me AsyncStorage me save rehti hai. Bot ke jawab ki bhasha isse
 // nahi badalti — wo customer ki bhasha hi rahegi.
 import AsyncStorage from '@react-native-async-storage/async-storage';
+
+import { EXTRA_STRINGS } from './i18nExtra';
 import {
   createContext,
   useCallback,
@@ -241,9 +243,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "hindi": "सत्र खत्म, फिर लॉगिन करें। लॉगिन के बाद वही पेज खुलेगा जहाँ थे।"
   },
   "login.hint": {
-    "hinglish": "Staff ho to owner se naya password lo. Owner ho aur password bhool gaye ho to abhi password reset nahi hai — purana password yaad karke login karo.",
-    "english": "Staff: ask the owner for a new password. Owner: password reset is not available yet — log in with your existing password.",
-    "hindi": "स्टाफ़ हैं तो मालिक से नया पासवर्ड लें। मालिक हैं और पासवर्ड भूल गए हैं तो अभी पासवर्ड रीसेट नहीं है — पुराना पासवर्ड याद करके लॉगिन करें।"
+    "hinglish": "Staff ho to owner se naya password lo. Owner ho aur password bhool gaye ho to neeche \"Password bhool gaye?\" se reset link mangao — link tabhi jayega jab account par recovery email set ho.",
+    "english": "Staff: ask the owner for a new password. Owner: use \"Forgot password?\" below to get a reset link — it is sent only if a recovery email is set on the account.",
+    "hindi": "स्टाफ़ हैं तो मालिक से नया पासवर्ड लें। मालिक हैं और पासवर्ड भूल गए हैं तो नीचे \"पासवर्ड भूल गए?\" से रीसेट लिंक मँगाएँ — लिंक तभी जाएगा जब खाते पर रिकवरी ईमेल सेट हो।"
   },
   "common.loading": {
     "hinglish": "Load ho raha hai…",
@@ -754,7 +756,21 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "help.chip_holiday": {"hinglish": "Kal band rakho", "english": "Keep tomorrow closed", "hindi": "कल बंद रखो"},
   "help.chip_staff_example": {"hinglish": "Ravi staff add kar do", "english": "Add Ravi as staff", "hindi": "रवि को स्टाफ़ में जोड़ दो"},
   "help.new_chat_short": {"hinglish": "Nayi baat", "english": "New chat", "hindi": "नई बात"},
-  "help.new_chat_draft_note": {"hinglish": "Pending draft server par rahega — screen dobara kholne par wapas dikhega.", "english": "The pending draft stays on the server — it will show again when you reopen this screen.", "hindi": "बाकी ड्राफ़्ट सर्वर पर रहेगा — स्क्रीन दोबारा खोलने पर वापस दिखेगा।"},
+  "help.new_chat_draft_note": {"hinglish": "Purani baat History me server par save rahegi — wahan se kholkar aage baat kar sakte ho. Pending draft bhi wapas dikhega.", "english": "This chat stays saved in History on the server — open it there to continue. The pending draft will also show again.", "hindi": "पुरानी बात History में सर्वर पर सेव रहेगी — वहाँ से खोलकर आगे बात कर सकते हैं। बाकी ड्राफ़्ट भी वापस दिखेगा।"},
+  "help.history": {"hinglish": "History", "english": "History", "hindi": "History"},
+  "help.history_title": {"hinglish": "Purani baatein", "english": "Past chats", "hindi": "पुरानी बातें"},
+  "help.history_hint": {"hinglish": "Chat par tap karo — wahi baat khulegi, aage bhi bol sakte ho", "english": "Tap a chat to open it and continue from there", "hindi": "चैट पर टैप करें — वही बात खुलेगी, आगे भी बोल सकते हैं"},
+  "help.history_empty": {"hinglish": "Abhi koi purani chat save nahi hai. Pehli baat bolo, wo yahan save ho jayegi.", "english": "No past chat is saved yet. Say something first and it will be saved here.", "hindi": "अभी कोई पुरानी चैट सेव नहीं है। पहली बात बोलिए, वह यहाँ सेव हो जाएगी।"},
+  "help.history_failed": {"hinglish": "Purani chat list nahi aayi — net ya server check karke dobara try karo.", "english": "Past chats could not load — check connection/server and try again.", "hindi": "पुरानी चैट सूची नहीं आई — कनेक्शन/सर्वर देखकर फिर कोशिश करें।"},
+  "help.history_loading": {"hinglish": "Purani baatein la raha hoon…", "english": "Loading past chats…", "hindi": "पुरानी बातें ला रहा हूँ…"},
+  "help.history_untitled": {"hinglish": "Bina naam wali chat", "english": "Untitled chat", "hindi": "बिना नाम वाली चैट"},
+  "help.history_msgs": {"hinglish": "{n} message", "english": "{n} messages", "hindi": "{n} संदेश"},
+  "help.delete_chat": {"hinglish": "Ye chat delete karo", "english": "Delete this chat", "hindi": "यह चैट हटाएँ"},
+  "help.delete_chat_confirm": {"hinglish": "Ye chat delete karein?", "english": "Delete this chat?", "hindi": "यह चैट हटाएँ?"},
+  "help.delete_chat_note": {"hinglish": "Chat ke message hamesha ke liye hat jayenge. Pending draft ya Undo bacha rahega — wo is chat se alag server par hai.", "english": "The messages in this chat will be removed for good. A pending draft or Undo stays safe — it is saved separately on the server.", "hindi": "चैट के संदेश हमेशा के लिए हट जाएँगे। बाकी ड्राफ़्ट या Undo बचा रहेगा — वह इस चैट से अलग सर्वर पर है।"},
+  "help.delete_chat_yes": {"hinglish": "Haan, delete karo", "english": "Yes, delete it", "hindi": "हाँ, हटाएँ"},
+  "help.chat_deleted": {"hinglish": "Chat delete ho gayi.", "english": "Chat deleted.", "hindi": "चैट हट गई।"},
+  "help.chat_open_failed": {"hinglish": "Chat khul nahi payi — dobara try karo.", "english": "The chat could not open — please try again.", "hindi": "चैट खुल नहीं पाई — फिर कोशिश करें।"},
   "help.status_busy": {"hinglish": "Jawab aa raha hai…", "english": "Waiting for the reply…", "hindi": "जवाब आ रहा है…"},
   "help.status_offline": {"hinglish": "Net nahi mil raha — jawab nahi aayega", "english": "No network — replies will not come", "hindi": "नेट नहीं मिल रहा — जवाब नहीं आएगा"},
   "help.status_error": {"hinglish": "Server se jawab nahi aaya — dobara try karo", "english": "The server did not reply — please try again", "hindi": "सर्वर से जवाब नहीं आया — फिर कोशिश करें"},
@@ -964,6 +980,11 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   }
 };
 
+// Audit3-D merge: i18nExtra ke shabd (forgot/offline/unsaved/
+// conflict/push/load-more) STRINGS me ghus gaye — screen ab
+// aam t() hi use karegi, tExtra sirf purane raaste ke liye hai.
+Object.assign(STRINGS, EXTRA_STRINGS);
+
 
 // Category shabd business_type se (audit 25): Salon Bookings,
 // Kirana Orders, Clinic Appointments, Coaching Admissions.
@@ -1012,6 +1033,7 @@ export function friendlyError(
 ): string {
   const code = (e as { code?: string } | null)?.code ?? '';
   const msg = e instanceof Error ? e.message : '';
+  if (code === 'offline_queued') return t('offline.queued');
   if (code === 'network_error') return t('audit.err_network');
   if (code === 'forbidden') return t('audit.err_forbidden');
   if (code === 'rate_limited') return t('audit.err_rate');

@@ -63,6 +63,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/whatsapp_ai"
     jwt_secret: str = ""
     wa_phone_number_id: str = ""
+    # Audit-3 WA claim proof: owner apne business number se
+    # code IS number par bhejta hai (platform number ka
+    # display roop, sirf guide/message me dikhta hai).
+    # Khaali ho to message "hamare diye hue number" bolega —
+    # owner akele kar paye isliye production me set karo.
+    wa_platform_display_number: str = ""
     wa_access_token: str = ""
     wa_app_secret: str = ""
     wa_verify_token: str = ""

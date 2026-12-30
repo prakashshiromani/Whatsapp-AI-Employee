@@ -52,7 +52,7 @@ _HOUR_WORDS = {
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
 # "baje" ke aam typo — sirf ghante ke turant baad lagein tabhi
 # time hain; akela number ya price ("300 rupees") time nahi banta.
-_BAJE = r"(?:baje|baaje|bajey|baajey|bajee|bjee|bje|bjae|bjey)"
+_BAJE = r"(?:baje|baaje|bajey|baajey|bajee|bajay|bajaye|bjee|bje|bjae|bjey)"
 _HALF_WORDS = ("saade", "sade", "saadhe", "sadhe")
 _QUARTER_WORDS = ("sava", "sawa")
 _PAUNE_WORDS = ("paune", "pauna", "poune", "paunee")
@@ -65,15 +65,64 @@ _DEVANAGARI_WORDS = {
     "परसों": "parso", "सुबह": "subah", "शाम": "shaam", "रात": "raat",
     "दोपहर": "dopahar", "साढ़े": "saade", "साढे": "saade",
     "सवा": "sava", "पौने": "paune", "डेढ़": "dedh", "ढाई": "dhai",
+    # Audit-3 B: ghanta-shabd, weekday, mahina, revision shabd —
+    # "साढ़े चार बजे" / "कल चार बजे" / "२५ बजे नहीं, ४ बजे" bhi
+    # wahi parse hon jo Hinglish roop hote hain.
+    "एक": "ek", "दो": "do", "तीन": "teen", "चार": "chaar",
+    "पाँच": "paanch", "पांच": "paanch", "छह": "chhe", "छः": "chhe",
+    "सात": "saat", "आठ": "aath", "नौ": "nau", "दस": "das",
+    "ग्यारह": "gyarah", "बारह": "barah",
+    "सोमवार": "somwar", "मंगलवार": "mangalwar", "बुधवार": "budhwar",
+    "गुरुवार": "guruwar", "शुक्रवार": "shukrawar",
+    "शनिवार": "shaniwar", "रविवार": "raviwar",
+    "जनवरी": "january", "फरवरी": "february", "मार्च": "march",
+    "अप्रैल": "april", "मई": "may", "जून": "june", "जुलाई": "july",
+    "अगस्त": "august", "सितंबर": "september", "अक्टूबर": "october",
+    "नवंबर": "november", "दिसंबर": "december",
+    "नहीं": "nahi", "नही": "nahi", "तारीख": "tareekh",
+    "अगले साल": "agle saal", "अगला साल": "agle saal",
+    "अगले महीने": "agle mahine", "अगले हफ्ते": "agle hafte",
+    "दिन बाद": "din baad", "साल बाद": "saal baad",
 }
 
 
 def normalize_digits(text: str) -> str:
     """Devanagari digits + aam samay-shabd Hinglish me badlo (G14)."""
     out = (text or "").translate(_DEVANAGARI_DIGITS)
-    for dev, hin in _DEVANAGARI_WORDS.items():
+    # Lambe shabd pehle: "दोपहर" ke andar ka "दो" pehle badal gaya
+    # to dopahar toot jayega; "परसों" > "परसो" bhi yahi wajah hai.
+    for dev, hin in sorted(
+        _DEVANAGARI_WORDS.items(), key=lambda kv: -len(kv[0])
+    ):
         out = out.replace(dev, hin)
     return out
+
+
+# Audit-3 B revision: "kal 4 baje nahi, 5 baje" / "parso nahi, kal"
+# / "25 baje galat bola, 4 baje" — dusra hissa hi sach hai. Marker
+# ke baad wala hissa (tail) jeet-ta hai; tail me sirf samay ho to
+# pehle wali date bachi rehti hai, sirf date ho to pehla samay.
+# "nahi to" (warna) revision nahi hai.
+_REVISION_RE = re.compile(
+    r"\bnahi+n?\b(?!\s+to\b)"
+    r"|\bmat\s+(?:karna|karo|karni|karne)\b"
+    r"|\bgalat\s+(?:bola|bol\s+diya|bol\s+di)\b"
+    r"|\bsorry\b"
+    r"|\bmera\s+matlab\b"
+)
+
+
+def _revision_split(low: str) -> tuple[str, str] | None:
+    """Aakhri revision marker par (head, tail), warna None."""
+    matches = list(_REVISION_RE.finditer(low))
+    if not matches:
+        return None
+    m = matches[-1]
+    head = low[: m.start()].strip(" ,;")
+    tail = low[m.end():].strip(" ,;")
+    if not tail:
+        return None
+    return head, tail
 
 
 @dataclass(frozen=True)
@@ -151,9 +200,21 @@ def invalid_time_phrase(text: str) -> str | None:
     sudhra hua "4 baje" na phanse.
     """
     low = " ".join(normalize_digits(text or "").lower().split())
-    parts = re.split(r"\bnahi+n?\b", low)
-    if len(parts) > 1:
-        low = parts[-1]
+    # Revision ("25 baje nahi/galat bola/sorry, 4 baje"): tail me
+    # sahi samay ho to galat hissa radd hai; tail me samay hi na
+    # ho ("25 baje nahi, kal") to galat samay sudhra nahi maana
+    # jayega — poora text jaancha jayega.
+    split = _revision_split(low)
+    if split is not None:
+        _head, _tail = split
+        _tail_time, _ = _parse_time_phrase_once(_tail)
+        if _tail_time is not None or _invalid_time_once(_tail):
+            low = _tail
+    return _invalid_time_once(low)
+
+
+def _invalid_time_once(low: str) -> str | None:
+    """Ek hisse (bina revision) me galat samay ka phrase, warna None."""
     # Fraction + galat ghanta: "saadhe 13 baje", "paune 25".
     m = re.search(rf"\b(?:{_FRACTION_ALT})\s+(\d{{1,2}})\b", low)
     if m and not 1 <= int(m.group(1)) <= 12:
@@ -176,6 +237,44 @@ def invalid_time_phrase(text: str) -> str | None:
 
 def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
     """Sirf samay parse karo: (time, daypart). Date yahan nahi banti.
+
+    Revision ("kal 4 baje nahi, 5 baje" / "25 baje sorry, 4 baje")
+    me dusra hissa hi sach hai; tail me sirf date ho ("4 baje
+    nahi, parso") to pehla samay bacha rehta hai.
+    """
+    low = " ".join(normalize_digits(text or "").lower().split())
+    split = _revision_split(low)
+    if split is not None:
+        head, tail = split
+        tail_time, tail_daypart = _parse_time_phrase_once(tail)
+        if tail_time is not None:
+            return tail_time, tail_daypart or _daypart_of(head)
+        if _invalid_time_once(tail) is not None:
+            # Sudhaar wala samay hi galat hai ("4 nahi, 25 baje").
+            return None, tail_daypart or _daypart_of(head)
+        if _DATE_SIGNAL_RE.search(tail):
+            head_time, head_daypart = _parse_time_phrase_once(head)
+            return head_time, head_daypart or tail_daypart
+        # Tail me na samay na date ("4 baje nahi hoga"): mana hai,
+        # pehla samay chupchaap chuna nahi jayega.
+        if head and re.search(
+            r"\b\d{1,2}\s*(?:baje|bajay|am|pm)\b", head
+        ):
+            return None, tail_daypart or _daypart_of(head)
+    return _parse_time_phrase_once(low)
+
+
+_DATE_SIGNAL_RE = re.compile(
+    r"\b(?:kal|parso|aaj|tomorrow|today|tareekh|tarikh|agle|next)\b"
+    r"|\b\d{1,2}[/\-]\d{1,2}\b"
+    r"|\b(?:somwar|somvaar|mangalwar|mangalvaar|budhwar|guruwar"
+    r"|shukrawar|shaniwar|raviwar|monday|tuesday|wednesday"
+    r"|thursday|friday|saturday|sunday)\b"
+)
+
+
+def _parse_time_phrase_once(text: str) -> tuple[time | None, str | None]:
+    """Ek hisse (bina revision) ka samay parse karo: (time, daypart).
 
     Fractions: saadhe/saade gyarah = 11:30, sava/sawa gyarah =
     11:15, paune/poune chaar = 3:45, dedh = 1:30, dhai = 2:30.
@@ -224,6 +323,39 @@ def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
     )
     if m:
         return _apply_daypart(_HOUR_WORDS[m.group(1)], 0, daypart), daypart
+
+    # English: "3 o'clock" / "three o'clock" / "at 3" / "at 3:30 pm"
+    # (Audit-3 B LLM-fail English booking). "at 300 rupees" price
+    # hai — ghanta 1..12 aur rupees wala number yahan nahi phansta.
+    _EN_HOURS = {
+        "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+        "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+        "eleven": 11, "twelve": 12,
+    }
+    m = re.search(
+        r"\b(\d{1,2}|one|two|three|four|five|six|seven|eight|nine"
+        r"|ten|eleven|twelve)\s*o'?clock\b",
+        low,
+    )
+    if m:
+        raw_h = m.group(1)
+        hour12 = int(raw_h) if raw_h.isdigit() else _EN_HOURS[raw_h]
+        if 1 <= hour12 <= 12:
+            return _apply_daypart(hour12, 0, daypart), daypart
+        return None, daypart
+    m = re.search(
+        r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b"
+        r"(?!\s*(?:rupees?|rupaye|rs|price|discount)\b)",
+        low,
+    )
+    if m and 1 <= int(m.group(1)) <= 12:
+        minute = int(m.group(2)) if m.group(2) else 0
+        if minute <= 59:
+            marker = (
+                "subah" if m.group(3) == "am"
+                else "shaam" if m.group(3) == "pm" else daypart
+            )
+            return _apply_daypart(int(m.group(1)), minute, marker), daypart
 
     # Military "1100 hrs" / "1100 hours".
     m = re.search(r"\b([01]\d|2[0-3])([0-5]\d)\s*(?:hrs|hours|hr)\b", low)
@@ -284,7 +416,74 @@ def _add_months(d: date, months: int) -> date:
 
 
 def parse_hinglish_datetime(text: str, now: datetime) -> ParsedDateTime:
-    """Parse Hinglish relative date/time phrases like 'kal 1 baje dopahar', 'parso shaam 5 baje'."""
+    """Parse Hinglish relative date/time phrases like 'kal 1 baje dopahar', 'parso shaam 5 baje'.
+
+    Revision (Audit-3 B): "kal 4 baje nahi, 5 baje" me samay dusra
+    wala, date pehli wali; "parso nahi, kal 4 baje" me date dusri
+    wali; "21 december nahi, 22 december 4 baje" me dono dusre
+    wale. Galat samay sudhra ho ("25 baje sorry, 4 baje") to
+    invalid nahi banta, sudhaar hi galat ho ("4 nahi, 25 baje")
+    to invalid dusre wala hi banta hai.
+    """
+    low = " ".join(normalize_digits(text or "").lower().split())
+    split = _revision_split(low)
+    if split is None:
+        return _parse_hinglish_once(low, now)
+    head, tail = split
+    tail_parsed = _parse_hinglish_once(tail, now)
+    if not head:
+        return tail_parsed
+    head_parsed = _parse_hinglish_once(head, now)
+    # Tail me kuch bhi date/time na ho aur head me ho ("kal 4 baje
+    # nahi hoga" / "cancel nahi karni kal 4 baje" ka ulta) — pehla
+    # hissa radd hai ya mana hai, ye parser nahi tay karega; tail
+    # khaali ho to head ka date/time bhi nahi chalega jab tail me
+    # mana wala shabd ho. Saral niyam: tail date/time jeet-ta hai,
+    # jo hissa tail me na ho wo head se sirf tab aata hai jab tail
+    # me dusra hissa (date ya time) bola gaya ho.
+    tail_has = (
+        tail_parsed.target_date is not None
+        or tail_parsed.target_time is not None
+        or tail_parsed.invalid_time is not None
+    )
+    if not tail_has:
+        return tail_parsed
+    target_date = tail_parsed.target_date or head_parsed.target_date
+    target_time = tail_parsed.target_time or (
+        None if tail_parsed.invalid_time else head_parsed.target_time
+    )
+    invalid = tail_parsed.invalid_time or (
+        head_parsed.invalid_time
+        if tail_parsed.target_time is None
+        else None
+    )
+    if invalid is not None:
+        target_time = None
+    now_ist = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
+    starts_at = (
+        datetime.combine(target_date, target_time, tzinfo=IST)
+        if target_date and target_time
+        else None
+    )
+    return ParsedDateTime(
+        target_date=target_date,
+        target_time=target_time,
+        starts_at=starts_at,
+        ambiguous=invalid is not None,
+        clarification_prompt=(
+            f'"{invalid}" sahi samay nahi hai. Sahi time batao, '
+            "jaise shaam 4 baje ya saadhe 4 baje."
+            if invalid is not None
+            else None
+        ),
+        daypart=tail_parsed.daypart or head_parsed.daypart,
+        is_past=bool(starts_at is not None and starts_at <= now_ist),
+        invalid_time=invalid,
+    )
+
+
+def _parse_hinglish_once(text: str, now: datetime) -> ParsedDateTime:
+    """Ek hisse (bina revision) ka date/time parse."""
     low = " ".join(normalize_digits(text or "").lower().split())
     now_ist = now.astimezone(IST) if now.tzinfo else now.replace(tzinfo=IST)
     base_date = now_ist.date()
@@ -304,6 +503,41 @@ def parse_hinglish_datetime(text: str, now: datetime) -> ParsedDateTime:
                 pass
     elif "agle mahine" in low or "next month" in low or "mahine baad" in low:
         target_date = _add_months(base_date, 1)
+
+    # Audit-3 B door date: "90 din baad" / "in 90 days" / "2 saal
+    # baad" — horizon jawab nodes dega, parser sach wali date dega
+    # (pehle ye gir jata tha aur najdeek slot dikh jata tha).
+    if target_date is None:
+        m_days = (
+            re.search(r"\b(\d{1,3})\s*(?:din|days?)\s*(?:baad|later)\b", low)
+            or re.search(r"\bin\s+(\d{1,3})\s+days?\b", low)
+            or re.search(r"\b(\d{1,3})\s*(?:hafte|weeks?)\s*(?:baad|later)\b", low)
+        )
+        if m_days:
+            n = int(m_days.group(1))
+            if "hafte" in m_days.group(0) or "week" in m_days.group(0):
+                n *= 7
+            target_date = base_date + timedelta(days=n)
+    if target_date is None:
+        m_years = (
+            re.search(r"\b(\d{1,2})\s*(?:saal|years?)\s*(?:baad|later)\b", low)
+            or re.search(r"\bafter\s+(\d{1,2})\s+years?\b", low)
+        )
+        if m_years:
+            target_date = _add_months(base_date, 12 * int(m_years.group(1)))
+    # "agle saal" / "next year": mahina/tareekh saath boli ho to
+    # neeche month wala hissa agle saal me banayega; akela ho to
+    # ek saal aage ki wahi date.
+    _next_year = "agle saal" in low or "next year" in low
+    if target_date is None and _next_year and not re.search(
+        r"\b(?:" + "|".join(sorted(_MONTHS, key=len, reverse=True)) + r")\b",
+        low,
+    ):
+        target_date = _add_months(base_date, 12)
+    if target_date is None and (
+        "agle hafte" in low or "next week" in low
+    ) and not any(re.search(rf"\b{w}\b", low) for w in _WEEKDAYS):
+        target_date = base_date + timedelta(days=7)
 
     if target_date is None and "parso" in low:
         target_date = base_date + timedelta(days=2)
@@ -340,21 +574,45 @@ def parse_hinglish_datetime(text: str, now: datetime) -> ParsedDateTime:
             except ValueError:
                 target_date = None
     if target_date is None:
-        # "21 December" / "December 21" / "21 dec ko".
+        # "21 December" / "December 21" / "15th August" / saal ke
+        # saath "10 January 2028" (Audit-3 B: bola gaya saal hi
+        # sach hai — pehle saal gir jata tha, 2028 ki jagah 2027
+        # ban jata tha aur 29 Feb 2028 galat date ban jati thi).
         month_alt = "|".join(sorted(_MONTHS, key=len, reverse=True))
-        m_mon = re.search(rf"\b(\d{{1,2}})\s*(?:{month_alt})\b", low) or re.search(
-            rf"\b(?:{month_alt})\s+(\d{{1,2}})\b", low
+        m_mon = re.search(
+            rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s*({month_alt})\b"
+            rf"(?:\s*,?\s*(\d{{4}})\b)?",
+            low,
         )
         if m_mon:
-            mon_name = next((k for k in _MONTHS if re.search(rf"\b{k}\b", low)), None)
-            if mon_name:
-                try:
-                    cand = date(base_date.year, _MONTHS[mon_name], int(m_mon.group(1)))
+            day_n = int(m_mon.group(1))
+            mon_n = _MONTHS[m_mon.group(2)]
+            year_n = int(m_mon.group(3)) if m_mon.group(3) else None
+        else:
+            m_mon = re.search(
+                rf"\b({month_alt})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b"
+                rf"(?:\s*,?\s*(\d{{4}})\b)?",
+                low,
+            )
+            if m_mon:
+                mon_n = _MONTHS[m_mon.group(1)]
+                day_n = int(m_mon.group(2))
+                year_n = int(m_mon.group(3)) if m_mon.group(3) else None
+        if m_mon:
+            try:
+                if year_n is not None:
+                    # Explicit saal: wahi saal, beet gaya ho tab bhi
+                    # (past raasta nodes ka hai, saal badalna nahi).
+                    target_date = date(year_n, mon_n, day_n)
+                elif _next_year:
+                    target_date = date(base_date.year + 1, mon_n, day_n)
+                else:
+                    cand = date(base_date.year, mon_n, day_n)
                     if cand < base_date:
-                        cand = date(base_date.year + 1, _MONTHS[mon_name], int(m_mon.group(1)))
+                        cand = date(base_date.year + 1, mon_n, day_n)
                     target_date = cand
-                except ValueError:
-                    target_date = None
+            except ValueError:
+                target_date = None
     if target_date is None:
         # "15 tareekh" / "15 tarikh": is mahine ki 15, beet gayi ho to
         # agle mahine ki.

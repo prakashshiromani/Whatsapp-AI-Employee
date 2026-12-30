@@ -47,6 +47,7 @@ import { FxButton, type FxButtonState } from '../components/FxButton';
 import { Gradient, GRADIENTS } from '../components/Gradient';
 import { useToast } from '../components/Toast';
 import { categoryWords, useI18n, type Lang } from '../i18n';
+import { dedupeById } from '../listHelpers';
 import { useSession } from '../auth/session';
 import { colors, fonts, radius } from '../theme';
 import { BookingRow } from './HomeScreen';
@@ -130,7 +131,7 @@ export function BookingsScreen({
       last?.has_more ? (last.offset ?? 0) + (last.items?.length ?? 0) : undefined,
   });
   const pages = q.data?.pages ?? [];
-  const items = pages.flatMap((pg) => pg.items ?? []);
+  const items = dedupeById(pages.flatMap((pg) => pg.items ?? [])); // Audit3-D duplicate key band
   const isToday = sel === isoDay(0, tz);
 
   const sections = useMemo(() => {
@@ -325,7 +326,7 @@ export function BookingsScreen({
           <View style={styles.rows}>
             {sec.items.map((b, i) => (
               <BookingRow
-                key={b.id}
+                key={`booking-${b.id}`}
                 booking={b}
                 last={i === sec.items.length - 1}
                 onPress={() => onOpenBooking(b)}

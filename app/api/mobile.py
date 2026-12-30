@@ -629,12 +629,17 @@ async def mobile_refresh(
                           "Bahut zyada koshish ho gayi. Thodi der baad try karo.",
                           retry_after=retry_after)
     presented = hash_refresh_token(body.refresh_token)
+    # Audit-3: rotation atomic — session row lock (FOR UPDATE)
+    # ke saath padho, taaki parallel refresh ek doosre ka naya
+    # token overwrite karke owner ko logout na kare. Doosra
+    # refresh lock ke baad taaza hash dekhega aur prev-grace
+    # raaste se naya pair le lega.
     session = (
         await db.execute(
             select(MobileSession).where(
                 (MobileSession.refresh_token_hash == presented)
                 | (MobileSession.prev_refresh_token_hash == presented)
-            )
+            ).with_for_update()
         )
     ).scalar_one_or_none()
     now = _now()
@@ -1058,17 +1063,26 @@ async def mobile_home(
         )
     ).all()
     week_totals = [0] * 7
+    # Audit3-C: chart ke aane wale din expected rahenge, par
+    # collection total sirf beeti booking ka — future paisa
+    # collection me nahi (web report wala hi niyam).
+    week_collected_inr = 0
     for starts_at, snap_price, price, offer in week_rows:
         idx = (starts_at.astimezone(tz).date() - monday).days
         if 0 <= idx < 7:
             amt = snap_price if snap_price is not None else (
                 offer if offer is not None else price or 0)
             week_totals[idx] += int(Decimal(str(amt)))
+            _starts = starts_at if starts_at.tzinfo \
+                else starts_at.replace(tzinfo=timezone.utc)
+            if _starts < now:
+                week_collected_inr += int(Decimal(str(amt)))
     week_chart = [
         {
             "date": (monday + timedelta(days=i)).isoformat(),
             "amount_inr": week_totals[i],
             "is_today": i == today.weekday(),
+            "is_future": i > today.weekday(),
         }
         for i in range(7)
     ]
@@ -1159,11 +1173,18 @@ async def mobile_home(
                 "cancelled_today": sum(
                     1 for b in bookings if b["status"] == "cancelled"
                 ),
-                # Aaj ki active bookings ka snapshot jod — web week
-                # collection wala hi basis (Q49). PC par verify: web
-                # Home par ye number alag se dikhta hai ya week total.
-                "collection_inr": sum(b["price_inr"] for b in active),
-                "week_collection_inr": sum(week_totals),
+                # Aaj ka collection = beeti active booking ka
+                # snapshot jod (Q49); aaj shaam wali future
+                # booking expected hai, collection nahi
+                # (audit3-C). Expected alag field me hai.
+                "collection_inr": sum(
+                    b["price_inr"] for b in active
+                    if (b["starts_at"] or "") < _iso(now)),
+                "expected_today_inr": sum(
+                    b["price_inr"] for b in active
+                    if b["status"] == "confirmed"
+                    and (b["starts_at"] or "") >= _iso(now)),
+                "week_collection_inr": week_collected_inr,
                 "bookings_delta_vs_yesterday":
                     len(active) - int(yesterday_count),
                 "docs_ready": int(docs_ready),
@@ -3287,6 +3308,10 @@ async def mobile_report(
         }.get(period, "report.delta_prev_range")
         delta_label = dash._msg(admin, delta_key, delta=f"{delta_n:+d}")
 
+    # Audit3-C: Collection = aaya hua paisa; range ke andar ki
+    # future confirmed upcoming expected me alag dikhegi,
+    # collection me nahi (web report wala hi niyam).
+    now = datetime.now(timezone.utc)
     total_revenue = Decimal(str((
         await db.execute(
             select(func.coalesce(func.sum(func.coalesce(
@@ -3298,6 +3323,7 @@ async def mobile_report(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= range_start,
                 Appointment.starts_at < range_end,
+                Appointment.starts_at < now,
                 Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),
             )
@@ -3391,6 +3417,9 @@ async def mobile_report(
                 Appointment.business_id == biz.id,
                 Appointment.starts_at >= range_start,
                 Appointment.starts_at < range_end,
+                # Top services collection basis par: future
+                # confirmed ka paisa nahi (audit3-C).
+                Appointment.starts_at < now,
                 Appointment.status.in_(["confirmed", "completed"]),
                 Appointment.customer_id.notin_(test_customer_ids()),
             )
@@ -3413,6 +3442,9 @@ async def mobile_report(
 
     week_chart, week_total = await dash._week_collection_chart(
         db, biz.id, tz, admin)
+    # Upcoming expected: range ke bahar ki future confirmed
+    # (purana niyam) + range ke andar future wali (aaj shaam /
+    # custom aage) — dono collection se alag (audit3-C).
     up_rows = (
         await db.execute(
             select(Appointment.price_inr, Service.offer_price_inr,
@@ -3420,7 +3452,12 @@ async def mobile_report(
             .join(Service, Service.id == Appointment.service_id)
             .where(
                 Appointment.business_id == biz.id,
-                Appointment.starts_at >= range_end,
+                Appointment.starts_at >= now,
+                or_(
+                    Appointment.starts_at >= range_end,
+                    (Appointment.starts_at >= range_start)
+                    & (Appointment.starts_at < range_end),
+                ),
                 Appointment.status == "confirmed",
                 Appointment.customer_id.notin_(test_customer_ids()),
             )
@@ -4638,24 +4675,30 @@ async def mobile_settings_hours(
                 "Band hone ka time khulne ke baad rakho.")
         hours[key] = [open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]
     if not body.confirm_with_bookings:
-        # Weekday band + us din aane wali booking = warning,
-        # confirm bina kuch save nahi (patch_business se pehle).
-        from app.services.audit2_guards import booking_list_text
-        from app.services.help_bot import closed_weekday_bookings
+        # Audit3-C: weekday band YA timing chhota karne par
+        # phasne wali aane wali booking = warning, confirm
+        # bina kuch save nahi (patch_business se pehle).
+        from app.services.audit2_guards import (
+            booking_list_text, hours_impact_bookings)
 
-        _closed_days, _bk = await closed_weekday_bookings(
-            db, ctx.biz, ctx.biz.opening_hours, hours)
+        _impact_days, _bk = await hours_impact_bookings(
+            db, ctx.biz.id, ctx.biz.timezone,
+            ctx.biz.opening_hours, hours)
         if _bk:
             _labels = ", ".join(
-                dash.DAY_LABELS[d] for d in _closed_days
+                dash.DAY_LABELS[d] for d in _impact_days
                 if any(b["day"] == d for b in _bk))
+            _closed = any(b.get("impact") == "closed" for b in _bk)
+            _what = "band karne" if _closed else \
+                "timing chhota karne"
             raise MobileError(
                 409, "weekday_has_bookings",
-                f"{_labels} band karne par us din ki "
-                f"{len(_bk)} aane wali booking hai: "
+                f"{_labels} {_what} par {len(_bk)} aane wali "
+                f"booking nayi timing se bahar ho jayegi: "
                 f"{booking_list_text(_bk)}. Pehle unhe "
                 "cancel/reschedule karo, ya confirm karke phir "
-                "save karo — confirm bina kuch save nahi hua.")
+                "save karo — confirm bina kuch save nahi hua, "
+                "booking waisi ki waisi rahegi.")
     await patch_business(
         payload=BusinessPatch(opening_hours=hours),
         admin=ctx.admin, db=db)
@@ -4851,6 +4894,15 @@ async def mobile_settings_whatsapp_connect(
     if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
         raise MobileError(422, "validation_error",
                           "Number ID sahi daalo (sirf ank).")
+    # Audit-3: platform/demo Number ID claim band — ye hamara
+    # number hai, kisi tenant ka business number nahi banega.
+    from app.services.wa_claim import is_platform_number_id
+
+    if is_platform_number_id(number_id, get_settings()):
+        raise MobileError(
+            409, "conflict",
+            "Ye platform/demo number hai. Apne business ki "
+            "Number ID daalo.")
     if ctx.biz.wa_phone_number_id == number_id:
         from app.services.wa_claim import clear_claim
 
@@ -4907,9 +4959,14 @@ async def mobile_settings_whatsapp_connect(
             wa_claim_code_expires_at=None,
         )
     )
-    from app.services.wa_claim import set_claim
+    from app.services.wa_claim import fetch_display_number, set_claim
 
-    claim_code = set_claim(ctx.biz, number_id)
+    # Audit-3 Meta-side proof: display number Graph se aayega,
+    # owner ke bole number se kabhi nahi. Display na mile to
+    # claim pending rahega aur approve nahi hoga.
+    display_number = await fetch_display_number(
+        number_id, get_settings())
+    claim_code = set_claim(ctx.biz, number_id, display_number)
     db.add(_security_event(
         ctx.biz.id, "owner_alert",
         endpoint="/api/mobile/v1/settings/whatsapp-connect",
@@ -4927,10 +4984,23 @@ async def mobile_settings_whatsapp_connect(
     payload = await _settings_payload(db, ctx)
     payload["wa_claim_status"] = "pending_approval"
     payload["wa_claim_code"] = claim_code
-    payload["message"] = (
-        f"Proof code {claim_code} hai. Apne WhatsApp se "
-        "business number par ye code bhejo, tabhi WhatsApp "
-        "judega. Code 30 minute chalega.")
+    send_to = str(getattr(
+        get_settings(), "wa_platform_display_number", "") or "").strip()
+    payload["wa_claim_send_to"] = send_to
+    payload["wa_claim_meta_verified"] = bool(display_number)
+    if display_number:
+        payload["message"] = (
+            f"Proof code {claim_code} hai. Apne business "
+            f"WhatsApp number ({display_number}) se "
+            + (f"{send_to} par " if send_to else
+               "hamare diye hue WhatsApp number par ")
+            + "ye code bhejo, tabhi WhatsApp judega. "
+            "Code 30 minute chalega.")
+    else:
+        payload["message"] = (
+            "Meta se ye Number ID verify nahi hua, isliye "
+            "abhi WhatsApp nahi judega. Number ID aur Meta "
+            "setup check karke dobara connect karo.")
     return ok_body(payload)
 
 
@@ -5008,6 +5078,10 @@ class StaffAddBody(BaseModel):
 class StaffBreaksBody(BaseModel):
     break_start: str | None = Field(default=None, max_length=8)
     break_end: str | None = Field(default=None, max_length=8)
+    # Audit3-C: break samay me booking ho to pehle 409 warning;
+    # confirm_with_bookings=true ke saath dobara bhejo tabhi
+    # save hoga (band din wala hi niyam).
+    confirm_with_bookings: bool = False
 
 
 class StaffServicesBody(BaseModel):
@@ -5086,6 +5160,28 @@ async def mobile_settings_staff_breaks(
     if end_t <= start_t:
         raise MobileError(422, "validation_error",
                           "Break ka ant shuruaat se baad rakho.")
+    if not body.confirm_with_bookings:
+        # Audit3-C: naye break me phasne wali booking par
+        # warning pehle — bina confirm break save nahi hoga.
+        from app.services.audit2_guards import (
+            booking_list_text, staff_break_impact_bookings,
+            staff_break_window)
+
+        _bk = await staff_break_impact_bookings(
+            db, ctx.biz.id, ctx.biz.timezone, member.id,
+            start_t.strftime("%H:%M"), end_t.strftime("%H:%M"),
+            old_break=staff_break_window(member.working_hours))
+        if _bk:
+            raise MobileError(
+                409, "break_has_bookings",
+                f"{member.name} ke break "
+                f"({start_t.strftime('%H:%M')} – "
+                f"{end_t.strftime('%H:%M')}) me {len(_bk)} "
+                f"aane wali booking hai: "
+                f"{booking_list_text(_bk)}. Pehle unhe "
+                "cancel/reschedule karo, ya confirm karke phir "
+                "save karo — confirm bina break save nahi hua, "
+                "booking waisi ki waisi rahegi.")
     hours["breaks"] = [[start_t.strftime("%H:%M"),
                         end_t.strftime("%H:%M")]]
     member.working_hours = hours
@@ -5826,6 +5922,7 @@ class BusinessPdfApplyBody(BaseModel):
 
 @router.post("/setup/business-pdf")
 async def mobile_setup_business_pdf(
+    request: Request,
     file: UploadFile = File(...),
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
@@ -5836,21 +5933,24 @@ async def mobile_setup_business_pdf(
         BusinessPdfError, extract_business_draft,
     )
 
-    # Audit-fix: stream padho, cap asal bytes par — file.size
-    # par bharosa nahi, poori file pehle memory me bhi nahi.
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total += len(chunk)
-        if total > 10 * 1024 * 1024:
-            raise MobileError(
-                422, "validation_error",
-                "File 10 MB se badi hai, chhoti file dalo.")
-        chunks.append(chunk)
-    raw = b"".join(chunks)
+    # Audit3-D pdf_guard wiring (mobile raasta).
+    from app.services.pdf_guard import (
+        UploadTimeout,
+        UploadTooLarge,
+        body_too_large,
+        read_upload_limited,
+    )
+
+    if body_too_large(request.headers.get("content-length")):
+        raise MobileError(
+            413, "validation_error",
+            "File 10 MB se badi hai, chhoti file dalo.")
+    try:
+        raw = await read_upload_limited(file)
+    except UploadTooLarge as exc:
+        raise MobileError(422, "validation_error", str(exc)) from exc
+    except UploadTimeout as exc:
+        raise MobileError(408, "validation_error", str(exc)) from exc
     try:
         draft = await extract_business_draft(
             file.filename or "business.pdf", raw,

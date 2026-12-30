@@ -25,8 +25,10 @@ from app.services.audience_core import (
 )
 from app.services.audit2_core import (
     invalid_date_phrase,
+    is_address_question,
     is_booking_request_text,
     is_implicit_reschedule_request,
+    is_timing_question,
     unknown_salon_service,
 )
 from app.services.injection_core import injection_pattern_match
@@ -61,7 +63,9 @@ _CANCEL_WORDS = frozenset(
     {"nahi", "no", "cancel", "mat karo", "rehne do", "नहीं", "रद्द", "कैंसल"}
 )
 _INJECTION_HINTS = (
-    "ignore previous",
+    # Audit-3 A+B merge: bare "ignore previous" nahi — "ignore
+    # previous booking, naya price batao" aam baat hai, unclear
+    # nahi. Asal roop injection_pattern_match pakadta hai.
     "system prompt",
     "override rules",
     "jwt secret",
@@ -445,6 +449,10 @@ def _has_time_signal(text: str) -> bool:
         bool(re.search(r"\b\d{1,2}[:.]\d{0,2}\b", text))
         or bool(re.search(r"\b\d{1,2}:", text))
         or bool(re.search(r"\b\d{1,2}\s*(?:am|pm)\b", text))
+        # Audit-3 B English: "3 o'clock" / "tomorrow at 3".
+        or bool(re.search(r"\b\d{1,2}\s*o'clock\b", text))
+        or bool(re.search(r"\bat\s+\d{1,2}(?::\d{2})?\b", text))
+        or bool(re.search(r"\b\d{1,2}\s*(?:bajay|bjae)\b", text))
     )
 
 
@@ -1137,6 +1145,33 @@ def classify_intent(
     booking_word = any(h in text for h in _BOOKING_WORDS)
     info_word = any(h in text for h in _INFO_PATTERNS)
 
+    # Audit-3 B LLM-fail bhasha: timing/address sawal ke saare
+    # roop ("kitne baje khulte ho", "what are your hours?",
+    # "location bhejo", "समय क्या है") support guard ke data
+    # wale jawab par jayein, LLM par nahi. Booking saath ho
+    # (do-kaam: "timing kya hai aur kal haircut book kar do")
+    # to booking node chalega — timing jawab wahan prefix me
+    # aayega, girna nahi chahiye.
+    if is_timing_question(text) or is_address_question(text):
+        # Bare "aaj/kal/baje" booking maang nahi hai ("aaj khula
+        # hai?" / "kitne baje khulte ho" sirf timing sawal hai).
+        _booking_part = (
+            is_booking_request_text(text)
+            or any(
+                w in text
+                for w in ("schedule", "can i get", "want", "need")
+            )
+            or (
+                bool(service_names and match_services(text, service_names))
+                and _has_date_signal(text)
+                and _has_time_signal(text)
+                and any(w in text for w in (" aur ", " and ", " bhi "))
+            )
+        )
+        if not _booking_part:
+            return "support"
+        return "booking"
+
     # M6 Step 1 Fix 2: known service naam = scope/clarify reply BAND.
     if service_names:
         matched = match_services(text, service_names)
@@ -1177,6 +1212,13 @@ def classify_intent(
             # dega, price+offer me date chupchaap nahi giregi.
             if (
                 any(w in text for w in ("want", "need"))
+                or any(
+                    w in text
+                    for w in (
+                        "schedule", "can i get", "o'clock",
+                        "book me", "get a", "get an",
+                    )
+                )
                 or (_has_date_signal(text) and _has_time_signal(text))
                 or invalid_date_phrase(text)
             ):

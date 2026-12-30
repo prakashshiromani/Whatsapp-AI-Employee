@@ -6,6 +6,12 @@
 // sirf values contrast ke liye halki refine + naye token jode taaki
 // screens me raw hex na likhna pade (UI/UX Pro Max: semantic token,
 // body text contrast >= 4.5:1, 4/8 spacing rhythm, icon token).
+//
+// Audit3 hissa D contrast: faint #5F7E9D safed par ~4.3:1 tha
+// (chhota text 4.5 se neeche) — #4E6E8C (~5.2:1). switchOff
+// #C3D3E4 band switch ko lagbhag gayab kar deta tha — #9DB8D2.
+// brand #1D7FE0 safed par ~3.9:1 hai: bade/icon/background ke
+// liye theek, chhote text ke liye brandText (brandDeep) use karo.
 export const colors = {
   bg: '#F5FAFF', // --bg / --brand-soft
   surface: '#FFFFFF', // --surface, white app bar
@@ -13,6 +19,7 @@ export const colors = {
   surface3: '#E0F2FE', // --surface-3
   brand: '#1D7FE0', // --brand
   brandDeep: '#1668C4', // --brand-deep
+  brandText: '#1668C4', // chhota text: safed par 4.5:1 se upar
   brandInk: '#14509E', // --brand-ink / --ink / --heading
   accent: '#38BDF8', // --accent / --azure
   accentDeep: '#0369A1', // --accent-deep
@@ -24,9 +31,9 @@ export const colors = {
   // Pehle #5B7A99 tha (4.48:1, 4.5 se neeche) — wahi blue-grey
   // family, ek kadam gehra: 4.94:1.
   muted: '#52748F', // --muted (contrast refine)
-  // Pehle #6D8CAB (3.51:1) — chevron/icon ke liye theek tha, chhote
-  // text ke liye nahi. Ab ~4.3:1, icon par bhi saaf dikhta hai.
-  faint: '#5F7E9D', // --faint (contrast refine)
+  // Audit3 D: #5F7E9D (~4.3:1) se #4E6E8C (~5.2:1) — chhota
+  // text bhi ab 4.5:1 paar karta hai.
+  faint: '#4E6E8C', // --faint (contrast refine)
   line: '#DBEAFE', // --line / --border
   lineStrong: '#BFDBFE', // --line-strong
   // Status rang (Prakash locked: Confirmed blue, Completed green,
@@ -43,7 +50,7 @@ export const colors = {
   hot: '#9A3412',
   infoBg: '#E0F2FE',
   info: '#1668C4', // = brandDeep, Confirmed blue
-  switchOff: '#C3D3E4',
+  switchOff: '#9DB8D2',
   scrim: 'rgba(15,42,80,0.45)',
 } as const;
 

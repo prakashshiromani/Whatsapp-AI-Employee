@@ -26,6 +26,7 @@ import {
   FxSlide,
   Ini,
   LoadingCard,
+  LoadMoreButton,
   PageTitle,
   relTime,
   ScreenScroll,
@@ -37,6 +38,7 @@ import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
 import { useI18n } from '../../i18n';
+import { dedupeById, useVisibleCount } from '../../listHelpers';
 import { colors, fonts, radius } from '../../theme';
 
 // Backend field naam thode alag ho sakte hain — sab optional,
@@ -87,7 +89,12 @@ export function HandoffsScreen() {
     queryKey: ['handoffs'],
     queryFn: () => apiRequest<HandoffsData>('/handoffs'),
   });
-  const items = q.data?.items ?? q.data?.handoffs ?? [];
+  const items = dedupeById(q.data?.items ?? q.data?.handoffs ?? []);
+  // Audit3-D: backend poori list deta hai — pehle 30, phir
+  // "Aur dikhao" (poori list ek saath render nahi hogi).
+  const visible = useVisibleCount(30);
+  const { shown: shownItems, hasMore: hasMoreItems } =
+    visible.slice(items);
   const openCount =
     q.data?.open_count ??
     items.filter((h) => !h.status || h.status === 'open' || h.status === 'pending')
@@ -111,11 +118,12 @@ export function HandoffsScreen() {
       {q.data && items.length === 0 ? (
         <EmptyCard big={t('hf.empty')} sub={t('hf.empty_sub')} />
       ) : null}
-      {items.map((h, i) => (
-        <FxSlide key={h.id} index={i}>
+      {shownItems.map((h, i) => (
+        <FxSlide key={`handoff-${h.id}`} index={i}>
           <HandoffCard item={h} />
         </FxSlide>
       ))}
+      <LoadMoreButton hasMore={hasMoreItems} onPress={visible.showMore} />
       <BoldNote>
         {t('hf.note_a')}
         <Text style={styles.bold}>{t('hf.note_b')}</Text>

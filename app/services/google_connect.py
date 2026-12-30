@@ -103,11 +103,37 @@ def _now(now: datetime | None = None) -> datetime:
     return now or datetime.now(timezone.utc)
 
 
+def encryption_key_valid(settings: Any = None) -> bool:
+    """Encryption key set hai to sahi Fernet roop me hai ya nahi.
+
+    Khaali key chalegi (JWT-derived fallback hai, config me
+    likha hai) — galat roop wali key nahi chalegi: wo Allow ke
+    baad encrypt par fail hoti thi aur owner ko generic
+    "dobara try karo" milta tha, jo kabhi kaam nahi karta.
+    """
+    cfg = settings or get_settings()
+    raw_key = (getattr(cfg, "google_token_encryption_key", "")
+               or "").strip()
+    if not raw_key:
+        return True
+    try:
+        from cryptography.fernet import Fernet
+
+        Fernet(raw_key.encode("utf-8"))
+    except Exception:
+        return False
+    return True
+
+
 def google_configured(settings: Any = None) -> bool:
     cfg = settings or get_settings()
+    # Audit-3: encryption key galat ho to configured hi nahi —
+    # Settings me pehle hi saaf "setup baki hai" dikhega, Allow
+    # ke baad fail nahi hoga.
     return bool(
         (getattr(cfg, "google_client_id", "") or "").strip()
         and (getattr(cfg, "google_client_secret", "") or "").strip()
+        and encryption_key_valid(cfg)
     )
 
 
@@ -258,7 +284,9 @@ def _fernet_candidates(settings: Any) -> list:
         except Exception:
             raise GoogleError(
                 "bad_encryption_key",
-                "Google setup me dikkat hai. Dobara try karo.") from None
+                "Google connect ka setup adhoora hai "
+                "(encryption key sahi nahi hai). Ye dobara try "
+                "karne se nahi hoga — team ko batao.") from None
     elif not _ENCRYPTION_KEY_WARNED:
         _ENCRYPTION_KEY_WARNED = True
         log.warning(

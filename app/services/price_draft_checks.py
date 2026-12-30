@@ -31,7 +31,11 @@ class DraftIssue:
 
 
 def _norm(name: str) -> str:
-    return " ".join((name or "").strip().lower().split())
+    # Audit3-C: "Hair-Spa"/"Hair Spa"/"Massage."/zero-width
+    # wala naam ek hi service hai — ek hi norm sab jagah.
+    from app.services.audit2_core import norm_service_name
+
+    return norm_service_name(name or "")
 
 
 # Naam-match (24 Dec phone proof): PDF me "Beard Trim", live me "Beard"

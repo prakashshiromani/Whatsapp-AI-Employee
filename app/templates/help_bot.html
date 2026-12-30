@@ -76,7 +76,20 @@
     'new_chat': 'Start a new chat',
     'new_chat_short': 'New chat',
     'new_chat_title': 'Start a new chat?',
-    'new_chat_body': 'This chat will be cleared from the screen. A pending draft stays saved on the server and will come back if you refresh the page.',
+    'new_chat_body': 'This chat stays saved in History on the server — open it there to continue. A pending draft will also show again.',
+    'history': 'History',
+    'history_title': 'Past chats',
+    'history_hint': 'Click a chat to open it and continue from there',
+    'history_loading': 'Loading past chats…',
+    'history_empty': 'No past chat is saved yet. Say something first and it will be saved here.',
+    'history_untitled': 'Untitled chat',
+    'history_msgs': '{n} messages',
+    'delete_chat': 'Delete this chat',
+    'delete_chat_title': 'Delete this chat?',
+    'delete_chat_body': 'The messages in this chat will be removed for good. A pending draft or Undo stays safe — it is saved separately on the server.',
+    'delete_chat_yes': 'Yes, delete it',
+    'chat_deleted': 'Chat deleted.',
+    'chat_open_failed': 'The chat could not open — please try again.',
     'session_expired': 'Your session has expired. Taking you to the login page…',
     'char_full': 'Message is full (2000 characters).',
     'error': 'Something went wrong. Please try again.'
@@ -147,7 +160,20 @@
     'new_chat': 'Nayi baat shuru karo',
     'new_chat_short': 'Nayi baat',
     'new_chat_title': 'Nayi baat shuru karein?',
-    'new_chat_body': 'Ye chat screen se saaf ho jayegi. Pending draft server par saved rahega aur page refresh karne par wapas dikhega.',
+    'new_chat_body': 'Ye baat History me server par save rahegi — wahan se kholkar aage baat kar sakte ho. Pending draft bhi wapas dikhega.',
+    'history': 'History',
+    'history_title': 'Purani baatein',
+    'history_hint': 'Chat par click karo — wahi baat khulegi, aage bhi bol sakte ho',
+    'history_loading': 'Purani baatein la raha hoon…',
+    'history_empty': 'Abhi koi purani chat save nahi hai. Pehli baat bolo, wo yahan save ho jayegi.',
+    'history_untitled': 'Bina naam wali chat',
+    'history_msgs': '{n} message',
+    'delete_chat': 'Ye chat delete karo',
+    'delete_chat_title': 'Ye chat delete karein?',
+    'delete_chat_body': 'Chat ke message hamesha ke liye hat jayenge. Pending draft ya Undo bacha rahega — wo is chat se alag server par hai.',
+    'delete_chat_yes': 'Haan, delete karo',
+    'chat_deleted': 'Chat delete ho gayi.',
+    'chat_open_failed': 'Chat khul nahi payi — dobara try karo.',
     'session_expired': 'Session ka samay khatam ho gaya hai. Login page par le ja raha hoon…',
     'char_full': 'Message poora bhar gaya hai (2000 akshar).',
     'error': 'Kuch dikkat aayi, dobara try karo.'
@@ -218,7 +244,20 @@
     'new_chat': 'नई बात शुरू करें',
     'new_chat_short': 'नई बात',
     'new_chat_title': 'नई बात शुरू करें?',
-    'new_chat_body': 'यह चैट स्क्रीन से साफ़ हो जाएगी। Pending ड्राफ़्ट सर्वर पर सेव रहेगा और पेज refresh करने पर वापस दिखेगा।',
+    'new_chat_body': 'यह बात History में सर्वर पर सेव रहेगी — वहाँ से खोलकर आगे बात कर सकते हैं। Pending ड्राफ़्ट भी वापस दिखेगा।',
+    'history': 'History',
+    'history_title': 'पुरानी बातें',
+    'history_hint': 'चैट पर क्लिक करें — वही बात खुलेगी, आगे भी बोल सकते हैं',
+    'history_loading': 'पुरानी बातें ला रहा हूँ…',
+    'history_empty': 'अभी कोई पुरानी चैट सेव नहीं है। पहली बात बोलिए, वह यहाँ सेव हो जाएगी।',
+    'history_untitled': 'बिना नाम वाली चैट',
+    'history_msgs': '{n} संदेश',
+    'delete_chat': 'यह चैट हटाएँ',
+    'delete_chat_title': 'यह चैट हटाएँ?',
+    'delete_chat_body': 'चैट के संदेश हमेशा के लिए हट जाएँगे। Pending ड्राफ़्ट या Undo बचा रहेगा — वह इस चैट से अलग सर्वर पर है।',
+    'delete_chat_yes': 'हाँ, हटाएँ',
+    'chat_deleted': 'चैट हट गई।',
+    'chat_open_failed': 'चैट खुल नहीं पाई — फिर कोशिश करें।',
     'session_expired': 'Session का समय ख़त्म हो गया है। Login पेज पर ले जा रहा हूँ…',
     'char_full': 'संदेश पूरा भर गया है (2000 अक्षर)।',
     'error': 'कुछ दिक्कत आई, फिर कोशिश करें।'
@@ -228,7 +267,12 @@
 {% set S = HB_STR[HB_LANG] %}
 <style>
   .hb-card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; box-shadow: var(--shadow-card); }
-  .hb-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface); flex-wrap: wrap; }
+  /* Header do line ka hai (mobile jaisa): pehli line logo + naam +
+     online, dusri line History / Q&A / Nayi baat. Ek line me sab
+     thoonsne se chhoti screen par naam ek-ek akshar toot jata tha. */
+  .hb-head { display: flex; flex-direction: column; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+  .hb-head-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .hb-head-actions { display: flex; gap: 8px; }
   .hb-avatar-wrap { position: relative; flex: 0 0 auto; }
   .hb-avatar { width: 42px; height: 42px; border-radius: 50%; background: linear-gradient(135deg, #1d7fe0, #1668c4); display: flex; align-items: center; justify-content: center; }
   .hb-avatar img { width: 42px; height: 42px; border-radius: 50%; display: block; }
@@ -236,16 +280,18 @@
   .hb-online-dot.on { background: #22c55e; }
   .hb-online-dot.busy { background: #f59e0b; }
   .hb-online-dot.off { background: #dc2626; }
-  .hb-head-main { flex: 1; min-width: 120px; }
-  .hb-name { font-weight: 700; font-size: 16px; color: var(--brand-ink); line-height: 1.25; }
-  .hb-online { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+  .hb-head-main { flex: 1; min-width: 0; }
+  .hb-name { font-weight: 700; font-size: 16px; color: var(--brand-ink); line-height: 1.25; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb-online { font-size: 12.5px; font-weight: 600; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .hb-online.on { color: var(--ok); }
   .hb-online.off { color: var(--bad); }
-  .hb-qa-btn, .hb-new-btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 14px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; cursor: pointer; }
-  .hb-qa-btn svg, .hb-new-btn svg { width: 17px; height: 17px; stroke: currentColor; flex: 0 0 auto; }
-  .hb-qa-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; }
-  .hb-qa-btn:hover, .hb-new-btn:hover { background: var(--accent-soft); }
-  .hb-qa-btn.on:hover { background: var(--brand-deep); }
+  /* Dusri line ke button barabar chaade (flex: 1 1 0), 44px unche,
+     label ek line me — History judne par teeno barabar ho jayenge. */
+  .hb-qa-btn, .hb-new-btn, .hb-history-btn { flex: 1 1 0; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 44px; padding: 0 8px; border-radius: 999px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb-qa-btn svg, .hb-new-btn svg, .hb-history-btn svg { width: 17px; height: 17px; stroke: currentColor; flex: 0 0 auto; }
+  .hb-qa-btn.on, .hb-history-btn.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+  .hb-qa-btn:hover, .hb-new-btn:hover, .hb-history-btn:hover { background: var(--accent-soft); }
+  .hb-qa-btn.on:hover, .hb-history-btn.on:hover { background: var(--brand-deep); }
   .hb-card button:focus-visible, .hb-card label:focus-visible { outline: 3px solid rgba(29,127,224,.45); outline-offset: 2px; }
   .hb-msgs { padding: 18px 16px; display: flex; flex-direction: column; gap: 12px; min-height: 300px; max-height: 58vh; overflow-y: auto; background: var(--surface-2); }
   .hb-row { display: flex; align-items: flex-end; gap: 8px; max-width: 92%; }
@@ -308,6 +354,17 @@
   .hb-qa-row:hover { background: var(--surface-2); }
   .hb-qa-row svg { width: 18px; height: 18px; stroke: var(--accent-deep); flex: 0 0 auto; }
   .hb-qa-row .hb-chev { margin-left: auto; stroke: var(--faint); width: 16px; height: 16px; }
+  .hb-hist-row { display: flex; align-items: center; gap: 6px; border-top: 1px solid var(--line); }
+  .hb-hist-row.on { background: var(--surface-2); border-radius: 10px; }
+  .hb-hist-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; text-align: left; min-height: 52px; padding: 10px 6px; border: 0; background: none; cursor: pointer; }
+  .hb-hist-main:hover { background: var(--surface-2); }
+  .hb-hist-main svg { width: 18px; height: 18px; stroke: var(--accent-deep); flex: 0 0 auto; }
+  .hb-hist-text { flex: 1; min-width: 0; }
+  .hb-hist-title { font-weight: 600; font-size: 14.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hb-hist-sub { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+  .hb-hist-del { width: 44px; height: 44px; border: 0; background: none; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+  .hb-hist-del svg { width: 19px; height: 19px; stroke: var(--bad); }
+  .hb-modal-yes.danger { border-color: #c0392b; background: linear-gradient(135deg, #e57373, #c0392b); }
   .hb-fail { display: flex; align-items: center; gap: 9px; margin: 10px 12px 0; background: var(--bad-bg); border: 1px solid #f5c6c6; border-radius: 12px; padding: 9px 12px; }
   .hb-fail-text { flex: 1; font-weight: 600; font-size: 13.5px; color: var(--bad); }
   .hb-retry { min-height: 44px; border-radius: 10px; border: 1.5px solid var(--line-strong); background: #fff; color: var(--brand-deep); font-weight: 700; font-size: 13.5px; padding: 0 12px; cursor: pointer; }
@@ -351,14 +408,21 @@
 
 <div class="hb-card">
   <div class="hb-head">
-    <span class="hb-avatar-wrap">
-      <span class="hb-avatar"><img class="help-logo-img" src="/static/help-bot-logo.png" alt="" aria-hidden="true"></span>
-      <span class="hb-online-dot" id="hb-dot" aria-hidden="true"></span>
-    </span>
-    <div class="hb-head-main">
-      <div class="hb-name">Help Bot</div>
-      <div class="hb-online" id="hb-status" role="status">{{ S.checking }}</div>
+    <div class="hb-head-top">
+      <span class="hb-avatar-wrap">
+        <span class="hb-avatar"><img class="help-logo-img" src="/static/help-bot-logo.png" alt="" aria-hidden="true"></span>
+        <span class="hb-online-dot" id="hb-dot" aria-hidden="true"></span>
+      </span>
+      <div class="hb-head-main">
+        <div class="hb-name">Help Bot</div>
+        <div class="hb-online" id="hb-status" role="status">{{ S.checking }}</div>
+      </div>
     </div>
+    <div class="hb-head-actions">
+    <button type="button" class="hb-qa-btn hb-history-btn" id="hb-hist-btn" aria-expanded="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+      {{ S.history }}
+    </button>
     <button type="button" class="hb-qa-btn" id="hb-qa-btn" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg>
       {{ S.qa }}
@@ -367,9 +431,16 @@
       <svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/></svg>
       {{ S.new_chat_short }}
     </button>
+    </div>
   </div>
 
   <div class="hb-msgs" id="hb-msgs" aria-live="polite"></div>
+
+  <div class="hb-qa-panel" id="hb-hist-panel" hidden>
+    <div class="hb-qa-title">{{ S.history_title }}</div>
+    <div class="hb-qa-hint">{{ S.history_hint }}</div>
+    <div id="hb-hist-list"></div>
+  </div>
 
   <div class="hb-qa-panel" id="hb-qa-panel" hidden>
     <div class="hb-qa-title">{{ S.qa_title }}</div>
@@ -435,6 +506,9 @@
   var photoImg = document.getElementById('hb-photo-img');
   var failBar = document.getElementById('hb-fail');
   var failText = document.getElementById('hb-fail-text');
+  var histBtn = document.getElementById('hb-hist-btn');
+  var histPanel = document.getElementById('hb-hist-panel');
+  var histList = document.getElementById('hb-hist-list');
   var qaBtn = document.getElementById('hb-qa-btn');
   var qaPanel = document.getElementById('hb-qa-panel');
   var qaList = document.getElementById('hb-qa-list');
@@ -451,6 +525,10 @@
   var generation = 0;
   var sessionExpired = false;
   var lastOk = null;
+  // Chat history (server): khuli chat ki id + purani list.
+  var chatId = null;
+  var chats = [];
+  var deleteTarget = null;
 
   function scrollEnd() { box.scrollTop = box.scrollHeight; }
 
@@ -510,7 +588,7 @@
     scrollEnd();
   }
 
-  function addBot(text, draft, extraWarnings, sourceText) {
+  function addBot(text, draft, extraWarnings, sourceText, opts) {
     var row = document.createElement('div');
     row.className = 'hb-row';
     row.appendChild(miniAvatar());
@@ -522,7 +600,7 @@
       boldInto(bubble, text);
       col.appendChild(bubble);
     }
-    if (draft) col.appendChild(draftCard(draft, extraWarnings, sourceText));
+    if (draft) col.appendChild(draftCard(draft, extraWarnings, sourceText, opts));
     row.appendChild(col);
     box.appendChild(row);
     scrollEnd();
@@ -686,7 +764,14 @@
     }
   }
 
+  function noteChat(res) {
+    if (res && res.chat_id) {
+      chatId = res.chat_id;
+      refreshChats();
+    }
+  }
   function botReply(res, sourceText) {
+    noteChat(res);
     var reply = (res.reply || '').trim();
     var draft = res.draft || null;
     if (!reply && !draft) reply = S.empty_reply;
@@ -705,7 +790,7 @@
     var key = newKey();
     var attempt = function () {
       return runBusy(async function () {
-        botReply(await postJson('/dashboard/help-bot/message', { text: text, language: LANG }, key), text);
+        botReply(await postJson('/dashboard/help-bot/message', { text: text, language: LANG, chat_id: chatId }, key), text);
       }, attempt);
     };
     attempt();
@@ -730,6 +815,7 @@
         fd.append('file', file);
         fd.append('caption', caption);
         fd.append('language', LANG);
+        if (chatId) fd.append('chat_id', String(chatId));
         var res = await request(isPdf ? '/dashboard/help-bot/pdf' : '/dashboard/help-bot/photo', {
           method: 'POST',
           headers: { 'X-Idempotency-Key': key },
@@ -741,8 +827,15 @@
     attempt();
   }
 
+  // Backend kabhi khaali value ko "None" shabd bana kar bhej deta
+  // hai — wo asal purana value nahi hai, khaali maano. 0 asal hai.
+  function cleanVal(v) {
+    if (v === null || v === undefined) return '';
+    var s = String(v).trim();
+    return (s === 'None' || s === 'null' || s === 'undefined' || s === '—') ? '' : s;
+  }
   function fmtVal(v) {
-    return (v === null || v === undefined || v === '') ? '—' : String(v);
+    return cleanVal(v) || '—';
   }
   // Purana -> naya row; screen-reader ko "Purana/Naya" shabd
   // bhi sunega, sirf rang/kaat par nirbhar nahi.
@@ -755,21 +848,31 @@
     row.appendChild(labelEl);
     var values = document.createElement('div');
     values.className = 'hb-change-values';
-    var oldEl = document.createElement('span');
-    oldEl.className = 'hb-old';
-    oldEl.textContent = fmtVal(oldV);
-    oldEl.setAttribute('aria-label', S.old_word + ': ' + fmtVal(oldV));
-    var arrow = document.createElement('span');
-    arrow.className = 'hb-arrow';
-    arrow.textContent = '→';
-    arrow.setAttribute('aria-hidden', 'true');
-    var newEl = document.createElement('span');
-    newEl.className = 'hb-new';
-    newEl.textContent = fmtVal(newV);
-    newEl.setAttribute('aria-label', S.new_word + ': ' + fmtVal(newV));
-    values.appendChild(oldEl);
-    values.appendChild(arrow);
-    values.appendChild(newEl);
+    // Purana ho tabhi kata hua purana + arrow; purana na ho to
+    // sirf naya value, saaf — "None" par strikethrough nahi.
+    var oldS = cleanVal(oldV);
+    var newS = cleanVal(newV);
+    if (oldS) {
+      var oldEl = document.createElement('span');
+      oldEl.className = 'hb-old';
+      oldEl.textContent = oldS;
+      oldEl.setAttribute('aria-label', S.old_word + ': ' + oldS);
+      values.appendChild(oldEl);
+    }
+    if (oldS && newS) {
+      var arrow = document.createElement('span');
+      arrow.className = 'hb-arrow';
+      arrow.textContent = '→';
+      arrow.setAttribute('aria-hidden', 'true');
+      values.appendChild(arrow);
+    }
+    if (newS || !oldS) {
+      var newEl = document.createElement('span');
+      newEl.className = 'hb-new';
+      newEl.textContent = newS || '—';
+      newEl.setAttribute('aria-label', S.new_word + ': ' + (newS || '—'));
+      values.appendChild(newEl);
+    }
     row.appendChild(values);
     return row;
   }
@@ -825,7 +928,8 @@
         undo.appendChild(spin);
         undo.appendChild(document.createTextNode(S.busy));
         return runBusy(async function () {
-          var ures = await postJson('/dashboard/help-bot/changes/' + encodeURIComponent(String(changeId)) + '/undo', { language: LANG }, key);
+          var ures = await postJson('/dashboard/help-bot/changes/' + encodeURIComponent(String(changeId)) + '/undo', { language: LANG, chat_id: chatId }, key);
+          noteChat(ures);
           undo.remove();
           if (pill) pill.textContent = '✓ ' + S.undone;
           addBot((ures.reply || '').trim() || S.undone, null);
@@ -841,7 +945,8 @@
     return undo;
   }
 
-  function draftCard(draft, extraWarnings, sourceText) {
+  function draftCard(draft, extraWarnings, sourceText, opts) {
+    opts = opts || {};
     var warnings = mergeWarnings(draft, extraWarnings);
     var card = document.createElement('div');
     card.className = 'hb-draft';
@@ -883,9 +988,9 @@
     // Haan band. Removed services, profile, audience, FAQs.
     if ((draft.removed_services || []).length) {
       var removedText = (draft.removed_services || []).map(function (r) {
-        if (typeof r === 'string') return r;
-        var name = r.name || '—';
-        var price = r.old_price || r.price;
+        if (typeof r === 'string') return cleanVal(r) || '—';
+        var name = cleanVal(r.name) || '—';
+        var price = cleanVal(r.old_price || r.price);
         return price ? name + ' (' + price + ')' : name;
       }).join(', ');
       card.appendChild(sectionRow(S.removed_services, removedText, 'hb-removed'));
@@ -902,7 +1007,7 @@
     var aud = draft.audience_change;
     if (aud && (typeof aud === 'string' || aud.changed || fmtVal(aud.old_label || aud.old) !== fmtVal(aud.new_label || aud.new))) {
       if (typeof aud === 'string') {
-        card.appendChild(sectionRow(S.audience_change, aud, 'hb-new'));
+        card.appendChild(sectionRow(S.audience_change, fmtVal(aud), 'hb-new'));
       } else {
         card.appendChild(changeRow(S.audience_change, aud.old_label || aud.old, aud.new_label || aud.new));
       }
@@ -926,7 +1031,7 @@
     });
     if ((draft.closed_days || []).length) {
       var closedText = (draft.closed_days || []).map(function (d) {
-        return typeof d === 'string' ? d : (d.label || d.day || '—');
+        return cleanVal(typeof d === 'string' ? d : (d.label || d.day)) || '—';
       }).join(', ');
       card.appendChild(sectionRow(S.closed_days, closedText, 'hb-removed'));
     }
@@ -965,6 +1070,26 @@
     card.appendChild(btns);
 
     var settled = false;
+    if (opts.state && opts.state !== 'pending') {
+      // History se aaya purana card: haalat DB wali hi dikhegi,
+      // Haan dobara nahi milega. Confirm hue par Undo bacha ho
+      // to Undo button rahega.
+      settled = true;
+      card.classList.add('done');
+      note.remove();
+      btns.innerHTML = '';
+      var pill0 = document.createElement('span');
+      pill0.className = 'hb-done-pill';
+      pill0.textContent = opts.state === 'confirmed'
+        ? '✓ ' + S.confirmed
+        : opts.state === 'rejected' ? S.rejected : S.expired;
+      btns.appendChild(pill0);
+      if (opts.state === 'confirmed' && opts.canUndo &&
+          opts.changeId !== undefined && opts.changeId !== null) {
+        btns.appendChild(makeUndo(opts.changeId, pill0));
+      }
+      return card;
+    }
     var expireTimer = null;
     function clearExpireTimer() {
       if (expireTimer) { clearTimeout(expireTimer); expireTimer = null; }
@@ -1025,7 +1150,8 @@
         return runBusy(async function () {
           var res;
           try {
-            res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/confirm', { language: LANG }, key);
+            res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/confirm', { language: LANG, chat_id: chatId }, key);
+            noteChat(res);
           } catch (e) {
             if (e && (e.code === 'draft_expired' || e.status === 410)) {
               setExpired();
@@ -1075,7 +1201,8 @@
         return runBusy(async function () {
           var res;
           try {
-            res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/reject', { language: LANG }, key);
+            res = await postJson('/dashboard/help-bot/drafts/' + encodeURIComponent(String(draft.id)) + '/reject', { language: LANG, chat_id: chatId }, key);
+            noteChat(res);
           } catch (e) {
             if (e && (e.code === 'draft_expired' || e.status === 410)) {
               setExpired();
@@ -1102,13 +1229,200 @@
     return card;
   }
 
-  // Refresh par pending draft + aakhri change (Undo) wapas.
+
+  // ---- Chat history: purani baat server se wapas ----
+  function renderHistory() {
+    histList.innerHTML = '';
+    if (!chats.length) {
+      var empty = document.createElement('div');
+      empty.className = 'hb-qa-hint';
+      empty.style.padding = '12px 0';
+      empty.textContent = S.history_empty;
+      histList.appendChild(empty);
+      return;
+    }
+    chats.forEach(function (chat) {
+      var row = document.createElement('div');
+      row.className = 'hb-hist-row' + (chat.id === chatId ? ' on' : '');
+      var main = document.createElement('button');
+      main.type = 'button';
+      main.className = 'hb-hist-main';
+      var icon = document.createElement('span');
+      icon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.4 7.5L3 21l2-5.6A8.5 8.5 0 1 1 21 11.5z"/></svg>';
+      main.appendChild(icon);
+      var textWrap = document.createElement('span');
+      textWrap.className = 'hb-hist-text';
+      var title = document.createElement('div');
+      title.className = 'hb-hist-title';
+      title.textContent = chat.title || S.history_untitled;
+      textWrap.appendChild(title);
+      var sub = document.createElement('div');
+      sub.className = 'hb-hist-sub';
+      sub.textContent = S.history_msgs.replace('{n}', String(chat.message_count || 0)) +
+        (chat.preview ? ' · ' + chat.preview : '');
+      textWrap.appendChild(sub);
+      main.appendChild(textWrap);
+      main.addEventListener('click', function () { openChat(chat); });
+      row.appendChild(main);
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'hb-hist-del';
+      del.setAttribute('aria-label', S.delete_chat);
+      del.title = S.delete_chat;
+      del.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m3 0-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>';
+      del.addEventListener('click', function () {
+        deleteTarget = chat;
+        document.getElementById('hb-modal-title').textContent = S.delete_chat_title;
+        document.getElementById('hb-modal-body').textContent = S.delete_chat_body;
+        var yes = document.getElementById('hb-modal-yes');
+        yes.textContent = S.delete_chat_yes;
+        yes.classList.add('danger');
+        modalBack.hidden = false;
+        modalCancel.focus();
+      });
+      row.appendChild(del);
+      histList.appendChild(row);
+    });
+  }
+  async function refreshChats() {
+    try {
+      var data = await getJson('/dashboard/help-bot/chats');
+      chats = Array.isArray(data.chats) ? data.chats : [];
+      if (!histPanel.hidden) renderHistory();
+    } catch (e) {
+      // List na aaye to chat chalti rahegi.
+    }
+  }
+  function applyHistory(state) {
+    if (!state || (!Array.isArray(state.messages) &&
+        state.active_chat_id === undefined)) return false;
+    if (Array.isArray(state.chats)) chats = state.chats;
+    chatId = state.active_chat_id || null;
+    var rows = Array.isArray(state.messages) ? state.messages : [];
+    box.innerHTML = '';
+    started = rows.length > 0;
+    restored = rows.length > 0;
+    if (!rows.length) { showWelcome(); return true; }
+    var lastOwner = '';
+    var seenDraft = {};
+    var seenChange = {};
+    rows.forEach(function (m) {
+      if (m.role === 'owner') {
+        lastOwner = m.source_text || m.text || '';
+        addOwner(m.text || '', null);
+        return;
+      }
+      var payload = m.payload || {};
+      var draft = m.draft || payload.draft || null;
+      if (draft && draft.id !== undefined) seenDraft[String(draft.id)] = true;
+      var changeId = (m.change_id !== undefined && m.change_id !== null)
+        ? m.change_id : payload.change_id;
+      if (changeId !== undefined && changeId !== null) {
+        seenChange[String(changeId)] = true;
+      }
+      var status = m.draft_status || payload.draft_status;
+      var stateName = !draft ? null
+        : status === 'applied' ? 'confirmed'
+        : status === 'discarded' ? 'rejected'
+        : status === 'expired' ? 'expired' : 'pending';
+      addBot(m.text || payload.reply || '', draft,
+        m.warnings || payload.warnings || null, lastOwner, {
+          state: stateName,
+          changeId: changeId,
+          canUndo: (m.can_undo !== undefined && m.can_undo !== null)
+            ? m.can_undo : payload.can_undo
+        });
+    });
+    // Pending draft / Undo is chat me na ho (jaise chat delete
+    // ke baad) to wo alag se wapas dikhe — gayab nahi hoga.
+    var pending = state.pending_draft || null;
+    if (pending && !seenDraft[String(pending.id)]) {
+      restored = true;
+      addBot(S.restored_draft, pending,
+        state.warnings || pending.warnings || null,
+        pending.source_text || '');
+    }
+    var last = state.last_change || null;
+    var lastId = last ? (last.change_id !== undefined &&
+      last.change_id !== null ? last.change_id : last.id) : null;
+    if (last && last.can_undo !== false && lastId !== null &&
+        lastId !== undefined && !seenChange[String(lastId)]) {
+      restored = true;
+      var col = addBot(S.restored_change, null);
+      var card = document.createElement('div');
+      card.className = 'hb-draft done';
+      var head = document.createElement('div');
+      head.className = 'hb-draft-head';
+      head.textContent = S.last_change;
+      card.appendChild(head);
+      var titleText = last.title || last.label || last.summary || last.reply || '';
+      if (titleText) {
+        var tEl = document.createElement('div');
+        tEl.className = 'hb-draft-title';
+        tEl.textContent = titleText;
+        card.appendChild(tEl);
+      }
+      var btns = document.createElement('div');
+      btns.className = 'hb-draft-btns';
+      var pill = document.createElement('span');
+      pill.className = 'hb-done-pill';
+      pill.textContent = '✓ ' + S.confirmed;
+      btns.appendChild(pill);
+      btns.appendChild(makeUndo(lastId, pill));
+      card.appendChild(btns);
+      col.appendChild(card);
+    }
+    scrollEnd();
+    return true;
+  }
+  async function openChat(chat) {
+    if (busy || sessionExpired) return;
+    histPanel.hidden = true;
+    histBtn.classList.remove('on');
+    histBtn.setAttribute('aria-expanded', 'false');
+    if (chat.id === chatId) return;
+    generation += 1;
+    var gen = generation;
+    try {
+      var state = await getJson('/dashboard/help-bot/chats/' +
+        encodeURIComponent(String(chat.id)) +
+        '?language=' + encodeURIComponent(LANG));
+      if (gen !== generation || sessionExpired) return;
+      setStatus('on');
+      if (!applyHistory(state)) showFail(S.chat_open_failed, null);
+    } catch (e) {
+      if (gen !== generation || sessionExpired) return;
+      setStatus('off');
+      showFail(S.chat_open_failed, null);
+    }
+  }
+  histBtn.addEventListener('click', function () {
+    var open = histPanel.hidden;
+    histPanel.hidden = !open;
+    histBtn.classList.toggle('on', open);
+    histBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      qaPanel.hidden = true;
+      qaBtn.classList.remove('on');
+      qaBtn.setAttribute('aria-expanded', 'false');
+      histList.innerHTML = '';
+      var loading = document.createElement('div');
+      loading.className = 'hb-qa-hint';
+      loading.style.padding = '12px 0';
+      loading.textContent = S.history_loading;
+      histList.appendChild(loading);
+      refreshChats().then(renderHistory);
+    }
+  });
+
+  // Refresh par purani chat + pending draft + Undo wapas.
   async function loadState() {
     var gen = generation;
     try {
       var state = await getJson('/dashboard/help-bot/state?language=' + encodeURIComponent(LANG));
       if (gen !== generation || sessionExpired) return;
       setStatus('on');
+      if (applyHistory(state)) return;
       var last = state.last_change || null;
       if (last && last.can_undo !== false && (last.change_id !== undefined && last.change_id !== null || last.id !== undefined && last.id !== null)) {
         restored = true;
@@ -1209,6 +1523,11 @@
         qaBtn.setAttribute('aria-expanded', 'false');
         addOwner(item.q || '', null);
         addBot((item.a || '').trim() || S.empty_reply, null);
+        // Q&A bhi history me save — refresh par wapas dikhega.
+        postJson('/dashboard/help-bot/qa/save', {
+          question: item.q || '', answer: item.a || '',
+          language: LANG, chat_id: chatId
+        }).then(noteChat).catch(function () {});
       });
       qaList.appendChild(row);
     });
@@ -1218,6 +1537,11 @@
     qaPanel.hidden = !open;
     qaBtn.classList.toggle('on', open);
     qaBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) {
+      histPanel.hidden = true;
+      histBtn.classList.remove('on');
+      histBtn.setAttribute('aria-expanded', 'false');
+    }
     if (open && qaItems === null) loadQa();
   });
 
@@ -1303,25 +1627,69 @@
   }
   function clearChat() {
     generation += 1;
+    var gen = generation;
     box.innerHTML = '';
     started = false;
     restored = false;
+    chatId = null;
     hideFail();
     clearPhoto(true);
     input.value = '';
     autoGrow();
     updateSendState();
     showWelcome();
+    // Nayi khaali chat server par — refresh par purani baat
+    // khud nahi khulegi, History se khulegi.
+    postJson('/dashboard/help-bot/chats', { language: LANG })
+      .then(function (res) {
+        if (gen !== generation) return;
+        chatId = res.chat_id || (res.chat && res.chat.id) || null;
+        refreshChats();
+      })
+      .catch(function () {});
   }
   document.getElementById('hb-new').addEventListener('click', function () {
     if (busy || sessionExpired) return;
     if (!started && !restored) { clearChat(); return; }
+    deleteTarget = null;
+    document.getElementById('hb-modal-title').textContent = S.new_chat_title;
+    document.getElementById('hb-modal-body').textContent = S.new_chat_body;
+    var yes = document.getElementById('hb-modal-yes');
+    yes.textContent = S.new_chat_short;
+    yes.classList.remove('danger');
     modalBack.hidden = false;
     modalCancel.focus();
   });
   modalCancel.addEventListener('click', closeModal);
   modalYes.addEventListener('click', function () {
     modalBack.hidden = true;
+    if (deleteTarget) {
+      var target = deleteTarget;
+      deleteTarget = null;
+      request('/dashboard/help-bot/chats/' +
+        encodeURIComponent(String(target.id)) +
+        '?language=' + encodeURIComponent(LANG),
+        { method: 'DELETE' })
+        .then(function () {
+          if (target.id === chatId) {
+            generation += 1;
+            box.innerHTML = '';
+            started = false;
+            restored = false;
+            chatId = null;
+            showWelcome();
+            loadState();
+          } else {
+            refreshChats().then(renderHistory);
+          }
+        })
+        .catch(function (e) {
+          if (!sessionExpired) {
+            showFail((e && e.message) ? e.message : S.error, null);
+          }
+        });
+      return;
+    }
     clearChat();
   });
   modalBack.addEventListener('click', function (e) {

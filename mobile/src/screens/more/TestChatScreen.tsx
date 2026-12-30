@@ -276,15 +276,23 @@ export function TestChatScreen({
   const scrollRef = useRef<{ scrollToEnd: (o?: { animated?: boolean }) => void } | null>(null);
   // Keyboard khule to input row uske upar rahe (Help Bot wala
   // 30 Dec bug yahan bhi tha: Android par behavior undefined).
-  const { rootRef: kbRootRef, pad: kbPad } = useKeyboardPad();
+  const {
+    rootRef: kbRootRef,
+    pad: kbPad,
+    onRootLayout: onKbRootLayout,
+    keyboardOpen,
+  } = useKeyboardPad();
   useEffect(() => {
-    if (kbPad <= 0) return;
+    // Pad 0 ho tab bhi (tab bar keyboard ke upar, screen sikudi
+    // hui) aakhri message neeche chhup sakta hai — keyboard
+    // khulne par hi scroll karo, pad ke bharose nahi.
+    if (!keyboardOpen) return;
     const t = setTimeout(
       () => scrollRef.current?.scrollToEnd({ animated: true }),
       60,
     );
     return () => clearTimeout(t);
-  }, [kbPad]);
+  }, [keyboardOpen, kbPad]);
   const inputRef = useRef<{ focus: () => void } | null>(null);
 
   const q = useQuery({
@@ -480,7 +488,11 @@ export function TestChatScreen({
   }
 
   return (
-    <View ref={kbRootRef} style={[styles.root, { paddingBottom: kbPad }]}>
+    <View
+      ref={kbRootRef}
+      onLayout={onKbRootLayout}
+      style={[styles.root, { paddingBottom: kbPad }]}
+    >
       <ScrollView
         ref={(r: unknown) => {
           scrollRef.current = r as typeof scrollRef.current;

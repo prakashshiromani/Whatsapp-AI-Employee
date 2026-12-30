@@ -30,6 +30,57 @@ class Base(DeclarativeBase):
     pass
 
 
+class PasswordResetToken(Base):
+    """Audit3-D: password reset token — sirf hash, 30 min, ek baar.
+
+    Migration audit3d_20261230 yahi table banati hai; raw token
+    DB/log me kabhi nahi rehta.
+    """
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
+        nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_password_reset_admin", "admin_user_id"),
+    )
+
+
+class MobileIdempotencyKey(Base):
+    """Audit3-D offline queue: mobile write dobara bhejne par wahi
+    jawab, kaam do baar nahi.
+
+    scope_hash = sha256(authorization + key + method + path) —
+    asal token/key DB me nahi rehta. Jawab body waisa hi replay
+    hota hai. Purani rows safai alag kaam hai (7 din se purani
+    key dobara aaye to naya kaam mana jayega — queue cap 100 aur
+    flush roz hota hai, isliye ye seema chalegi; FINAL-CHANGES
+    me likhi hai).
+    """
+
+    __tablename__ = "mobile_idempotency_keys"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    scope_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    status_code: Mapped[int] = mapped_column(Integer, nullable=False)
+    response_body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_mobile_idempotency_created", "created_at"),
+    )
+
+
 class Business(Base):
     __tablename__ = "businesses"
 
@@ -110,6 +161,9 @@ class AdminUser(Base):
     ui_language: Mapped[str] = mapped_column(
         Text, nullable=False, server_default="hinglish"
     )
+    # Audit3-D: recovery email (self-reset ke liye). NULL matlab
+    # email set nahi — reset link nahi jayega, jhootha vaada nahi.
+    email: Mapped[str | None] = mapped_column(Text)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
@@ -122,6 +176,12 @@ class AdminUser(Base):
             "uq_admin_users_username_lower",
             func.lower(column("username")),
             unique=True,
+        ),
+        Index(
+            "uq_admin_users_email_lower",
+            func.lower(column("email")),
+            unique=True,
+            postgresql_where=text("email IS NOT NULL"),
         ),
         CheckConstraint("role IN ('owner','staff')", name="ck_admin_users_role"),
         CheckConstraint(
@@ -364,6 +424,8 @@ class Document(Base):
         ),
         UniqueConstraint("business_id", "sha256", name="uq_documents_business_sha256"),
         Index("idx_documents_business", "business_id", "status"),
+        # Audit3-D: stuck-doc sweep (status + umar).
+        Index("idx_documents_status_created", "status", "created_at"),
     )
 
 
@@ -390,16 +452,24 @@ class Service(Base):
     )
 
     __table_args__ = (
-        # Audit2-19: ek business, ek live service naam
-        # (Massage/massage duplicate DB par rukta hai).
-        # Expression migration audit2_20261230 jaisa hi hai —
-        # collapsed whitespace norm, taaki "Hair  Spa"/"hair spa"
-        # (double-space) bhi ek hi naam gina jaye aur model/
-        # migration drift na ho.
+        # Audit2-19 + audit3-C: ek business, ek live service
+        # naam. "Hair-Spa"/"Hair Spa", "Massage."/"Massage" aur
+        # zero-width character wala naam bhi ek hi hai — app
+        # guard (audit2_core.norm_service_name) pehla sach hai,
+        # ye index race par backstop hai. Expression migration
+        # audit3c_20261230 jaisa hi hai, drift na ho. Hindi
+        # akshar expression me bache rehte hain (sirf aam
+        # punctuation space banta hai).
         Index(
             "uq_services_business_name_live",
             "business_id",
-            text(r"regexp_replace(lower(trim(name)), '\s+', ' ', 'g')"),
+            text(
+                r"trim(regexp_replace(regexp_replace("
+                r"regexp_replace(lower(name), "
+                r"E'[\u200b\u200c\u200d\u2060\ufeff\u00ad]', '', 'g'), "
+                r"E'[-_/\\\\.,;:!?()\\[\\]{}''\"`~@#$%^&*+=|<>\u2013\u2014\u2018\u2019\u201c\u201d\u2022\u00b7\u00a0]+', "
+                r"' ', 'g'), '\s+', ' ', 'g'))"
+            ),
             unique=True,
             postgresql_where=text("status = 'live'"),
         ),
@@ -595,6 +665,10 @@ class Appointment(Base):
             postgresql_where=text("status = 'confirmed'"),
         ),
         Index("idx_appointments_business_day", "business_id", "starts_at"),
+        # Audit3-D: report/list (business + status + samay).
+        Index(
+            "idx_appointments_business_status_starts",
+            "business_id", "status", "starts_at"),
     )
 
 
@@ -716,6 +790,10 @@ class Approval(Base):
         CheckConstraint(
             "status IN ('pending','approved','rejected','expired')", name="ck_approvals_status"
         ),
+        # Audit3-D: pending list par pehle koi index hi nahi tha.
+        Index(
+            "idx_approvals_status_created",
+            "status", text("created_at DESC")),
     )
 
 
@@ -1394,6 +1472,97 @@ class GoogleBookingSync(Base):
     )
 
 
+
+class HelpBotChat(Base):
+    """Help Bot chat history: ek baat-cheet (owner ki apni).
+
+    Chat server par rehti hai — app band karke kholo ya web par
+    jao, purani baat wapas milti hai. Sirf owner, business +
+    admin dono se bandhi (dusre business/admin ko 404).
+    """
+
+    __tablename__ = "help_bot_chats"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    admin_user_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    title: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="")
+    language: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="english")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "language IN ('hinglish','english','hindi')",
+            name="ck_help_bot_chats_language",
+        ),
+        Index("idx_help_bot_chats_owner", "business_id",
+              "admin_user_id", text("updated_at DESC")),
+    )
+
+
+class HelpBotChatMessage(Base):
+    """Ek chat ke andar ek message (owner ya bot).
+
+    payload me bot jawab ka poora snapshot (draft card, warnings,
+    change_id) rehta hai taaki purani chat kholne par draft card
+    waisa hi dikhe. Draft/change ki asal haalat load par DB se
+    taaza hoti hai — purana pending card andha Haan nahi dega.
+    """
+
+    __tablename__ = "help_bot_chat_messages"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    chat_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("help_bot_chats.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    business_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("businesses.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    role: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="message")
+    payload: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    text: Mapped[str] = mapped_column(
+        Text, nullable=False, server_default="")
+    draft_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("help_bot_drafts.id", ondelete="SET NULL"),
+    )
+    change_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("help_bot_changes.id", ondelete="SET NULL"),
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('owner','bot')",
+            name="ck_help_bot_chat_messages_role",
+        ),
+        Index("idx_help_bot_chat_messages_chat", "chat_id",
+              "id"),
+    )
+
+
 class HelpBotDraft(Base):
     """M7 Step 7 Help Bot: owner ke bole change ka draft card.
 
@@ -1414,6 +1583,10 @@ class HelpBotDraft(Base):
     admin_user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    chat_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("help_bot_chats.id", ondelete="SET NULL"),
     )
     title: Mapped[str] = mapped_column(Text, nullable=False)
     actions: Mapped[list] = mapped_column(
@@ -1467,6 +1640,10 @@ class HelpBotChange(Base):
     admin_user_id: Mapped[int] = mapped_column(
         BigInteger, ForeignKey("admin_users.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    chat_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("help_bot_chats.id", ondelete="SET NULL"),
     )
     draft_id: Mapped[int | None] = mapped_column(
         BigInteger,

@@ -19,6 +19,7 @@ import {
   ErrorCard,
   FxSlide,
   LoadingCard,
+  LoadMoreButton,
   PageTitle,
   relTime,
   ScreenScroll,
@@ -26,6 +27,7 @@ import {
   type BadgeKind,
 } from '../../components/DataUi';
 import { useI18n, type Lang } from '../../i18n';
+import { useVisibleCount } from '../../listHelpers';
 import { useSession } from '../../auth/session';
 import { colors, fonts, radius } from '../../theme';
 
@@ -167,12 +169,15 @@ export function SecurityScreen() {
     });
   }, [q.data, t]);
 
-  const shown =
+  const filtered =
     filter === 'all'
       ? events
       : events.filter(
           (e) => e.severity === filter || (filter === 'high' && e.severity === 'unknown'),
         );
+  // Audit3-D: pehle 30 event, "Aur dikhao" par badhe.
+  const visible = useVisibleCount(30);
+  const { shown, hasMore: hasMoreShown } = visible.slice(filtered);
   const counts: Record<Filter, number> = {
     all: events.length,
     high: events.filter((e) => e.severity === 'high' || e.severity === 'unknown').length,
@@ -219,7 +224,7 @@ export function SecurityScreen() {
           return (
             <Pressable
               key={c.key}
-              onPress={() => setFilter(c.key)}
+              onPress={() => { setFilter(c.key); visible.reset(); }}
               accessibilityRole="button"
               accessibilityLabel={`${c.label} (${counts[c.key]})`}
               accessibilityState={{ selected: on }}
@@ -245,7 +250,7 @@ export function SecurityScreen() {
         <>
           <SectionHead
             title={tr(lang, L.listTitle)}
-            right={tr(lang, L.countLine, { n: String(shown.length) })}
+            right={tr(lang, L.countLine, { n: String(filtered.length) })}
           />
           {shown.length ? (
             <View style={styles.rows}>
@@ -300,6 +305,7 @@ export function SecurityScreen() {
               sub={tr(lang, L.emptySub)}
             />
           )}
+          <LoadMoreButton hasMore={hasMoreShown} onPress={visible.showMore} />
           <BoldNote icon="shield-checkmark-outline">
             {tr(lang, L.notePre)}
             <Text style={styles.bold}>{tr(lang, L.noteBold1)}</Text>

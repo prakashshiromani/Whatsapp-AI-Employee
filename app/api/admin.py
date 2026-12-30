@@ -5,7 +5,7 @@ import hashlib
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import func, select, text, update
@@ -648,6 +648,7 @@ async def _check_upload_rate_limit(db: AsyncSession, business_id: int) -> bool:
 
 @router.post("/documents", status_code=status.HTTP_201_CREATED)
 async def upload_document(
+    request: Request,
     file: UploadFile = File(...),
     kind: Literal["price_list", "policy", "faq", "menu"] = Form(default="policy"),
     admin: AdminUser = Depends(get_current_owner),
@@ -667,23 +668,32 @@ async def upload_document(
         await db.commit()
         raise HTTPException(status_code=429, detail="Document upload rate limit exceeded (10/hour)")
 
-    # Audit-fix: stream padho, 10 MB cap asal bytes par —
-    # file.size par bharosa nahi, badi file memory me nahi aayegi.
-    chunks: list[bytes] = []
-    total_bytes = 0
-    while True:
-        chunk = await file.read(1024 * 1024)
-        if not chunk:
-            break
-        total_bytes += len(chunk)
-        if total_bytes > 10 * 1024 * 1024:
-            raise HTTPException(
-                status_code=422,
-                detail="File 10 MB se badi hai, chhoti file dalo")
-        chunks.append(chunk)
-    raw = b"".join(chunks)
+    # Audit3-D pdf_guard wiring: Content-Length pehle jaancho,
+    # stream gin kar cap + read timeout, extraction thread me +
+    # timeout — bhaari PDF event loop nahi rokegi.
+    from app.services.pdf_guard import (
+        UploadTimeout,
+        UploadTooLarge,
+        body_too_large,
+        extract_text_guarded,
+        read_upload_limited,
+    )
+
+    if body_too_large(request.headers.get("content-length")):
+        raise HTTPException(
+            status_code=413,
+            detail="File 10 MB se badi hai, chhoti file dalo")
     try:
-        safe_name, extracted_text = validate_and_extract_text(file.filename or "doc.txt", raw)
+        raw = await read_upload_limited(file)
+    except UploadTooLarge as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except UploadTimeout as exc:
+        raise HTTPException(status_code=408, detail=str(exc)) from exc
+    try:
+        safe_name, extracted_text = await extract_text_guarded(
+            file.filename or "doc.txt", raw)
+    except UploadTimeout as exc:
+        raise HTTPException(status_code=408, detail=str(exc)) from exc
     except DocumentValidationError as exc:
         raise HTTPException(
             status_code=422, detail=str(exc)[:300]) from exc

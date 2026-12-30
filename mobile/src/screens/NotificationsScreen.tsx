@@ -4,6 +4,10 @@
 // Groups web jaise: Needs action / New / Earlier. Step 4: Clear
 // all asal backend se, row tap par pehle mark-read phir link khulta
 // hai (web data-notif-read jaisa).
+//
+// Audit3 hissa D: offset pagination me list badalne par wahi id
+// do page me aa sakta tha (duplicate key warning) — dedupeById.
+// Type rang contrast: halke tint par gehra fg (4.5:1 se upar).
 import { Ionicons } from '@expo/vector-icons';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useRef, useState } from 'react';
@@ -28,6 +32,7 @@ import {
 import { FxButton } from '../components/FxButton';
 import { useToast } from '../components/Toast';
 import { useI18n } from '../i18n';
+import { dedupeById } from '../listHelpers';
 import { colors, fonts, radius } from '../theme';
 
 const TYPE_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
@@ -39,12 +44,12 @@ const TYPE_ICONS: Record<string, keyof typeof Ionicons.glyphMap> = {
   delivery: 'alert-circle-outline',
 };
 const TYPE_COLORS: Record<string, [string, string]> = {
-  approval: ['#FEF3D8', '#B45309'],
+  approval: ['#FEF3D8', '#92400E'],
   handoff: ['#E0F2FE', '#0369A1'],
-  lead: ['#FDEADD', '#C2410C'],
-  booking: ['#E7F6EC', '#15803D'],
-  job: ['#FDECEC', '#DC2626'],
-  delivery: ['#FDECEC', '#DC2626'],
+  lead: ['#FDEADD', '#9A3412'],
+  booking: ['#E7F6EC', '#166534'],
+  job: ['#FDECEC', '#B91C1C'],
+  delivery: ['#FDECEC', '#B91C1C'],
 };
 
 export function NotificationsScreen({
@@ -68,7 +73,7 @@ export function NotificationsScreen({
   // Step 6: har render par poori list dobara na bante — sirf
   // naya data aane par groups bante hain.
   const { action, fresh, old } = useMemo(() => {
-    const items = q.data?.pages.flatMap((p) => p.items) ?? [];
+    const items = dedupeById(q.data?.pages.flatMap((p) => p.items) ?? []);
     return {
       action: items.filter(
         (n) => n.unread && (n.type === 'approval' || n.type === 'handoff'),
@@ -86,10 +91,10 @@ export function NotificationsScreen({
         <SectionHead title={title} count={list.length} />
         <View style={styles.rows}>
           {list.map((n, i) => {
-            const [bg, fg] = TYPE_COLORS[n.type] ?? [colors.accentSoft, colors.brand];
+            const [bg, fg] = TYPE_COLORS[n.type] ?? [colors.accentSoft, colors.brandDeep];
             return (
               <Pressable
-                key={n.id}
+                key={`notif-${n.id}`}
                 onPress={() => void openItem(n)}
                 accessibilityRole="button"
                 accessibilityLabel={n.title}
@@ -242,8 +247,8 @@ const styles = StyleSheet.create({
   },
   main: { flex: 1 },
   title: { fontFamily: fonts.bodyBold, fontSize: 14, lineHeight: 19, color: colors.brandInk },
-  body: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 17, color: '#45698C', marginTop: 1 },
-  when: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
+  body: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 17, color: colors.ink3, marginTop: 1 },
+  when: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: colors.ink3 },
   dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.brand },
   moreBtn: {
     minHeight: 48,
@@ -269,5 +274,5 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     marginTop: 6,
   },
-  clearText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#DC2626' },
+  clearText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.bad },
 });

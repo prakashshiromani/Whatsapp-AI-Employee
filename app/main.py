@@ -1,5 +1,6 @@
 import asyncio
 import os
+import secrets
 import sys
 import time
 from pathlib import Path
@@ -133,12 +134,23 @@ def _error_shape(status_code: int, code: str, message: str) -> JSONResponse:
 
 @app.middleware("http")
 async def body_limit_and_csrf(request, call_next):
-    # CSRF: SameSite=Lax ke aage ek aur parat — cookie-auth wale
-    # dashboard POST par Origin/Referer agar aaye aur host se alag
-    # ho to rok do. Header na ho (purana browser/test client) to
-    # SameSite hi bachaav hai, kaam nahi todega. Token wala poora
-    # CSRF bada badlav hai (har template/form) — baki rakha hai.
+    # CSRF: SameSite=Lax ke aage do parat — (1) Sec-Fetch-Site
+    # cross-site/same-site ho to rok do (aadhunik browser har
+    # request par bhejta hai, nakli site se form POST yahin
+    # rukega), (2) cookie-auth dashboard POST par Origin/Referer
+    # host se alag ho to rok do. Header hi na ho (purana
+    # browser/test client) to SameSite hi bachaav hai, kaam
+    # nahi todega. Token wala poora CSRF bada badlav hai (har
+    # template/form) — baki rakha hai, CHANGES me likha hai.
     if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+        _fetch_site = (
+            request.headers.get("sec-fetch-site") or "").strip().lower()
+        if _fetch_site in ("cross-site", "same-site") and \
+                request.url.path.startswith("/dashboard"):
+            return JSONResponse(
+                {"detail": "Request sahi nahi hai."},
+                status_code=403,
+            )
         # Sirf cookie-auth dashboard par; webhook/mobile/admin API
         # apne token/HMAC se surakshit hain, wahan ye check nahi.
         origin = (
@@ -181,41 +193,80 @@ async def body_limit_and_csrf(request, call_next):
     return await call_next(request)
 
 
-# CSP safe default: dashboard ke maujood inline script/style
-# (templates me <script>/onclick/style= hai) isliye script-src/
-# style-src me 'unsafe-inline' lazmi hai — bina iske dashboard
-# tootega. Baaki sab 'self' band hai: bahar ka script/style/
-# font/connect/img nahi chalega. img/media me data:/blob: hai
-# kyunki CSS ke data-SVG aur Help Bot photo preview (blob URL)
-# wahi use karte hain. form-action jaan-boojh kar nahi lagaya:
-# Google connect form POST ke baad accounts.google.com par
-# redirect karta hai, form-action 'self' use rok sakta hai.
-# Mobile API JSON hai — CSP header wahan be-asar, nuksaan nahi.
-_CONTENT_SECURITY_POLICY = (
-    "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
-    "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data: blob:; "
-    "font-src 'self' data:; "
-    "connect-src 'self'; "
-    "media-src 'self' data: blob:; "
-    "worker-src 'self'; "
-    "manifest-src 'self'; "
-    "object-src 'none'; "
-    "base-uri 'self'; "
-    "frame-ancestors 'none'"
-)
+# CSP (Audit-3): script par 'unsafe-inline' HATA diya. Har
+# jawab ka apna nonce banta hai; middleware HTML ke <script>
+# tag par wahi nonce lagata hai (template chhune ki zaroorat
+# nahi, Help Bot page bhi waisa hi chalta hai). Bina nonce ka
+# inline script — XSS se ghusa hua bhi — browser nahi
+# chalayega. script-src-attr 'none' se onclick jaise inline
+# handler bhi band hain (settings ke 2 onclick hata diye).
+# style-src me 'unsafe-inline' abhi hai: templates me style=
+# attribute bahut hain; style XSS ka raasta nahi hai, asal
+# bachaav script nonce + Jinja autoescape hai. img/media me
+# data:/blob: hai kyunki CSS ke data-SVG aur Help Bot photo
+# preview (blob URL) wahi use karte hain. form-action jaan-
+# boojh kar nahi lagaya: Google connect form POST ke baad
+# accounts.google.com par redirect karta hai.
+def _content_security_policy(nonce: str) -> str:
+    return (
+        "default-src 'self'; "
+        f"script-src 'self' 'nonce-{nonce}'; "
+        "script-src-attr 'none'; "
+        "style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self'; "
+        "media-src 'self' data: blob:; "
+        "worker-src 'self'; "
+        "manifest-src 'self'; "
+        "object-src 'none'; "
+        "base-uri 'self'; "
+        "frame-ancestors 'none'"
+    )
 
 
 @app.middleware("http")
 async def security_headers(request, call_next):
+    nonce = secrets.token_urlsafe(16)
+    request.state.csp_nonce = nonce
     response = await call_next(request)
+    # HTML jawab me <script> tag par nonce lagao, warna apne hi
+    # inline script CSP se ruk jayenge. Sirf text/html, chhota
+    # dashboard page — SSE/JSON/file jawab haath nahi lagta.
+    content_type = response.headers.get("content-type", "")
+    if content_type.startswith("text/html"):
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk if isinstance(chunk, bytes) \
+                else str(chunk).encode("utf-8")
+        text_body = body.decode("utf-8", errors="replace")
+        text_body = text_body.replace(
+            "<script>", f'<script nonce="{nonce}">')
+        text_body = text_body.replace(
+            "<script ", f'<script nonce="{nonce}" ')
+        body = text_body.encode("utf-8")
+        from starlette.responses import Response as _Resp
+
+        # Raw headers hu-bahu rakho (set-cookie kai ho sakte
+        # hain, dict me ek gir jayega) — sirf content-length
+        # naya hisaab hoga.
+        _headers = [
+            (k.decode("latin-1"), v.decode("latin-1"))
+            for k, v in response.headers.raw
+            if k.decode("latin-1").lower() != "content-length"
+        ]
+        response = _Resp(
+            content=body,
+            status_code=response.status_code,
+            headers=_headers,
+        )
     # Dev /docs (Swagger UI) CDN se script/style laata hai; wahan
     # CSP lagaya to docs tootenge. Production me docs band hi
     # hain, isliye ye chhoot sirf local dev ko bachati hai.
     if request.url.path not in ("/docs", "/redoc", "/openapi.json"):
         response.headers.setdefault(
-            "Content-Security-Policy", _CONTENT_SECURITY_POLICY
+            "Content-Security-Policy",
+            _content_security_policy(nonce),
         )
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -225,6 +276,108 @@ async def security_headers(request, call_next):
         "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
     )
     return response
+# Audit3-D offline queue: mobile write par Idempotency-Key header
+# aaye to pehle wala jawab replay hoga, kaam do baar nahi hoga.
+# Scope authorization+key+method+path ka hash hai — asal token DB
+# me nahi jata. Auth/help-bot raaste bahar hain (unka apna niyam
+# hai). DB lookup fail ho to request aam raaste chalegi (queue
+# wala kaam atke nahi), sirf replay suraksha us baar nahi milegi.
+_IDEMPOTENT_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+
+
+@app.middleware("http")
+async def mobile_idempotency(request, call_next):
+    key = (request.headers.get("idempotency-key") or "").strip()
+    path = request.url.path
+    if (
+        not key
+        or request.method not in _IDEMPOTENT_METHODS
+        or not path.startswith("/api/mobile/v1/")
+        or "/auth/" in path
+        or "help-bot" in path
+        # Password/team-login jawab store nahi hoga.
+        or "password" in path
+        or "team-logins" in path
+    ):
+        return await call_next(request)
+    import hashlib
+
+    scope = hashlib.sha256(
+        "|".join([
+            request.headers.get("authorization") or "",
+            key, request.method, path,
+        ]).encode("utf-8")
+    ).hexdigest()
+    from sqlalchemy import text as _sql_text
+
+    from app.db.connection import AsyncSessionLocal
+
+    try:
+        async with AsyncSessionLocal() as _db:
+            row = (
+                await _db.execute(
+                    _sql_text(
+                        "SELECT status_code, response_body "
+                        "FROM mobile_idempotency_keys "
+                        "WHERE scope_hash = :scope "
+                        "AND created_at > now() - interval '7 days'"
+                    ),
+                    {"scope": scope},
+                )
+            ).first()
+        if row is not None:
+            from starlette.responses import Response as _Resp
+
+            return _Resp(
+                content=row[1],
+                status_code=int(row[0]),
+                media_type="application/json",
+            )
+    except Exception as exc:  # lookup fail = aam raasta
+        print(
+            f"idempotency lookup fail {type(exc).__name__}",
+            flush=True)
+    response = await call_next(request)
+    if response.status_code >= 500:
+        return response
+    body = b""
+    async for chunk in response.body_iterator:
+        body += chunk if isinstance(chunk, bytes) \
+            else str(chunk).encode("utf-8")
+    try:
+        async with AsyncSessionLocal() as _db:
+            await _db.execute(
+                _sql_text(
+                    "INSERT INTO mobile_idempotency_keys "
+                    "(scope_hash, status_code, response_body) "
+                    "VALUES (:scope, :status, :body) "
+                    "ON CONFLICT (scope_hash) DO NOTHING"
+                ),
+                {
+                    "scope": scope,
+                    "status": int(response.status_code),
+                    "body": body.decode("utf-8", errors="replace"),
+                },
+            )
+            await _db.commit()
+    except Exception as exc:  # save fail = jawab phir bhi jayega
+        print(
+            f"idempotency save fail {type(exc).__name__}",
+            flush=True)
+    from starlette.responses import Response as _Resp
+
+    _headers = [
+        (k.decode("latin-1"), v.decode("latin-1"))
+        for k, v in response.headers.raw
+        if k.decode("latin-1").lower() != "content-length"
+    ]
+    return _Resp(
+        content=body,
+        status_code=response.status_code,
+        headers=_headers,
+    )
+
+
 app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(chat_router)

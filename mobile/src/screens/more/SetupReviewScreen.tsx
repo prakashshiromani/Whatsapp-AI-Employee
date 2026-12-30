@@ -191,9 +191,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "बाकी है"
  },
  "onboarding.step4_pending_text": {
-  "hinglish": "Number connect karke apne phone se bot ko “Namaste” bhejo — message aate hi setup poora ho jayega.",
-  "english": "Connect the number and send “Namaste” to the bot from your phone — setup completes as soon as the message arrives.",
-  "hindi": "नंबर जोड़कर अपने फ़ोन से बॉट को “नमस्ते” भेजें — संदेश आते ही सेटअप पूरा हो जाएगा।"
+  "hinglish": "Connect par dikha 6-ank ka proof code apne business WhatsApp number se hamare diye hue number par bhejo — code milte hi setup poora ho jayega.",
+  "english": "Send the 6-digit proof code shown on connect from your business WhatsApp number to the number we show you — setup completes as soon as the code arrives.",
+  "hindi": "Connect पर दिखा 6-अंक का proof code अपने business WhatsApp number से हमारे दिए हुए number पर भेजें — code मिलते ही सेटअप पूरा हो जाएगा।"
  },
  "onboarding.step4_connect": {
   "hinglish": "WhatsApp connect karo",
@@ -327,7 +327,7 @@ const EXTRA: Record<string, Record<Lang, string>> = {
   wa_number_id: { hinglish: 'WhatsApp Number ID', english: 'WhatsApp Number ID', hindi: 'WhatsApp Number ID' },
   wa_guide_pre: { hinglish: 'Meta dashboard me ', english: 'In the Meta dashboard go to ', hindi: 'Meta dashboard में ' },
   wa_guide_bold: { hinglish: 'Use cases → Connect on WhatsApp → Customize → Basic setup', english: 'Use cases → Connect on WhatsApp → Customize → Basic setup', hindi: 'Use cases → Connect on WhatsApp → Customize → Basic setup' },
-  wa_guide_post: { hinglish: ' kholo — wahan Phone Number ID milega, wahi yahan dalo (sirf ank).', english: ' — you will find the Phone Number ID there; paste it here (digits only).', hindi: ' खोलें — वहाँ Phone Number ID मिलेगा, वही यहाँ डालें (सिर्फ़ अंक)।' },
+  wa_guide_post: { hinglish: ' kholo — wahan Phone Number ID milega, wahi yahan dalo (sirf ank). Connect par 6-ank ka proof code dikhega, wo apne business WhatsApp number se hamare diye hue number par bhejna hai.', english: ' — you will find the Phone Number ID there; paste it here (digits only). On connect you will see a 6-digit proof code to send from your business WhatsApp number to the number we show you.', hindi: ' खोलें — वहाँ Phone Number ID मिलेगा, वही यहाँ डालें (सिर्फ़ अंक)। Connect पर 6-अंक का proof code दिखेगा, वह अपने business WhatsApp number से हमारे दिए हुए number पर भेजना है।' },
   wa_id_bad: { hinglish: 'Number ID sahi dalo (sirf ank, 8–20 ank)', english: 'Enter a valid Number ID (digits only, 8–20 digits)', hindi: 'Number ID सही डालें (सिर्फ़ अंक, 8–20 अंक)' },
   wa_saved: { hinglish: 'Number ID save ho gaya', english: 'Number ID saved', hindi: 'Number ID save हो गया' },
   wa_saved_title: { hinglish: 'Number jud gaya', english: 'Number connected', hindi: 'Number जुड़ गया' },
@@ -538,6 +538,9 @@ export function SetupReviewScreen({
   const [waId, setWaId] = useState('');
   const [waChange, setWaChange] = useState(false);
   const [waLocal, setWaLocal] = useState<'saved' | 'removed' | null>(null);
+  // Audit-3: proof code owner ko dikhana lazmi hai.
+  const [waClaimCode, setWaClaimCode] = useState('');
+  const [waClaimMsg, setWaClaimMsg] = useState('');
   const [confirmRemoveWa, setConfirmRemoveWa] = useState(false);
 
   const businessId = state.status === 'signedIn' ? state.business?.id : undefined;
@@ -721,7 +724,9 @@ export function SetupReviewScreen({
     setError('');
     setBtnState((b) => ({ ...b, wa: 'busy' }));
     try {
-      await api.whatsappConnect(id);
+      const res = await api.whatsappConnect(id);
+      setWaClaimCode(typeof res?.wa_claim_code === 'string' ? res.wa_claim_code : '');
+      setWaClaimMsg(typeof res?.message === 'string' ? res.message : '');
       setBtnState((b) => ({ ...b, wa: 'success' }));
       setWaLocal('saved');
       setWaChange(false);
@@ -1527,6 +1532,14 @@ export function SetupReviewScreen({
                             <Text style={styles.bold}>{waMasked || '••••'}</Text>
                           </Text>
                           <Text style={styles.rowSub}>{s('onboarding.step4_pending_text')}</Text>
+                          {waClaimCode ? (
+                            <Text style={styles.rowSub}>
+                              Proof code: <Text style={styles.bold}>{waClaimCode}</Text>
+                              {waClaimMsg ? `\n${waClaimMsg}` : ''}
+                            </Text>
+                          ) : waClaimMsg ? (
+                            <Text style={styles.rowSub}>{waClaimMsg}</Text>
+                          ) : null}
                         </View>
                       )}
                     </View>

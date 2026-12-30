@@ -3,7 +3,20 @@
 Mobile (owner-only, business_id token se):
   GET  /api/mobile/v1/help-bot/qa
   GET  /api/mobile/v1/help-bot/state
-       -> {ok, pending_draft|null, last_change|null}
+       -> {ok, pending_draft|null, last_change|null,
+           chats[], active_chat_id, messages[]}
+  GET  /api/mobile/v1/help-bot/chats -> {ok, chats[]}
+  POST /api/mobile/v1/help-bot/chats -> nayi khaali chat
+  GET  /api/mobile/v1/help-bot/chats/{id}
+       -> {ok, chat, messages[], pending_draft, last_change}
+  DELETE /api/mobile/v1/help-bot/chats/{id}
+  POST /api/mobile/v1/help-bot/qa/save {question, answer,
+       chat_id?} — Q&A tap bhi history me save hota hai
+  Chat history server par save hoti hai (help_bot_chats /
+  help_bot_chat_messages): app band karke kholo, purani baat
+  wapas. Har message/confirm/reject/undo apni chat_id ke saath
+  save hota hai; chat_id na bhejo to nayi chat banti hai aur
+  jawab me chat_id aata hai. Dusre business/admin ki chat 404.
   POST /api/mobile/v1/help-bot/message {text, language?}
   POST /api/mobile/v1/help-bot/voice   (multipart audio + mode
        LAZMI: mode=transcribe par sirf {text}, mode=message par
@@ -63,7 +76,7 @@ from fastapi import (
 )
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.mobile import (
@@ -74,7 +87,12 @@ from app.api.mobile import (
 )
 from app.config import get_settings
 from app.db.connection import get_db
-from app.db.models import HelpBotChange, HelpBotDraft
+from app.db.models import (
+    HelpBotChange,
+    HelpBotChat,
+    HelpBotChatMessage,
+    HelpBotDraft,
+)
 from app.services import help_bot as hb
 
 router = APIRouter(tags=["help-bot"])
@@ -110,14 +128,23 @@ IDEMPOTENCY_MAX_ENTRIES = 10_000
 
 class HelpBotLangBody(BaseModel):
     language: str | None = Field(default=None, max_length=20)
+    chat_id: int | None = None
 
 
 class HelpBotMessageBody(BaseModel):
     text: str = Field(default="", max_length=MAX_MESSAGE_CHARS)
     language: str | None = Field(default=None, max_length=20)
+    chat_id: int | None = None
     # Client business_id bheje bhi to ignore — field hai hi nahi,
     # pydantic extra ko chupchaap gira deta hai, server biz token
     # /session se hi aata hai.
+
+
+class HelpBotQaSaveBody(BaseModel):
+    question: str = Field(default="", max_length=2000)
+    answer: str = Field(default="", max_length=8000)
+    language: str | None = Field(default=None, max_length=20)
+    chat_id: int | None = None
 
 
 def _lang(raw: Any, text: str = "") -> str:
@@ -314,6 +341,346 @@ async def _finalize(db: AsyncSession, biz: Any, payload: Any,
     elif isinstance(draft, dict):
         draft["expires_at"] = _iso(draft.get("expires_at"))
     return payload
+
+
+
+# ------------------------------------------------- chat history
+# Chat server par save hoti hai — app band karke kholo ya web
+# par jao, purani baat wapas milti hai. Sirf owner: har query
+# business_id + admin_user_id dono se bandhi hai, dusre ki chat
+# 404 (existence leak nahi). Draft/change apni chat se jude
+# rehte hain; chat delete ho to draft/change SET NULL se bache
+# rehte hain, pending draft gayab nahi hota.
+
+def _chat_not_found(lang: str) -> hb.HelpBotError:
+    return hb.HelpBotError(404, "chat_not_found", hb.pick_text(
+        lang,
+        "Ye chat nahi mili. Purani chat list se chuno ya nayi "
+        "baat shuru karo.",
+        "This chat was not found. Pick one from the chat list "
+        "or start a new chat.",
+        "यह चैट नहीं मिली। चैट सूची से चुनें या नई बात शुरू करें।"))
+
+
+async def _own_chat(db, biz_id: int, admin_id: int,
+                    chat_id: int, lang: str) -> HelpBotChat:
+    chat = (await db.execute(
+        select(HelpBotChat).where(
+            HelpBotChat.id == int(chat_id),
+            HelpBotChat.business_id == int(biz_id),
+            HelpBotChat.admin_user_id == int(admin_id)))
+    ).scalar_one_or_none()
+    if chat is None:
+        raise _chat_not_found(lang)
+    return chat
+
+
+def _chat_id_or_none(raw: Any) -> int | None:
+    """chat_id asal int/None me badlo.
+
+    Direct call (test) me FastAPI Form(default=None) object as-is
+    aa jata hai — int(Form) TypeError deta tha. Form/Query jaise
+    wrapper ka .default unwrap karo; khali/galat value = None
+    (nayi chat), kabhi crash nahi."""
+    for _ in range(3):
+        if raw is None or isinstance(raw, bool):
+            return None
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, str):
+            text = raw.strip()
+            return int(text) if text.isdigit() else None
+        raw = getattr(raw, "default", None)
+    return None
+
+
+async def _check_chat(db, biz_id: int, admin_id: int,
+                      chat_id: Any, language: Any) -> None:
+    """Message chalane se PEHLE chat jaanch — galat chat_id par
+    draft hi na bane."""
+    cid = _chat_id_or_none(chat_id)
+    if cid is not None:
+        await _own_chat(db, biz_id, admin_id, cid,
+                        _lang(language))
+
+
+def _chat_title(text: str) -> str:
+    clean = " ".join(str(text or "").split())
+    return clean[:60]
+
+
+async def _ensure_chat(db, biz, admin_id: int, chat_id: Any,
+                       language: Any,
+                       title_seed: str = "") -> HelpBotChat:
+    lang = _lang(language)
+    cid = _chat_id_or_none(chat_id)
+    if cid is not None:
+        return await _own_chat(db, biz.id, admin_id, cid, lang)
+    chat = HelpBotChat(
+        business_id=int(biz.id), admin_user_id=int(admin_id),
+        title=_chat_title(title_seed), language=lang)
+    db.add(chat)
+    await db.flush()
+    return chat
+
+
+def _payload_ids(payload: dict) -> tuple[int | None, int | None]:
+    draft = payload.get("draft")
+    draft_id = None
+    if isinstance(draft, dict) and draft.get("id") is not None:
+        draft_id = int(draft["id"])
+    elif payload.get("draft_id") is not None:
+        draft_id = int(payload["draft_id"])
+    change_id = None
+    if payload.get("change_id") is not None:
+        change_id = int(payload["change_id"])
+    return draft_id, change_id
+
+
+async def _save_exchange(
+        db, biz, admin_id: int, chat_id: Any, language: Any,
+        owner_text: str | None, owner_kind: str,
+        payload: dict, source_text: str = "") -> dict:
+    """Owner ka message + bot jawab history me save karo.
+
+    Draft/change ko is chat se jod do taaki pending draft aur
+    Undo apni chat ke saath sahi rahein. Jawab me chat_id jata
+    hai — client agli baat usi chat me bhejega.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    if chat_id is None:
+        # Confirm/reject/undo bina chat_id aaye to draft/change
+        # ki apni chat me save ho — nayi khaali chat na bane.
+        d_id, c_id = _payload_ids(payload)
+        found = None
+        if d_id is not None:
+            found = (await db.execute(
+                select(HelpBotDraft.chat_id).where(
+                    HelpBotDraft.id == d_id,
+                    HelpBotDraft.business_id == int(biz.id)))
+            ).scalar_one_or_none()
+        if found is None and c_id is not None:
+            found = (await db.execute(
+                select(HelpBotChange.chat_id).where(
+                    HelpBotChange.id == c_id,
+                    HelpBotChange.business_id == int(biz.id)))
+            ).scalar_one_or_none()
+        if found is not None:
+            chat_id = int(found)
+    chat = await _ensure_chat(
+        db, biz, admin_id, chat_id, language,
+        title_seed=owner_text or "")
+    chat_id_plain = int(chat.id)
+    if owner_text is not None and str(owner_text).strip():
+        db.add(HelpBotChatMessage(
+            chat_id=chat_id_plain, business_id=int(biz.id),
+            role="owner", kind=owner_kind or "message",
+            text=str(owner_text)[:8000],
+            payload={"source_text": source_text}
+            if source_text else {}))
+    draft_id, change_id = _payload_ids(payload)
+    snapshot = copy.deepcopy(payload)
+    snapshot.pop("chat_id", None)
+    db.add(HelpBotChatMessage(
+        chat_id=chat_id_plain, business_id=int(biz.id),
+        role="bot",
+        kind=str(payload.get("kind") or owner_kind or "message"),
+        text=str(payload.get("reply") or "")[:8000],
+        payload=snapshot, draft_id=draft_id,
+        change_id=change_id))
+    if draft_id is not None:
+        await db.execute(
+            update(HelpBotDraft)
+            .where(HelpBotDraft.id == draft_id,
+                   HelpBotDraft.business_id == int(biz.id))
+            .values(chat_id=chat_id_plain))
+    if change_id is not None:
+        await db.execute(
+            update(HelpBotChange)
+            .where(HelpBotChange.id == change_id,
+                   HelpBotChange.business_id == int(biz.id))
+            .values(chat_id=chat_id_plain))
+    if not (chat.title or "").strip() and owner_text:
+        chat.title = _chat_title(owner_text)
+    chat.updated_at = datetime.now(timezone.utc)
+    await db.commit()
+    payload["chat_id"] = chat_id_plain
+    payload["chat_title"] = chat.title or ""
+    return payload
+
+
+def _chat_shape(chat: HelpBotChat, count: int = 0,
+                preview: str = "") -> dict:
+    return {
+        "id": int(chat.id),
+        "title": chat.title or "",
+        "language": chat.language,
+        "message_count": int(count or 0),
+        "preview": preview or "",
+        "created_at": _iso(chat.created_at),
+        "updated_at": _iso(chat.updated_at),
+    }
+
+
+async def _list_chats(db, biz_id: int, admin_id: int) -> list:
+    rows = (await db.execute(
+        select(
+            HelpBotChat,
+            func.count(HelpBotChatMessage.id),
+        )
+        .outerjoin(
+            HelpBotChatMessage,
+            HelpBotChatMessage.chat_id == HelpBotChat.id)
+        .where(
+            HelpBotChat.business_id == int(biz_id),
+            HelpBotChat.admin_user_id == int(admin_id))
+        .group_by(HelpBotChat.id)
+        .order_by(HelpBotChat.updated_at.desc(),
+                  HelpBotChat.id.desc())
+        .limit(50))
+    ).all()
+    chats = []
+    for chat, count in rows:
+        preview = ""
+        if count:
+            last = (await db.execute(
+                select(HelpBotChatMessage.text).where(
+                    HelpBotChatMessage.chat_id == int(chat.id))
+                .order_by(HelpBotChatMessage.id.desc())
+                .limit(1))
+            ).scalar_one_or_none()
+            preview = " ".join(str(last or "").split())[:80]
+        chats.append(_chat_shape(chat, int(count or 0), preview))
+    return chats
+
+
+async def _chat_messages(db, biz_id: int,
+                         chat_id: int) -> list:
+    """Chat ke message kram se. Draft/change ki haalat DB se
+    taaza — purana pending card expire/apply ho chuka ho to
+    waisa hi dikhega, andha Haan nahi milega."""
+    rows = (await db.execute(
+        select(HelpBotChatMessage).where(
+            HelpBotChatMessage.chat_id == int(chat_id),
+            HelpBotChatMessage.business_id == int(biz_id))
+        .order_by(HelpBotChatMessage.id.desc()).limit(500))
+    ).scalars().all()
+    rows = list(reversed(rows))
+    draft_ids = {int(r.draft_id) for r in rows
+                 if r.draft_id is not None}
+    change_ids = {int(r.change_id) for r in rows
+                  if r.change_id is not None}
+    drafts: dict[int, HelpBotDraft] = {}
+    if draft_ids:
+        for d in (await db.execute(
+                select(HelpBotDraft).where(
+                    HelpBotDraft.id.in_(draft_ids),
+                    HelpBotDraft.business_id == int(biz_id)))
+                  ).scalars().all():
+            drafts[int(d.id)] = d
+    changes: dict[int, HelpBotChange] = {}
+    if change_ids:
+        for c in (await db.execute(
+                select(HelpBotChange).where(
+                    HelpBotChange.id.in_(change_ids),
+                    HelpBotChange.business_id == int(biz_id)))
+                  ).scalars().all():
+            changes[int(c.id)] = c
+    out = []
+    for r in rows:
+        payload = copy.deepcopy(r.payload or {})
+        draft = payload.get("draft")
+        if r.draft_id is not None and int(r.draft_id) in drafts:
+            row = drafts[int(r.draft_id)]
+            fresh = hb.draft_shape(row)
+            fresh["expires_at"] = _iso(row.expires_at)
+            if isinstance(draft, dict):
+                fresh["warnings"] = (
+                    draft.get("warnings")
+                    or fresh.get("warnings") or [])
+            payload["draft"] = fresh
+            payload["draft_status"] = row.status
+        if r.change_id is not None \
+                and int(r.change_id) in changes:
+            crow = changes[int(r.change_id)]
+            payload["change_status"] = crow.status
+            payload["can_undo"] = crow.status == "applied"
+        out.append({
+            "id": int(r.id),
+            "role": r.role,
+            "kind": r.kind,
+            "text": r.text,
+            "payload": payload,
+            "draft": payload.get("draft"),
+            "draft_id": int(r.draft_id)
+            if r.draft_id is not None else None,
+            "draft_status": payload.get("draft_status"),
+            "change_id": int(r.change_id)
+            if r.change_id is not None else None,
+            "change_status": payload.get("change_status"),
+            "can_undo": payload.get("can_undo"),
+            "warnings": payload.get("warnings") or [],
+            "source_text": payload.get("source_text") or "",
+            "created_at": _iso(r.created_at),
+        })
+    return out
+
+
+async def _create_chat(db, biz, admin_id: int,
+                       language: Any) -> dict:
+    chat = HelpBotChat(
+        business_id=int(biz.id), admin_user_id=int(admin_id),
+        title="", language=_lang(language))
+    db.add(chat)
+    await db.commit()
+    await db.refresh(chat)
+    return {"ok": True, "chat": _chat_shape(chat),
+            "chat_id": int(chat.id), "messages": []}
+
+
+async def _delete_chat(db, biz, admin_id: int, chat_id: int,
+                       language: Any) -> dict:
+    chat = await _own_chat(db, biz.id, admin_id, chat_id,
+                           _lang(language))
+    chat_id_plain = int(chat.id)
+    # Message cascade se jayenge; draft/change chat_id SET NULL
+    # se bache rahenge — pending draft/Undo gayab nahi hoga.
+    await db.execute(
+        delete(HelpBotChat).where(
+            HelpBotChat.id == chat_id_plain,
+            HelpBotChat.business_id == int(biz.id),
+            HelpBotChat.admin_user_id == int(admin_id)))
+    await db.commit()
+    return {"ok": True, "deleted_chat_id": chat_id_plain}
+
+
+async def _save_qa(db, biz, admin_id: int, body: Any,
+                   language: Any) -> dict:
+    """Q&A tap history me — sirf asal KB wala sawaal-jawab,
+    client ka banaya jawab save nahi hoga."""
+    lang = _lang(language)
+    question = str(getattr(body, "question", "") or "").strip()
+    answer = str(getattr(body, "answer", "") or "").strip()
+    items = hb.qa_items(biz, lang)
+    match = next(
+        (i for i in items
+         if i.get("q") == question and i.get("a") == answer),
+        None)
+    if match is None:
+        raise hb.HelpBotError(422, "validation_error",
+                              hb.pick_text(
+            lang,
+            "Ye sawaal-jawab list me nahi hai, isliye save "
+            "nahi kiya.",
+            "This question and answer is not in the list, so "
+            "it was not saved.",
+            "यह सवाल-जवाब सूची में नहीं है, इसलिए सेव नहीं किया।"))
+    payload = {"ok": True, "kind": "answer", "reply": answer,
+               "draft": None}
+    return await _save_exchange(
+        db, biz, admin_id, getattr(body, "chat_id", None),
+        lang, question, "qa", payload)
 
 
 def _clean_caption(caption: str | None,
@@ -555,7 +922,8 @@ def extract_pdf_text(data: bytes, filename: str, lang: str) -> str:
     return text
 
 
-async def _handle_pdf(db, biz, admin_id, file, caption, language):
+async def _handle_pdf(db, biz, admin_id, file, caption, language,
+                      chat_id=None):
     """PDF + caption -> draft raasta. Bina Haan kuch apply nahi.
 
     H10: scanned PDF (pdf_no_text) ke saath caption me details
@@ -611,7 +979,13 @@ async def _handle_pdf(db, biz, admin_id, file, caption, language):
                       [warning] +
                       ([caption_warning] if caption_warning
                        else []))
-        return await _finalize(db, biz, payload, language)
+        payload = await _finalize(db, biz, payload, language)
+        owner_text = (caption or "").strip() or (
+            "PDF: " + str(getattr(file, "filename", "") or ""))
+        return await _save_exchange(
+            db, biz, admin_id, chat_id, language,
+            owner_text, "pdf", payload,
+            source_text=caption or "")
     cap = " ".join(str(caption or "").split())
     combined = (cap + "\n" + text).strip() if cap else text
     truncated = len(combined) > hb.MAX_TEXT_CHARS
@@ -642,7 +1016,12 @@ async def _handle_pdf(db, biz, admin_id, file, caption, language):
             "I have read the PDF.", "PDF पढ़ लिया है।")
     _add_warnings(payload, extra)
     payload["reply"] = prefix + " " + str(payload.get("reply") or "")
-    return await _finalize(db, biz, payload, language)
+    payload = await _finalize(db, biz, payload, language)
+    owner_text = cap or (
+        "PDF: " + str(getattr(file, "filename", "") or ""))
+    return await _save_exchange(
+        db, biz, admin_id, chat_id, language,
+        owner_text, "pdf", payload, source_text=cap)
 
 
 # ------------------------------------------- draft gate / reject / state
@@ -774,11 +1153,14 @@ async def _reject_draft(db, biz, admin_id, draft_id, language):
             "draft": None}
 
 
-async def _help_bot_state(db, biz) -> dict:
-    """H12: mount/refresh par pending draft + last change
-    (Undo) server se wapas. Expire ho chuka pending draft
-    pending nahi dikhega (status bhi expired mark ho jata hai).
-    last_change sirf sabse naya applied change (Undo layak)."""
+async def _help_bot_state(db, biz, admin_id=None,
+                          chat_id=None, language=None) -> dict:
+    """H12 + history: mount/refresh par pending draft, last
+    change (Undo), purani chat list aur khuli chat ke message
+    server se wapas. Khuli chat: jo maangi wo, warna pending
+    draft wali chat, warna sabse nayi chat — draft/Undo apni
+    chat ke saath sahi rehte hain. Expire ho chuka pending
+    draft pending nahi dikhega."""
     draft = (await db.execute(
         select(HelpBotDraft).where(
             HelpBotDraft.business_id == biz.id,
@@ -797,6 +1179,8 @@ async def _help_bot_state(db, biz) -> dict:
         else:
             pending = hb.draft_shape(draft)
             pending["expires_at"] = _iso(draft.expires_at)
+            pending["chat_id"] = int(draft.chat_id) \
+                if draft.chat_id is not None else None
             pending["warnings"] = list(
                 pending.get("warnings") or [])
     change = (await db.execute(
@@ -809,6 +1193,8 @@ async def _help_bot_state(db, biz) -> dict:
     if change is not None:
         last_change = {
             "id": int(change.id),
+            "chat_id": int(change.chat_id)
+            if change.chat_id is not None else None,
             "draft_id": int(change.draft_id)
             if change.draft_id is not None else None,
             "title": change.title,
@@ -818,8 +1204,28 @@ async def _help_bot_state(db, biz) -> dict:
                         if not (isinstance(row, dict)
                                 and "_meta" in row)],
         }
+    chats: list = []
+    active_chat_id = None
+    messages: list = []
+    if admin_id is not None:
+        chats = await _list_chats(db, biz.id, admin_id)
+        if _chat_id_or_none(chat_id) is not None:
+            chat = await _own_chat(
+                db, biz.id, admin_id, _chat_id_or_none(chat_id),
+                _lang(language))
+            active_chat_id = int(chat.id)
+        elif pending is not None \
+                and pending.get("chat_id") is not None:
+            active_chat_id = int(pending["chat_id"])
+        elif chats:
+            active_chat_id = int(chats[0]["id"])
+        if active_chat_id is not None:
+            messages = await _chat_messages(
+                db, biz.id, active_chat_id)
     return {"ok": True, "pending_draft": pending,
-            "last_change": last_change}
+            "last_change": last_change, "chats": chats,
+            "active_chat_id": active_chat_id,
+            "messages": messages}
 
 
 # ------------------------------------------------------------- mobile
@@ -835,11 +1241,90 @@ async def mobile_help_bot_qa(
 
 @router.get("/api/mobile/v1/help-bot/state")
 async def mobile_help_bot_state(
+    chat_id: int | None = None,
+    language: str | None = None,
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """H12: {ok, pending_draft|null, last_change|null}."""
-    return await _help_bot_state(db, ctx.biz)
+    """H12 + history: pending draft, Undo, chat list, khuli
+    chat ke message."""
+    try:
+        return await _help_bot_state(
+            db, ctx.biz, ctx.admin.id, chat_id, language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+
+
+@router.get("/api/mobile/v1/help-bot/chats")
+async def mobile_help_bot_chats(
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return {"ok": True,
+            "chats": await _list_chats(db, ctx.biz.id,
+                                       ctx.admin.id)}
+
+
+@router.post("/api/mobile/v1/help-bot/chats")
+async def mobile_help_bot_new_chat(
+    body: HelpBotLangBody | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    return await _create_chat(
+        db, ctx.biz, ctx.admin.id,
+        body.language if body else None)
+
+
+@router.get("/api/mobile/v1/help-bot/chats/{chat_id}")
+async def mobile_help_bot_chat(
+    chat_id: int,
+    language: str | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    try:
+        chat = await _own_chat(db, ctx.biz.id, ctx.admin.id,
+                               chat_id, _lang(language))
+        state = await _help_bot_state(
+            db, ctx.biz, ctx.admin.id, chat_id, language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+    state["chat"] = _chat_shape(chat)
+    return state
+
+
+@router.delete("/api/mobile/v1/help-bot/chats/{chat_id}")
+async def mobile_help_bot_delete_chat(
+    chat_id: int,
+    language: str | None = None,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    try:
+        return await _delete_chat(
+            db, ctx.biz, ctx.admin.id, chat_id, language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
+
+
+@router.post("/api/mobile/v1/help-bot/qa/save")
+async def mobile_help_bot_qa_save(
+    body: HelpBotQaSaveBody,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    try:
+        await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                          body.chat_id, body.language)
+        return await _save_qa(db, ctx.biz, ctx.admin.id, body,
+                              body.language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
 
 
 @router.post("/api/mobile/v1/help-bot/message")
@@ -854,20 +1339,26 @@ async def mobile_help_bot_message(
         await _rate_gate(db, ctx.admin.id,
                          language=body.language)
         try:
+            await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                              body.chat_id, body.language)
             payload = await hb.handle_message(
                 db, ctx.biz, ctx.admin.id, body.text,
                 language=body.language)
         except hb.HelpBotError as exc:
             raise MobileError(exc.status_code, exc.code,
                               exc.message) from None
-        return await _finalize(db, ctx.biz, payload,
-                               body.language)
+        payload = await _finalize(db, ctx.biz, payload,
+                                  body.language)
+        return await _save_exchange(
+            db, ctx.biz, ctx.admin.id, body.chat_id,
+            body.language, body.text, "message", payload,
+            source_text=body.text)
 
     try:
         return await _idempotent(
             x_idempotency_key, scope="mobile:message",
             business_id=ctx.biz.id, admin_id=ctx.admin.id,
-            fingerprint_src=body.text,
+            fingerprint_src=f"{body.chat_id}:{body.text}",
             language=body.language, factory=_do)
     except hb.HelpBotError as exc:
         raise MobileError(exc.status_code, exc.code,
@@ -879,6 +1370,7 @@ async def mobile_help_bot_voice(
     file: UploadFile = File(...),
     language: str | None = Form(default=None),
     mode: str | None = Form(default=None),
+    chat_id: int | None = Form(default=None),
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -986,6 +1478,8 @@ async def mobile_help_bot_voice(
         return {"ok": True, "text": transcript,
                 "transcript": transcript}
     try:
+        await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                          chat_id, language)
         payload = await hb.handle_message(
             db, ctx.biz, ctx.admin.id, transcript,
             language=language)
@@ -993,7 +1487,10 @@ async def mobile_help_bot_voice(
         raise MobileError(exc.status_code, exc.code,
                           exc.message) from None
     payload["transcript"] = transcript
-    return await _finalize(db, ctx.biz, payload, language)
+    payload = await _finalize(db, ctx.biz, payload, language)
+    return await _save_exchange(
+        db, ctx.biz, ctx.admin.id, chat_id, language,
+        transcript, "voice", payload, source_text=transcript)
 
 
 @router.post("/api/mobile/v1/help-bot/photo")
@@ -1001,6 +1498,7 @@ async def mobile_help_bot_photo(
     file: UploadFile = File(...),
     caption: str | None = Form(default=None),
     language: str | None = Form(default=None),
+    chat_id: int | None = Form(default=None),
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -1024,12 +1522,23 @@ async def mobile_help_bot_photo(
             "सिर्फ़ PNG, JPG या WebP फ़ोटो चलेगी।"))
     prefix = hb.photo_reply_prefix(lang)
     details = " ".join(str(caption or "").split())
+    try:
+        await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                          chat_id, language)
+    except hb.HelpBotError as exc:
+        raise MobileError(exc.status_code, exc.code,
+                          exc.message) from None
     if not details:
         payload = {"ok": True, "kind": "clarify", "reply": prefix,
                    "draft": None}
         if caption_warning:
             _add_warnings(payload, [caption_warning])
-        return await _finalize(db, ctx.biz, payload, language)
+        payload = await _finalize(db, ctx.biz, payload, language)
+        return await _save_exchange(
+            db, ctx.biz, ctx.admin.id, chat_id, language,
+            hb.pick_text(lang, "Photo bheji", "Photo sent",
+                         "फ़ोटो भेजी"),
+            "photo", payload)
     try:
         payload = await hb.handle_message(
             db, ctx.biz, ctx.admin.id, caption or "",
@@ -1040,7 +1549,11 @@ async def mobile_help_bot_photo(
     if caption_warning:
         _add_warnings(payload, [caption_warning])
     payload["reply"] = prefix + " " + str(payload.get("reply") or "")
-    return await _finalize(db, ctx.biz, payload, language)
+    payload = await _finalize(db, ctx.biz, payload, language)
+    return await _save_exchange(
+        db, ctx.biz, ctx.admin.id, chat_id, language,
+        caption or "", "photo", payload,
+        source_text=caption or "")
 
 
 @router.post("/api/mobile/v1/help-bot/pdf")
@@ -1048,6 +1561,7 @@ async def mobile_help_bot_pdf(
     file: UploadFile = File(...),
     caption: str | None = Form(default=None),
     language: str | None = Form(default=None),
+    chat_id: int | None = Form(default=None),
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -1056,8 +1570,11 @@ async def mobile_help_bot_pdf(
     await _rate_gate(db, ctx.admin.id, kind="media",
                      language=language)
     try:
+        await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                          chat_id, language)
         return await _handle_pdf(
-            db, ctx.biz, ctx.admin.id, file, caption, language)
+            db, ctx.biz, ctx.admin.id, file, caption, language,
+            chat_id=chat_id)
     except hb.HelpBotError as exc:
         raise MobileError(exc.status_code, exc.code,
                           exc.message) from None
@@ -1073,13 +1590,21 @@ async def mobile_help_bot_confirm(
         default=None, alias="X-Idempotency-Key"),
 ) -> Any:
     language = body.language if body else None
+    chat_id = body.chat_id if body else None
 
     async def _do() -> dict:
         await _rate_gate(db, ctx.admin.id, kind="action",
                          language=language)
         try:
-            return await _confirm_with_gate(
+            await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                              chat_id, language)
+            payload = await _confirm_with_gate(
                 db, ctx.biz, ctx.admin.id, draft_id, language)
+            payload.setdefault("draft_id", draft_id)
+            payload.setdefault("kind", "confirmed")
+            return await _save_exchange(
+                db, ctx.biz, ctx.admin.id, chat_id, language,
+                None, "confirmed", payload)
         except hb.HelpBotError as exc:
             raise MobileError(exc.status_code, exc.code,
                               exc.message) from None
@@ -1105,13 +1630,20 @@ async def mobile_help_bot_reject(
         default=None, alias="X-Idempotency-Key"),
 ) -> Any:
     language = body.language if body else None
+    chat_id = body.chat_id if body else None
 
     async def _do() -> dict:
         await _rate_gate(db, ctx.admin.id, kind="action",
                          language=language)
         try:
-            return await _reject_draft(
+            await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                              chat_id, language)
+            payload = await _reject_draft(
                 db, ctx.biz, ctx.admin.id, draft_id, language)
+            payload.setdefault("kind", "rejected")
+            return await _save_exchange(
+                db, ctx.biz, ctx.admin.id, chat_id, language,
+                None, "rejected", payload)
         except hb.HelpBotError as exc:
             raise MobileError(exc.status_code, exc.code,
                               exc.message) from None
@@ -1137,18 +1669,27 @@ async def mobile_help_bot_undo(
         default=None, alias="X-Idempotency-Key"),
 ) -> Any:
     language = body.language if body else None
+    chat_id = body.chat_id if body else None
 
     async def _do() -> dict:
         await _rate_gate(db, ctx.admin.id, kind="action",
                          language=language)
         try:
+            await _check_chat(db, ctx.biz.id, ctx.admin.id,
+                              chat_id, language)
             payload = await hb.undo_change(
                 db, ctx.biz, ctx.admin.id, change_id,
                 language=language)
+            payload.setdefault("change_id", change_id)
+            payload.setdefault("kind", "undone")
+            payload = await _finalize(db, ctx.biz, payload,
+                                      language)
+            return await _save_exchange(
+                db, ctx.biz, ctx.admin.id, chat_id, language,
+                None, "undone", payload)
         except hb.HelpBotError as exc:
             raise MobileError(exc.status_code, exc.code,
                               exc.message) from None
-        return await _finalize(db, ctx.biz, payload, language)
 
     try:
         return await _idempotent(
@@ -1296,15 +1837,115 @@ async def dashboard_help_bot_qa(
 @router.get("/dashboard/help-bot/state")
 async def dashboard_help_bot_state(
     request: Request,
+    chat_id: int | None = None,
+    language: str | None = None,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """H12 web: {ok, pending_draft|null, last_change|null}."""
+    """H12 web + history: pending draft, Undo, chat list,
+    khuli chat ke message."""
     owner = await _web_owner(db, request, access_token)
     if not isinstance(owner, tuple):
         return owner
-    _admin, biz = owner
-    return await _help_bot_state(db, biz)
+    admin, biz = owner
+    lang = _web_lang(request, admin, language)
+    try:
+        return await _help_bot_state(
+            db, biz, admin.id, chat_id, lang)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
+
+
+@router.get("/dashboard/help-bot/chats")
+async def dashboard_help_bot_chats(
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    return {"ok": True,
+            "chats": await _list_chats(db, biz.id, admin.id)}
+
+
+@router.post("/dashboard/help-bot/chats")
+async def dashboard_help_bot_new_chat(
+    request: Request,
+    body: HelpBotLangBody | None = None,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    lang = _web_lang(request, admin,
+                     body.language if body else None)
+    return await _create_chat(db, biz, admin.id, lang)
+
+
+@router.get("/dashboard/help-bot/chats/{chat_id}")
+async def dashboard_help_bot_chat(
+    chat_id: int,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    lang = _web_lang(request, admin)
+    try:
+        chat = await _own_chat(db, biz.id, admin.id, chat_id,
+                               lang)
+        state = await _help_bot_state(
+            db, biz, admin.id, chat_id, lang)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
+    state["chat"] = _chat_shape(chat)
+    return state
+
+
+@router.delete("/dashboard/help-bot/chats/{chat_id}")
+async def dashboard_help_bot_delete_chat(
+    chat_id: int,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    lang = _web_lang(request, admin)
+    try:
+        return await _delete_chat(db, biz, admin.id, chat_id,
+                                  lang)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
+
+
+@router.post("/dashboard/help-bot/qa/save")
+async def dashboard_help_bot_qa_save(
+    body: HelpBotQaSaveBody,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    owner = await _web_owner(db, request, access_token)
+    if not isinstance(owner, tuple):
+        return owner
+    admin, biz = owner
+    lang = _web_lang(request, admin, body.language)
+    try:
+        await _check_chat(db, biz.id, admin.id, body.chat_id,
+                          lang)
+        return await _save_qa(db, biz, admin.id, body, lang)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
 
 
 @router.post("/dashboard/help-bot/message")
@@ -1324,15 +1965,21 @@ async def dashboard_help_bot_message(
 
     async def _do() -> dict:
         await _rate_gate(db, admin.id, language=lang)
+        await _check_chat(db, biz.id, admin.id, body.chat_id,
+                          lang)
         payload = await hb.handle_message(
             db, biz, admin.id, body.text, language=lang)
-        return await _finalize(db, biz, payload, lang)
+        payload = await _finalize(db, biz, payload, lang)
+        return await _save_exchange(
+            db, biz, admin.id, body.chat_id, lang,
+            body.text, "message", payload,
+            source_text=body.text)
 
     try:
         return await _idempotent(
             x_idempotency_key, scope="web:message",
             business_id=biz.id, admin_id=admin.id,
-            fingerprint_src=body.text,
+            fingerprint_src=f"{body.chat_id}:{body.text}",
             language=lang, factory=_do)
     except MobileError as exc:
         return _mobile_error_response(exc)
@@ -1362,6 +2009,7 @@ async def dashboard_help_bot_photo(
     file: UploadFile = File(...),
     caption: str | None = Form(default=None),
     language: str | None = Form(default=None),
+    chat_id: int | None = Form(default=None),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -1409,12 +2057,21 @@ async def dashboard_help_bot_photo(
             status_code=422)
     prefix = _web_photo_prefix(lang)
     details = " ".join(str(caption or "").split())
+    try:
+        await _check_chat(db, biz.id, admin.id, chat_id, lang)
+    except hb.HelpBotError as exc:
+        return _error_response(exc)
     if not details:
         payload = {"ok": True, "kind": "clarify", "reply": prefix,
                    "draft": None}
         if caption_warning:
             _add_warnings(payload, [caption_warning])
-        return await _finalize(db, biz, payload, lang)
+        payload = await _finalize(db, biz, payload, lang)
+        return await _save_exchange(
+            db, biz, admin.id, chat_id, lang,
+            hb.pick_text(lang, "Photo bheji", "Photo sent",
+                         "फ़ोटो भेजी"),
+            "photo", payload)
     try:
         payload = await hb.handle_message(
             db, biz, admin.id, caption or "", language=lang)
@@ -1423,7 +2080,11 @@ async def dashboard_help_bot_photo(
     if caption_warning:
         _add_warnings(payload, [caption_warning])
     payload["reply"] = prefix + " " + str(payload.get("reply") or "")
-    return await _finalize(db, biz, payload, lang)
+    payload = await _finalize(db, biz, payload, lang)
+    return await _save_exchange(
+        db, biz, admin.id, chat_id, lang,
+        caption or "", "photo", payload,
+        source_text=caption or "")
 
 
 @router.post("/dashboard/help-bot/pdf")
@@ -1432,6 +2093,7 @@ async def dashboard_help_bot_pdf(
     file: UploadFile = File(...),
     caption: str | None = Form(default=None),
     language: str | None = Form(default=None),
+    chat_id: int | None = Form(default=None),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -1446,8 +2108,10 @@ async def dashboard_help_bot_pdf(
     except MobileError as exc:
         return _mobile_error_response(exc)
     try:
+        await _check_chat(db, biz.id, admin.id, chat_id, lang)
         return await _handle_pdf(
-            db, biz, admin.id, file, caption, lang)
+            db, biz, admin.id, file, caption, lang,
+            chat_id=chat_id)
     except hb.HelpBotError as exc:
         return _error_response(exc)
 
@@ -1456,6 +2120,7 @@ async def dashboard_help_bot_pdf(
 async def dashboard_help_bot_confirm(
     draft_id: int,
     request: Request,
+    body: HelpBotLangBody | None = None,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
     x_idempotency_key: str | None = Header(
@@ -1467,11 +2132,19 @@ async def dashboard_help_bot_confirm(
     admin, biz = owner
     lang = _web_lang(request, admin)
 
+    chat_id = body.chat_id if body else None
+
     async def _do() -> dict:
         await _rate_gate(db, admin.id, kind="action",
                          language=lang)
-        return await _confirm_with_gate(
+        await _check_chat(db, biz.id, admin.id, chat_id, lang)
+        payload = await _confirm_with_gate(
             db, biz, admin.id, draft_id, lang)
+        payload.setdefault("draft_id", draft_id)
+        payload.setdefault("kind", "confirmed")
+        return await _save_exchange(
+            db, biz, admin.id, chat_id, lang,
+            None, "confirmed", payload)
 
     try:
         return await _idempotent(
@@ -1489,6 +2162,7 @@ async def dashboard_help_bot_confirm(
 async def dashboard_help_bot_reject(
     draft_id: int,
     request: Request,
+    body: HelpBotLangBody | None = None,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
     x_idempotency_key: str | None = Header(
@@ -1500,11 +2174,18 @@ async def dashboard_help_bot_reject(
     admin, biz = owner
     lang = _web_lang(request, admin)
 
+    chat_id = body.chat_id if body else None
+
     async def _do() -> dict:
         await _rate_gate(db, admin.id, kind="action",
                          language=lang)
-        return await _reject_draft(
+        await _check_chat(db, biz.id, admin.id, chat_id, lang)
+        payload = await _reject_draft(
             db, biz, admin.id, draft_id, lang)
+        payload.setdefault("kind", "rejected")
+        return await _save_exchange(
+            db, biz, admin.id, chat_id, lang,
+            None, "rejected", payload)
 
     try:
         return await _idempotent(
@@ -1522,6 +2203,7 @@ async def dashboard_help_bot_reject(
 async def dashboard_help_bot_undo(
     change_id: int,
     request: Request,
+    body: HelpBotLangBody | None = None,
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
     x_idempotency_key: str | None = Header(
@@ -1533,12 +2215,20 @@ async def dashboard_help_bot_undo(
     admin, biz = owner
     lang = _web_lang(request, admin)
 
+    chat_id = body.chat_id if body else None
+
     async def _do() -> dict:
         await _rate_gate(db, admin.id, kind="action",
                          language=lang)
+        await _check_chat(db, biz.id, admin.id, chat_id, lang)
         payload = await hb.undo_change(
             db, biz, admin.id, change_id, language=lang)
-        return await _finalize(db, biz, payload, lang)
+        payload.setdefault("change_id", change_id)
+        payload.setdefault("kind", "undone")
+        payload = await _finalize(db, biz, payload, lang)
+        return await _save_exchange(
+            db, biz, admin.id, chat_id, lang,
+            None, "undone", payload)
 
     try:
         return await _idempotent(

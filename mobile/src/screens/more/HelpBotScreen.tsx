@@ -3,8 +3,10 @@
 // Sawaal ka jawab Q&A list / backend se hi aata hai, andaza nahi.
 // Photo par jhootha "photo padh lunga" claim nahi hai — caption me
 // details likhne ki honest line dikhti hai, backend jo bole wahi
-// chat me aata hai. Chat sirf app-session ki memory me rehti hai
-// (disk/cache par nahi), token kabhi log/cache nahi hota.
+// chat me aata hai. Chat server par save hoti hai (history) —
+// app band karke kholo, purani baat wapas; History se purani
+// chat kholkar aage baat, delete bhi. Token kabhi log/cache
+// nahi hota, logout par screen ki copy saaf ho jati hai.
 // Audit fix-all (29 Dec): generation-token (C3), warnings patti
 // (C4), draft expiry + ek-tap naya draft (H11), mount par server
 // state se pending draft/Undo wapas (H12), 401 par chat saaf +
@@ -43,11 +45,14 @@ import {
 import {
   api,
   ApiError,
+  type HelpBotChat,
   type HelpBotDraft,
+  type HelpBotHistoryMessage,
   type HelpBotQaItem,
   type HelpBotReply,
 } from '../../api/client';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
+import { VoiceRetryBar } from '../../components/VoiceRetryBar';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { HelpBotLogo } from '../../components/HelpBotLogo';
 import { useQueryClient } from '@tanstack/react-query';
@@ -143,6 +148,7 @@ const newIdempotencyKey = (): string =>
 interface HelpBotCallOpts {
   idempotencyKey?: string;
   signal?: AbortSignal;
+  chatId?: number | null;
 }
 
 interface HelpBotStateReply {
@@ -155,7 +161,11 @@ interface HelpBotStateReply {
     summary?: string;
     title?: string;
     draft?: DraftExt;
+    chat_id?: number | null;
   } | null;
+  chats?: HelpBotChat[];
+  active_chat_id?: number | null;
+  messages?: HelpBotHistoryMessage[];
 }
 
 // API contract (29 Dec): GET /api/mobile/v1/help-bot/state,
@@ -201,6 +211,24 @@ interface HelpBotApiExt {
     opts?: HelpBotCallOpts,
   ) => Promise<HelpBotStateReply>;
   helpBotQa: (lang: string) => Promise<{ items?: HelpBotQaItem[] }>;
+  helpBotChats: () => Promise<{ chats?: HelpBotChat[] }>;
+  helpBotNewChat: (
+    lang: string,
+  ) => Promise<{ chat?: HelpBotChat; chat_id?: number }>;
+  helpBotChat: (
+    chatId: number,
+    lang: string,
+  ) => Promise<HelpBotStateReply>;
+  helpBotDeleteChat: (
+    chatId: number,
+    lang: string,
+  ) => Promise<{ deleted_chat_id?: number }>;
+  helpBotQaSave: (
+    q: string,
+    a: string,
+    lang: string,
+    opts?: HelpBotCallOpts,
+  ) => Promise<HelpBotReply>;
   helpBotTranscribe: (
     file: { uri: string; name: string; mimeType: string },
     lang: string,
@@ -317,12 +345,25 @@ export function HelpBotScreen() {
   const [photo, setPhoto] = useState<PendingPhoto | null>(null);
   const [photoSheet, setPhotoSheet] = useState(false);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  // Chat history (server): khuli chat ki id, purani chat list,
+  // History panel aur delete-confirm wala target.
+  const [chatId, setChatId] = useState<number | null>(null);
+  const chatIdRef = useRef<number | null>(null);
+  const [chats, setChats] = useState<HelpBotChat[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState(false);
+  const [deleteTarget, setDeleteTarget] =
+    useState<HelpBotChat | null>(null);
   const [qaOpen, setQaOpen] = useState(false);
   const [qaItems, setQaItems] = useState<HelpBotQaItem[] | null>(null);
   const [qaBusy, setQaBusy] = useState(false);
   const [qaError, setQaError] = useState('');
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
+  // Audit3-D voice retry: mic permission/transcribe fail par
+  // "Dobara bolo + Mic settings" bar composer ke upar.
+  const [micFailed, setMicFailed] = useState(false);
   const [recordSecs, setRecordSecs] = useState(0);
   // Waveform bars (Muse app jaisa mic, Prakash 28 Dec): bolne par
   // bars awaaz ke saath hilti hain. Expo Go me live speech-to-text
@@ -339,15 +380,23 @@ export function HelpBotScreen() {
   const scrollRef = useRef<{ scrollToEnd: (o?: { animated?: boolean }) => void } | null>(null);
   // Keyboard khule to typing bar uske upar rahe, chat bhi upar
   // sarke (30 Dec phone bug). Naap keyboardPad hook leta hai.
-  const { rootRef: kbRootRef, pad: kbPad } = useKeyboardPad();
+  const {
+    rootRef: kbRootRef,
+    pad: kbPad,
+    onRootLayout: onKbRootLayout,
+    keyboardOpen,
+  } = useKeyboardPad();
   useEffect(() => {
-    if (kbPad <= 0) return;
+    // Pad 0 ho tab bhi (tab bar keyboard ke upar, screen sikudi
+    // hui) aakhri message neeche chhup sakta hai — keyboard
+    // khulne par hi scroll karo, pad ke bharose nahi.
+    if (!keyboardOpen) return;
     const t = setTimeout(
       () => scrollRef.current?.scrollToEnd({ animated: true }),
       60,
     );
     return () => clearTimeout(t);
-  }, [kbPad]);
+  }, [keyboardOpen, kbPad]);
   const busyRef = useRef(false);
   // C3 generation-token: clear/new-chat/cancel par generation
   // badhta hai, purani generation ka jawab phenk diya jata hai.
@@ -413,6 +462,11 @@ export function HelpBotScreen() {
     setInput('');
     setQaItems(null);
     setQaOpen(false);
+    chatIdRef.current = null;
+    setChatId(null);
+    setChats([]);
+    setHistoryOpen(false);
+    setDeleteTarget(null);
     qaQueue.current = [];
     actionKeys.current.clear();
     setQaBusy(false);
@@ -438,8 +492,88 @@ export function HelpBotScreen() {
   // H12: mount par server state — pending draft aur pichhla
   // change (Undo) wapas. Jo card chat me pehle se hai wo dobara
   // nahi judta (draft/change id se dedupe).
+  const applyHistory = useCallback(
+    (res: HelpBotStateReply): boolean => {
+      if (!Array.isArray(res.messages) &&
+          res.active_chat_id === undefined) {
+        return false;
+      }
+      if (Array.isArray(res.chats)) setChats(res.chats);
+      const active = res.active_chat_id ?? null;
+      chatIdRef.current = active;
+      setChatId(active);
+      const rows = Array.isArray(res.messages) ? res.messages : [];
+      if (!rows.length) {
+        setMessages([welcomeMsg()]);
+        return true;
+      }
+      let lastOwner = '';
+      const mapped: ChatMsg[] = rows.map((m) => {
+        if (m.role === 'owner') {
+          lastOwner = m.source_text || m.text || '';
+          return { id: newId(), role: 'owner' as const, text: m.text };
+        }
+        const draft = (m.draft ?? m.payload?.draft ?? undefined) as
+          | DraftExt
+          | undefined;
+        const status = m.draft_status ?? m.payload?.draft_status;
+        const draftState: DraftState | undefined = !draft
+          ? undefined
+          : status === 'applied'
+            ? 'confirmed'
+            : status === 'discarded'
+              ? 'rejected'
+              : status === 'expired'
+                ? 'expired'
+                : 'pending';
+        const changeId = m.change_id ?? m.payload?.change_id;
+        return {
+          id: newId(),
+          role: 'bot' as const,
+          text: m.text || m.payload?.reply || '',
+          draft,
+          draftState,
+          changeId: changeId ?? undefined,
+          canUndo:
+            m.can_undo ?? m.payload?.can_undo ??
+            (changeId ? m.change_status === 'applied' : undefined),
+          sourceText: lastOwner || undefined,
+        };
+      });
+      setMessages(mapped);
+      return true;
+    },
+    [],
+  );
+
+  const refreshChats = useCallback(async () => {
+    try {
+      const res = await hbApi.helpBotChats();
+      if (Array.isArray(res.chats)) {
+        setChats(res.chats);
+        setHistoryError(false);
+      } else {
+        setHistoryError(true);
+      }
+    } catch {
+      // Chup-chaap khali mat dikhao — panel me wajah + retry.
+      setHistoryError(true);
+    }
+  }, []);
+
+  const noteChat = useCallback(
+    (res: HelpBotReply | null | undefined) => {
+      if (res?.chat_id) {
+        chatIdRef.current = res.chat_id;
+        setChatId(res.chat_id);
+        void refreshChats();
+      }
+    },
+    [refreshChats],
+  );
+
   const loadState = useCallback(
-    async (silent401: boolean) => {
+    async (silent401: boolean, replaceHistory = false) => {
       const gen = genRef.current;
       if (!hbApi.helpBotState) {
         // client.ts me state wala raasta na ho to dot jhootha
@@ -454,6 +588,17 @@ export function HelpBotScreen() {
         if (gen !== genRef.current) return;
         sessionNotified.current = false;
         setConn('online');
+        // History: mount/reopen par server wali baat hi sach hai
+        // — purani chat wapas, draft/Undo apni jagah. Beech ke
+        // refresh (cancel ke baad) par screen ki baat nahi
+        // badalti, sirf list/chat-id taaza hota hai.
+        if (replaceHistory && applyHistory(res)) return;
+        if (Array.isArray(res.chats)) setChats(res.chats);
+        if (chatIdRef.current === null &&
+            res.active_chat_id != null) {
+          chatIdRef.current = res.active_chat_id;
+          setChatId(res.active_chat_id);
+        }
         const restored: ChatMsg[] = [];
         const lc = res.last_change;
         const changeId = lc?.change_id ?? lc?.id;
@@ -509,7 +654,7 @@ export function HelpBotScreen() {
         setConn(isNetworkErr(e) ? 'offline' : 'error');
       }
     },
-    [handleSessionExpired, lang, t],
+    [applyHistory, handleSessionExpired, lang, t],
   );
 
   // Logout / dusra business login (audit Critical 2 + C3):
@@ -523,7 +668,7 @@ export function HelpBotScreen() {
       sessionNotified.current = false;
       setSessionExpired(false);
       resetChat(true);
-      void loadState(true);
+      void loadState(true, true);
     });
     return () => registerHelpBotClear(null);
   }, [loadState, resetChat]);
@@ -533,7 +678,7 @@ export function HelpBotScreen() {
   useEffect(() => {
     if (mountedGen.current === genRef.current) return;
     mountedGen.current = genRef.current;
-    void loadState(false);
+    void loadState(false, true);
     // Sirf mount par — lang badalne par draft dobara nahi aata.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -595,6 +740,7 @@ export function HelpBotScreen() {
       res: HelpBotReply,
       source?: { sourceText?: string; sourcePhoto?: PendingPhoto & { caption: string } },
     ) => {
+      noteChat(res);
       const reply = (res.reply ?? '').trim();
       const draft = (res.draft ?? undefined) as DraftExt | undefined;
       // Khaali jawab par khaali avatar row nahi (audit medium).
@@ -623,7 +769,7 @@ export function HelpBotScreen() {
       });
       if (draft) void playSound('approval');
     },
-    [showToast, t],
+    [noteChat, showToast, t],
   );
 
   // Ek hi kaam ek samay par — double-tap par dusra request nahi.
@@ -688,11 +834,19 @@ export function HelpBotScreen() {
                 { id: newId(), role: 'bot' as const, text: item.a },
               ]),
             ]);
+            for (const item of queued) {
+              void hbApi
+                .helpBotQaSave(item.q, item.a, lang, {
+                  chatId: chatIdRef.current,
+                })
+                .then((r) => noteChat(r))
+                .catch(() => undefined);
+            }
           }
         }
       }
     },
-    [errText, handleSessionExpired, showToast],
+    [errText, handleSessionExpired, lang, noteChat, showToast],
   );
 
   // Chalta kaam radd (H16): generation badha do taaki server se
@@ -721,6 +875,14 @@ export function HelpBotScreen() {
           { id: newId(), role: 'bot' as const, text: item.a },
         ]),
       ]);
+      for (const item of queued) {
+        void hbApi
+          .helpBotQaSave(item.q, item.a, lang, {
+            chatId: chatIdRef.current,
+          })
+          .then((r) => noteChat(r))
+          .catch(() => undefined);
+      }
     }
     if (op.retry) {
       setFailed({ message: t('help.cancelled'), retry: op.retry });
@@ -730,7 +892,7 @@ export function HelpBotScreen() {
     // ho jayega.
     setConn('checking');
     void loadState(true);
-  }, [loadState, t]);
+  }, [lang, loadState, noteChat, t]);
 
   // Owner ka message chat me sirf ek baar judta hai; retry par
   // sirf request dobara jata hai, wahi idempotency key ke saath
@@ -751,6 +913,7 @@ export function HelpBotScreen() {
               await hbApi.helpBotMessage(text, lang, {
                 idempotencyKey: key,
                 signal,
+                chatId: chatIdRef.current,
               }),
               { sourceText: text },
             ),
@@ -794,10 +957,12 @@ export function HelpBotScreen() {
                 ? await hbApi.helpBotPdf(sending, caption, lang, {
                     idempotencyKey: key,
                     signal,
+                    chatId: chatIdRef.current,
                   })
                 : await hbApi.helpBotPhoto(sending, caption, lang, {
                     idempotencyKey: key,
                     signal,
+                    chatId: chatIdRef.current,
                   }),
               { sourcePhoto: { ...sending, caption } },
             ),
@@ -933,6 +1098,7 @@ export function HelpBotScreen() {
       await recorder.stop();
       uri = recorder.uri;
     } catch (e) {
+      setMicFailed(true);
       showToast(errText(e), 'error');
       return;
     }
@@ -982,6 +1148,7 @@ export function HelpBotScreen() {
         return;
       }
       setConn(isNetworkErr(e) ? 'offline' : 'error');
+      setMicFailed(true);
       // Fail par asal wajah toast me, bar ka text jaisa tha waisa.
       showToast(errText(e), 'error');
     } finally {
@@ -1011,6 +1178,7 @@ export function HelpBotScreen() {
     try {
       const perm = await requestRecordingPermissionsAsync();
       if (!perm.granted) {
+        setMicFailed(true);
         showToast(t('help.mic_permission'), 'error');
         return;
       }
@@ -1026,6 +1194,7 @@ export function HelpBotScreen() {
       recordingRef.current = true;
       setRecordSecs(0);
       setLevels(Array.from({ length: 28 }, () => 0.06));
+      setMicFailed(false);
       setRecording(true);
       recordTimer.current = setInterval(
         () =>
@@ -1058,6 +1227,7 @@ export function HelpBotScreen() {
         }
       }, 90);
     } catch (e) {
+      setMicFailed(true);
       showToast(errText(e), 'error');
     }
   }, [errText, recorder, recording, sessionExpired, showToast, stopAndTranscribe, t]);
@@ -1110,6 +1280,14 @@ export function HelpBotScreen() {
       { id: newId(), role: 'owner', text: item.q },
       { id: newId(), role: 'bot', text: item.a },
     ]);
+    // Q&A bhi history me save — app band karke kholo to ye
+    // sawaal-jawab bhi wapas dikhega.
+    void hbApi
+      .helpBotQaSave(item.q, item.a, lang, {
+        chatId: chatIdRef.current,
+      })
+      .then((r) => noteChat(r))
+      .catch(() => undefined);
   };
 
   // Change lagne/undo ke baad judi screens ka cache taaza —
@@ -1147,7 +1325,9 @@ export function HelpBotScreen() {
           const res = await hbApi.helpBotDraftConfirm(draftId, lang, {
             idempotencyKey: key,
             signal,
+            chatId: chatIdRef.current,
           });
+          noteChat(res);
           // Success sirf backend success par — card tabhi confirmed.
           patchMsg(msg.id, {
             draftState: 'confirmed',
@@ -1199,8 +1379,10 @@ export function HelpBotScreen() {
             ? await hbApi.helpBotDraftReject(draftId, lang, {
                 idempotencyKey: key,
                 signal,
+                chatId: chatIdRef.current,
               })
             : null;
+          noteChat(res);
           patchMsg(msg.id, { draftState: 'rejected' });
           setMessages((list) => [
             ...list,
@@ -1240,7 +1422,9 @@ export function HelpBotScreen() {
           const res = await hbApi.helpBotChangeUndo(changeId, lang, {
             idempotencyKey: key,
             signal,
+            chatId: chatIdRef.current,
           });
+          noteChat(res);
           patchMsg(msg.id, { draftState: 'undone', canUndo: false });
           setMessages((list) => [
             ...list,
@@ -1295,10 +1479,83 @@ export function HelpBotScreen() {
   const confirmNewChat = () => {
     setNewChatOpen(false);
     // Generation badha kar saaf — der se aaya purana jawab nayi
-    // baat me nahi ghusega (C3). Server par pending draft rehta
-    // hai, popup me ye pehle hi bata diya jata hai.
+    // baat me nahi ghusega (C3). Purani baat History me server
+    // par save rehti hai; nayi khaali chat server par banti hai
+    // taaki app dobara kholne par purani baat khud na khul jaye.
     bumpHelpBotGeneration();
     resetChat(true);
+    const gen = genRef.current;
+    void hbApi
+      .helpBotNewChat(lang)
+      .then((res) => {
+        if (gen !== genRef.current) return;
+        const id = res.chat_id ?? res.chat?.id;
+        if (id) {
+          chatIdRef.current = id;
+          setChatId(id);
+        }
+        void refreshChats();
+      })
+      .catch(() => undefined);
+  };
+
+  const toggleHistory = () => {
+    const next = !historyOpen;
+    setHistoryOpen(next);
+    if (next) {
+      setQaOpen(false);
+      setHistoryBusy(true);
+      void refreshChats().finally(() => setHistoryBusy(false));
+    }
+  };
+
+  const openChat = (chat: HelpBotChat) => {
+    if (busyRef.current || sessionExpired) return;
+    setHistoryOpen(false);
+    if (chat.id === chatIdRef.current) return;
+    const gen = genRef.current;
+    setHistoryBusy(true);
+    void hbApi
+      .helpBotChat(chat.id, lang)
+      .then((res) => {
+        if (gen !== genRef.current) return;
+        if (!applyHistory(res)) {
+          showToast(t('help.chat_open_failed'), 'error');
+        }
+      })
+      .catch((e) => {
+        if (gen !== genRef.current) return;
+        if (isSessionExpired(e)) handleSessionExpired();
+        else showToast(t('help.chat_open_failed'), 'error');
+      })
+      .finally(() => setHistoryBusy(false));
+  };
+
+  const confirmDeleteChat = () => {
+    const target = deleteTarget;
+    setDeleteTarget(null);
+    if (!target) return;
+    const gen = genRef.current;
+    void hbApi
+      .helpBotDeleteChat(target.id, lang)
+      .then(async () => {
+        if (gen !== genRef.current) return;
+        showToast(t('help.chat_deleted'), 'success');
+        if (target.id === chatIdRef.current) {
+          // Khuli chat delete hui — sabse nayi bachi chat ya
+          // khaali welcome; pending draft server se wapas.
+          bumpHelpBotGeneration();
+          resetChat(true);
+          await loadState(true, true);
+        } else {
+          await refreshChats();
+        }
+      })
+      .catch((e) => {
+        if (gen !== genRef.current) return;
+        if (isSessionExpired(e)) handleSessionExpired();
+        else showToast(errText(e), 'error');
+      });
   };
 
   // Chips kaam ke (audit medium): daam wala example, timing aur
@@ -1327,8 +1584,19 @@ export function HelpBotScreen() {
     const warnings = (draft.warnings ?? []).filter(
       (w) => typeof w === 'string' && w.trim(),
     );
+    // Backend kabhi khaali purani value ko "None" shabd bana kar
+    // bhej deta hai — wo asal purana value nahi hai. Khaali maano:
+    // card par na "None" dikhe, na us par strikethrough lage.
+    // 0 asal value hai, khaali nahi.
+    const cleanVal = (v: unknown): string => {
+      if (v === null || v === undefined) return '';
+      const s = String(v).trim();
+      return s === 'None' || s === 'null' || s === 'undefined' || s === '—'
+        ? ''
+        : s;
+    };
     const hourRows = (draft.hours ?? []).filter(
-      (h) => String(h.old ?? '') !== String(h.new ?? ''),
+      (h) => cleanVal(h.old) !== cleanVal(h.new),
     );
     const closedNames = (draft.closed_days ?? [])
       .map((h) => h.label ?? h.day ?? '')
@@ -1362,27 +1630,36 @@ export function HelpBotScreen() {
             ),
           })
         : '';
-    const oldNew = (oldV: unknown, newV: unknown) => (
-      <View style={styles.changeValues}>
-        <Text
-          style={styles.changeOld}
-          accessibilityLabel={`${t('help.old_value')}: ${
-            oldV === null || oldV === undefined || oldV === '' ? '—' : String(oldV)
-          }`}
-        >
-          {oldV === null || oldV === undefined || oldV === '' ? '—' : String(oldV)}
-        </Text>
-        <Ionicons name="arrow-forward" size={15} color={colors.faint} />
-        <Text
-          style={styles.changeNew}
-          accessibilityLabel={`${t('help.new_value')}: ${
-            newV === null || newV === undefined || newV === '' ? '—' : String(newV)
-          }`}
-        >
-          {newV === null || newV === undefined || newV === '' ? '—' : String(newV)}
-        </Text>
-      </View>
-    );
+    // Purana ho tabhi kata hua purana + arrow; purana na ho
+    // (nayi cheez jud rahi hai) to sirf naya value, saaf.
+    // Naya khaali ho to sirf kata hua purana (hataya ja raha hai).
+    const oldNew = (oldV: unknown, newV: unknown) => {
+      const oldS = cleanVal(oldV);
+      const newS = cleanVal(newV);
+      return (
+        <View style={styles.changeValues}>
+          {oldS ? (
+            <Text
+              style={styles.changeOld}
+              accessibilityLabel={`${t('help.old_value')}: ${oldS}`}
+            >
+              {oldS}
+            </Text>
+          ) : null}
+          {oldS && newS ? (
+            <Ionicons name="arrow-forward" size={15} color={colors.faint} />
+          ) : null}
+          {newS || !oldS ? (
+            <Text
+              style={styles.changeNew}
+              accessibilityLabel={`${t('help.new_value')}: ${newS || '—'}`}
+            >
+              {newS || '—'}
+            </Text>
+          ) : null}
+        </View>
+      );
+    };
     return (
       <View style={[styles.draftCard, done && styles.draftCardDone]}>
         <View style={styles.draftHead}>
@@ -1423,7 +1700,10 @@ export function HelpBotScreen() {
             {oldNew(h.old, h.new)}
           </View>
         ))}
-        {!hourRows.length && closedNames.length ? (
+        {/* Audit3-C: hours ke saath band din bhi dikhe — pehle
+            hourRows hote hi band-din row chhup jati thi aur
+            owner bina dekhe Haan kar deta tha. */}
+        {closedNames.length ? (
           <View style={styles.changeRow}>
             <Text style={styles.changeLabel}>{t('help.closed_days_label')}</Text>
             <Text style={styles.changeNew}>{closedNames.join(', ')}</Text>
@@ -1434,7 +1714,7 @@ export function HelpBotScreen() {
             <Text style={styles.changeLabel}>{t('audit.removed_services')}</Text>
             <Text style={styles.changeNew}>
               {(draft.removed_services ?? [])
-                .map((r) => (typeof r === 'string' ? r : (r.name ?? '—')))
+                .map((r) => cleanVal(typeof r === 'string' ? r : r.name) || '—')
                 .join(', ')}
             </Text>
           </View>
@@ -1454,25 +1734,27 @@ export function HelpBotScreen() {
                   <Text style={styles.changeLabel}>
                     {t('audit.profile_changes')}: {k}
                   </Text>
-                  <Text style={styles.changeNew}>{String(v ?? '—')}</Text>
+                  <Text style={styles.changeNew}>{cleanVal(v) || '—'}</Text>
                 </View>
               ))
             : null}
         {draft.audience_change ? (
           <View style={styles.changeRow}>
             <Text style={styles.changeLabel}>{t('audit.audience_change')}</Text>
-            <Text style={styles.changeNew}>
-              {typeof draft.audience_change === 'string'
-                ? draft.audience_change
-                : `${String(draft.audience_change.old ?? '—')} → ${String(draft.audience_change.new ?? '—')}`}
-            </Text>
+            {typeof draft.audience_change === 'string' ? (
+              <Text style={styles.changeNew}>
+                {cleanVal(draft.audience_change) || '—'}
+              </Text>
+            ) : (
+              oldNew(draft.audience_change.old, draft.audience_change.new)
+            )}
           </View>
         ) : null}
         {(draft.faqs ?? []).map((faq, i) => (
           <View key={`f${i}`} style={styles.changeRow}>
             <Text style={styles.changeLabel}>{faq.q ?? faq.question ?? 'FAQ'}</Text>
             <Text style={styles.changeNew}>
-              {t('audit.faq_answer')}: {faq.answer ?? faq.a ?? '—'}
+              {t('audit.faq_answer')}: {cleanVal(faq.answer ?? faq.a) || '—'}
             </Text>
           </View>
         ))}
@@ -1587,31 +1869,55 @@ export function HelpBotScreen() {
   };
 
   return (
-    <View ref={kbRootRef} style={[styles.root, { paddingBottom: kbPad }]}>
-      {/* Chat header: bot naam + online dot + Q&A / nayi baat */}
+    <View
+      ref={kbRootRef}
+      onLayout={onKbRootLayout}
+      style={[styles.root, { paddingBottom: kbPad }]}
+    >
+      {/* Chat header do line ka hai (30 Dec bug: History judne se
+          ek hi line me sab thoonsne par bot ka naam ek-ek akshar
+          toot gaya tha). Pehli line sirf pehchan: logo + naam +
+          online. Dusri line sirf action button, sab barabar
+          chaade. Naam ko kabhi sikudna hi nahi padta. */}
       <View style={styles.chatHead}>
-        <View>
-          <HelpBotLogo size={42} variant="orb" />
-          <View
-            style={[
-              styles.onlineDot,
-              conn === 'busy' && styles.dotBusy,
-              conn === 'offline' && styles.dotOffline,
-              (conn === 'error' || conn === 'checking') && styles.dotGrey,
-            ]}
-          />
-        </View>
-        <View style={styles.chatHeadMain}>
-          <Text style={styles.botName}>{t('help.title')}</Text>
-          <Text
-            style={[
-              styles.onlineText,
-              conn === 'busy' && styles.statusBusyText,
-              conn === 'offline' && styles.statusBadText,
-              (conn === 'error' || conn === 'checking') && styles.statusGreyText,
-            ]}
-            accessibilityLabel={
-              conn === 'online'
+        <View style={styles.chatHeadTop}>
+          <View style={styles.chatHeadLogo}>
+            <HelpBotLogo size={42} variant="orb" />
+            <View
+              style={[
+                styles.onlineDot,
+                conn === 'busy' && styles.dotBusy,
+                conn === 'offline' && styles.dotOffline,
+                (conn === 'error' || conn === 'checking') && styles.dotGrey,
+              ]}
+            />
+          </View>
+          <View style={styles.chatHeadMain}>
+            <Text style={styles.botName} numberOfLines={1} ellipsizeMode="tail">
+              {t('help.title')}
+            </Text>
+            <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              style={[
+                styles.onlineText,
+                conn === 'busy' && styles.statusBusyText,
+                conn === 'offline' && styles.statusBadText,
+                (conn === 'error' || conn === 'checking') && styles.statusGreyText,
+              ]}
+              accessibilityLabel={
+                conn === 'online'
+                  ? t('help.online')
+                  : conn === 'busy'
+                    ? t('help.status_busy')
+                    : conn === 'offline'
+                      ? t('help.status_offline')
+                      : conn === 'error'
+                        ? t('help.status_error')
+                        : t('help.status_checking')
+              }
+            >
+              {conn === 'online'
                 ? t('help.online')
                 : conn === 'busy'
                   ? t('help.status_busy')
@@ -1619,54 +1925,82 @@ export function HelpBotScreen() {
                     ? t('help.status_offline')
                     : conn === 'error'
                       ? t('help.status_error')
-                      : t('help.status_checking')
-            }
-          >
-            {conn === 'online'
-              ? t('help.online')
-              : conn === 'busy'
-                ? t('help.status_busy')
-                : conn === 'offline'
-                  ? t('help.status_offline')
-                  : conn === 'error'
-                    ? t('help.status_error')
-                    : t('help.status_checking')}
-          </Text>
+                      : t('help.status_checking')}
+            </Text>
+          </View>
         </View>
-        <Pressable
-          onPress={toggleQa}
-          accessibilityRole="button"
-          accessibilityLabel={t('help.qa_title')}
-          accessibilityState={{ expanded: qaOpen }}
-          style={({ pressed }) => [
-            styles.qaBtn,
-            qaOpen && styles.qaBtnOn,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons
-            name="help-circle-outline"
-            size={17}
-            color={qaOpen ? '#fff' : colors.brandDeep}
-          />
-          <Text style={[styles.qaBtnText, qaOpen && styles.qaBtnTextOn]}>
-            {t('help.qa')}
-          </Text>
-        </Pressable>
-        <Pressable
-          onPress={newChat}
-          accessibilityRole="button"
-          accessibilityLabel={t('help.new_chat')}
-          accessibilityState={{ disabled: busy || recording || transcribing }}
-          style={({ pressed }) => [
-            styles.headNewBtn,
-            (busy || recording || transcribing) && styles.composerBtnOff,
-            pressed && styles.pressed,
-          ]}
-        >
-          <Ionicons name="refresh-outline" size={17} color={colors.brandDeep} />
-          <Text style={styles.headNewText}>{t('help.new_chat_short')}</Text>
-        </Pressable>
+        {/* Dusri line: History / Q&A / Nayi baat — teeno flex:1,
+            barabar chaade, 44px unche. History wala button yahi
+            pehle number par judta hai (styles.qaBtn jaisa hi
+            headActionBtn use kare); do button hon ya teen, naam
+            wali line par koi asar nahi padta. */}
+        <View style={styles.chatHeadActions}>
+          <Pressable
+            onPress={toggleHistory}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={t('help.history_title')}
+            accessibilityState={{ expanded: historyOpen }}
+            style={({ pressed }) => [
+              styles.qaBtn,
+              historyOpen && styles.qaBtnOn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Ionicons
+              name="time-outline"
+              size={15}
+              color={historyOpen ? '#fff' : colors.brandDeep}
+            />
+            <Text
+              style={[styles.qaBtnText, historyOpen && styles.qaBtnTextOn]}
+              numberOfLines={1}
+            >
+              {t('help.history')}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={toggleQa}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={t('help.qa_title')}
+            accessibilityState={{ expanded: qaOpen }}
+            style={({ pressed }) => [
+              styles.qaBtn,
+              qaOpen && styles.qaBtnOn,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Ionicons
+              name="help-circle-outline"
+              size={15}
+              color={qaOpen ? '#fff' : colors.brandDeep}
+            />
+            <Text
+              style={[styles.qaBtnText, qaOpen && styles.qaBtnTextOn]}
+              numberOfLines={1}
+            >
+              {t('help.qa')}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={newChat}
+            hitSlop={6}
+            accessibilityRole="button"
+            accessibilityLabel={t('help.new_chat')}
+            accessibilityState={{ disabled: busy || recording || transcribing }}
+            style={({ pressed }) => [
+              styles.headNewBtn,
+              (busy || recording || transcribing) && styles.composerBtnOff,
+              pressed && styles.pressed,
+            ]}
+          >
+            <Ionicons name="refresh-outline" size={15} color={colors.brandDeep} />
+            <Text style={styles.headNewText} numberOfLines={1}>
+              {t('help.new_chat_short')}
+            </Text>
+          </Pressable>
+        </View>
       </View>
 
       <ScrollView
@@ -1809,6 +2143,109 @@ export function HelpBotScreen() {
           >
             <Text style={styles.retryText}>{t('help.session_login')}</Text>
           </Pressable>
+        </View>
+      ) : null}
+
+      {/* History panel — purani chat kholo, aage baat karo,
+          ya delete karo. Server par save hai, app band karke
+          kholne par bhi rehti hai. */}
+      {historyOpen ? (
+        <View style={styles.qaPanel}>
+          <Text style={styles.qaTitle}>{t('help.history_title')}</Text>
+          <Text style={styles.qaHint}>{t('help.history_hint')}</Text>
+          {historyBusy && chats.length === 0 ? (
+            <View style={styles.qaLoading}>
+              <ActivityIndicator color={colors.brand} size="small" />
+              <Text style={styles.qaHint}>
+                {t('help.history_loading')}
+              </Text>
+            </View>
+          ) : chats.length === 0 ? (
+            <View style={styles.historyEmpty}>
+              <Ionicons
+                name={historyError ? 'cloud-offline-outline' : 'time-outline'}
+                size={26}
+                color={colors.muted}
+              />
+              <Text style={styles.historyEmptyText}>
+                {t(historyError ? 'help.history_failed' : 'help.history_empty')}
+              </Text>
+              {historyError ? (
+                <Pressable
+                  onPress={() => {
+                    setHistoryBusy(true);
+                    void refreshChats().finally(() => setHistoryBusy(false));
+                  }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('help.retry')}
+                  hitSlop={8}
+                  style={({ pressed }) => [
+                    styles.historyRetry,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.qaBtnText}>{t('help.retry')}</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : (
+            <ScrollView style={styles.qaList} nestedScrollEnabled>
+              {chats.map((chat) => (
+                <View
+                  key={chat.id}
+                  style={[
+                    styles.qaRow,
+                    chat.id === chatId && styles.historyRowOn,
+                  ]}
+                >
+                  <Pressable
+                    onPress={() => openChat(chat)}
+                    accessibilityRole="button"
+                    accessibilityLabel={
+                      chat.title || t('help.history_untitled')
+                    }
+                    style={({ pressed }) => [
+                      styles.historyMain,
+                      pressed && styles.qaRowPressed,
+                    ]}
+                  >
+                    <Ionicons
+                      name="chatbubble-ellipses-outline"
+                      size={18}
+                      color={colors.accentDeep}
+                    />
+                    <View style={styles.historyText}>
+                      <Text style={styles.qaQ} numberOfLines={1}>
+                        {chat.title || t('help.history_untitled')}
+                      </Text>
+                      <Text style={styles.historySub} numberOfLines={1}>
+                        {t('help.history_msgs', {
+                          n: String(chat.message_count ?? 0),
+                        })}
+                        {chat.preview ? ` · ${chat.preview}` : ''}
+                      </Text>
+                    </View>
+                  </Pressable>
+                  <Pressable
+                    onPress={() => setDeleteTarget(chat)}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('help.delete_chat')}
+                    hitSlop={8}
+                    style={({ pressed }) => [
+                      styles.historyDelete,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <Ionicons
+                      name="trash-outline"
+                      size={19}
+                      color={colors.bad}
+                    />
+                  </Pressable>
+                </View>
+              ))}
+            </ScrollView>
+          )}
         </View>
       ) : null}
 
@@ -1978,6 +2415,15 @@ export function HelpBotScreen() {
           text, right side mic aur uske paas gol send/next. Sab ek
           hi bar ke andar, bikhre button nahi. Recording me bar ke
           andar hi timer + rokne ka button dikhta hai. */}
+      {micFailed && !recording ? (
+        <VoiceRetryBar
+          lang={lang}
+          onRetry={() => {
+            setMicFailed(false);
+            void toggleMic();
+          }}
+        />
+      ) : null}
       <View style={styles.inputBar}>
         <View style={[styles.composer, recording && styles.composerRecording]}>
           {recording ? (
@@ -2206,6 +2652,18 @@ export function HelpBotScreen() {
         onConfirm={confirmNewChat}
         onCancel={() => setNewChatOpen(false)}
       />
+
+      <ConfirmPopup
+        visible={deleteTarget !== null}
+        icon="trash"
+        danger
+        title={t('help.delete_chat_confirm')}
+        message={t('help.delete_chat_note')}
+        confirmLabel={t('help.delete_chat_yes')}
+        cancelLabel={t('common.confirm_no')}
+        onConfirm={confirmDeleteChat}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </View>
   );
 }
@@ -2214,15 +2672,27 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.bg },
   pressed: { transform: [{ scale: 0.96 }], opacity: 0.9 },
   bold: { fontFamily: fonts.bodyBold, color: colors.brandInk },
+  // Header do line: pehli pehchan, dusri action. Ek line me
+  // logo+naam+teen button thoonsne se naam ek-ek akshar toot
+  // gaya tha — ab naam wali line par button hai hi nahi.
   chatHead: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingTop: 8,
+    paddingBottom: 8,
     backgroundColor: colors.surface,
     borderBottomWidth: 1,
     borderBottomColor: colors.line,
+  },
+  chatHeadTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  chatHeadLogo: { flexShrink: 0 },
+  chatHeadActions: {
+    flexDirection: 'row',
+    gap: 6,
   },
   botAvatar: {
     width: 42,
@@ -2252,11 +2722,15 @@ const styles = StyleSheet.create({
   statusBadText: { color: colors.bad },
   statusGreyText: { color: colors.muted },
   headNewBtn: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    minHeight: 44,
-    paddingHorizontal: 12,
+    justifyContent: 'center',
+    gap: 4,
+    minHeight: 36,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
     borderRadius: radius.chip,
     borderWidth: 1,
     borderColor: colors.line,
@@ -2264,22 +2738,50 @@ const styles = StyleSheet.create({
   },
   headNewText: {
     fontFamily: fonts.bodyBold,
-    fontSize: type.small,
+    fontSize: type.caption,
     color: colors.brandDeep,
   },
   qaBtn: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 5,
-    minHeight: touch.min,
-    paddingHorizontal: 14,
+    justifyContent: 'center',
+    gap: 4,
+    minHeight: 36,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
     borderRadius: radius.chip,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     backgroundColor: colors.surface,
   },
+  // History button ke liye wahi naap — teesra button judte hi
+  // teeno barabar chaade ho jayenge, layout dobara nahi badlega.
+  headActionBtn: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    minHeight: 36,
+    paddingVertical: 4,
+    paddingHorizontal: 6,
+    borderRadius: radius.chip,
+    borderWidth: 1.5,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.surface,
+  },
+  headActionBtnOn: { backgroundColor: colors.brand, borderColor: colors.brand },
+  headActionText: {
+    fontFamily: fonts.bodyBold,
+    fontSize: type.caption,
+    color: colors.brandDeep,
+  },
+  headActionTextOn: { color: '#fff' },
   qaBtnOn: { backgroundColor: colors.brand, borderColor: colors.brand },
-  qaBtnText: { fontFamily: fonts.bodyBold, fontSize: type.small, color: colors.brandDeep },
+  qaBtnText: { fontFamily: fonts.bodyBold, fontSize: type.caption, color: colors.brandDeep },
   qaBtnTextOn: { color: '#fff' },
   headIconBtn: {
     width: 44,
@@ -2555,6 +3057,27 @@ const styles = StyleSheet.create({
   },
   qaTitle: { fontFamily: fonts.bodyBold, fontSize: type.cardTitle, color: colors.brandInk },
   qaHint: { fontFamily: fonts.bodyMedium, fontSize: type.caption, color: colors.muted, marginTop: 2 },
+  historyEmpty: {
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
+  },
+  historyEmptyText: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: type.small,
+    color: colors.muted,
+    textAlign: 'center',
+  },
+  historyRetry: {
+    minHeight: 36,
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+    borderRadius: radius.chip,
+    borderWidth: 1,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.surface,
+  },
   qaLoading: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 14 },
   qaErrorText: { flex: 1, fontFamily: fonts.bodyMedium, fontSize: type.small, color: colors.bad },
   qaList: { marginTop: 8 },
@@ -2569,6 +3092,28 @@ const styles = StyleSheet.create({
     borderTopColor: colors.line,
   },
   qaRowPressed: { backgroundColor: colors.surface2 },
+  historyRowOn: { backgroundColor: colors.surface2, borderRadius: radius.sm },
+  historyMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    minHeight: touch.row,
+    paddingVertical: 4,
+  },
+  historyText: { flex: 1, minWidth: 0 },
+  historySub: {
+    fontFamily: fonts.bodyMedium,
+    fontSize: type.caption,
+    color: colors.muted,
+    marginTop: 2,
+  },
+  historyDelete: {
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   qaQ: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.body, color: colors.ink2 },
   failBar: {
     flexDirection: 'row',

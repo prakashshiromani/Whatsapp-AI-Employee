@@ -15,7 +15,7 @@
 // validation ka backend message upar wale error box me.
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -33,6 +33,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ApiError } from '../api/client';
 import { useSession } from '../auth/session';
 import { FxButton } from '../components/FxButton';
+import {
+  clearDraft,
+  loadDraft,
+  saveDraft,
+  useUnsavedBackGuard,
+} from '../draftStore';
 import { useI18n } from '../i18n';
 import { playSound } from '../sound';
 import { colors, fonts } from '../theme';
@@ -72,6 +78,33 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
   const passwordRef = useRef<any>(null);
   const password2Ref = useRef<any>(null);
   const shake = useRef(new Animated.Value(0)).current;
+  // Audit3-D draft: business naam + username app band hone par
+  // bhi bache (7 din). Password draft me kabhi nahi jata
+  // (draftStore naam se hi rokta hai).
+  const draftLoaded = useRef(false);
+  useEffect(() => {
+    void loadDraft<{ businessName?: string; username?: string }>(
+      'signup',
+    ).then((d) => {
+      if (d?.businessName) setBusinessName(d.businessName);
+      if (d?.username) setUsername(d.username);
+      draftLoaded.current = true;
+    });
+  }, []);
+  useEffect(() => {
+    if (!draftLoaded.current) return;
+    void saveDraft('signup', { businessName, username });
+  }, [businessName, username]);
+  useUnsavedBackGuard(
+    !done && (!!businessName.trim() || !!username.trim()),
+    {
+      title: t('unsaved.title'),
+      body: t('unsaved.body'),
+      stay: t('unsaved.stay'),
+      leave: t('unsaved.leave'),
+    },
+    onBack,
+  );
   // Form kitna bhara — upar wale progress segments asal haalat dikhate hain.
   const filled =
     (businessName.trim() ? 1 : 0) +
@@ -145,6 +178,7 @@ export function SignupScreen({ onBack }: { onBack: () => void }) {
       );
       setPassword('');
       setPassword2('');
+      void clearDraft('signup');
       void playSound('success');
     } catch (e) {
       void playSound('error');

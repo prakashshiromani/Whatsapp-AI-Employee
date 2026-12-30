@@ -118,8 +118,12 @@ async def main() -> int:
         del password
 
         async with conn.transaction():
+            # Audit-3: token_version bhi badhao — warna emergency
+            # reset ke baad purana web cookie/bearer token (7 din
+            # tak) chalta rahega, sirf mobile session marega.
             await conn.execute(
-                "UPDATE admin_users SET password_hash = $1 WHERE id = $2",
+                "UPDATE admin_users SET password_hash = $1, "
+                "token_version = token_version + 1 WHERE id = $2",
                 password_hash,
                 row["id"],
             )
@@ -138,8 +142,9 @@ async def main() -> int:
         print(f"Username: {row['username']}")
         if row["business_name"]:
             print(f"Business: {row['business_name']}")
-        print("Password reset ho gaya. Login lock aur purane mobile "
-              "session bhi saaf ho gaye.")
+        print("Password reset ho gaya. Login lock, purane mobile "
+              "session aur purane web/bearer token (token_version) "
+              "bhi saaf ho gaye.")
         return 0
     except Exception as exc:  # URL/password error me kabhi mat dikhao
         print(f"Ruk gaya ({type(exc).__name__}). Kuch pakka badla nahi, "
