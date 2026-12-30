@@ -112,15 +112,16 @@ def decide_reminder(
     """Ek booking ke reminder ka faisla — ek shabd me.
 
     wait / send_text / send_template / awaiting_template /
-    skip_opt_out / skip_not_confirmed / skip_disabled /
-    skip_too_late / skip_past
+    skip_not_confirmed / skip_disabled / skip_too_late / skip_past
+
+    Reminder marketing nahi hai (Shivam ka faisla): STOP/opt-out se
+    sirf marketing band hota hai, booking reminder jaata rahega.
+    Isliye opted_out yahan jaan-boojh kar nahi dekha jata.
     """
     now = _aware(now)
     starts_at = _aware(starts_at)
     if status != "confirmed":
         return "skip_not_confirmed"
-    if opted_out:
-        return "skip_opt_out"
     if not reminder_enabled:
         return "skip_disabled"
     if starts_at <= now:

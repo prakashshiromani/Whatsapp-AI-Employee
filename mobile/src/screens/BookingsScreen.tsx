@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 
 import { api, type BookingItem } from '../api/client';
+import { formatPhone } from '../phone';
 import { queryKeys } from '../cache/queryClient';
 import {
   ActionSheet,
@@ -670,7 +671,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
           <View style={styles.rows}>
             <DetailRow label={t('bookings.appointment_id')} value={String(b.id)} />
             <DetailRow label={t('bookings.customer')} value={displayName(b.customer_name)} />
-            <DetailRow label={t('app.phone')} value={b.customer_phone ?? '—'} />
+            <DetailRow label={t('app.phone')} value={formatPhone(b.customer_phone)} />
             <DetailRow label={t('bookings.service')} value={b.service_name} />
             <DetailRow label={t('bookings.staff')} value={b.staff_name ?? '—'} />
             <DetailRow

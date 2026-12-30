@@ -22,12 +22,20 @@ import { api } from './api/client';
 // Foreground me system banner nahi — app khud web jaisa toast +
 // sound dikhayega (App.tsx listener). Badge system wala rakho.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: false,
-    shouldShowList: false,
-    shouldPlaySound: false,
-    shouldSetBadge: true,
-  }),
+  handleNotification: async (notification) => {
+    // Poll se bani local notification (Expo Go me asal push nahi
+    // aata) foreground me bhi banner dikhayegi; awaaz app khud
+    // bajata hai, isliye system sound band — dohra nahi bajega.
+    const local =
+      (notification.request.content.data as { local?: boolean } | null)
+        ?.local === true;
+    return {
+      shouldShowBanner: local,
+      shouldShowList: local,
+      shouldPlaySound: false,
+      shouldSetBadge: true,
+    };
+  },
 });
 
 export type PushStatus =
@@ -184,5 +192,45 @@ export async function setAppBadge(count: number): Promise<void> {
     await Notifications.setBadgeCountAsync(Math.max(0, count));
   } catch {
     // Expo Go / unsupported — badge bas nahi lagega.
+  }
+}
+
+/**
+ * Poll me nayi notification dikhte hi turant local notification.
+ * Expo Go (Android) me remote push nahi aata, par local
+ * notification chalta hai — isliye booking ka banner bina
+ * Firebase setup ke bhi turant aayega. Permission ek baar
+ * maangi jayegi; mana ho to chup-chaap skip (toast+sound
+ * app ke andar phir bhi chalega). Dedupe caller ke seen-id
+ * set se hota hai — ek id par ek hi baar bulao.
+ */
+export async function showLocalNotification(
+  title: string,
+  body: string,
+  data: PushTapData & { notifId?: number },
+): Promise<void> {
+  try {
+    if (!Device.isDevice || !title) return;
+    await ensureAndroidChannel();
+    const existing = await Notifications.getPermissionsAsync();
+    let status = existing.status;
+    if (status !== 'granted' && existing.canAskAgain) {
+      status = (await Notifications.requestPermissionsAsync()).status;
+    }
+    if (status !== 'granted') return;
+    await Notifications.scheduleNotificationAsync({
+      identifier:
+        data.notifId != null ? `local-notif-${data.notifId}` : undefined,
+      content: {
+        title,
+        body: body || undefined,
+        data: { ...data, local: true },
+        sound: false,
+      },
+      trigger: null,
+    });
+  } catch {
+    // Expo Go / permission / channel — banner na aaye to bhi
+    // app ka toast+sound chalega, crash kabhi nahi.
   }
 }

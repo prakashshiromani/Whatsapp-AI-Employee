@@ -596,7 +596,7 @@ async def sweep_reminders(
             window_open=True,  # asal window process samay par
             template_configured=True,
         )
-        if action not in ("send_text", "skip_opt_out"):
+        if action != "send_text":
             continue
         row_id = await enqueue(
             db,
@@ -610,6 +610,25 @@ async def sweep_reminders(
         )
         if row_id is not None:
             made += 1
+        else:
+            # Purani row opt-out par skip ho chuki ho to use dobara
+            # queue karo — reminder marketing nahi hai, STOP se
+            # sirf marketing band hota hai.
+            old = (
+                await db.execute(
+                    select(DeliveryQueue).where(
+                        DeliveryQueue.dedupe_key
+                        == reminder_dedupe_key(int(appt.id), appt.starts_at),
+                        DeliveryQueue.status == "skipped",
+                        DeliveryQueue.last_error == "skip_opt_out",
+                    )
+                )
+            ).scalars().first()
+            if old is not None:
+                old.status = "pending"
+                old.last_error = None
+                old.available_at = now
+                made += 1
     await db.commit()
     return made
 
@@ -1245,6 +1264,17 @@ async def run_sweep_once(
             summary["reports_queued"] = await sweep_morning_reports(
                 db, now=moment, settings=cfg
             )
+            # Done/Nahi-aaya (28 Dec approved): samay khatam par
+            # one-tap notification + raat 9 bachi list.
+            from app.services.done_noshow import (
+                sweep_day_end_lists,
+                sweep_done_checks,
+            )
+
+            summary["done_checks"] = await sweep_done_checks(
+                db, now=moment)
+            summary["day_end_lists"] = await sweep_day_end_lists(
+                db, now=moment)
             total: dict[str, int] = {}
             for _round in range(3):
                 counts = await process_queue(

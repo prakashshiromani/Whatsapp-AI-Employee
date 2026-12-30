@@ -75,6 +75,7 @@ import {
   initialNotificationTap,
   registerPushToken,
   setAppBadge,
+  showLocalNotification,
   watchNotificationReceived,
   watchNotificationTap,
   watchPushTokenRoll,
@@ -856,10 +857,29 @@ function Shell() {
   // id ka pata lagakar, purane par dobara kabhi nahi. Pehli list
   // par awaaz nahi (wo purane hain).
   const seenNotifIds = useRef<Set<number> | null>(null);
+  // Asal push aur poll dono ek hi booking par awaaz na bajayein:
+  // title+type ka aakhri alert yaad rakho, 15 second ke andar
+  // dohra alert chup rahega.
+  const lastAlertRef = useRef<Map<string, number>>(new Map());
+  const alertOnce = (key: string): boolean => {
+    const now = Date.now();
+    const last = lastAlertRef.current.get(key) ?? 0;
+    if (now - last < 15_000) return false;
+    lastAlertRef.current.set(key, now);
+    return true;
+  };
+  // Notification late ki asal wajah yahi thi: watch poll 30
+  // second ka tha, booking screen focus par turant dikh jati
+  // thi par banner/awaaz agle poll tak rukti thi. Ab foreground
+  // me 5 second poll (sirf ek halki list query — battery/server
+  // bojh kam), background me poll band (asal push Firebase
+  // setup ke baad wahan kaam karega).
   const notifQ = useQuery({
     queryKey: ['notifications', 'watch'] as const,
     queryFn: () => api.notifications(30, 0),
-    refetchInterval: 30_000,
+    refetchInterval: () =>
+      AppState.currentState === 'active' ? 5_000 : false,
+    refetchIntervalInBackground: false,
   });
   useEffect(() => {
     const items = notifQ.data?.items;
@@ -870,20 +890,43 @@ function Shell() {
     }
     const fresh = items.filter((n) => !seenNotifIds.current?.has(n.id));
     fresh.forEach((n) => seenNotifIds.current?.add(n.id));
-    if (fresh.length) {
-      const type = fresh[0].type;
-      const sound =
-        type === 'booking'
-          ? 'booking'
-          : type === 'approval'
-            ? 'approval'
-            : type === 'handoff'
-              ? 'handoff'
-              : type === 'lead'
-                ? 'order'
-                : 'report';
-      void playSound(sound);
+    if (!fresh.length) return;
+    const soundOf = (type: string) =>
+      type === 'booking'
+        ? 'booking'
+        : type === 'approval'
+          ? 'approval'
+          : type === 'handoff'
+            ? 'handoff'
+            : type === 'lead'
+              ? 'order'
+              : 'report';
+    // Turant local notification (Expo Go me bhi chalega) —
+    // ek saath bahut saari aayein to pehli 3 hi banner banegi,
+    // baaki list/badge me dikhengi, spam nahi hoga.
+    fresh.slice(0, 3).forEach((n) => {
+      void showLocalNotification(n.title, n.body, {
+        type: n.type,
+        link: n.link,
+        notifId: n.id,
+      });
+    });
+    const first = fresh[0];
+    if (alertOnce(`${first.type}:${first.title}`)) {
+      showToast(first.title, soundOf(first.type));
     }
+    // Badge/Home/Bookings bhi turant taza — notification ke
+    // saath number bhi late na dikhe.
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.notificationsBadge,
+    });
+    void queryClient.invalidateQueries({ queryKey: queryKeys.home });
+    void queryClient.invalidateQueries({ queryKey: ['bookings'] });
+    void queryClient.invalidateQueries({ queryKey: ['approvals'] });
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.notifications,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notifQ.data]);
 
   // Web base.html ki fresh-chip: topbar ke neeche "Live · updated
@@ -987,7 +1030,8 @@ function Shell() {
               : data.type === 'lead'
                 ? 'order'
                 : 'report';
-      if (title) showToast(title, sound);
+      if (title && alertOnce(`${data.type ?? ''}:${title}`))
+        showToast(title, sound);
       void queryClient.invalidateQueries();
     });
     void initialNotificationTap().then((data) => {

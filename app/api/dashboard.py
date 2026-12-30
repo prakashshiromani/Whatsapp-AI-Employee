@@ -2209,7 +2209,7 @@ async def bookings_page(
             if dq.status == "failed":
                 return "Reminder nahi gaya (koshish fail ho gayi)"
             if dq.last_error == "skip_opt_out":
-                return "Reminder nahi jayega (customer ne opt-out kiya hai)"
+                return "Reminder jayega (STOP se sirf marketing band hai)"
             return "Reminder skip ho gaya"
         if a.status != "confirmed":
             return ""

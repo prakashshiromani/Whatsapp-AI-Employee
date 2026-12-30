@@ -63,6 +63,7 @@ export function NotificationsScreen({
   const actionError = useActionError();
   const [clearConfirm, setClearConfirm] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [doneBusy, setDoneBusy] = useState<number | null>(null);
   const q = useInfiniteQuery({
     queryKey: queryKeys.notifications,
     queryFn: ({ pageParam }) => api.notifications(30, pageParam),
@@ -119,6 +120,30 @@ export function NotificationsScreen({
                       {n.body}
                     </Text>
                   ) : null}
+                  {doneCheckId(n.link) ? (
+                    <View style={styles.doneRow}>
+                      <Pressable
+                        disabled={doneBusy === n.id}
+                        onPress={() => void markDone(n, 'completed')}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('notif.done')}
+                        hitSlop={6}
+                        style={[styles.doneBtn, styles.doneBtnYes]}
+                      >
+                        <Text style={styles.doneBtnYesText}>{t('notif.done')}</Text>
+                      </Pressable>
+                      <Pressable
+                        disabled={doneBusy === n.id}
+                        onPress={() => void markDone(n, 'no_show')}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('notif.nahi_aaya')}
+                        hitSlop={6}
+                        style={[styles.doneBtn, styles.doneBtnNo]}
+                      >
+                        <Text style={styles.doneBtnNoText}>{t('notif.nahi_aaya')}</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </View>
                 <Text style={styles.when}>{relTime(n.created_at, t)}</Text>
                 {n.unread ? <View style={styles.dot} /> : null}
@@ -148,6 +173,28 @@ export function NotificationsScreen({
     } finally {
       setTimeout(() => { openingRef.current = null; }, 600);
     }
+  }
+
+  function doneCheckId(link: string): number | null {
+    const m = /done_check=(\d+)/.exec(link || '');
+    return m ? Number(m[1]) : null;
+  }
+
+  async function markDone(n: NotificationItem, status: 'completed' | 'no_show') {
+    const apptId = doneCheckId(n.link);
+    if (!apptId || doneBusy === n.id) return;
+    setDoneBusy(n.id);
+    try {
+      await api.bookingStatus(apptId, status);
+      if (n.unread) {
+        try { await api.notificationRead(n.id); } catch { /* mark ho gaya, read baad me */ }
+      }
+      showToast(t(status === 'completed' ? 'app.booking_completed' : 'app.booking_no_show'), 'pop');
+    } catch (e) {
+      showToast(actionError(e), 'error');
+    }
+    setDoneBusy(null);
+    refreshAfterAction(qc);
   }
 
   async function clearAll() {
@@ -261,6 +308,12 @@ const styles = StyleSheet.create({
   },
   moreText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   pressed: { backgroundColor: colors.accentSoft },
+  doneRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
+  doneBtn: { minHeight: 36, borderRadius: 999, paddingHorizontal: 14, alignItems: 'center', justifyContent: 'center' },
+  doneBtnYes: { backgroundColor: '#15803D' },
+  doneBtnYesText: { fontFamily: fonts.bodyBold, fontSize: 13, color: '#fff' },
+  doneBtnNo: { backgroundColor: '#FDECEC', borderWidth: 1, borderColor: '#F3C2C2' },
+  doneBtnNoText: { fontFamily: fonts.bodyBold, fontSize: 13, color: '#B91C1C' },
   headRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 12 },
   headMain: { flex: 1 },
   clearBtn: {

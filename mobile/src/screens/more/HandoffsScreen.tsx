@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 
 import { apiRequest } from '../../api/client';
+import { formatPhone } from '../../phone';
 import { displayName, useActionError } from '../../components/ActionUi';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
 import {
@@ -255,10 +256,10 @@ function HandoffCard({ item }: { item: HandoffItem }) {
           <Text style={styles.sub}>
             {item.created_at
               ? `${relTime(item.created_at, t)} · ${dateInTz(item.created_at, tz)} ${timeParts(item.created_at, tz).hm} ${timeParts(item.created_at, tz).ampm}`
-              : (item.customer_phone ?? item.phone ?? '')}
+              : formatPhone(item.customer_phone ?? item.phone)}
           </Text>
           {phone && item.created_at ? (
-            <Text style={styles.sub}>{item.customer_phone ?? item.phone}</Text>
+            <Text style={styles.sub}>{formatPhone(item.customer_phone ?? item.phone)}</Text>
           ) : null}
         </View>
         <Badge
