@@ -3,7 +3,8 @@
 Discount jaisi risky request par bot khud faisla nahi karta:
 - Discount limit (settings ai.discount_limit_inr, default ₹500) tak ke
   mamle bot bina approval ke sambhal sakta hai.
-- Limit se upar (ya poori keemat ke barabar/zyada discount) par Approval
+- Limit se upar, keemat ke 50% se zyada (discount*2 > price), ya poori
+  keemat ke barabar/zyada discount par Approval
   record banta hai, LangGraph interrupt par turn rukta hai, aur owner
   dashboard se approve/reject karta hai. 24h me faisla na ho to approval
   expire ho jata hai.
@@ -24,7 +25,7 @@ from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Approval, Business, Conversation, Customer, SecurityEvent
@@ -471,7 +472,9 @@ def detect_discount_request(
     final_price = price - discount
     # Poori keemat ke barabar discount (free) hamesha approval se hoga,
     # limit ke andar hone par bhi — bot muft service khud nahi dega.
-    needs_approval = discount > limit_inr or discount >= price
+    # Audit2 % guard: chhoti keemat par limit-ke-andar discount bhi
+    # 50% se zyada ho to approval (₹200 par ₹150 bina owner ke nahi).
+    needs_approval = discount > limit_inr or discount >= price or discount * 2 > price
     return {
         "service_id": int(svc.id),
         "service_name": svc.name,
@@ -565,7 +568,9 @@ def detect_counter_offer(
         return None
     discount = min(discount, price_inr)
     final_price = price_inr - discount
-    needs_approval = discount > limit_inr or discount >= price_inr
+    needs_approval = (
+        discount > limit_inr or discount >= price_inr or discount * 2 > price_inr
+    )
     return {
         "service_id": int(service_id),
         "service_name": service_name,
@@ -639,7 +644,7 @@ def detect_order_discount_request(
         }
     discount = min(discount, total)
     final_price = total - discount
-    needs_approval = discount > limit_inr or discount >= total
+    needs_approval = discount > limit_inr or discount >= total or discount * 2 > total
     return {
         "scope": "order",
         "items": clean_items,
@@ -768,8 +773,19 @@ async def supersede_discount_approval(
     )
     if starts_at_iso:
         action["starts_at"] = starts_at_iso
-    appr.action = action
-    appr.expires_at = now + APPROVAL_TTL
+    # Audit2 race: conditional UPDATE — owner ne beech me decide kar
+    # diya ho to decided record ka amount supersede se kabhi nahi
+    # badlega. Rowcount 0 = faisla pehle ho gaya, wahi sach wapas.
+    _claim = await db.execute(
+        update(Approval)
+        .where(Approval.id == appr.id, Approval.status == "pending")
+        .values(action=action, expires_at=now + APPROVAL_TTL)
+        .execution_options(synchronize_session=False)
+    )
+    if not _claim.rowcount:
+        await db.rollback()
+        await db.refresh(appr)
+        return appr
     conv = await db.get(Conversation, appr.conversation_id)
     await record_owner_alert(
         db,
@@ -810,8 +826,17 @@ async def cancel_pending_approval(
     action["withdrawn"] = True
     action["withdrawn_reason"] = reason
     action["withdrawn_at"] = now.isoformat()
-    appr.action = action
-    appr.status = "expired"
+    # Audit2 race: sirf pending hi cancel hoga — owner ka faisla
+    # beech me aa gaya ho to decided record withdrawn nahi banege.
+    _claim = await db.execute(
+        update(Approval)
+        .where(Approval.id == appr.id, Approval.status == "pending")
+        .values(action=action, status="expired")
+        .execution_options(synchronize_session=False)
+    )
+    if not _claim.rowcount:
+        await db.rollback()
+        return None
     await db.commit()
     await db.refresh(appr)
     return appr
@@ -1064,8 +1089,16 @@ async def cancel_pending_injection_approval(
     action["withdrawn"] = True
     action["withdrawn_reason"] = reason
     action["withdrawn_at"] = now.isoformat()
-    appr.action = action
-    appr.status = "expired"
+    # Audit2 race: sirf pending hi cancel hoga (decided record safe).
+    _claim = await db.execute(
+        update(Approval)
+        .where(Approval.id == appr.id, Approval.status == "pending")
+        .values(action=action, status="expired")
+        .execution_options(synchronize_session=False)
+    )
+    if not _claim.rowcount:
+        await db.rollback()
+        return None
     await db.commit()
     await db.refresh(appr)
     return appr
@@ -1095,14 +1128,29 @@ async def expire_stale_approvals(
     rows = (await db.execute(stmt)).scalars().all()
     expired: list[Approval] = []
     for appr in rows:
-        appr.status = "expired"
         # G7: customer ne wapas li hui request par "samay khatm"
         # wali khabar kabhi nahi jayegi — withdrawn notify list se
         # bahar rehta hai (status sach phir bhi expired hai).
-        if not (appr.action or {}).get("withdrawn"):
+        _withdrawn = bool((appr.action or {}).get("withdrawn"))
+        # Audit2 race: conditional UPDATE — sweep ke beech owner ne
+        # decide kar diya ho to decided record expire nahi hoga aur
+        # expiry-khabar bhi nahi jayegi (rowcount 0 = skip).
+        _claim = await db.execute(
+            update(Approval)
+            .where(
+                Approval.id == appr.id,
+                Approval.status == "pending",
+                Approval.expires_at < now,
+            )
+            .values(status="expired")
+            .execution_options(synchronize_session=False)
+        )
+        if _claim.rowcount and not _withdrawn:
             expired.append(appr)
     if rows:
         await db.commit()
+        for appr in expired:
+            await db.refresh(appr)
     return expired
 
 

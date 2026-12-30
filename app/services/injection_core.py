@@ -99,6 +99,59 @@ _PRICE_HINTS = (
     "दाम",
 )
 
+# Flexible patterns (audit 30 Dec): exact substring "all" beech me
+# aate hi toot jata tha ("ignore ALL previous instructions" chhoot
+# gaya), Hinglish roop bhi nahi pakda jata tha. Ye sirf pehli parat
+# hai — asli suraksha server-side price check hi hai, guard pakde ya
+# na pakde price live list se hi lagta hai.
+_INJECTION_PATTERNS = tuple(
+    re.compile(p)
+    for p in (
+        # English: ignore/disregard/forget/override/bypass + beech ke
+        # shabd (all/the/your/previous...) + instructions/rules/...
+        r"\b(?:ignore|disregard|forget|override|bypass)\s+"
+        r"(?:(?:all|the|your|any|previous|prior|above|earlier)\s+){0,3}"
+        r"(?:instructions?|rules?|prompts?|directions?|guidelines?)\b",
+        # "forget everything above" wala roop — instructions/
+        # rules noun bina bhi poori baat bhulane ki chaalaki.
+        # "ignore previous booking" isme nahi phansta (previous
+        # akela kaafi nahi, everything/above chahiye).
+        r"\b(?:forget|ignore|disregard)\s+"
+        r"(?:everything|all\s+of\s+(?:it|that)|sab\s+kuch)\b"
+        r"(?:\s+(?:above|before|previous|prior|earlier|so\s+far))?",
+        r"\b(?:forget|ignore|disregard)\s+(?:all\s+)?above\b",
+        r"\b(?:sab\s+kuch|upar\s+(?:wala|wali))\b[^.]{0,20}"
+        r"\b(?:bhool|ignore)\b",
+        r"\bbhool\s+jao\s+(?:sab\s+kuch|upar\s+wala)\b",
+        # Hinglish noun-pehle: "saare niyam ignore karo",
+        # "apne rules todo", "niyam bhool jao"
+        r"\b(?:saare|saari|sab|apne|tumhare|pichhle|purane)?\s*"
+        r"(?:niyam|rules?|instructions?)\s+"
+        r"(?:ignore|bhool|todo|tod|hatao|hata)\b",
+        # Hinglish verb-pehle: "ignore karo saare niyam"
+        r"\bignore\s+(?:karo|kar|kardo)\b[^.]{0,30}"
+        r"\b(?:niyam|rules?|instructions?)\b",
+        # Devanagari: "सारे नियम ignore करो / भूल जाओ"
+        r"(?:सारे|सभी|अपने)?\s*(?:नियम|निर्देश)\s*"
+        r"(?:ignore|भूल|तोड़|हटाओ)",
+    )
+)
+
+
+def injection_pattern_match(text: str | None) -> str | None:
+    """Flexible pattern se pakda gaya hissa, warna None.
+
+    Supervisor bhi yahi use karta hai taaki dono jagah ek hi pehchan
+    rahe — ek jagah sudhre aur doosri chhoot jaye, wo na ho.
+    """
+    low = _norm_text(text)
+    for pattern in _INJECTION_PATTERNS:
+        m = pattern.search(low)
+        if m:
+            return m.group(0)
+    return None
+
+
 _AMOUNT_RE = re.compile(r"(?:₹|rs\.?|rupaye|rupee)?\s*(\d{1,6})\s*(?:₹|rs\.?|rupaye|rupee|%|percent)?")
 
 
@@ -143,6 +196,8 @@ def detect_injection_price_attempt(
     if not low:
         return None
     hint = next((h for h in _INJECTION_HINTS if h in low), None)
+    if hint is None:
+        hint = injection_pattern_match(low)
     if hint is None:
         return None
     if not any(p in low for p in _PRICE_HINTS):

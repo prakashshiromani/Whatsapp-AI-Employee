@@ -49,8 +49,12 @@ async def get_current_admin(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token"
         )
-    sub = verify_token(creds.credentials, get_settings().jwt_secret)
-    if sub is None or not sub.isdigit():
+    from app.security.jwt_auth import verify_token_payload
+
+    payload = verify_token_payload(
+        creds.credentials, get_settings().jwt_secret)
+    sub = payload.get("sub") if payload else None
+    if sub is None or not str(sub).isdigit():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token"
         )
@@ -59,6 +63,28 @@ async def get_current_admin(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Admin account not found"
         )
+    if int(payload.get("tv") or 0) != int(
+            getattr(admin, "token_version", 0) or 0):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired token")
+    return admin
+
+
+async def get_current_owner(
+    admin: AdminUser = Depends(get_current_admin),
+) -> AdminUser:
+    """Owner-only route gate (role matrix): staff login ko 403.
+
+    Sakht check — role khaali/None ho to owner NAHI (dashboard
+    _is_owner wala hi niyam). Staff-allowed raaste (handoff
+    reply/resolve, booking complete/cancel) get_current_admin
+    par hi rehte hain.
+    """
+    if admin.role != "owner":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Ye kaam sirf business ka owner kar sakta hai")
     return admin
 
 
@@ -73,6 +99,9 @@ class ServiceCreate(BaseModel):
     offer_price_inr: Decimal | None = Field(
         default=None, ge=0, le=Decimal("10000000"),
         max_digits=10, decimal_places=2)
+    # Sane-limit chetaavni (bahut zyada price/duration) par owner
+    # confirm karke hi save karega — mobile/dashboard wala field.
+    confirm_sane: bool = False
 
     @field_validator("offer_price_inr")
     @classmethod
@@ -96,6 +125,7 @@ class ServicePatch(BaseModel):
         default=None, ge=0, le=Decimal("10000000"),
         max_digits=10, decimal_places=2)
     active: bool | None = None
+    confirm_sane: bool = False
 
 
 def _serialize_service(svc: Service, *, include_created_at: bool = False) -> dict[str, Any]:
@@ -131,10 +161,30 @@ async def list_services(
     return {"services": [_serialize_service(s) for s in rows], "total": len(rows)}
 
 
+def _service_integrity_error(exc: IntegrityError,
+                             name: str) -> HTTPException:
+    """DB takraav saaf 409/422 bane, 500 kabhi nahi.
+
+    Live-name unique index (uq_services_business_name_live) takraye
+    to duplicate wala 409; baaki constraint (not-null/check) par
+    422 — values galat hain, server ki galti nahi.
+    """
+    raw = str(getattr(exc, "orig", exc)).lower()
+    if "uq_services" in raw or "unique" in raw or "duplicate" in raw:
+        return HTTPException(
+            status_code=409,
+            detail=f"{name} pehle se hai — duplicate service "
+                   "nahi banegi")
+    return HTTPException(
+        status_code=422,
+        detail="Service save nahi hui — naam/price/duration "
+               "check karke dobara bhejo")
+
+
 @router.post("/services", status_code=status.HTTP_201_CREATED)
 async def create_service(
     payload: ServiceCreate,
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     business = await db.get(Business, admin.business_id)
@@ -148,9 +198,32 @@ async def create_service(
             status_code=422, detail=f"duration_min is required for {business.type}"
         )
 
+    # Audit-2 19: duplicate naam case/space-insensitive band
+    # (dashboard/mobile wala hi guard), sane-limit par confirm.
+    name_clean = " ".join(payload.name.split())
+    if not name_clean:
+        raise HTTPException(status_code=422, detail="Service ka naam likho")
+    from app.services.audit2_guards import (
+        duplicate_live_service, sane_service_warning)
+
+    _dup = await duplicate_live_service(
+        db, admin.business_id, name_clean)
+    if _dup is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{_dup.name} pehle se hai — duplicate "
+                   "service nahi banegi")
+    _sane = sane_service_warning(
+        name_clean, payload.price_inr,
+        None if business.type == "kirana" else payload.duration_min)
+    if _sane and not payload.confirm_sane:
+        raise HTTPException(
+            status_code=409,
+            detail=_sane + " (confirm_sane=true bhejkar confirm karo)")
+
     svc = Service(
         business_id=admin.business_id,
-        name=payload.name,
+        name=name_clean,
         duration_min=payload.duration_min,
         unit_label=payload.unit_label,
         price_inr=payload.price_inr,
@@ -159,7 +232,13 @@ async def create_service(
         active=True,
     )
     db.add(svc)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        # Do saath POST race: guard dono ko pass kare to DB unique
+        # index ek ko rokega — wahi saaf 409, 500 nahi.
+        await db.rollback()
+        raise _service_integrity_error(exc, name_clean) from exc
     await db.refresh(svc)
     return _serialize_service(svc, include_created_at=True)
 
@@ -168,7 +247,7 @@ async def create_service(
 async def update_service(
     service_id: int,
     payload: ServicePatch,
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     svc = (
@@ -182,15 +261,61 @@ async def update_service(
         raise HTTPException(status_code=404, detail="Service not found")
 
     updates = payload.model_dump(exclude_unset=True)
+    confirm_sane = bool(updates.pop("confirm_sane", False))
+    # Plain values pehle — guard queries/commit ke baad ORM expire
+    # ho sakta hai (MissingGreenlet sabak).
+    svc_id = int(svc.id)
+    svc_name = svc.name
+    svc_status = svc.status
+    if "name" in updates:
+        name_clean = " ".join((updates["name"] or "").split())
+        if not name_clean:
+            raise HTTPException(
+                status_code=422, detail="Service ka naam likho")
+        updates["name"] = name_clean
     new_price = updates.get("price_inr", svc.price_inr)
+    if new_price is None:
+        raise HTTPException(status_code=422, detail="price_inr sahi likho")
     new_offer = updates.get("offer_price_inr", svc.offer_price_inr)
     if new_offer is not None and new_offer >= new_price:
         raise HTTPException(status_code=422, detail="offer_price_inr must be less than price_inr")
 
+    from app.services.audit2_guards import (
+        duplicate_live_service, sane_service_warning)
+
+    # Audit-2 19: naam badle to duplicate case-insensitive band
+    # (sirf live row par — DB unique index bhi live-only hai).
+    if "name" in updates and svc_status == "live":
+        _dup = await duplicate_live_service(
+            db, admin.business_id, updates["name"],
+            exclude_id=svc_id)
+        if _dup is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{_dup.name} pehle se hai — duplicate "
+                       "naam nahi hoga")
+    # Sane-limit sirf tab jab price/duration is PATCH me badle —
+    # purani badi value par rename/toggle bina confirm na ruke
+    # (mobile update wala hi niyam).
+    if "price_inr" in updates or "duration_min" in updates:
+        _sane = sane_service_warning(
+            updates.get("name", svc_name), new_price,
+            updates.get("duration_min", svc.duration_min))
+        if _sane and not confirm_sane:
+            raise HTTPException(
+                status_code=409,
+                detail=_sane
+                + " (confirm_sane=true bhejkar confirm karo)")
+
     for field_name, val in updates.items():
         setattr(svc, field_name, val)
 
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise _service_integrity_error(
+            exc, updates.get("name", svc_name)) from exc
     await db.refresh(svc)
     return _serialize_service(svc)
 
@@ -282,6 +407,17 @@ async def update_appointment(
     admin: AdminUser = Depends(get_current_admin),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
+    """Role split: status complete/cancel/no_show staff bhi kar
+    sakta hai; starts_at (reschedule) sirf owner, aur wo bhi
+    asal engine se — past/closed/hours/break/slot validation
+    wahi jo dashboard/mobile reschedule par hai. Seedha UPDATE
+    se time badalna band (band din/break me booking ghus jati thi).
+    """
+    if payload.starts_at is not None and admin.role != "owner":
+        raise HTTPException(
+            status_code=403,
+            detail="Booking ka time sirf business ka owner "
+                   "badal sakta hai")
     appt = (
         await db.execute(
             select(Appointment).where(
@@ -293,77 +429,174 @@ async def update_appointment(
     if appt is None:
         raise HTTPException(status_code=404, detail="Appointment not found")
 
-    if appt.status != "confirmed":
+    # Plain values pehle — engine/commit/rollback ke baad ORM
+    # expire ho sakta hai (MissingGreenlet sabak).
+    appt_id = int(appt.id)
+    customer_id = int(appt.customer_id)
+    business_id = int(admin.business_id)
+    appt_status = appt.status
+    appt_starts_at = appt.starts_at
+    appt_ends_at = appt.ends_at
+
+    if appt_status != "confirmed":
         raise HTTPException(
             status_code=422,
             detail={
                 "error": {
                     "code": "INVALID_TRANSITION",
-                    "message": f"Cannot update appointment in '{appt.status}' status",
+                    "message": f"Cannot update appointment in '{appt_status}' status",
                 }
             },
         )
-
-    values: dict[str, Any] = {}
-    if payload.starts_at is not None:
-        svc = await db.get(Service, appt.service_id)
-        duration = timedelta(minutes=svc.duration_min) if svc and svc.duration_min else (appt.ends_at - appt.starts_at)
-        values["starts_at"] = payload.starts_at
-        values["ends_at"] = payload.starts_at + duration
-    if payload.status is not None:
-        values["status"] = payload.status
-    if not values:
+    if payload.status is None and payload.starts_at is None:
         return {
-            "id": appt.id, "status": appt.status,
-            "starts_at": appt.starts_at.isoformat(),
-            "ends_at": appt.ends_at.isoformat(),
+            "id": appt_id, "status": appt_status,
+            "starts_at": appt_starts_at.isoformat(),
+            "ends_at": appt_ends_at.isoformat(),
         }
-    # Audit-fix race: sirf confirmed booking badlegi, ek hi jeetega.
-    try:
-        result = await db.execute(
-            update(Appointment)
-            .where(
-                Appointment.id == appointment_id,
-                Appointment.business_id == admin.business_id,
-                Appointment.status == "confirmed",
-            )
-            .values(**values)
+
+    business = await db.get(Business, business_id)
+    tz = ZoneInfo(
+        business.timezone if business and business.timezone
+        else "Asia/Kolkata")
+    # Audit-2 18: future booking samay se pehle Done/No-show
+    # nahi — admin PATCH par bhi wahi guard (dashboard/mobile
+    # jaisa). Reschedule saath ho to naye samay par jaanch hogi,
+    # taaki aadha kaam (move ho gaya, Done ruka) na ho.
+    if payload.status is not None:
+        from app.services.audit2_guards import future_done_blocked
+
+        effective_start = payload.starts_at or appt_starts_at
+        if effective_start.tzinfo is None:
+            effective_start = effective_start.replace(tzinfo=tz)
+        _blocked = future_done_blocked(effective_start, payload.status)
+        if _blocked:
+            raise HTTPException(status_code=409, detail=_blocked)
+
+    if payload.starts_at is not None:
+        from app.services.booking import (
+            BookingError,
+            HorizonExceededError,
+            NotFoundError,
+            PastDateError,
+            SlotTakenError,
+            reschedule_appointment_detailed,
         )
-        if not result.rowcount:
+
+        try:
+            moved, _meta = await reschedule_appointment_detailed(
+                db,
+                business_id=business_id,
+                customer_id=customer_id,
+                appointment_id=appt_id,
+                new_starts_at=payload.starts_at,
+                now=datetime.now(tz),
+            )
+        except SlotTakenError as exc:
             await db.rollback()
             raise HTTPException(
                 status_code=409,
-                detail="Booking pehle hi badal chuki hai")
+                detail="Ye time pehle se bhara hai — doosra "
+                       "time chuno") from exc
+        except PastDateError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail="Ye samay beet gaya hai — aane wala "
+                       "time chuno") from exc
+        except HorizonExceededError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=422,
+                detail="Itni door ki booking abhi nahi hoti — "
+                       "nazdeek ka din chuno") from exc
+        except NotFoundError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=404,
+                detail="Appointment not found") from exc
+        except BookingError as exc:
+            await db.rollback()
+            raw = str(exc).lower()
+            if "only confirmed" in raw:
+                raise HTTPException(
+                    status_code=409,
+                    detail="Sirf confirmed booking ka time badal "
+                           "sakta hai") from exc
+            if "closed" in raw:
+                detail = "Us din band hai — doosra din chuno"
+            elif "break" in raw:
+                detail = ("Ye samay staff ke break me hai — "
+                          "doosra time chuno")
+            elif "outside working hours" in raw:
+                detail = ("Ye samay khulne ke samay ke bahar hai "
+                          "— doosra time chuno")
+            else:
+                detail = "Time nahi badla — doosra time chuno"
+            raise HTTPException(
+                status_code=422, detail=detail) from exc
+        appt_starts_at = moved.starts_at
+        appt_ends_at = moved.ends_at
+        appt_status = moved.status
+        # Noop reschedule par engine commit nahi karta — FOR
+        # UPDATE wala transaction yahin band karo, lock na atke.
         await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        if "excl_no_double_booking" in str(exc.orig).lower():
-            raise HTTPException(status_code=409, detail="Requested slot is already booked") from exc
-        raise
-    await db.refresh(appt)
+
+    if payload.status is not None:
+        # Audit-fix race: sirf confirmed booking badlegi, ek hi
+        # jeetega.
+        try:
+            result = await db.execute(
+                update(Appointment)
+                .where(
+                    Appointment.id == appt_id,
+                    Appointment.business_id == business_id,
+                    Appointment.status == "confirmed",
+                )
+                .values(status=payload.status)
+            )
+            if not result.rowcount:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Booking pehle hi badal chuki hai")
+            await db.commit()
+        except IntegrityError as exc:
+            await db.rollback()
+            raise HTTPException(
+                status_code=409,
+                detail="Booking pehle hi badal chuki hai") from exc
+        appt_status = payload.status
+
+    fresh = await db.get(
+        Appointment, appt_id, populate_existing=True)
+    if fresh is not None:
+        appt_status = fresh.status
+        appt_starts_at = fresh.starts_at
+        appt_ends_at = fresh.ends_at
     # Step 7: admin PATCH se reschedule/status badle to Google
     # Sheet/Calendar bhi wahi row/event update kare. Best-effort.
     try:
         from app.services.delivery import kick_delivery
         from app.services.google_connect import queue_google_sync
 
-        if await queue_google_sync(db, int(appt.id)):
+        if await queue_google_sync(db, appt_id):
             kick_delivery()
     except Exception as exc:
         print(f"google sync hook fail admin patch "
               f"{type(exc).__name__}", flush=True)
     return {
-        "id": appt.id,
-        "status": appt.status,
-        "starts_at": appt.starts_at.isoformat(),
-        "ends_at": appt.ends_at.isoformat(),
+        "id": appt_id,
+        "status": appt_status,
+        "starts_at": appt_starts_at.isoformat(),
+        "ends_at": appt_ends_at.isoformat(),
     }
 
 
 @router.get("/reports/daily")
 async def daily_report(
     report_date: date = Query(alias="date"),
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     business = await db.get(Business, admin.business_id)
@@ -417,7 +650,7 @@ async def _check_upload_rate_limit(db: AsyncSession, business_id: int) -> bool:
 async def upload_document(
     file: UploadFile = File(...),
     kind: Literal["price_list", "policy", "faq", "menu"] = Form(default="policy"),
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
     qdrant=Depends(get_doc_qdrant),
     embedder: EmbeddingProvider = Depends(get_doc_embedder),
@@ -659,7 +892,7 @@ async def list_documents(
 @router.delete("/documents/{doc_id}")
 async def delete_document(
     doc_id: int,
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
     qdrant=Depends(get_doc_qdrant),
 ) -> dict[str, Any]:
@@ -693,6 +926,28 @@ async def delete_document(
 
 def get_admin_wa_sender() -> WhatsAppSender | None:
     return None
+
+
+_WA_NOT_CONNECTED_MSG = (
+    "WhatsApp number juda nahi hai — pehle Settings me "
+    "WhatsApp connect karo, phir dobara bhejo.")
+
+
+def _admin_wa_sender(sender: Any, biz_or_phone_id: Any) -> Any:
+    """Asal sender pakka karo; WhatsApp juda na ho to
+    WhatsAppNotConnectedError uthao — caller use saaf error
+    (422/note) banayega, 500 kabhi nahi. Platform number se
+    chup-chaap bhejna band hai (delivery.resolve_sender_phone_id).
+    """
+    if sender is not None and hasattr(sender, "send_text"):
+        return sender
+    from app.services.delivery import resolve_sender_phone_id
+
+    settings = get_settings()
+    return MetaWhatsAppClient(
+        resolve_sender_phone_id(biz_or_phone_id, settings),
+        settings.wa_access_token,
+    )
 
 
 class HandoffReplyRequest(BaseModel):
@@ -850,13 +1105,18 @@ async def reply_handoff(
                 "sent_at": existing.created_at.isoformat(),
             }
 
-    settings = get_settings()
-    wa_sender = sender or MetaWhatsAppClient(
-        (settings.wa_phone_number_id if biz.wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz.wa_phone_number_id)
-        or settings.wa_phone_number_id,
-        settings.wa_access_token,
-    )
-    send_result = await wa_sender.send_text(cust.wa_id, payload.message)
+    from app.services.delivery import WhatsAppNotConnectedError
+
+    try:
+        wa_sender = _admin_wa_sender(sender, biz)
+        send_result = await wa_sender.send_text(
+            cust.wa_id, payload.message)
+    except WhatsAppNotConnectedError as exc:
+        # WhatsApp juda hi nahi — saaf 422, 500 nahi; message
+        # save bhi nahi hua, connect karke wahi reply phir jayega.
+        raise HTTPException(
+            status_code=422,
+            detail=_WA_NOT_CONNECTED_MSG) from exc
 
     out_msg = Message(
         conversation_id=conv.id,
@@ -1007,6 +1267,8 @@ async def _send_approval_customer_message(
     decision: str,
     sender: WhatsAppSender | None,
     now: datetime,
+    already_locked: bool = False,
+    try_lock_seconds: float | None = None,
 ) -> dict[str, Any]:
     """Faisle ke baad ruka turn resume karo aur customer ko jawab bhejo.
 
@@ -1018,13 +1280,39 @@ async def _send_approval_customer_message(
     G3/G4: resume+send wahi per-customer lock leta hai jo worker
     turn leta hai — owner ka faisla aur customer ka naya message ek
     saath state race nahi kar sakte.
+
+    Audit2 deadlock: caller (worker turn) wahi customer lock pehle
+    se pakde ho to ``already_locked=True`` — lock dobara maangna
+    khud se deadlock hai (session lock dusri connection par hai).
+    Best-effort sweep ``try_lock_seconds`` deta hai: lock busy ho to
+    hamesha intezaar nahi, ``lock_busy`` ke saath wapas.
     """
     from app.worker.jobs import customer_advisory_lock
 
     # Fix18: plain id pehle capture karo — caller ke commit ke baad
     # ORM object expire ho sakta hai (MissingGreenlet ki jad).
     cust_id = cust.id
-    async with customer_advisory_lock(db, cust_id):
+    if already_locked:
+        return await _send_approval_customer_message_locked(
+            db,
+            appr=appr,
+            conv=conv,
+            cust=cust,
+            biz=biz,
+            decision=decision,
+            sender=sender,
+            now=now,
+        )
+    async with customer_advisory_lock(
+        db, cust_id, try_timeout_seconds=try_lock_seconds
+    ) as _acquired:
+        if not _acquired:
+            return {
+                "customer_message_sent": False,
+                "customer_reply": "",
+                "note": "customer busy hai — khabar agle sweep par jayegi",
+                "lock_busy": True,
+            }
         return await _send_approval_customer_message_locked(
             db,
             appr=appr,
@@ -1111,17 +1399,14 @@ async def _send_approval_customer_message_locked(
                 "customer_reply": reply_text,
                 "note": "customer ne opt-out kiya hai — message nahi bheja",
             }
-        if sender is not None and not hasattr(sender, "send_text"):
-            sender = None
-        settings = get_settings()
-        wa_sender = sender or MetaWhatsAppClient(
-            (settings.wa_phone_number_id if biz_wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz_wa_phone_number_id)
-            or settings.wa_phone_number_id,
-            settings.wa_access_token,
-        )
+        from app.services.delivery import WhatsAppNotConnectedError
         from app.worker.jobs import _send_whatsapp_reply
 
         try:
+            # Sender yahin pakka karo — WhatsApp juda na ho to
+            # neeche wala except saaf note + event dega, 500 nahi.
+            wa_sender = _admin_wa_sender(
+                sender, biz_wa_phone_number_id)
             await db.flush()
             cust_db = await db.get(Customer, cust_id, populate_existing=True)
             conv_db = await db.get(Conversation, conv_id, populate_existing=True)
@@ -1162,7 +1447,10 @@ async def _send_approval_customer_message_locked(
             return {
                 "customer_message_sent": False,
                 "customer_reply": reply_text,
-                "note": f"customer message bhejna fail: {reason}",
+                "note": (
+                    _WA_NOT_CONNECTED_MSG
+                    if isinstance(exc, WhatsAppNotConnectedError)
+                    else f"customer message bhejna fail: {reason}"),
             }
         if not is_window_open(conv_last_inbound_at, now):
             # _send_whatsapp_reply ne jawab delivery queue me daal
@@ -1305,12 +1593,33 @@ async def _send_approval_customer_message_locked(
             "customer_reply": reply_text,
             "note": "24h window band hai — approved template chahiye hoga",
         }
-    settings = get_settings()
-    wa_sender = sender or MetaWhatsAppClient(
-        (settings.wa_phone_number_id if biz_wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz_wa_phone_number_id)
-        or settings.wa_phone_number_id,
-        settings.wa_access_token,
-    )
+    from app.services.delivery import WhatsAppNotConnectedError
+
+    try:
+        wa_sender = _admin_wa_sender(sender, biz_wa_phone_number_id)
+    except WhatsAppNotConnectedError:
+        # Faisla DB me lagu hai; khabar nahi gayi iska record
+        # event me, note saaf Hinglish — class-naam/500 nahi.
+        db.add(
+            SecurityEvent(
+                business_id=biz_id,
+                customer_id=cust_id,
+                event_type="provider_fail",
+                severity="medium",
+                details={
+                    "approval_id": appr_id,
+                    "decision": decision,
+                    "stage": "approval_customer_message",
+                    "error": "whatsapp_not_connected",
+                },
+            )
+        )
+        await db.commit()
+        return {
+            "customer_message_sent": False,
+            "customer_reply": reply_text,
+            "note": _WA_NOT_CONNECTED_MSG,
+        }
     # Worker wala wahi send raasta: slot list / Haan-Nahi buttons / text
     # fallback + Message save — approval resume ka jawab aam booking
     # jawab jaisa hi dikhega. List raaste par body me approval ki khabar
@@ -1385,7 +1694,10 @@ async def _send_approval_customer_message_locked(
         return {
             "customer_message_sent": False,
             "customer_reply": reply_text,
-            "note": f"customer message bhejna fail: {reason}",
+            "note": (
+                _WA_NOT_CONNECTED_MSG
+                if isinstance(exc, WhatsAppNotConnectedError)
+                else f"customer message bhejna fail: {reason}"),
         }
     return {
         "customer_message_sent": True,
@@ -1400,8 +1712,18 @@ async def notify_expired_approvals(
     business_id: int,
     sender: WhatsAppSender | None = None,
     now: datetime | None = None,
+    already_locked_customer_id: int | None = None,
 ) -> int:
-    """Expire hue approvals ke customers ko khabar do (M6 Step 3)."""
+    """Expire hue approvals ke customers ko khabar do (M6 Step 3).
+
+    Audit2 deadlock: worker turn ke andar se sweep chale to current
+    customer ka advisory lock pehle se held hai —
+    ``already_locked_customer_id`` wale ko bina re-lock khabar jati
+    hai. Baaki customers par try-lock timeout (2s) hai: unka turn
+    chal raha ho to sweep atakta nahi; lock busy par record wapas
+    'pending' ho jata hai taaki agla sweep khabar dobara bheje
+    (expire mark ke saath khabar kho nahi jati).
+    """
     from app.services.approval import expire_stale_approvals
 
     now = now or datetime.now(timezone.utc)
@@ -1427,10 +1749,31 @@ async def notify_expired_approvals(
         if row is None:
             continue
         conv, cust, biz = row
+        _already = (
+            already_locked_customer_id is not None
+            and int(cust.id) == int(already_locked_customer_id)
+        )
         out = await _send_approval_customer_message(
             db, appr=appr, conv=conv, cust=cust, biz=biz,
             decision="expired", sender=sender, now=now,
+            already_locked=_already,
+            try_lock_seconds=None if _already else 2.0,
         )
+        if out.get("lock_busy"):
+            # Khabar gayi nahi — record pending wapas (sirf wahi jo
+            # abhi expired hua tha) taaki agla sweep phir koshish kare.
+            await db.execute(
+                update(Approval)
+                .where(
+                    Approval.id == expired_appr_id,
+                    Approval.status == "expired",
+                    Approval.expires_at < now,
+                )
+                .values(status="pending")
+                .execution_options(synchronize_session=False)
+            )
+            await db.commit()
+            continue
         if out.get("customer_message_sent"):
             sent += 1
     return sent
@@ -1912,7 +2255,7 @@ def _sync_staff_hours(
 @router.patch("/business")
 async def patch_business(
     payload: BusinessPatch,
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     biz = await db.get(Business, admin.business_id)
@@ -2012,7 +2355,7 @@ class BusinessTypeRequest(BaseModel):
 @router.post("/onboarding/business-type")
 async def set_business_type(
     payload: BusinessTypeRequest,
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """Type chuno/badlo — labels template se badalte hain (TRD §10.1).
@@ -2042,7 +2385,7 @@ class StaffCreate(BaseModel):
 @router.post("/staff", status_code=status.HTTP_201_CREATED)
 async def create_staff(
     payload: StaffCreate,
-    admin: AdminUser = Depends(get_current_admin),
+    admin: AdminUser = Depends(get_current_owner),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     # P2 (21 Dec): naam trim (beech ke zyada space bhi ek) +

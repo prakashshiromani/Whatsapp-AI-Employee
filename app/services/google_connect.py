@@ -986,6 +986,22 @@ async def disconnect_service(db: AsyncSession, *, business_id: int,
 
 # ------------------------------------------------------------------ sync
 
+def _sync_dedupe_key(status: str | None, staff_id: Any,
+                     staff_name: str | None) -> str:
+    """Dedupe key = status + staff id + staff naam.
+
+    Sirf status+samay par dedupe karne se staff-only change
+    (booking doosre staff ko di / staff ka naam badla)
+    Sheet/Calendar tak kabhi nahi pahunchta tha — purana staff
+    hi dikhta rehta tha. Key last_synced_status me rehti hai
+    (alag column nahi hai); purani plain-status value nayi key
+    se match nahi karegi, isliye deploy ke baad ek baar wahi
+    row/event update hoga — duplicate row/event nahi banega
+    (sheet_row + deterministic event id wahi rehte hain).
+    """
+    return f"{status or ''}|staff:{staff_id or ''}:{staff_name or ''}"
+
+
 async def queue_google_sync(db: AsyncSession, appointment_id: int, *,
                             event: str = "booking_created",
                             commit: bool = True) -> bool:
@@ -1007,14 +1023,23 @@ async def queue_google_sync(db: AsyncSession, appointment_id: int, *,
         ).scalar_one_or_none()
         if mapping is not None and mapping.status == "synced":
             # Backstop sweep dobara bulaye to duplicate kaam nahi:
-            # wahi status + wahi samay pehle sync ho chuka hai.
-            # Lekin Sheet band thi aur ab chalu hai (sheet_status
-            # purana) to queue lazmi hai.
+            # wahi status + wahi staff (id+naam) + wahi samay
+            # pehle sync ho chuka hai. Staff-only change par key
+            # badlegi, isliye Sheet/Calendar dobara sync hoga —
+            # wahi row/event update, duplicate nahi. Lekin Sheet
+            # band thi aur ab chalu hai (sheet_status purana) to
+            # queue lazmi hai.
             sheet_done = (
                 not conn.sheet_enabled
                 or mapping.sheet_status == appt.status)
+            staff = (
+                await db.get(Staff, int(appt.staff_id))
+                if appt.staff_id else None)
             if (sheet_done
-                    and mapping.last_synced_status == appt.status
+                    and mapping.last_synced_status
+                    == _sync_dedupe_key(
+                        appt.status, appt.staff_id,
+                        staff.name if staff is not None else None)
                     and mapping.last_synced_starts_at == appt.starts_at):
                 return False
         now = _now()
@@ -1184,7 +1209,10 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
         mapping.last_error = None
         mapping.next_retry_at = None
         mapping.synced_at = now
-        mapping.last_synced_status = appt.status
+        # Dedupe key status+staff ke saath — staff-only change
+        # par queue_google_sync dobara sync karega (upar dekho).
+        mapping.last_synced_status = _sync_dedupe_key(
+            appt.status, appt.staff_id, staff.name)
         mapping.last_synced_starts_at = appt.starts_at
         mapping.updated_at = now
         _set_last_error(conn, None)

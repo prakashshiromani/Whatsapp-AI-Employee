@@ -1478,3 +1478,184 @@ def test_audit_expiry_base_na_ho_to_check():
         asyncio.run(_main())
     finally:
         _cleanup(ids)
+
+
+def test_delete_staff_exact_name_not_cleaned():
+    """'Prakash hai' asal staff naam ho to saaf karke Prakash
+    mat banao — exact naam ka deactivate draft bane."""
+    from app.services.help_bot import _deterministic_actions
+
+    kind, actions = _deterministic_actions(
+        _biz(), "Please delete this staff member Prakash hai")
+    assert kind == "draft"
+    # Delete bola to asal delete ka draft, deactivate nahi.
+    assert actions == [{"type": "staff_delete",
+                        "name": "Prakash hai"}]
+
+
+@db_only
+def test_delete_exact_staff_and_did_you_mean_yes():
+    """Teen case: exact naam draft, Did-you-mean ke baad Yes,
+    aur 'Yes prakash hai' — generic jawab kabhi nahi."""
+    from app.db.models import Business, Staff
+    from app.services.help_bot import _create_draft, handle_message
+
+    ids = _seed()
+    try:
+        async def _main():
+            engine, session_local = _db()
+            async with session_local() as db:
+                biz = await db.get(Business, ids["biz_id"])
+                db.add(Staff(
+                    business_id=biz.id, name="Prakash hai",
+                    working_hours={"mon": ["10:00", "19:00"]},
+                    active=True))
+                await db.commit()
+
+                # 1. Exact naam: seedha draft, naam saaf nahi hua.
+                result = await handle_message(
+                    db, biz, ids["admin_id"],
+                    "Please delete this staff member Prakash hai",
+                    llm=False)
+                assert result["kind"] == "draft", result
+                assert "Prakash hai" in str(
+                    result["draft"]["changes"])
+
+                # 2. Saaf naam aaya, suggestion mila, Yes par
+                # wahi deactivate draft bana.
+                result = await _create_draft(
+                    db, biz, ids["admin_id"],
+                    [{"type": "staff_deactivate",
+                      "name": "Prakash"}], "english", "test")
+                assert result["kind"] == "clarify"
+                assert "Did you mean 'Prakash hai'?" in \
+                    result["reply"]
+                result = await handle_message(
+                    db, biz, ids["admin_id"], "Yes", llm=False)
+                assert result["kind"] == "draft", result
+                assert "Prakash hai" in str(
+                    result["draft"]["changes"])
+
+                # 3. 'Yes prakash hai' bhi wahi kaam kare,
+                # generic setup jawab na aaye.
+                result = await _create_draft(
+                    db, biz, ids["admin_id"],
+                    [{"type": "staff_deactivate",
+                      "name": "Prakash"}], "english", "test")
+                assert result["kind"] == "clarify"
+                result = await handle_message(
+                    db, biz, ids["admin_id"], "Yes prakash hai",
+                    llm=False)
+                assert result["kind"] == "draft", result
+                assert "set up your salon" not in result["reply"]
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _cleanup(ids)
+
+
+@db_only
+def test_staff_delete_no_history_real_delete_and_undo():
+    """Bina booking history: confirm par asal delete, Undo par
+    wahi staff snapshot se wapas."""
+    from sqlalchemy import select
+
+    from app.db.models import Business, Staff
+    from app.services.help_bot import (
+        confirm_draft, handle_message, undo_change)
+
+    ids = _seed()
+    try:
+        async def _main():
+            engine, session_local = _db()
+            async with session_local() as db:
+                biz = await db.get(Business, ids["biz_id"])
+                result = await handle_message(
+                    db, biz, ids["admin_id"],
+                    "Please delete this staff member Ravi",
+                    llm=False)
+                assert result["kind"] == "draft", result
+                assert "Delete" in str(
+                    result["draft"]["changes"])
+                confirmed = await confirm_draft(
+                    db, biz, ids["admin_id"],
+                    result["draft"]["id"])
+                row = (await db.execute(select(Staff).where(
+                    Staff.business_id == biz.id,
+                    Staff.name == "Ravi"))).scalar_one_or_none()
+                assert row is None
+                await undo_change(
+                    db, biz, ids["admin_id"],
+                    confirmed["change_id"])
+                row = (await db.execute(select(Staff).where(
+                    Staff.business_id == biz.id,
+                    Staff.name == "Ravi"))).scalar_one_or_none()
+                assert row is not None and row.active
+                assert row.working_hours.get("mon") == [
+                    "10:00", "19:00"]
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _cleanup(ids)
+
+
+@db_only
+def test_staff_delete_with_history_deactivate_proposal():
+    """Booking history hai to draft me wajah saaf dikhe aur
+    confirm par deactivate ho, asal delete nahi."""
+    from datetime import datetime, timedelta, timezone
+
+    from sqlalchemy import select
+
+    from app.db.models import (
+        Appointment, Business, Customer, Service, Staff)
+    from app.services.help_bot import confirm_draft, handle_message
+
+    ids = _seed()
+    try:
+        async def _main():
+            engine, session_local = _db()
+            async with session_local() as db:
+                biz = await db.get(Business, ids["biz_id"])
+                ravi = (await db.execute(select(Staff).where(
+                    Staff.business_id == biz.id,
+                    Staff.name == "Ravi"))).scalar_one()
+                haircut = (await db.execute(select(Service).where(
+                    Service.business_id == biz.id,
+                    Service.name == "Haircut"))).scalar_one()
+                cust = Customer(
+                    business_id=biz.id, wa_id=f"91{ids['tag']}x",
+                    name="Test Customer")
+                db.add(cust)
+                await db.flush()
+                start = datetime.now(timezone.utc) - timedelta(
+                    days=1)
+                db.add(Appointment(
+                    business_id=biz.id, customer_id=cust.id,
+                    service_id=haircut.id, staff_id=ravi.id,
+                    starts_at=start,
+                    ends_at=start + timedelta(minutes=30),
+                    status="completed",
+                    idempotency_key=f"hb-del-{ids['tag']}"))
+                await db.commit()
+
+                result = await handle_message(
+                    db, biz, ids["admin_id"],
+                    "Please delete this staff member Ravi",
+                    llm=False)
+                assert result["kind"] == "draft", result
+                changes = str(result["draft"]["changes"])
+                assert "deactivate" in changes.lower()
+                assert "booking" in changes.lower()
+                await confirm_draft(
+                    db, biz, ids["admin_id"],
+                    result["draft"]["id"])
+                await db.refresh(ravi)
+                assert ravi.active is False
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _cleanup(ids)

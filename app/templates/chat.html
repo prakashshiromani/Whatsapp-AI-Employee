@@ -133,7 +133,7 @@
     try {
       const res = await fetch('/chat/stream', {
         method: 'POST',
-        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer {{ token }}'},
+        headers: {'Content-Type': 'application/json', 'Authorization': 'Bearer ' + {{ token|tojson }}},
         body: JSON.stringify({message: msg, conversation_id: convId})
       });
       typing.remove();

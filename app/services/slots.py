@@ -1,8 +1,11 @@
 """Slot logic & Hinglish relative date/time parser — pure functions, testable without DB.
 
 Scenario pack G5+G14 (2026-12-20): poora Hinglish time/date parser.
-- Fractions: saade (+30), sava (+15), paune (-15, agle ghante se pehle),
-  dedh = 1:30, dhai = 2:30.
+- Fractions: saade/saadhe (+30), sava/sawa (+15), paune/poune
+  (-15, agle ghante se pehle), dedh = 1:30, dhai = 2:30.
+  "baje" ke typo (bje/bajey) bhi time hain; galat samay
+  ("25 baje") chupchaap ignore nahi hota — invalid_time signal
+  ke saath clarification banta hai.
 - Day-parts: subah/dopahar/shaam/raat AM/PM ki jagah lete hain;
   "12 baje" bina marker ke dopahar (noon) hai, "raat 12 baje" = 00:00.
 - Dates: kal/parso/aaj (IST anchor — 23:52 par "kal" agla calendar
@@ -47,6 +50,14 @@ _HOUR_WORDS = {
     "das": 10, "gyarah": 11, "barah": 12,
 }
 _DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+# "baje" ke aam typo — sirf ghante ke turant baad lagein tabhi
+# time hain; akela number ya price ("300 rupees") time nahi banta.
+_BAJE = r"(?:baje|baaje|bajey|baajey|bajee|bjee|bje|bjae|bjey)"
+_HALF_WORDS = ("saade", "sade", "saadhe", "sadhe")
+_QUARTER_WORDS = ("sava", "sawa")
+_PAUNE_WORDS = ("paune", "pauna", "poune", "paunee")
+_FRACTION_WORDS = _HALF_WORDS + _QUARTER_WORDS + _PAUNE_WORDS
+_FRACTION_ALT = "|".join(sorted(_FRACTION_WORDS, key=len, reverse=True))
 
 
 _DEVANAGARI_WORDS = {
@@ -78,6 +89,11 @@ class ParsedDateTime:
     # True jab manga gaya samay IST now se peeche hai (past-time offer
     # ke liye; booking kabhi past me nahi banti).
     is_past: bool = False
+    # Galat samay bola gaya ("25 baje") to offending phrase, warna
+    # None. Iske saath ambiguous=True aur clarification_prompt set
+    # hota hai — nodes saaf error de, chupchaap ignore ya badal
+    # kar booking kabhi na kare.
+    invalid_time: str | None = None
 
 
 def _daypart_of(low: str) -> str | None:
@@ -123,18 +139,58 @@ def _apply_daypart(hour12: int, minute: int, daypart: str | None) -> time | None
     return None
 
 
+def invalid_time_phrase(text: str) -> str | None:
+    """Galat samay wala phrase ("25 baje", "4:75") pakdo, warna None.
+
+    Sirf pakke time-sanket par: ghanta + baje/typo (bje/bajey),
+    fraction + ghanta, colon time, ya "2500 hrs". Akela number,
+    price ("300 rupees") aur tareekh ("25 tareekh", "25/12")
+    galat time nahi hai. "25 baje nahi, 4 baje" me sudhara hua
+    samay hi maana jata hai — "nahi" ke baad wala hissa hi
+    jaancha jata hai, taaki "4 baje nahi, 25 baje" phanse aur
+    sudhra hua "4 baje" na phanse.
+    """
+    low = " ".join(normalize_digits(text or "").lower().split())
+    parts = re.split(r"\bnahi+n?\b", low)
+    if len(parts) > 1:
+        low = parts[-1]
+    # Fraction + galat ghanta: "saadhe 13 baje", "paune 25".
+    m = re.search(rf"\b(?:{_FRACTION_ALT})\s+(\d{{1,2}})\b", low)
+    if m and not 1 <= int(m.group(1)) <= 12:
+        return m.group(0)
+    # Ghanta + baje/typo: baje wala ghanta 1..12 hi hota hai,
+    # "13 baje"/"25 baje"/"0 bje" saaf galat hai.
+    for m in re.finditer(rf"\b(\d{{1,2}})\s*{_BAJE}\b", low):
+        if not 1 <= int(m.group(1)) <= 12:
+            return m.group(0)
+    # Colon time: "25:00", "4:75".
+    for m in re.finditer(r"\b(\d{1,2}):(\d{2})\b", low):
+        if int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            return m.group(0)
+    # Military: "2500 hrs".
+    m = re.search(r"\b(\d{2})(\d{2})\s*(?:hrs|hours|hr)\b", low)
+    if m and (int(m.group(1)) > 23 or int(m.group(2)) > 59):
+        return m.group(0)
+    return None
+
+
 def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
     """Sirf samay parse karo: (time, daypart). Date yahan nahi banti.
 
-    Fractions: saade gyarah = 11:30, sava gyarah = 11:15,
-    paune chaar = 3:45, dedh = 1:30, dhai = 2:30. Dot-time
+    Fractions: saadhe/saade gyarah = 11:30, sava/sawa gyarah =
+    11:15, paune/poune chaar = 3:45, dedh = 1:30, dhai = 2:30.
+    "4 bje"/"4 bajey" jaise baje-typo bhi time hain. Dot-time
     "11.30" aur "11:" bhi chalte hain. Bare number ("600 discount")
     time nahi banta — colon/baje/am/pm/day-part/fraction chahiye.
+    Galat samay ("25 baje") par time None aata hai; wajah
+    invalid_time_phrase / ParsedDateTime.invalid_time se milti hai.
     """
     low = " ".join(normalize_digits(text or "").lower().split())
     if not low:
         return None, None
     daypart = _daypart_of(low)
+    if invalid_time_phrase(low) is not None:
+        return None, daypart
 
     # dedh / dhai (ghanta sawal "dedh ghanta lagega" time nahi hai).
     if re.search(r"\bdedh\b", low) and "ghanta" not in low and "ghante" not in low:
@@ -142,9 +198,9 @@ def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
     if re.search(r"\bdhai\b", low) and "ghanta" not in low and "ghante" not in low:
         return _apply_daypart(2, 30, daypart), daypart
 
-    # saade / sava / paune + hour (word ya digit).
+    # saadhe / sava / paune (+ spelling variants) + hour (word ya digit).
     frac = re.search(
-        r"\b(saade|sade|sava|paune|pauna)\s+"
+        rf"\b({_FRACTION_ALT})\s+"
         r"(ek|do|teen|chaar|char|paanch|panch|chhe|chhah|saat|aath|nau|das|gyarah|barah|\d{1,2})\b",
         low,
     )
@@ -153,17 +209,17 @@ def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
         raw_h = frac.group(2)
         hour12 = _HOUR_WORDS.get(raw_h, int(raw_h) if raw_h.isdigit() else None)
         if hour12 is not None and 1 <= hour12 <= 12:
-            if kind in ("saade", "sade"):
+            if kind in _HALF_WORDS:
                 return _apply_daypart(hour12, 30, daypart), daypart
-            if kind == "sava":
+            if kind in _QUARTER_WORDS:
                 return _apply_daypart(hour12, 15, daypart), daypart
             # paune: agle ghante se 15 minute pehle (paune chaar = 3:45).
             prev_h = 12 if hour12 == 1 else hour12 - 1
             return _apply_daypart(prev_h, 45, daypart), daypart
 
-    # Hour word + baje ("gyarah baje", "chaar baje shaam").
+    # Hour word + baje/typo ("gyarah baje", "chaar bje shaam").
     m = re.search(
-        r"\b(ek|do|teen|chaar|char|paanch|panch|chhe|chhah|saat|aath|nau|das|gyarah|barah)\s*baje\b",
+        rf"\b(ek|do|teen|chaar|char|paanch|panch|chhe|chhah|saat|aath|nau|das|gyarah|barah)\s*{_BAJE}\b",
         low,
     )
     if m:
@@ -186,9 +242,11 @@ def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
         if hour == 0:
             return time(0, minute), daypart
         return _apply_daypart(hour, minute, daypart), daypart
-    # Numeric "11 baje" / "4 pm": date ke number ("21/12", "21 december")
-    # time nahi hain — unhe chhod kar aage badho.
-    for m in re.finditer(r"\b(\d{1,2})\s*(am|pm|baje)?\b", low):
+    # Numeric "11 baje" / "4 bje" / "4 pm": date ke number
+    # ("21/12", "21 december") time nahi hain — unhe chhod kar
+    # aage badho. Baje-typo ghante ke turant baad hi time banata
+    # hai, isliye price wala number ("300 rupees") nahi phansta.
+    for m in re.finditer(rf"\b(\d{{1,2}})\s*(am|pm|{_BAJE})?\b", low):
         before = low[: m.start()]
         after = low[m.end():]
         if before.rstrip().endswith("/") or after.lstrip().startswith("/"):
@@ -197,6 +255,11 @@ def parse_time_phrase(text: str) -> tuple[time | None, str | None]:
             continue
         hour = int(m.group(1))
         suffix = m.group(2)
+        if suffix is None and re.match(
+            r"\s*(?:rupees?|rupaye|rupay|rs|price|discount)\b", after
+        ):
+            # "shaam 4 rupees" price hai, samay nahi.
+            continue
         if suffix is None and daypart is None and low != m.group(0).strip():
             continue
         if suffix in ("am", "pm"):
@@ -320,6 +383,13 @@ def parse_hinglish_datetime(text: str, now: datetime) -> ParsedDateTime:
 
     target_time, daypart = parse_time_phrase(low)
 
+    # Galat samay ("kal 25 baje"): date bachi rehti hai, par time
+    # chupchaap ignore/badla nahi jata — invalid_time signal ke
+    # saath saaf clarification banta hai.
+    invalid = invalid_time_phrase(low)
+    if invalid is not None:
+        target_time = None
+
     starts_at = (
         datetime.combine(target_date, target_time, tzinfo=IST)
         if target_date and target_time
@@ -330,9 +400,16 @@ def parse_hinglish_datetime(text: str, now: datetime) -> ParsedDateTime:
         target_date=target_date,
         target_time=target_time,
         starts_at=starts_at,
-        ambiguous=False,
+        ambiguous=invalid is not None,
+        clarification_prompt=(
+            f'"{invalid}" sahi samay nahi hai. Sahi time batao, '
+            "jaise shaam 4 baje ya saadhe 4 baje."
+            if invalid is not None
+            else None
+        ),
         daypart=daypart,
         is_past=is_past,
+        invalid_time=invalid,
     )
 
 

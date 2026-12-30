@@ -143,11 +143,30 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (alive) setState({ status: 'signedOut' });
           return;
         }
-        const me = await api.me();
-        if (alive) {
-          applyBackendLang(me.ui_language ?? me.user?.ui_language ?? me.business?.ui_language);
-          setState({ status: 'signedIn', user: me.user, business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
+        // /me ek baar fail ho jaye (server jag raha ho, net jhatka)
+        // to user/business khali reh jata tha aur dobara try kabhi
+        // nahi hota tha — topbar par fallback naam/logo aur Settings
+        // me galat staff-login message dikhta tha (30 Dec screenshot).
+        // Isliye kuch baar ruk-ruk kar dobara try karo.
+        let lastError: unknown = null;
+        for (let attempt = 0; attempt < 4; attempt++) {
+          try {
+            const me = await api.me();
+            if (alive) {
+              applyBackendLang(me.ui_language ?? me.user?.ui_language ?? me.business?.ui_language);
+              setState({ status: 'signedIn', user: me.user, business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
+            }
+            return;
+          } catch (e) {
+            lastError = e;
+            if (e instanceof ApiError && e.code === 'token_invalid') break;
+            if (attempt < 3) {
+              await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+              if (!alive) return;
+            }
+          }
         }
+        throw lastError;
       } catch (e) {
         if (!alive) return;
         if (e instanceof ApiError && e.code === 'token_invalid') {
@@ -242,6 +261,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // Net ki dikkat par purana naam/logo hi dikhta rahega.
     }
   }, []);
+
+  // User/business khali reh gaya ho to har 15 second me /me se
+  // taza karo, taaki topbar naam/logo aur owner role khud theek
+  // ho jayein, app band karke kholna na pade.
+  useEffect(() => {
+    if (state.status !== 'signedIn' || (state.user && state.business)) return;
+    const id = setInterval(() => { void refreshBusiness(); }, 15000);
+    return () => clearInterval(id);
+  }, [state, refreshBusiness]);
 
   const signOut = useCallback(async () => {
     // Step 5: logout se pehle push token backend se saaf, taaki

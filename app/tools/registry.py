@@ -183,11 +183,23 @@ async def execute_tool(
                 staff_id=args.staff_id,
                 staff_name=args.staff_name,
             )
-            if detail["status"] == "no_staff":
-                raise NotFoundError("No active staff available")
+            # Audit2: saare staff band hon to error/handoff nahi,
+            # saaf wajah human_summary me jayegi (neeche).
 
-            svc_obj = await ctx.db.get(Service, args.service_id)
-            svc_name = svc_obj.name if svc_obj else f"Service {args.service_id}"
+            # Audit2 HIGH: label lookup bhi business+live+active —
+            # dusre business/draft/superseded service ka naam ya
+            # price human_summary me kabhi leak nahi hoga.
+            svc_obj = (
+                await ctx.db.execute(
+                    select(Service).where(
+                        Service.id == int(args.service_id),
+                        Service.business_id == ctx.business_id,
+                        Service.status == "live",
+                        Service.active.is_(True),
+                    )
+                )
+            ).scalar_one_or_none()
+            svc_name = svc_obj.name if svc_obj else "Service"
             svc_price = (
                 str(int(svc_obj.offer_price_inr or svc_obj.price_inr))
                 if svc_obj and (svc_obj.offer_price_inr or svc_obj.price_inr) == int(svc_obj.offer_price_inr or svc_obj.price_inr)
@@ -291,12 +303,23 @@ async def execute_tool(
                 await _find_next_open(
                     last_bookable - timedelta(days=6), last_bookable
                 )
-            elif not slots and status != "staff_not_found":
+            elif not slots and status not in ("staff_not_found", "no_staff"):
                 await _find_next_open(
                     args.target_date + timedelta(days=1), last_bookable
                 )
 
-            staff_obj = await ctx.db.get(Staff, staff_id) if staff_id else None
+            staff_obj = (
+                (
+                    await ctx.db.execute(
+                        select(Staff).where(
+                            Staff.id == int(staff_id),
+                            Staff.business_id == ctx.business_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if staff_id
+                else None
+            )
             parsed_window = (
                 parse_day_window(staff_obj.working_hours, args.target_date, "Asia/Kolkata")
                 if staff_obj
@@ -334,6 +357,12 @@ async def execute_tool(
                     f"({args.target_date.isoformat()}) is beyond the booking horizon. "
                     f"Latest bookable date: {format_human_date(last_bookable, ctx.now)} ({last_bookable.isoformat()}).{next_info}"
                 )
+            elif status == "no_staff":
+                human_summary = (
+                    f"Abhi koi staff uplabdh nahi hai, isliye "
+                    f"{svc_name} ki booking nahi ho sakti. Customer ko "
+                    "ye wajah saaf batao aur team se sampark ka bolo; "
+                    "slot invent mat karo.")
             elif status == "staff_not_found":
                 names = ", ".join(s["staff_name"] for s in detail["available_staff"])
                 human_summary = (

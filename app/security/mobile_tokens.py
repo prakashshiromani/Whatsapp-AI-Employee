@@ -81,6 +81,7 @@ def create_access_token(
     session_id: int,
     jwt_secret: str,
     *,
+    token_version: int = 0,
     ttl_seconds: int = ACCESS_TTL_SECONDS,
     now: datetime | None = None,
 ) -> str:
@@ -90,6 +91,7 @@ def create_access_token(
         "sub": str(admin_id),
         "typ": MOBILE_TOKEN_TYPE,
         "sid": int(session_id),
+        "tv": int(token_version or 0),
         "iat": int(issued.timestamp()),
         "exp": int((issued + timedelta(seconds=ttl_seconds)).timestamp()),
         "jti": secrets.token_hex(8),

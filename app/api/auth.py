@@ -154,6 +154,58 @@ async def _record_login_failure(db: AsyncSession, ip: str) -> None:
     )
 
 
+async def _reserve_login_attempt(
+    db: AsyncSession, ip: str
+) -> tuple[int, int]:
+    """Password verify se PEHLE atomic ginti badhao (Audit-2).
+
+    Pehle count padha jata tha, galat password ke baad badhta tha —
+    30 parallel request me 13 password check ho gaye jabki limit 5
+    hai. Ab ek hi INSERT..ON CONFLICT..RETURNING statement pehle
+    slot reserve karta hai aur commit ho jata hai; count limit se
+    upar gaya to caller password check kiye bina 429 dega. Sahi
+    login par _reset_login_failures counter saaf kar deta hai,
+    isliye sahi owner kabhi lock nahi hota. Wapas: (count,
+    bacha lockout minute)."""
+    now = datetime.now(timezone.utc)
+    row = (
+        await db.execute(
+            text(
+                """
+                INSERT INTO rate_limit_counters
+                    (key, window_start, count, updated_at)
+                VALUES (:key, :now, 1, :now)
+                ON CONFLICT (key) DO UPDATE SET
+                    count = CASE
+                        WHEN rate_limit_counters.window_start < :cutoff
+                        THEN 1
+                        ELSE rate_limit_counters.count + 1
+                    END,
+                    window_start = CASE
+                        WHEN rate_limit_counters.window_start < :cutoff
+                        THEN :now
+                        ELSE rate_limit_counters.window_start
+                    END,
+                    updated_at = :now
+                RETURNING count, window_start
+                """
+            ),
+            {"key": _login_key(ip), "now": now,
+             "cutoff": now - LOGIN_WINDOW},
+        )
+    ).first()
+    await db.commit()
+    count = int(row[0]) if row else 1
+    window_start = row[1] if row else now
+    remaining = 0
+    if window_start is not None:
+        unlock_at = window_start + LOGIN_WINDOW
+        if unlock_at > now:
+            remaining = max(
+                1, math.ceil((unlock_at - now).total_seconds() / 60))
+    return count, remaining
+
+
 async def _reset_login_failures(db: AsyncSession, ip: str) -> None:
     """Sahi login par counter saaf. Commit caller karta hai."""
     await db.execute(
@@ -176,8 +228,8 @@ async def login(
     db: AsyncSession = Depends(get_db),
 ) -> TokenResponse:
     client_ip = _client_ip(request)
-    allowed = await _check_login_rate_limit(db, client_ip)
-    if not allowed:
+    attempts, _remaining = await _reserve_login_attempt(db, client_ip)
+    if attempts > LOGIN_LIMIT:
         db.add(
             SecurityEvent(
                 event_type="rate_limit",
@@ -215,7 +267,7 @@ async def login(
     else:
         valid = _password_hash.verify(payload.password, admin.password_hash)
     if not valid:
-        await _record_login_failure(db, client_ip)
+        # Ginti reserve me pehle hi badh chuki hai (Audit-2).
         db.add(
             SecurityEvent(
                 business_id=admin.business_id if admin else None,
@@ -233,7 +285,9 @@ async def login(
 
     settings = get_settings()
     ttl_minutes = 60
-    token = create_token(str(admin.id), settings.jwt_secret, ttl_minutes=ttl_minutes)
+    token = create_token(
+        str(admin.id), settings.jwt_secret, ttl_minutes=ttl_minutes,
+        token_version=int(getattr(admin, "token_version", 0) or 0))
     await _reset_login_failures(db, client_ip)
     admin.last_login_at = datetime.now(timezone.utc)
     await db.commit()

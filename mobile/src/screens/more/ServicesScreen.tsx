@@ -15,7 +15,7 @@ import {
   View,
 } from 'react-native';
 
-import { apiRequest } from '../../api/client';
+import { ApiError, apiRequest } from '../../api/client';
 import { useSession } from '../../auth/session';
 import { useActionError } from '../../components/ActionUi';
 import { ConfirmPopup } from '../../components/ConfirmPopup';
@@ -105,6 +105,18 @@ function serviceIcon(name: string): keyof typeof Ionicons.glyphMap {
 function sicOf(item: ServiceItem, index: number): { bg: string; fg: string } {
   const key = item.sic_class ?? SIC_CYCLE[index % SIC_CYCLE.length];
   return SIC[key] ?? SIC.sky;
+}
+
+// Backend 409 ke do roop: sane_warning (price/duration ajeeb —
+// confirm karke confirm_sane:true ke saath dobara bhejo, tabhi
+// save) aur duplicate_service (saaf error, confirm ka raasta
+// nahi). Dono ka message server se aata hai, wahi dikhao.
+function serviceConflictOf(e: unknown, code: string): string | null {
+  return e instanceof ApiError &&
+    e.status === 409 &&
+    (e.code as string) === code
+    ? e.message
+    : null;
 }
 
 function staffNames(s: ServiceItem): string[] {
@@ -421,10 +433,14 @@ function ServiceEditor({ item, bizType, onClose }: { item: ServiceItem; bizType:
   );
   const [saveState, setSaveState] = useState<FxButtonState>('idle');
   const [confirmKind, setConfirmKind] = useState<'free' | 'big' | null>(null);
+  // Server ki sane chetaavni (409) — popup me dikhegi; confirm
+  // par confirm_sane:true ke saath dobara, cancel par kuch save
+  // nahi (form jaisa hai waisa rehta hai).
+  const [saneWarning, setSaneWarning] = useState<string | null>(null);
   const lock = useRef(false);
   const busy = saveState !== 'idle';
 
-  async function save() {
+  async function save(confirmSane = false) {
     if (!form.valid || lock.current) return;
     lock.current = true;
     setSaveState('busy');
@@ -437,6 +453,7 @@ function ServiceEditor({ item, bizType, onClose }: { item: ServiceItem; bizType:
           ...(form.isKirana
             ? { unit_label: form.unit.trim() || null }
             : { duration_min: Math.round(form.durationNum) }),
+          ...(confirmSane ? { confirm_sane: true } : {}),
         },
       });
       setSaveState('success');
@@ -446,7 +463,19 @@ function ServiceEditor({ item, bizType, onClose }: { item: ServiceItem; bizType:
       setTimeout(onClose, 900);
     } catch (e) {
       setSaveState('idle');
-      showToast(actionError(e), 'error');
+      const warning = confirmSane
+        ? null
+        : serviceConflictOf(e, 'sane_warning');
+      if (warning) {
+        setSaneWarning(warning);
+      } else {
+        // Duplicate 409 ka saaf server message waisa hi;
+        // baaki galtiyon par aam mapped error.
+        showToast(
+          serviceConflictOf(e, 'duplicate_service') ?? actionError(e),
+          'error',
+        );
+      }
     } finally {
       lock.current = false;
     }
@@ -552,6 +581,19 @@ function ServiceEditor({ item, bizType, onClose }: { item: ServiceItem; bizType:
         }}
         onCancel={() => setConfirmKind(null)}
       />
+      <ConfirmPopup
+        visible={saneWarning !== null}
+        icon="alert-circle-outline"
+        title={t('hf.sure')}
+        message={saneWarning ?? ''}
+        confirmLabel={t('common.confirm_yes')}
+        cancelLabel={t('common.confirm_no')}
+        onConfirm={() => {
+          setSaneWarning(null);
+          void save(true);
+        }}
+        onCancel={() => setSaneWarning(null)}
+      />
     </View>
   );
 }
@@ -564,9 +606,13 @@ function AddService({ bizType }: { bizType: string }) {
   const [open, setOpen] = useState(false);
   const form = useServiceForm({ name: '', price: '', duration: '', unit: '' }, bizType);
   const [addState, setAddState] = useState<FxButtonState>('idle');
+  // Server ki sane chetaavni (409) — editor wala hi niyam:
+  // confirm par confirm_sane:true dobara, cancel par kuch save
+  // nahi, form khula rehta hai.
+  const [saneWarning, setSaneWarning] = useState<string | null>(null);
   const lock = useRef(false);
 
-  async function add() {
+  async function add(confirmSane = false) {
     if (!form.valid || lock.current) return;
     lock.current = true;
     setAddState('busy');
@@ -579,6 +625,7 @@ function AddService({ bizType }: { bizType: string }) {
           ...(form.isKirana
             ? { unit_label: form.unit.trim() || null }
             : { duration_min: Math.round(form.durationNum) }),
+          ...(confirmSane ? { confirm_sane: true } : {}),
         },
       });
       setAddState('success');
@@ -595,7 +642,19 @@ function AddService({ bizType }: { bizType: string }) {
       }, 900);
     } catch (e) {
       setAddState('idle');
-      showToast(actionError(e), 'error');
+      const warning = confirmSane
+        ? null
+        : serviceConflictOf(e, 'sane_warning');
+      if (warning) {
+        setSaneWarning(warning);
+      } else {
+        // Duplicate 409 ka saaf server message waisa hi;
+        // baaki galtiyon par aam mapped error.
+        showToast(
+          serviceConflictOf(e, 'duplicate_service') ?? actionError(e),
+          'error',
+        );
+      }
     } finally {
       lock.current = false;
     }
@@ -659,6 +718,19 @@ function AddService({ bizType }: { bizType: string }) {
           <Text style={styles.ghostText}>{t('common.close')}</Text>
         </Pressable>
       </View>
+      <ConfirmPopup
+        visible={saneWarning !== null}
+        icon="alert-circle-outline"
+        title={t('hf.sure')}
+        message={saneWarning ?? ''}
+        confirmLabel={t('common.confirm_yes')}
+        cancelLabel={t('common.confirm_no')}
+        onConfirm={() => {
+          setSaneWarning(null);
+          void add(true);
+        }}
+        onCancel={() => setSaneWarning(null)}
+      />
     </View>
   );
 }

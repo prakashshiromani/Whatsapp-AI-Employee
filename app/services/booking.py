@@ -378,8 +378,9 @@ async def check_slots(
         raise NotFoundError("Staff or service does not belong to business")
     if not service.duration_min:
         raise BookingError("Service does not have a duration")
-    # C-14: inactive service/staff bookable nahi — slots bhi nahi.
-    if not service.active or not staff.active:
+    # C-14 + audit2: draft/superseded/inactive service bookable
+    # nahi — slots bhi nahi, naam/price kahin leak nahi hoga.
+    if service.status != "live" or not service.active or not staff.active:
         return []
     # P7: staff ye service karta hi nahi to uske slots bhi nahi
     # (mapping na ho to purana behavior — saare staff eligible).
@@ -454,8 +455,12 @@ async def check_slots_detailed(
     business, service = (_bs[0], _bs[1]) if _bs else (None, None)
     if not business or not service:
         raise NotFoundError("Business or service not found")
-    if service.business_id != business_id:
-        raise NotFoundError("Service does not belong to business")
+    # Audit2 HIGH: dusre business ki ya draft/superseded service
+    # is business ke liye hai hi nahi — naam/price/duration leak
+    # band, slots bhi kabhi nahi. (Live par inactive service ka
+    # purana no_slots jawab neeche waisa hi hai.)
+    if service.business_id != business_id or service.status != "live":
+        raise NotFoundError("Service not found for business")
     if not service.duration_min:
         raise BookingError("Service does not have a duration")
 
@@ -513,9 +518,9 @@ async def check_slots_detailed(
         result["status"] = "no_staff"
         return result
     if not eligible_rows:
-        # Mapping hai par koi mapped staff active nahi — is service
-        # ke liye abhi koi staff uplabdh nahi (sach wala no_slots).
-        result["status"] = "no_slots"
+        # Mapping hai par saare mapped staff inactive hain — wajah
+        # slot bhara hona nahi, staff na hona hai: no_staff saaf.
+        result["status"] = "no_staff"
         return result
 
     requested: Staff | None = None
@@ -527,13 +532,23 @@ async def check_slots_detailed(
         wanted = staff_name.strip().lower()
         requested = next((s for s in staff_rows if s.name.lower() == wanted), None)
         if requested is None:
-            # "Priya ji" / "Priya madam" style inputs still resolve to Priya.
+            # "Sana ji" / "Priya madam" style inputs still resolve —
+            # par shabd (token) match se, substring se nahi.
+            # Audit-2: substring match me chhota naam ("A", "Pri")
+            # kisi bhi bade naam ke andar mil jata tha, isliye
+            # unknown staff par staff_not_found ki jagah ok aa
+            # sakta tha (order-dependent failure ki jad).
+            wanted_tokens = set(wanted.split())
             requested = next(
-                (s for s in staff_rows if s.name.lower() in wanted), None
+                (s for s in staff_rows
+                 if set(s.name.lower().split()) <= wanted_tokens),
+                None,
             )
         if requested is None:
             requested = next(
-                (s for s in staff_rows if wanted in s.name.lower()), None
+                (s for s in staff_rows
+                 if wanted_tokens <= set(s.name.lower().split())),
+                None,
             )
         if requested is None:
             result["status"] = "staff_not_found"
@@ -649,6 +664,33 @@ async def check_slots_detailed(
     else:
         result["status"] = "ok"
     return result
+
+
+async def _lock_staff_for_booking(
+    session: AsyncSession, staff_ids: list[int]
+) -> None:
+    """Buffer race band: staff-wise advisory xact lock.
+
+    DB exclusion constraint sirf asal overlap rokta hai; buffer
+    (do booking ke beech ka gap) app-level check hai — do
+    concurrent booking buffer ke andar dono check pass karke
+    insert ho sakti thi. Ek staff ki booking/reschedule
+    transaction lock lekar overlap check + insert karegi, dusri
+    commit tak rukegi aur phir taaza rows par check karegi.
+    Lock transaction ke saath khud chhootta hai. Multi me ids
+    sorted order me — deadlock ka raasta band.
+    """
+    try:
+        dialect = session.get_bind().dialect.name
+    except Exception:
+        return
+    if dialect != "postgresql":
+        return
+    for staff_id in sorted({int(s) for s in staff_ids}):
+        await session.execute(
+            text("SELECT pg_advisory_xact_lock(:k1, :k2)"),
+            {"k1": 20261230, "k2": staff_id},
+        )
 
 
 async def _check_staff_overlap(
@@ -858,8 +900,9 @@ async def book_appointment(
         raise NotFoundError("Service or staff not found for business")
     if not service.duration_min:
         raise BookingError("Service has no duration_min")
-    # C-14: inactive service/staff par booking nahi banti.
-    if not service.active:
+    # C-14 + audit2 HIGH: draft/superseded/inactive service par
+    # booking kabhi nahi banti (business upar pakka ho chuka hai).
+    if service.status != "live" or not service.active:
         raise BookingError("Service is not active")
     if not staff.active:
         raise BookingError("Staff member is not active")
@@ -875,6 +918,8 @@ async def book_appointment(
             "book with a staff member who does this service"
         )
 
+    # Buffer race: overlap check + insert ek staff lock ke andar.
+    await _lock_staff_for_booking(session, [int(staff_id)])
     await _validate_slot_time(
         session,
         starts_at=starts_at,
@@ -1023,7 +1068,10 @@ async def book_multi_appointment(
             raise NotFoundError("Service or staff not found for business")
         if not service.duration_min:
             raise BookingError("Service has no duration_min")
-        if not service.active:
+        # Audit2 HIGH: har segment live+active isi business ka ho
+        # (business upar pakka hai) — draft/superseded segment
+        # poori multi booking rokega, kuch book nahi hoga.
+        if service.status != "live" or not service.active:
             raise BookingError("Service is not active")
         if not staff.active:
             raise BookingError("Staff member is not active")
@@ -1077,6 +1125,11 @@ async def book_multi_appointment(
             return [by_key[k] for k in keys]
         base_key = f"{base_key}-r{rows[0].id}"
 
+    # Buffer race: saare segment staff ke lock (sorted order me)
+    # overlap validation + insert se pehle.
+    await _lock_staff_for_booking(
+        session, [int(seg["staff"].id) for seg in segments]
+    )
     # Saari validations pehle — ek bhi fail ho to kuch book nahi hota.
     for seg in segments:
         await _validate_slot_time(
@@ -1235,6 +1288,8 @@ async def reschedule_appointment_detailed(
         return appt, meta
     duration = appt.ends_at - appt.starts_at
     if staff is not None and business is not None:
+        # Buffer race: nayi booking ke saath ek hi staff lock.
+        await _lock_staff_for_booking(session, [int(appt.staff_id)])
         # Staff takraav (buffer samet) _validate_slot_time ke andar
         # check hota hai, is appointment ko chhod kar.
         await _validate_slot_time(

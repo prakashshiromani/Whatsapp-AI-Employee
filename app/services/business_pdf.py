@@ -53,6 +53,8 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Business, Document, SecurityEvent, Service, Staff, StaffService
+from app.services.audit2_core import (
+    MAX_SANE_DURATION_MIN, MAX_SANE_PRICE_INR)
 
 DAY_KEYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_LABELS = {
@@ -345,6 +347,37 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
                        f"'{name}' ka samay (duration) samajh nahi aaya.",
                        f"'{name}' duration was not understood.",
                        f"'{name}' का समय समझ नहीं आया।"))
+        # Sane limit chetaavni (audit-2, dashboard/Help Bot wala
+        # hi sach): bahut bada price/duration aksar extra zero
+        # ya ghante-minute ki galti hoti hai. Rok nahi hai —
+        # draft warning dikhegi, confirm owner ka faisla hai.
+        sane_bits: list[tuple[str, str, str]] = []
+        if price > MAX_SANE_PRICE_INR:
+            sane_bits.append((
+                f"price ₹{int(price):,} bahut zyada hai",
+                f"price ₹{int(price):,} is very high",
+                f"प्राइस ₹{int(price):,} बहुत ज़्यादा है"))
+        if duration is not None and duration > MAX_SANE_DURATION_MIN:
+            sane_bits.append((
+                f"duration {duration} minute "
+                f"({duration // 60} ghante) bahut lamba hai",
+                f"duration {duration} minutes "
+                f"({duration // 60} hours) is very long",
+                f"अवधि {duration} मिनट बहुत लंबी है"))
+        if sane_bits:
+            warnings.append(_pick(
+                lang,
+                f"Chetaavni: '{name}' ka "
+                + " aur ".join(b[0] for b in sane_bits)
+                + " — galti se to nahi likha? Confirm par yahi "
+                "customer ko dikhega.",
+                f"Warning: '{name}' "
+                + " and ".join(b[1] for b in sane_bits)
+                + " — is that a mistake? On confirm customers "
+                "will see exactly this.",
+                f"चेतावनी: '{name}' का "
+                + " और ".join(b[2] for b in sane_bits)
+                + " — गलती से तो नहीं लिखा?"))
         row: dict[str, Any] = {
             "name": name, "price": _price_json(price),
             "duration_min": duration,
@@ -494,6 +527,23 @@ def normalize_draft(raw: Any, *, biz_type: str = "salon",
         draft["closed_dates"].append(
             {"date": parsed.isoformat(), "label": label})
     draft["closed_dates"].sort(key=lambda row: row["date"])
+    if draft["closed_dates"]:
+        # Draft parat par DB nahi hai, isliye yahan saaf generic
+        # chetaavni; apply par asal booking list ke saath warning
+        # summary me judti hai (apply_business_draft).
+        warnings.append(_pick(
+            lang,
+            "Chetaavni: band din (closed dates) par pehle se "
+            "booking ho to wo apne aap cancel/reschedule nahi "
+            "hogi — confirm se pehle un dates ki bookings "
+            "check kar lo.",
+            "Warning: if a closed date already has bookings, "
+            "they will not be cancelled/rescheduled "
+            "automatically — check bookings on those dates "
+            "before confirming.",
+            "चेतावनी: बंद दिन पर पहले से बुकिंग हो तो वह अपने "
+            "आप cancel/reschedule नहीं होगी — confirm से पहले "
+            "उन dates की bookings check कर लें।"))
 
     # --- faqs
     for item in (raw.get("faqs") or [])[:_MAX_FAQS]:
@@ -840,9 +890,18 @@ async def apply_business_draft(
         for row in old_live:
             row.status = "superseded"
         await db.flush()
+        _seen_names: set[str] = set()
         for item in draft["services"]:
+            # Audit2-19: Massage/massage ek hi — duplicate skip.
+            _key = _norm_name(item["name"])
+            if _key in _seen_names:
+                continue
+            _seen_names.add(_key)
             row = Service(
-                business_id=biz.id, name=item["name"],
+                # Naam collapsed-whitespace me save ho — double
+                # space wala duplicate live list me na bane.
+                business_id=biz.id,
+                name=" ".join(str(item["name"]).split()),
                 duration_min=item["duration_min"],
                 unit_label=item.get("unit"),
                 price_inr=Decimal(str(item["price"])),
@@ -852,7 +911,7 @@ async def apply_business_draft(
             db.add(row)
             live_by_name[_norm_name(item["name"])] = row
         await db.flush()
-        summary["services"] = len(draft["services"])
+        summary["services"] = len(_seen_names)
     else:
         warnings.append(_pick(
             lang,
@@ -898,9 +957,11 @@ async def apply_business_draft(
         summary["staff"] += 1
         if member["services"]:
             wanted_ids: list[int] = []
+            unknown = []
             for svc_name in member["services"]:
                 target = live_by_name.get(_norm_name(svc_name))
                 if target is None:
+                    unknown.append(svc_name)
                     warnings.append(_pick(
                         lang,
                         f"'{member['name']}' ki service "
@@ -913,13 +974,29 @@ async def apply_business_draft(
                         f"'{svc_name}' प्राइस सूची में नहीं है।"))
                 else:
                     wanted_ids.append(int(target.id))
-            await db.execute(
-                delete(StaffService).where(
-                    StaffService.staff_id == row.id))
-            await db.flush()
-            for service_id in sorted(set(wanted_ids)):
-                db.add(StaffService(staff_id=row.id,
-                                    service_id=service_id))
+            if unknown:
+                # Unknown naam par purani mapping delete NAHI
+                # hogi (help_bot wala hi niyam): saare naam galat
+                # hon to mapping khaali = "saare kaam" ho jata
+                # tha. Purani mapping waisi hi rahegi.
+                warnings.append(_pick(
+                    lang,
+                    f"'{member['name']}' ki purani service "
+                    "mapping waisi hi rakhi hai — sahi naam se "
+                    "dobara bolo.",
+                    f"'{member['name']}' keeps the old service "
+                    "mapping — say it again with the correct "
+                    "name.",
+                    f"'{member['name']}' की पुरानी सर्विस मैपिंग "
+                    "वैसी ही रखी है।"))
+            else:
+                await db.execute(
+                    delete(StaffService).where(
+                        StaffService.staff_id == row.id))
+                await db.flush()
+                for service_id in sorted(set(wanted_ids)):
+                    db.add(StaffService(staff_id=row.id,
+                                        service_id=service_id))
 
     # Draft me na aaye purane staff: business hours badle hon to
     # unka window bhi sync (C-10), breaks bache rehte hain.
@@ -936,6 +1013,38 @@ async def apply_business_draft(
         booking = dict(settings.get("booking") or {})
         labels = dict(booking.get("closed_date_labels") or {})
         closed = set(booking.get("closed_dates") or [])
+        # Asal booking chetaavni (audit-2): naye band din par
+        # pehle se booking ho to owner ko naam ke saath dikhe —
+        # booking apne aap cancel/reschedule nahi hoti. Pehle se
+        # band din dobara warning nahi dega.
+        from app.services.audit2_guards import (
+            booking_list_text, bookings_on_date)
+
+        for item in draft["closed_dates"]:
+            if item["date"] in closed:
+                continue
+            try:
+                day_bookings = await bookings_on_date(
+                    db, biz.id, date.fromisoformat(item["date"]),
+                    biz.timezone)
+            except Exception:
+                day_bookings = []
+            if day_bookings:
+                warnings.append(_pick(
+                    lang,
+                    f"Chetaavni: {item['date']} ko "
+                    f"{len(day_bookings)} booking hai: "
+                    f"{booking_list_text(day_bookings)}. Din band "
+                    "ho gaya hai, booking waisi rahegi — unhe "
+                    "cancel/reschedule karna hoga.",
+                    f"Warning: {len(day_bookings)} bookings on "
+                    f"{item['date']}: "
+                    f"{booking_list_text(day_bookings)}. The day "
+                    "is now closed; bookings stay — cancel or "
+                    "reschedule them.",
+                    f"चेतावनी: {item['date']} को "
+                    f"{len(day_bookings)} बुकिंग है। दिन बंद हो "
+                    "गया है, बुकिंग वैसी रहेगी।"))
         for item in draft["closed_dates"]:
             closed.add(item["date"])
             if item["label"]:
@@ -1022,8 +1131,14 @@ async def index_faq_document(
     """
     if not doc_id:
         return None
-    doc = await db.get(Document, int(doc_id))
-    if doc is None or doc.business_id != biz.id or doc.kind != "faq":
+    # Plain id pehle hi pakad lo: neeche rollback/commit ke baad
+    # expired biz.id chhoona MissingGreenlet deta hai, aur except
+    # wale log me wahi hota tha — asal galti chhup jati thi.
+    biz_id_plain = int(biz.id)
+    doc_id_plain = int(doc_id)
+    doc = await db.get(Document, doc_id_plain)
+    if doc is None or doc.business_id != biz_id_plain \
+            or doc.kind != "faq":
         return None
     was_indexed = doc.status == "indexed" and bool(doc.chunk_count)
     try:
@@ -1037,7 +1152,8 @@ async def index_faq_document(
         if not (doc.status == "indexed" and doc.chunk_count):
             result = await index_document_text(
                 qdrant=qdrant, embedder=embedder,
-                business_id=biz.id, doc_id=doc.id,
+                business_id=biz_id_plain,
+                doc_id=doc_id_plain,
                 source=doc.filename,
                 version=doc.version, text=doc.content,
             )
@@ -1046,9 +1162,9 @@ async def index_faq_document(
         old_docs = (
             await db.execute(
                 select(Document).where(
-                    Document.business_id == biz.id,
+                    Document.business_id == biz_id_plain,
                     Document.kind == "faq",
-                    Document.id != doc.id,
+                    Document.id != doc_id_plain,
                     Document.status.in_(
                         ("indexed", "superseded", "deleted",
                          "failed", "pending_index")))
@@ -1058,7 +1174,7 @@ async def index_faq_document(
         for old in old_docs:
             if old.status == "indexed":
                 old.status = "superseded"
-                old.superseded_by = doc.id
+                old.superseded_by = doc_id_plain
             if old.status in ("superseded", "deleted", "failed"):
                 stale_ids.append(int(old.id))
         await db.commit()
@@ -1071,12 +1187,12 @@ async def index_faq_document(
             try:
                 await asyncio.to_thread(
                     delete_document_vectors, qdrant,
-                    col_name=col, business_id=biz.id,
+                    col_name=col, business_id=biz_id_plain,
                     doc_id=stale_id)
             except Exception:
                 log.exception(
                     "superseded faq vectors delete fail "
-                    "biz=%s doc=%s", biz.id, stale_id)
+                    "biz=%s doc=%s", biz_id_plain, stale_id)
         return None
     except Exception:
         await db.rollback()
@@ -1085,9 +1201,9 @@ async def index_faq_document(
             # karne aaya tha — safai fail ho to doc failed nahi.
             log.exception(
                 "faq vector cleanup fail biz=%s doc=%s",
-                biz.id, doc_id)
+                biz_id_plain, doc_id_plain)
             return None
-        doc = await db.get(Document, int(doc_id))
+        doc = await db.get(Document, doc_id_plain)
         if doc is not None:
             doc.status = "failed"
             doc.chunk_count = 0

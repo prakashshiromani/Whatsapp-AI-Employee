@@ -6,6 +6,7 @@ peeche hain; bina login /dashboard/login par redirect.
 """
 import asyncio
 import hashlib
+from html import escape as _html_escape
 import re
 import json
 import logging
@@ -51,6 +52,7 @@ from app.api.auth import (
     _client_ip,
     _login_failures,
     _record_login_failure,
+    _reserve_login_attempt,
     _reset_login_failures,
 )
 from app.config import get_settings
@@ -230,11 +232,18 @@ async def _get_dashboard_admin(
 ) -> tuple[AdminUser | None, Business | None]:
     if not token:
         return None, None
-    sub = verify_token(token, get_settings().jwt_secret)
-    if not sub or not sub.isdigit():
+    from app.security.jwt_auth import verify_token_payload
+
+    payload = verify_token_payload(token, get_settings().jwt_secret)
+    sub = payload.get("sub") if payload else None
+    if not sub or not str(sub).isdigit():
         return None, None
     admin = await db.get(AdminUser, int(sub))
     if admin is None:
+        return None, None
+    # Audit-2 part3: password badla to purana cookie marega.
+    if int(payload.get("tv") or 0) != int(
+            getattr(admin, "token_version", 0) or 0):
         return None, None
     biz = await db.get(Business, admin.business_id)
     return admin, biz
@@ -411,7 +420,9 @@ _OWNER_ONLY_MESSAGE = "Ye kaam sirf owner kar sakta hai"
 
 
 def _is_owner(admin: Any) -> bool:
-    return admin is not None and (admin.role or "owner") == "owner"
+    # Audit-2: sakht check — role khaali/None ho to owner NAHI
+    # (pehle `or "owner"` khaali role ko owner bana deta tha).
+    return admin is not None and admin.role == "owner"
 
 
 def _wants_json(request: Request) -> bool:
@@ -431,7 +442,9 @@ def _owner_forbidden(request: Request, message: str = _OWNER_ONLY_MESSAGE) -> An
         '<!doctype html><html lang="hi"><head><meta charset="utf-8">'
         "<title>Owner ke liye</title></head>"
         '<body style="font-family:sans-serif;padding:24px">'
-        f"<h1>{message}</h1>"
+        # Message me user-typed hissa aa sakta hai — HTML me
+        # bina escape kabhi nahi (XSS).
+        f"<h1>{_html_escape(message)}</h1>"
         "<p>Ye badlav sirf business ka owner kar sakta hai.</p>"
         '<p><a href="/dashboard">Dashboard par wapas jao</a></p>'
         "</body></html>"
@@ -1314,7 +1327,9 @@ def _login_cookie_response(
     """Login/signup ke baad ka cookie wala redirect — ek hi jagah,
     taaki dono darwaze ek jaise cookie dein (P12/P13)."""
     token = create_token(
-        str(admin.id), get_settings().jwt_secret, ttl_minutes=ttl_minutes
+        str(admin.id), get_settings().jwt_secret,
+        ttl_minutes=ttl_minutes,
+        token_version=int(getattr(admin, "token_version", 0) or 0),
     )
     resp = RedirectResponse(url=target_url, status_code=303)
     resp.set_cookie(
@@ -1354,8 +1369,8 @@ async def login_submit(
     # Rate limit pehle: 5 galat koshish ke baad password check hi nahi
     # hota, seedha 429 (api.md: 6th attempt → 429). Bacha samay counter
     # ke window_start se gin kar dikhta hai.
-    failures, remaining_minutes = await _login_failures(db, ip)
-    if failures >= LOGIN_LIMIT:
+    attempts, remaining_minutes = await _reserve_login_attempt(db, ip)
+    if attempts > LOGIN_LIMIT:
         db.add(_login_event("rate_limit", ip, username, business_id))
         await db.commit()
         message = (
@@ -1373,11 +1388,10 @@ async def login_submit(
     else:
         password_ok = _password_hash.verify(password, admin.password_hash)
     if not password_ok:
-        await _record_login_failure(db, ip)
         db.add(_login_event("auth_failure", ip, username, business_id))
         await db.commit()
         # A-LG3: lockout se pehle bachi koshish batao.
-        _left = LOGIN_LIMIT - (failures + 1)
+        _left = LOGIN_LIMIT - attempts
         _msg_text = "Password galat hai, dobara try karo."
         if 0 < _left <= 2:
             _msg_text += f" {_left} koshish aur bachi hai, phir 15 minute rukna padega."
@@ -1493,7 +1507,6 @@ async def signup_submit(
     username_clean = (username or "").strip().lower()
 
     async def _fail(message: str, status_code: int = 400) -> HTMLResponse:
-        await _record_login_failure(db, ip)
         db.add(_login_event("auth_failure", ip, username_clean, None, "/dashboard/signup"))
         await db.commit()
         return await _signup_response(
@@ -1505,8 +1518,8 @@ async def signup_submit(
             status_code=status_code,
         )
 
-    failures, remaining_minutes = await _login_failures(db, ip)
-    if failures >= LOGIN_LIMIT:
+    attempts, remaining_minutes = await _reserve_login_attempt(db, ip)
+    if attempts > LOGIN_LIMIT:
         db.add(_login_event("rate_limit", ip, username_clean, None, "/dashboard/signup"))
         await db.commit()
         message = (
@@ -2325,6 +2338,13 @@ async def bookings_status(
             print(f"n8n sync hook fail dashboard cancel "
                   f"{type(exc).__name__}", flush=True)
         return RedirectResponse(url=f"{back}&msg=Booking+cancel+ho+gayi", status_code=303)
+    # Audit2-18: future booking samay se pehle Done/No-show nahi.
+    if status in ("completed", "no_show") and appt.status == "confirmed":
+        from app.services.audit2_guards import future_done_blocked
+        _blocked = future_done_blocked(appt.starts_at, status)
+        if _blocked:
+            return RedirectResponse(
+                url=f"{back}&err={quote_plus(_blocked)}", status_code=303)
     if status == "completed" and appt.status == "confirmed":
         # Audit-fix race: conditional UPDATE, ek hi jeetega.
         _res = await db.execute(
@@ -4017,12 +4037,17 @@ def _load_latest_eval(business_id: int | None = None) -> dict[str, Any] | None:
             continue
         if not isinstance(data, dict):
             continue
-        # Audit-fix: file me business_id ho aur alag ho to ye
-        # result is business ka nahi hai — dikhao hi mat.
-        if (business_id is not None
-                and data.get("business_id") is not None
-                and int(data["business_id"]) != int(business_id)):
-            continue
+        # Audit-2: business-scoped result sirf tab dikhe jab file
+        # me wahi business_id saaf likha ho. business_id na ho
+        # (purani/platform file) ya alag ho — dikhao hi mat,
+        # warna doosre business ka eval apna lagta hai.
+        if business_id is not None:
+            try:
+                file_biz = int(data["business_id"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if file_biz != int(business_id):
+                continue
         cases = data.get("cases") or data.get("results") or []
         total = data.get("total") or (len(cases) if isinstance(cases, list) else None)
         passed = data.get("passed") or data.get("pass")
@@ -4055,9 +4080,11 @@ def _load_latest_eval(business_id: int | None = None) -> dict[str, Any] | None:
             "handoffs": handoffs,
             "failed": failed[:30],
         }
-    # JSON na mile to proof txt se saransh (sach wala fallback)
+    # JSON na mile to proof txt se saransh — par proof file me
+    # business_id nahi hota, isliye business-scoped page par
+    # ye fallback bhi nahi dikhega (Audit-2).
     proof = root / "proof" / "m5" / "06-eval-table.txt"
-    if proof.is_file():
+    if business_id is None and proof.is_file():
         try:
             text = proof.read_text(encoding="utf-8", errors="ignore")
         except OSError:
@@ -4127,6 +4154,25 @@ async def evals_page(
 _eval_run_state: dict[str, Any] = {"running": False, "error": None, "started_at": None}
 
 
+async def _is_demo_seed_business(db: AsyncSession, biz: Any) -> bool:
+    """Eval runner seed/demo business par chalta hai (runner pehla
+    business uthata hai, seed ka Number ID demo_salon_phone_id hai).
+
+    Audit-2: koi bhi owner eval run karke server/LLM kharcha aur
+    seed data par eval bookings nahi bana sakta — run sirf demo/
+    seed business ke owner ke liye hai. Demo business asal number
+    jod le to pehla-id wala niyam use pehchanta rahega.
+    """
+    if biz is None:
+        return False
+    if biz.wa_phone_number_id == "demo_salon_phone_id":
+        return True
+    first_id = (
+        await db.execute(select(func.min(Business.id)))
+    ).scalar_one_or_none()
+    return first_id is not None and int(biz.id) == int(first_id)
+
+
 def _eval_when_label(admin: Any, tz: ZoneInfo) -> str:
     root = Path(__file__).resolve().parents[2]
     results_dir = root / "evals" / "results"
@@ -4184,6 +4230,12 @@ async def evals_run_ui(
     forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/evals/run")
     if forbidden is not None:
         return forbidden
+    if not await _is_demo_seed_business(db, biz):
+        return RedirectResponse(
+            url="/dashboard/evals?err=" + quote_plus(
+                "Eval run sirf demo business par chalta hai"),
+            status_code=303,
+        )
     if _eval_run_state["running"]:
         return RedirectResponse(
             url="/dashboard/evals?msg=" + _msg(admin, "evals.run_busy").replace(" ", "+"),
@@ -4325,6 +4377,36 @@ async def services_page(
     return _templates.TemplateResponse(request, "services.html", ctx)
 
 
+def _sane_confirm_page(action: str, warning: str,
+                       fields: dict[str, str]) -> Any:
+    """Sane-limit chetaavni par ek-baar confirm wala page.
+
+    Wahi form values hidden me wapas jati hain, saath me
+    confirm_sane checkbox — owner tick karke hi aage badhega.
+    Bina iske chetaavni dead-end thi (err dikhta tha, confirm
+    karne ka raasta hi nahi tha)."""
+    hidden = "".join(
+        f'<input type="hidden" name="{_html_escape(k, quote=True)}" '
+        f'value="{_html_escape(v, quote=True)}">'
+        for k, v in fields.items())
+    html = (
+        '<!doctype html><html lang="hi"><head><meta charset="utf-8">'
+        "<title>Confirm karo</title></head>"
+        '<body style="font-family:sans-serif;padding:24px">'
+        f"<h1>{_html_escape(warning)}</h1>"
+        f'<form method="post" action="{_html_escape(action, quote=True)}">'
+        f"{hidden}"
+        '<label><input type="checkbox" name="confirm_sane" '
+        'value="1" required> Haan, ye sahi hai — save karo</label>'
+        '<p><button type="submit">Confirm karke save karo</button></p>'
+        "</form>"
+        '<p><a href="/dashboard/services">Wapas jao, kuch save '
+        "nahi hua</a></p>"
+        "</body></html>"
+    )
+    return HTMLResponse(html, status_code=200)
+
+
 @router.post("/services/{service_id}/price")
 async def service_update_price(
     request: Request,
@@ -4333,6 +4415,7 @@ async def service_update_price(
     name: str = Form(default=""),
     duration_min: str = Form(default=""),
     unit_label: str = Form(default=""),
+    confirm_sane: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -4359,19 +4442,48 @@ async def service_update_price(
         return RedirectResponse(url="/dashboard/services?err=Price+bahut+zyada+hai,+sahi+likho", status_code=303)
     # Q52: pencil editor ab naam + time (duration) bhi badalta hai.
     # Naam khaali bheja jaye to purana naam rehta hai (purane form compat).
+    # Saari jaanch pehle, badlav baad me — aadha-mutated svc
+    # redirect par session me nahi bachega.
     new_name = name.strip()
     if new_name:
-        svc.name = new_name[:80]
+        from app.services.audit2_guards import duplicate_live_service
+        _dup = await duplicate_live_service(
+            db, biz.id, new_name, exclude_id=svc.id)
+        # Superseded service ka rename bhi check hoga: band
+        # row ko live naam de diya to do ek-naam wali service
+        # ban jati hain (live wapas aane par takraav pakka).
+        if _dup is not None:
+            return RedirectResponse(
+                url=f"/dashboard/services?err={quote_plus(_dup.name + ' pehle se hai — duplicate naam nahi hoga')}",
+                status_code=303)
     is_kirana = (biz.type or "salon") == "kirana"
-    if is_kirana:
-        svc.unit_label = unit_label.strip()[:40] or None
-    elif duration_min.strip():
+    dur = None
+    if not is_kirana and duration_min.strip():
         try:
             dur = int(duration_min.strip())
         except ValueError:
             return RedirectResponse(url="/dashboard/services?err=Time+sahi+likho", status_code=303)
         if dur < 5 or dur > 600:
             return RedirectResponse(url="/dashboard/services?err=Time+5+se+600+minute+ke+beech+rakho", status_code=303)
+    # Sane limit update par bhi (create par pehle se tha):
+    # ajeeb price/duration bina confirm save nahi hoga.
+    from app.services.audit2_guards import sane_service_warning
+    _sane = sane_service_warning(
+        new_name or svc.name, val,
+        None if is_kirana else (
+            dur if dur is not None else svc.duration_min))
+    if _sane and confirm_sane.strip().lower() not in (
+            "1", "true", "yes", "on"):
+        return _sane_confirm_page(
+            f"/dashboard/services/{svc.id}/price", _sane, {
+                "price_inr": price_inr, "name": name,
+                "duration_min": duration_min,
+                "unit_label": unit_label})
+    if new_name:
+        svc.name = new_name[:80]
+    if is_kirana:
+        svc.unit_label = unit_label.strip()[:40] or None
+    elif dur is not None:
         svc.duration_min = dur
     svc.price_inr = val
     if svc.offer_price_inr is not None and svc.offer_price_inr >= val:
@@ -4421,6 +4533,7 @@ async def service_create_ui(
     duration_min: int = Form(default=30),
     price_inr: str = Form(...),
     unit_label: str = Form(default=""),
+    confirm_sane: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -4441,6 +4554,20 @@ async def service_create_ui(
     is_kirana = (biz.type or "salon") == "kirana"
     if not is_kirana and not 1 <= duration_min <= 1440:
         return RedirectResponse(url="/dashboard/services?err=Duration+1+se+1440+minute+ke+beech+rakho", status_code=303)
+    from app.services.audit2_guards import (
+        duplicate_live_service, sane_service_warning)
+    _dup = await duplicate_live_service(db, biz.id, name.strip())
+    if _dup is not None:
+        return RedirectResponse(
+            url=f"/dashboard/services?err={quote_plus(_dup.name + ' pehle se hai — duplicate service nahi banegi')}",
+            status_code=303)
+    _sane = sane_service_warning(
+        name.strip(), val, None if is_kirana else duration_min)
+    if _sane and confirm_sane.strip().lower() not in ("1", "true", "yes", "on"):
+        return _sane_confirm_page(
+            "/dashboard/services/create", _sane, {
+                "name": name, "duration_min": str(duration_min),
+                "price_inr": price_inr, "unit_label": unit_label})
     db.add(
         Service(
             business_id=biz.id,
@@ -4466,6 +4593,7 @@ async def settings_page(
     msg: str | None = None,
     err: str | None = None,
     access_token: str | None = Cookie(default=None),
+    wa_claim_flash: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     admin, biz = await _get_dashboard_admin(db, access_token)
@@ -4474,6 +4602,17 @@ async def settings_page(
     gate = await _owner_page_gate(db, request, admin, biz, "/dashboard/settings")
     if gate is not None:
         return gate
+    # Proof code ek-baar wala flash cookie se aata hai, ?msg=
+    # URL se nahi (URL history/log/share me code nahi jayega).
+    # Cookie business id se bandhi hai; dikhne ke baad neeche
+    # delete ho jati hai — refresh par code phir nahi dikhega.
+    if wa_claim_flash and not msg:
+        _flash_biz, _, _flash_code = wa_claim_flash.partition(":")
+        if _flash_biz == str(biz.id) and _flash_code.isdigit():
+            msg = (
+                f"Proof code {_flash_code} hai. Apne WhatsApp se "
+                "business number par ye code bhejo, tabhi WhatsApp "
+                "judega. Code 30 minute chalega.")
     settings = biz.settings or {}
     ai = settings.get("ai") or {}
     notif = settings.get("notifications") or {}
@@ -4514,6 +4653,14 @@ async def settings_page(
     _services_by_staff: dict[int, list[int]] = {}
     for _m in _mapping_rows:
         _services_by_staff.setdefault(_m.staff_id, []).append(_m.service_id)
+    _booking_counts: dict[int, int] = {}
+    if staff_rows:
+        _count_rows = (await db.execute(
+            select(Appointment.staff_id, func.count())
+            .where(Appointment.staff_id.in_(
+                [s.id for s in staff_rows]))
+            .group_by(Appointment.staff_id))).all()
+        _booking_counts = {int(r[0]): int(r[1]) for r in _count_rows}
     staff = []
     for s in staff_rows:
         _wh = s.working_hours or {}
@@ -4537,6 +4684,7 @@ async def settings_page(
                 # P7: chips edit ke liye tick hue service ids +
                 # DB working_hours se timing ki ek line.
                 "service_ids": sorted(_services_by_staff.get(s.id, [])),
+                "booking_count": _booking_counts.get(s.id, 0),
                 "timing_label": _timing_label(_wh),
             }
         )
@@ -4558,8 +4706,8 @@ async def settings_page(
         {
             "id": a.id,
             "username": a.username,
-            "role": a.role or "owner",
-            "role_label": _msg(admin, "settings.role_admin") if (a.role or "owner") == "owner" else _msg(admin, "settings.role_dashboard_access"),
+            "role": a.role or "staff",
+            "role_label": _msg(admin, "settings.role_admin") if a.role == "owner" else _msg(admin, "settings.role_dashboard_access"),
             "created_label": _fmt_dt(a.created_at, _tz_accounts, admin) if a.created_at else "—",
             "last_login_label": _fmt_dt(a.last_login_at, _tz_accounts, admin) if a.last_login_at else _msg(admin, "settings.never_logged_in"),
             "is_self": a.id == admin.id,
@@ -4639,7 +4787,7 @@ async def settings_page(
             "staff": staff,
             "services_all": services_all,
             "team_logins": staff_accounts,
-            "is_owner": (admin.role or "owner") == "owner",
+            "is_owner": _is_owner(admin),
             "wa_connected": wa_connected,
             "wa_state": _q60_wa_state(
                 bool(wa_effective_id),
@@ -4686,7 +4834,11 @@ async def settings_page(
             "err": err,
         },
     )
-    return _templates.TemplateResponse(request, "settings.html", ctx)
+    resp = _templates.TemplateResponse(request, "settings.html", ctx)
+    if wa_claim_flash:
+        resp.delete_cookie(
+            key="wa_claim_flash", path="/dashboard/settings")
+    return resp
 
 
 @router.post("/settings/save")
@@ -4709,6 +4861,7 @@ async def settings_save(
     morning_report: str | None = Form(default=None),
     min_lead_minutes: str = Form(default=""),
     buffer_min: str = Form(default=""),
+    confirm_with_bookings: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -4752,6 +4905,30 @@ async def settings_save(
         if not 0 <= _buffer_val <= 480:
             return RedirectResponse(url="/dashboard/settings?err=Do+booking+ke+beech+ka+samay+0+se+480+minute+ke+beech+rakho", status_code=303)
         _booking_updates["buffer_min"] = _buffer_val
+    # Weekday band + us din aane wali booking = warning,
+    # confirm bina kuch save nahi (app wala hi niyam; check
+    # biz_type/patch_business mutation se pehle hai).
+    if confirm_with_bookings.strip().lower() not in (
+            "1", "true", "yes", "on"):
+        from app.services.audit2_guards import booking_list_text
+        from app.services.help_bot import closed_weekday_bookings
+
+        _closed_days, _bk = await closed_weekday_bookings(
+            db, biz, biz.opening_hours, hours)
+        if _bk:
+            _labels = ", ".join(
+                DAY_LABELS[d] for d in _closed_days
+                if any(b["day"] == d for b in _bk))
+            _warn = (
+                f"{_labels} band karne par us din ki "
+                f"{len(_bk)} aane wali booking hai: "
+                f"{booking_list_text(_bk)}. Pehle unhe "
+                "cancel/reschedule karo, ya confirm tick karke "
+                "phir save karo — confirm bina kuch save nahi "
+                "hua.")
+            return RedirectResponse(
+                url=f"/dashboard/settings?err={quote_plus(_warn)}",
+                status_code=303)
     if biz_type in TYPE_TEMPLATES and biz_type != (biz.type or "salon"):
         await set_business_type(payload=BusinessTypeRequest(type=biz_type), admin=admin, db=db)  # type: ignore[arg-type]
     # Resolve-Requeue fix: AI band se chalu ho to band ke dauraan skip
@@ -4947,8 +5124,9 @@ async def settings_whatsapp_connect(
     if not number_id.isdigit() or not (8 <= len(number_id) <= 20):
         return RedirectResponse(url="/dashboard/settings?err=Number+ID+sahi+daalo+%28sirf+ank%29#wa-connect", status_code=303)
     if biz.wa_phone_number_id == number_id:
-        biz.wa_pending_phone_number_id = None
-        biz.wa_claim_status = None
+        from app.services.wa_claim import clear_claim
+
+        clear_claim(biz)
         await db.commit()
         return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
     clash = (
@@ -4961,27 +5139,69 @@ async def settings_whatsapp_connect(
     ).scalars().first()
     if clash is not None:
         return RedirectResponse(url="/dashboard/settings?err=Ye+Number+ID+pehle+se+kisi+aur+business+se+judi+hai#wa-connect", status_code=303)
+    # Audit-2 squatting band: sirf TAaza (expiry baki) pending
+    # claim doosre ko rokega. Expired claim ka proof code mar
+    # chuka hai — wo number hamesha ke liye band nahi rahega.
+    now = datetime.now(timezone.utc)
     pending_clash = (
         await db.execute(
             select(Business.id).where(
                 Business.wa_pending_phone_number_id == number_id,
                 Business.id != biz.id,
+                Business.wa_claim_code_expires_at.is_not(None),
+                Business.wa_claim_code_expires_at > now,
             )
         )
     ).scalars().first()
     if pending_clash is not None:
         return RedirectResponse(url="/dashboard/settings?err=Ye+Number+ID+pehle+se+approval+ke+intezaar+me+hai#wa-connect", status_code=303)
+    # Expired pending claim saaf karo, warna pending unique
+    # index naya claim DB par rok dega.
+    await db.execute(
+        update(Business)
+        .where(
+            Business.wa_pending_phone_number_id == number_id,
+            Business.id != biz.id,
+            or_(
+                Business.wa_claim_code_expires_at.is_(None),
+                Business.wa_claim_code_expires_at <= now,
+            ),
+        )
+        .values(
+            wa_pending_phone_number_id=None,
+            wa_claim_status=None,
+            wa_claim_code_hash=None,
+            wa_claim_code_expires_at=None,
+        )
+    )
     # Audit-fix (High 8): bina proof naya claim live nahi —
     # pending/manual-approval. Maujooda connected number chalta
-    # rahega. Approval raasta faisla baki (report me).
-    biz.wa_pending_phone_number_id = number_id
-    biz.wa_claim_status = "pending_approval"
-    await db.commit()
-    return RedirectResponse(
-        url="/dashboard/settings?msg=" + quote_plus(
-            "Number ID approval ke liye bhej diya gaya hai. "
-            "Approval ke baad hi WhatsApp judega.") + "#wa-connect",
-        status_code=303)
+    # rahega. Proof code wala raasta wa_claim me hai.
+    from app.services.wa_claim import set_claim
+
+    code = set_claim(biz, number_id)
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Parallel claim race: pending unique index ne roka.
+        await db.rollback()
+        return RedirectResponse(url="/dashboard/settings?err=Ye+Number+ID+pehle+se+approval+ke+intezaar+me+hai#wa-connect", status_code=303)
+    # Code ?msg= URL me kabhi nahi — history/server-log/share
+    # hue link me proof code leak ho jata. Ek-baar wala
+    # httpOnly flash cookie: settings page use ek baar dikha
+    # kar delete kar deta hai (settings_page dekho).
+    resp = RedirectResponse(
+        url="/dashboard/settings#wa-connect", status_code=303)
+    resp.set_cookie(
+        key="wa_claim_flash",
+        value=f"{biz.id}:{code}",
+        httponly=True,
+        samesite="lax",
+        secure=_cookie_secure(request),
+        max_age=300,
+        path="/dashboard/settings",
+    )
+    return resp
 
 
 @router.post("/settings/whatsapp-disconnect")
@@ -4996,9 +5216,12 @@ async def settings_whatsapp_disconnect(
     forbidden = await _owner_gate(db, request, admin, biz, "/dashboard/settings/whatsapp-disconnect")
     if forbidden is not None:
         return forbidden
+    from app.services.wa_claim import clear_claim
+
     biz.wa_phone_number_id = None
-    biz.wa_pending_phone_number_id = None
-    biz.wa_claim_status = None
+    # Audit-2: disconnect par claim code (hash+expiry) bhi saaf —
+    # purana code baad me proof nahi banega.
+    clear_claim(biz)
     await db.commit()
     return RedirectResponse(url="/dashboard/settings?saved=1#wa-connect", status_code=303)
 
@@ -5210,6 +5433,7 @@ async def settings_add_closed_date(
     request: Request,
     closed_date: str = Form(default=""),
     label: str = Form(default=""),
+    confirm_with_bookings: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -5244,6 +5468,20 @@ async def settings_add_closed_date(
         return RedirectResponse(
             url="/dashboard/settings?err=Band+din+zyada+se+zyada+60+ho+sakte+hain",
             status_code=303)
+    # Audit2-16: us din booking hai to confirm bina band nahi.
+    if parsed.isoformat() not in cfg["closed_dates"] and \
+            confirm_with_bookings.strip().lower() not in ("1", "true", "yes", "on"):
+        from app.services.audit2_guards import (
+            booking_list_text, bookings_on_date)
+        _bk = await bookings_on_date(db, biz.id, parsed, biz.timezone)
+        if _bk:
+            _warn = (f"{parsed.isoformat()} ko {len(_bk)} booking hai: "
+                     f"{booking_list_text(_bk)}. Band karne se pehle "
+                     "unhe cancel/reschedule karo, ya confirm karke "
+                     "phir band karo.")
+            return RedirectResponse(
+                url=f"/dashboard/settings?err={quote_plus(_warn)}",
+                status_code=303)
     closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
     labels = dict(cfg["closed_date_labels"])
     clean_label = " ".join((label or "").split())[:80]
@@ -5355,6 +5593,8 @@ async def settings_staff_breaks(
 async def settings_deactivate_staff(
     staff_id: int,
     request: Request,
+    confirm_with_bookings: str = Form(default=""),
+    reassign_to_staff_id: str = Form(default=""),
     access_token: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
@@ -5380,10 +5620,139 @@ async def settings_deactivate_staff(
             url=f"/dashboard/settings?err={quote_plus(_msg(admin, 'err.staff_not_found'))}",
             status_code=303,
         )
+    # Audit2-17: upcoming booking wala staff bina warning band nahi.
+    from app.services.audit2_guards import (
+        booking_list_text, upcoming_staff_bookings)
+    _bk = await upcoming_staff_bookings(db, biz.id, member.id, biz.timezone)
+    # Reassign chuna hai to booking surakshit jagah ja rahi
+    # hai — alag confirm tick nahi mangenge (galat target
+    # neeche saaf err dega, staff band nahi hoga).
+    if _bk and confirm_with_bookings.strip().lower() not in ("1", "true", "yes", "on") \
+            and not reassign_to_staff_id.strip():
+        _warn = (f"{member.name} ki {len(_bk)} aane wali booking hai: "
+                 f"{booking_list_text(_bk)}. Pehle reassign karo ya "
+                 "confirm karke band karo.")
+        return RedirectResponse(
+            url=f"/dashboard/settings?err={quote_plus(_warn)}", status_code=303)
+    _moved_ids: list[int] = []
+    if _bk and reassign_to_staff_id.strip():
+        try:
+            _target_id = int(reassign_to_staff_id)
+        except ValueError:
+            _target_id = 0
+        _target = (await db.execute(select(Staff).where(
+            Staff.id == _target_id, Staff.business_id == biz.id,
+            Staff.active.is_(True), Staff.id != member.id))).scalar_one_or_none()
+        if _target is None:
+            return RedirectResponse(
+                url="/dashboard/settings?err=Reassign+wala+staff+sahi+chuno",
+                status_code=303)
+        # Jaanch pehle, move baad me (teeno raaste ek hi sach):
+        # service mapping eligibility, target ke working
+        # hours/weekly off/break us samay par, overlap.
+        # Rukawat par saaf err, staff band nahi hoga.
+        from app.services.help_bot import (
+            is_booking_overlap_error,
+            queue_google_sync_after_reassign,
+            staff_reassign_problem,
+            upcoming_reassign_bookings,
+        )
+
+        _bookings = await upcoming_reassign_bookings(
+            db, biz, int(member.id))
+        _problem = await staff_reassign_problem(
+            db, biz, member, _target, _bookings)
+        if _problem is not None:
+            return RedirectResponse(
+                url="/dashboard/settings?err="
+                    + quote_plus(_problem["message"]),
+                status_code=303)
+        _moved_ids = [b["id"] for b in _bookings]
+        _member_name = member.name
+        _target_name = _target.name
+        try:
+            if _moved_ids:
+                await db.execute(update(Appointment).where(
+                    Appointment.business_id == biz.id,
+                    Appointment.id.in_(_moved_ids),
+                    Appointment.staff_id == member.id,
+                    Appointment.status == "confirmed",
+                ).values(staff_id=_target.id))
+            member.active = False
+            await db.commit()
+        except IntegrityError as exc:
+            # Race overlap: DB constraint — 500 nahi, saaf err;
+            # rollback se deactivate aadha nahi hoga.
+            await db.rollback()
+            if not is_booking_overlap_error(exc):
+                raise
+            _warn = (
+                f"{_target_name} ke paas us samay pehle se "
+                "booking hai — reassign nahi hua, kuch change "
+                "nahi hua. Doosra staff chuno.")
+            return RedirectResponse(
+                url=f"/dashboard/settings?err={quote_plus(_warn)}",
+                status_code=303)
+        # Google sync commit ke baad, best-effort — sync fail
+        # ho to deactivate/booking nahi rukega.
+        await queue_google_sync_after_reassign(db, _moved_ids)
+        return RedirectResponse(
+            url=f"/dashboard/settings?msg={quote_plus(_msg(admin, 'msg.staff_deactivated', name=_member_name))}",
+            status_code=303,
+        )
     member.active = False
     await db.commit()
     return RedirectResponse(
         url=f"/dashboard/settings?msg={quote_plus(_msg(admin, 'msg.staff_deactivated', name=member.name))}",
+        status_code=303,
+    )
+
+
+@router.post("/settings/staff/{staff_id}/delete")
+async def settings_delete_staff(
+    staff_id: int,
+    request: Request,
+    access_token: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Staff delete — bina booking asal delete, history hai to
+    wajah ke saath deactivate (app/bot wala hi niyam).
+    business_id session se, owner-only gate."""
+    admin, biz = await _get_dashboard_admin(db, access_token)
+    if admin is None or biz is None:
+        return _login_redirect()
+    forbidden = await _owner_gate(
+        db, request, admin, biz, "/dashboard/settings/staff/delete"
+    )
+    if forbidden is not None:
+        return forbidden
+    member = (
+        await db.execute(
+            select(Staff).where(Staff.id == staff_id, Staff.business_id == biz.id)
+        )
+    ).scalar_one_or_none()
+    if member is None:
+        return RedirectResponse(
+            url=f"/dashboard/settings?err={quote_plus(_msg(admin, 'err.staff_not_found'))}",
+            status_code=303,
+        )
+    member_name = member.name
+    history = int((await db.execute(
+        select(func.count()).select_from(Appointment).where(
+            Appointment.staff_id == member.id))).scalar() or 0)
+    if history:
+        member.active = False
+        await db.commit()
+        return RedirectResponse(
+            url=f"/dashboard/settings?msg={quote_plus(_msg(admin, 'msg.staff_delete_history', name=member_name, count=history))}",
+            status_code=303,
+        )
+    await db.execute(delete(StaffService).where(
+        StaffService.staff_id == member.id))
+    await db.delete(member)
+    await db.commit()
+    return RedirectResponse(
+        url=f"/dashboard/settings?msg={quote_plus(_msg(admin, 'msg.staff_deleted', name=member_name))}",
         status_code=303,
     )
 
@@ -5704,7 +6073,14 @@ async def settings_reset_team_login_password(
     ).scalar_one_or_none()
     if target is None:
         return _team_login_error("Team login nahi mila")
+    # Audit-2: team reset sirf staff (dashboard access) ke liye
+    # hai. Doosre owner ka password yahan se badalna band hai —
+    # owner apna password purana verify karke hi badlega.
+    if target.role != "staff":
+        return _team_login_error("Owner ka password yahan se nahi badalta")
     target.password_hash = _password_hash.hash(payload.password)
+    target.token_version = int(
+        getattr(target, "token_version", 0) or 0) + 1
     await db.execute(
         update(MobileSession)
         .where(MobileSession.admin_user_id == target.id,
@@ -5810,8 +6186,10 @@ async def settings_change_own_password(
     if new_password != new_password2:
         return _team_login_error("Dono naye password ek jaise nahi hain")
     admin.password_hash = _password_hash.hash(new_password)
-    # Audit-fix: purane mobile sessions revoke (web cookie apni
-    # expiry tak hai — JWT stateless seema pehle se likhi hai).
+    admin.token_version = int(
+        getattr(admin, "token_version", 0) or 0) + 1
+    # Purane mobile sessions revoke; purana web cookie token
+    # version mismatch se marega, ye device naya cookie lega.
     await db.execute(
         update(MobileSession)
         .where(MobileSession.admin_user_id == admin.id,
@@ -5821,9 +6199,9 @@ async def settings_change_own_password(
                 push_updated_at=None)
     )
     await db.commit()
-    return RedirectResponse(
-        url="/dashboard/settings?msg=Password+badal+gaya", status_code=303
-    )
+    return _login_cookie_response(
+        request, admin,
+        "/dashboard/settings?msg=Password+badal+gaya")
 
 
 # ------------------------------------------------------------- S-0 Onboarding
@@ -6692,6 +7070,27 @@ async def chat_retry_message(
         return RedirectResponse(
             url=f"{back_path}?err={quote_plus(err_text)}", status_code=303
         )
+    # Sender PEHLE tay karo, superseded claim baad me: number
+    # juda na ho to resolve_sender_phone_id error deta hai —
+    # pehle ye superseded commit ke BAAD aata tha, message
+    # superseded hokar kho jata tha aur 500 milta tha. Ab
+    # error par purani failed row waisi ki waisi rehti hai
+    # (number judne par phir retry ho sakega), saaf err milega.
+    wa_sender = sender if (sender is not None and hasattr(sender, "send_text")) else None
+    if wa_sender is None:
+        from app.services.delivery import (
+            WhatsAppNotConnectedError, resolve_sender_phone_id)
+        settings = get_settings()
+        try:
+            _sender_phone_id = resolve_sender_phone_id(
+                biz_wa_phone_number_id, settings)
+        except WhatsAppNotConnectedError as exc:
+            return RedirectResponse(
+                url=f"{back_path}?err={quote_plus(str(exc) + ' — pehle Settings me WhatsApp number jodo, phir dobara bhejo')}",
+                status_code=303,
+            )
+        wa_sender = MetaWhatsAppClient(
+            _sender_phone_id, settings.wa_access_token)
     # Audit-fix (High 7): bhejne se pehle purani row superseded
     # claim — dobara retry wahi message phir nahi bhejega.
     _claim = await db.execute(
@@ -6704,14 +7103,6 @@ async def chat_retry_message(
         return RedirectResponse(
             url=f"{back_path}?err={quote_plus('Ye message pehle hi dobara bheja ja chuka hai')}",
             status_code=303,
-        )
-    wa_sender = sender if (sender is not None and hasattr(sender, "send_text")) else None
-    if wa_sender is None:
-        settings = get_settings()
-        wa_sender = MetaWhatsAppClient(
-            (settings.wa_phone_number_id if biz_wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz_wa_phone_number_id)
-            or settings.wa_phone_number_id,
-            settings.wa_access_token,
         )
     try:
         retry_result = await wa_sender.send_text(cust_wa_id, body)

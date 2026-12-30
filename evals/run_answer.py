@@ -638,6 +638,7 @@ async def main() -> dict[str, Any]:
             agg["passed"] += 1 if r["passed"] else 0
         passed = sum(1 for r in results if r["passed"])
         report = {
+            "business_id": int(business.id),
             "date": datetime.now(IST).strftime("%Y-%m-%d %H:%M IST"),
             "passed": passed,
             "total": len(results),
@@ -655,7 +656,7 @@ async def main() -> dict[str, Any]:
             "live_amounts": sorted(live_amounts, key=lambda x: float(x)),
             "results": results,
         }
-        session.add(EvalRun(model="answer-level", prompt_version="system_v1", passed=passed, total=len(results), report=report))
+        session.add(EvalRun(business_id=int(business.id), model="answer-level", prompt_version="system_v1", passed=passed, total=len(results), report=report))
         await session.commit()
 
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)

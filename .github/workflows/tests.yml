@@ -50,6 +50,10 @@ jobs:
       # hai to sirf yahi line badalni hai. Host localhost hi rahega.
       DATABASE_URL: postgresql+asyncpg://wa_user:ci_local_only@localhost:5432/whatsapp_ai
       APP_ENV: test
+      # Audit-2: seed naya owner sirf is env se banata hai;
+      # bina iske Matrix core seed par fail hota tha. Ye sirf
+      # CI ke throwaway container ka test password hai.
+      SEED_ADMIN_PASSWORD: ci-test-password
 
     steps:
       - uses: actions/checkout@v4
@@ -81,6 +85,7 @@ jobs:
           python -m pytest
           tests/test_choice_from_text.py
           tests/test_discount_clarify_reply.py
+          tests/test_audit2_fixes.py
           -q -p no:cacheprovider
 
       - name: Registry + audit (pure)

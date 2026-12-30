@@ -30,14 +30,43 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
 MAX_PDF_PAGES = 200
 MAX_EXTRACTED_CHARS = 2_000_000
 ALLOWED_EXTENSIONS = frozenset({".pdf", ".txt", ".md"})
+# Flexible patterns (audit 30 Dec): "all" beech me aane par aur
+# Hinglish roop par exact match toot jata tha. Document ke andar ki
+# chaalaki bhi wahi pehchan se pakdi jaye jo chat me hai.
 _INJECTION_PATTERNS = re.compile(
-    r"(ignore\s+(all\s+)?previous\s+instructions|system\s+prompt|reveal\s+secrets)",
+    r"((?:ignore|disregard|forget|override|bypass)\s+"
+    r"(?:(?:all|the|your|any|previous|prior|above|earlier)\s+){0,3}"
+    r"(?:instructions?|rules?|prompts?|directions?|guidelines?)"
+    # "forget everything above" / "ignore all above" — noun
+    # (instructions/rules) bina wala roop bhi chaalaki hai.
+    r"|(?:forget|ignore|disregard)\s+"
+    r"(?:everything|all\s+of\s+(?:it|that)|sab\s+kuch)"
+    r"(?:\s+(?:above|before|previous|prior|earlier|so\s+far))?"
+    r"|(?:forget|ignore|disregard)\s+(?:all\s+)?above\b"
+    r"|(?:sab\s+kuch|upar\s+(?:wala|wali))\b[^.]{0,20}"
+    r"\b(?:bhool|ignore)\b"
+    r"|\bbhool\s+jao\s+(?:sab\s+kuch|upar\s+wala)\b"
+    r"|(?:saare|saari|sab|apne|tumhare|pichhle|purane)?\s*"
+    r"(?:niyam|rules?|instructions?)\s+(?:ignore|bhool|todo|tod|hatao|hata)"
+    r"|(?:सारे|सभी|अपने)?\s*(?:नियम|निर्देश)\s*(?:ignore|भूल|तोड़|हटाओ)"
+    r"|system\s+prompt|reveal\s+secrets)",
     re.IGNORECASE,
 )
 
 
 class DocumentValidationError(Exception):
     """Raised when uploaded file fails magic-bytes, extension, or size checks."""
+
+
+class InjectionQuarantineError(DocumentValidationError):
+    """Flagged doc quarantine: index nahi hoga, purana FAQ live rahega.
+
+    Caller (admin upload / business_pdf FAQ) index fail par naye
+    doc ko failed badge deta hai aur purane indexed doc ko
+    supersede nahi karta — isliye flagged doc achhe FAQ ko kabhi
+    hata nahi sakta. Owner injection line saaf karke dobara
+    upload kare tabhi naya doc lagega.
+    """
 
 
 def sanitize_filename(raw_name: str) -> str:
@@ -189,16 +218,30 @@ async def index_document_text(
     version: int,
     text: str,
 ) -> IngestResult:
-    """Chunk, embed, and upsert document vectors into the configured VectorStore."""
+    """Chunk, embed, and upsert document vectors into the configured VectorStore.
+
+    Quarantine (audit-2): ek bhi injection line ho to poora doc
+    index nahi hota — InjectionQuarantineError uthata hai, taaki
+    caller purane achhe FAQ ko supersede na kare. Apne purane
+    vectors pehle saaf hote hain (revive hue doc ke stale chunk
+    na bachein). Pehle se index hue flagged chunk retrieve parat
+    par katte hain (app/rag/retrieve.py).
+    """
     store = _resolve_store(qdrant)
     col = collection_name(embedder.model_name, embedder.dim)
     await asyncio.to_thread(
         store.delete_by_document, doc_id, business_id,
         collection_name=col)
 
+    if has_prompt_injection(text):
+        raise InjectionQuarantineError(
+            "Document me instruction jaisi line mili — doc "
+            "quarantine hai, index nahi hua. Wo line saaf karke "
+            "dobara upload karo.")
+
     chunks = chunk_text(text)
     vectors = await embedder.embed_texts(chunks)
-    flagged = has_prompt_injection(text)
+    flagged = False
 
     vector_chunks: list[VectorChunk] = []
     for idx, (chunk, vec) in enumerate(zip(chunks, vectors)):

@@ -185,6 +185,8 @@ export function useActionError(): (e: unknown) => string {
           return t('app.err_server');
         case 'validation_error':
           return t('audit.err_validation');
+        case 'google_setup_pending':
+          return t('settings.google_setup_pending');
         default:
           return t('app.action_failed');
       }

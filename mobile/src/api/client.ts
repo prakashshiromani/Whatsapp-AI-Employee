@@ -30,7 +30,12 @@ export type ApiErrorCode =
   | 'staff_break'
   | 'outside_hours'
   | 'reschedule_failed'
-  | 'high_discount_confirm_required';
+  | 'high_discount_confirm_required'
+  | 'sane_warning'
+  | 'duplicate_service'
+  | 'closed_day_has_bookings'
+  | 'staff_has_bookings'
+  | 'weekday_has_bookings';
 
 export class ApiError extends Error {
   code: ApiErrorCode;

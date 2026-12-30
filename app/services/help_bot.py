@@ -50,10 +50,13 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
+    Appointment,
     Business,
+    Customer,
     Document,
     HelpBotChange,
     HelpBotDraft,
@@ -65,6 +68,13 @@ from app.db.models import (
 
 DRAFT_TTL_HOURS = 24
 MAX_TEXT_CHARS = 8000
+# "Did you mean X?" ke baad owner ka "Yes/haan" usi kaam ko aage
+# badhaye — naam dobara type na karna pade. Chat-state table nahi
+# hai, isliye chhota in-memory pending clarify (business+admin
+# key, 10 minute TTL). Restart par bhool sakta hai; tab owner
+# naam dobara bolega, galat draft kabhi nahi banega.
+_PENDING_CLARIFY: dict[tuple[int, int], dict[str, Any]] = {}
+_PENDING_CLARIFY_TTL_SEC = 600
 
 # Category shabd (dashboard TYPE_TEMPLATES wala sach; clinic me
 # item ko treatment bhi kehte hain, coaching me course).
@@ -103,7 +113,8 @@ def _day_label(day: str, lang: str = "english") -> str:
 
 WHITELIST_ACTIONS = (
     "service_price", "service_add", "staff_add", "staff_update",
-    "staff_deactivate", "working_hours", "holiday_add",
+    "staff_deactivate", "staff_delete", "working_hours",
+    "holiday_add",
     "holiday_remove", "faq_add", "onboarding",
     "audience_update", "profile_update",
 )
@@ -843,6 +854,53 @@ def _title_name(name: str) -> str:
     return cleaned
 
 
+def _reassign_target_from_text(raw: str) -> str | None:
+    """Staff band karte waqt booking kise mile — naam parse karo.
+
+    Roop: "uski booking Sana ko de do", "booking Sana ko
+    reassign kar do", "Sana ko booking de do", "reassign
+    bookings to Sana", "bookings transfer to Sana".
+    Na mile to None — card par saaf warning rahegi ki booking
+    waisi rahegi, andaze se koi naam nahi lagega.
+    """
+    name = r"([A-Za-z][A-Za-z .']{1,40}?)"
+    patterns = (
+        # booking Sana ko de do / reassign kar do
+        r"(?i)\b(?:uski|unki|uske|unki)?\s*"
+        r"(?:booking|bookings|appointment|appointments)\s+"
+        + name +
+        r"\s+ko\s+(?:de\s*do|dedo|de\s*dijiye|transfer|reassign|"
+        r"shift)\b",
+        # Sana ko booking de do
+        r"(?i)\b" + name +
+        r"\s+ko\s+(?:booking|bookings|appointment|appointments)\s+"
+        r"(?:de\s*do|dedo|de\s*dijiye|transfer|reassign|shift)\b",
+        # reassign/transfer (bookings) to Sana
+        r"(?i)\b(?:reassign|transfer|shift)\s+"
+        r"(?:(?:bookings?|appointments?)\s+)?to\s+"
+        + name + r"\s*$",
+        # booking reassign Sana ko / booking Sana ko reassign
+        r"(?i)\b(?:booking|bookings|appointment|appointments)\s+"
+        r"(?:reassign|transfer|shift)\s+(?:kar\s*(?:do|dijiye)?\s*)?"
+        + name + r"(?:\s+ko)?\s*$",
+    )
+    for pattern in patterns:
+        m = re.search(pattern, raw or "")
+        if m:
+            target = _strip_command_words(
+                re.sub(r"(?i)\b(staff|teacher|doctor)\b", "",
+                       m.group(1)))
+            target = re.sub(r"(?i)\s+ko$", "", target).strip()
+            # "booking ko de do" jaisa khaali/command naam nahi.
+            if target and _norm_name(target) not in (
+                    "booking", "bookings", "appointment",
+                    "appointments", "ko", "kar do", "reassign",
+                    "transfer", "shift") \
+                    and len(target.split()) <= 4:
+                return _title_name(target)
+    return None
+
+
 # ------------------------------------------------ staff-add boli parse
 # Voice se aaya message: "naam Prakash hai, timing saat baje se
 # shaam saade chhah baje tak, saare job kar sakta hai" — naam me
@@ -1316,9 +1374,37 @@ def _deterministic_actions(
         "dukaan", "shop", "business", "booking", "google",
         "whatsapp", "lunch", "timing",
     }
+    # Reassign ke saath band: "Ravi ko band kar do, uski booking
+    # Sana ko de do" — target action me jayega, card par dikhega,
+    # confirm par aane wali booking Sana ko milegi.
+    _reassign_to = _reassign_target_from_text(raw)
+    if _reassign_to and not re.search(
+            r"(?i)\b(kal|aaj|parso|dukaan|shop)\b", raw):
+        m = re.search(
+            r"(?i)^(.+?)\s+(?:ko\s+)?"
+            r"(?:band|deactivate|hata|remove|inactive)\b", raw)
+        name = ""
+        if m:
+            name = _strip_command_words(re.sub(
+                r"(?i)\b(staff|teacher|doctor)\b", "", m.group(1)))
+        if not name:
+            m = re.search(
+                r"(?i)\b(?:deactivate|remove|hatao)\s+"
+                r"(?:staff\s+)?([A-Za-z][A-Za-z .']{1,40}?)"
+                r"(?:\s*,|\s+aur\b|\s+and\b|\s+booking\b"
+                r"|\s+reassign\b|$)", raw)
+            if m:
+                name = _strip_command_words(m.group(1))
+        if name and _norm_name(name) not in _not_staff \
+                and len(name.split()) <= 4 \
+                and _norm_name(name) != _norm_name(_reassign_to):
+            return "draft", [{
+                "type": "staff_deactivate",
+                "name": _title_name(name),
+                "reassign_to": _reassign_to}]
     m = re.search(
-        r"(?i)^(.+?)\s+(?:ko\s+)?(?:band|deactivate|hata|remove|"
-        r"inactive)\s*(?:kar do|kardo|karo|do|kar dijiye)?\s*$", raw)
+        r"(?i)^(.+?)\s+(?:ko\s+)?(band|deactivate|hata|remove|"
+        r"inactive|delete)\s*(?:kar do|kardo|karo|do|kar dijiye)?\s*$", raw)
     if m and not re.search(r"(?i)\b(kal|aaj|parso|dukaan|shop)\b",
                            raw):
         name = _strip_command_words(
@@ -1326,13 +1412,22 @@ def _deterministic_actions(
         if _norm_name(name) in _not_staff:
             return "clarify", "settings_toggle"
         if name and len(name.split()) <= 4:
-            return "draft", [{"type": "staff_deactivate",
+            # Shivam ka faisla: delete bola to asal delete,
+            # deactivate nahi. Baaki shabd band karne ke hain.
+            kind = ("staff_delete" if m.group(2).lower() == "delete"
+                    else "staff_deactivate")
+            return "draft", [{"type": kind,
                               "name": _title_name(name)}]
-    m = re.search(r"(?i)\b(?:deactivate|remove|hatao)\s+(?:staff\s+)?"
-                  r"([A-Za-z][A-Za-z .']{1,40})$", raw)
-    if m and _norm_name(m.group(1)) not in _not_staff:
-        return "draft", [{"type": "staff_deactivate",
-                          "name": _title_name(m.group(1))}]
+    m = re.search(
+        r"(?i)\b(deactivate|remove|delete|hatao)\s+"
+        r"(?:this\s+|the\s+)?"
+        r"(?:staff\s+member\s+|staff\s+|teacher\s+|doctor\s+)?"
+        r"([A-Za-z][A-Za-z .']{1,40})$", raw)
+    if m and _norm_name(m.group(2)) not in _not_staff:
+        kind = ("staff_delete" if m.group(1).lower() == "delete"
+                else "staff_deactivate")
+        return "draft", [{"type": kind,
+                          "name": _title_name(m.group(2))}]
 
     # Staff add ke aam roop
     name_cls = r"[A-Za-z\u0900-\u097F][A-Za-z\u0900-\u097F .']{1,40}"
@@ -1838,7 +1933,7 @@ def _validate_actions_with_warnings(
             if unit:
                 action["unit"] = unit
         elif kind in ("staff_add", "staff_update",
-                      "staff_deactivate"):
+                      "staff_deactivate", "staff_delete"):
             name = _clean(item.get("name"), 80)
             if not name:
                 warn("Staff ka naam nahi mila, wo change draft me "
@@ -1847,10 +1942,22 @@ def _validate_actions_with_warnings(
                      "is not in the draft.",
                      "स्टाफ का नाम नहीं मिला, वह बदलाव ड्राफ्ट में नहीं लिया।")
                 continue
+            # Exact naam pehle: maujooda staff ka naam jaisa hai
+            # waisa rakho ("Prakash hai" asal naam ho sakta hai);
+            # saaf sirf naye staff_add par. Exact na mile to
+            # guard suggestion + pending clarify sambhalega.
             action = {"type": kind,
                       "name": _clean_staff_name(name)
-                      if kind != "staff_deactivate"
+                      if kind == "staff_add"
                       else _title_name(name)}
+            if kind == "staff_deactivate":
+                # Booking kise mile — owner ne bola ho tabhi.
+                _target = _clean(
+                    item.get("reassign_to")
+                    or item.get("reassign_to_name"), 80)
+                if _target and _norm_name(_target) != \
+                        _norm_name(action["name"]):
+                    action["reassign_to"] = _title_name(_target)
             if item.get("all_services"):
                 action["services"] = []
                 action["all_services"] = True
@@ -2012,11 +2119,15 @@ def _validate_actions_with_warnings(
     for action in out:
         if action["type"] in ("service_price", "service_add",
                               "staff_add", "staff_update",
-                              "staff_deactivate"):
+                              "staff_deactivate", "staff_delete"):
             key = action["type"] + ":" + _norm_name(action["name"])
             # service_price + service_add ek hi naam = takraav
             if action["type"] in ("service_price", "service_add"):
                 key = "service:" + _norm_name(action["name"])
+            if action["type"] in ("staff_deactivate",
+                                  "staff_delete"):
+                # Band aur delete ek hi staff par takraav hai.
+                key = "staff_remove:" + _norm_name(action["name"])
         elif action["type"] in ("holiday_add", "holiday_remove"):
             key = "holiday:" + action["date"]
         elif action["type"] == "faq_add":
@@ -2091,10 +2202,12 @@ def _llm_prompt(biz: Business, lang: str = "english") -> str:
         "Reply with ONLY one JSON object, no markdown:\n"
         '{"kind":"draft|clarify|unsupported|question",'
         '"actions":[{"type":"service_price|service_add|staff_add|'
-        'staff_update|staff_deactivate|working_hours|holiday_add|'
+        'staff_update|staff_deactivate|staff_delete|working_hours|'
+        'holiday_add|'
         'holiday_remove|faq_add|onboarding|audience_update|'
         'profile_update",'
         '"name":"","price":0,"duration_min":null,"unit":"",'
+        '"reassign_to":"",'
         '"services":[],"start":null,"end":null,"weekly_off":[],'
         '"hours":{"mon":["10:00","19:00"]},'
         '"date":"YYYY-MM-DD","label":"","q":"","a":"",'
@@ -2108,6 +2221,9 @@ def _llm_prompt(biz: Business, lang: str = "english") -> str:
         "duration_min}], staff[{name,services,start,end,"
         "weekly_off}], hours{mon:[open,close]|null}, "
         "closed_dates[{date,label}], faqs[{q,a}]. "
+        "For staff_deactivate, set reassign_to only when the "
+        "owner names who should get that staff member's upcoming "
+        "bookings. "
         "If the owner asks how the app works, kind=question with "
         "no actions. If a needed detail (name, price, date, time) "
         "is missing, kind=clarify. Anything else kind=unsupported. "
@@ -2166,11 +2282,28 @@ def _ground_llm_actions(
             ok = name_grounded(action["name"]) and \
                 price_grounded(action["price"])
         elif kind in ("staff_add", "staff_update",
-                      "staff_deactivate"):
+                      "staff_deactivate", "staff_delete"):
             ok = name_grounded(action["name"])
             for svc in action.get("services") or []:
                 if not name_grounded(svc):
                     ok = False
+            if ok and action.get("reassign_to") and not \
+                    name_grounded(action["reassign_to"]):
+                # Invent kiya reassign naam booking nahi le
+                # jayega — field gir jayega, card warning bolegi
+                # booking waisi rahegi.
+                action = dict(action)
+                action.pop("reassign_to", None)
+                warnings.append(_pick(
+                    lang,
+                    "Reassign wala naam tumhare message me saaf "
+                    "nahi mila — booking kisi aur ko nahi "
+                    "jayegi, waisi rahegi.",
+                    "The reassign name was not clear in your "
+                    "message — bookings will not move to anyone "
+                    "else; they stay as they are.",
+                    "Reassign वाला नाम आपके message में साफ़ "
+                    "नहीं मिला — booking वैसी रहेगी।"))
         elif kind in ("holiday_add", "holiday_remove"):
             parsed = date.fromisoformat(action["date"])
             ok = bool(re.search(
@@ -2336,6 +2469,16 @@ async def _snapshot(db: AsyncSession, biz: Business) -> dict[str, Any]:
             Document.business_id == biz.id,
             Document.kind == "faq").order_by(Document.id)
     )).scalars().all())
+    # Reassign Undo ke liye: aane wali confirmed booking kis
+    # staff par hai. Ye hissa _stable_snapshot se bahar hai —
+    # nayi booking aane se draft stale/hash nahi tootta.
+    appointments = list((await db.execute(
+        select(Appointment.id, Appointment.staff_id).where(
+            Appointment.business_id == biz.id,
+            Appointment.status == "confirmed",
+            Appointment.starts_at >= _now())
+        .order_by(Appointment.id)
+    )).all())
     return {
         "business": {
             "name": biz.name,
@@ -2370,6 +2513,9 @@ async def _snapshot(db: AsyncSession, biz: Business) -> dict[str, Any]:
             "embedding_model": d.embedding_model,
             "superseded_by": d.superseded_by,
         } for d in faq_docs],
+        "appointments": [{
+            "id": int(row[0]), "staff_id": int(row[1]),
+        } for row in appointments],
     }
 
 
@@ -2380,6 +2526,11 @@ def _stable_snapshot(snapshot: dict[str, Any]) -> dict[str, Any]:
     wo asal haalat badlav nahi hai, isliye compare se bahar.
     """
     stable = copy.deepcopy(snapshot or {})
+    # Appointments samay ke saath badalte hain (nayi booking,
+    # samay nikalna) — hash/stale/undo-blocker se bahar; Undo
+    # restore asal before/after se sirf chhui booking ulta
+    # karta hai.
+    stable.pop("appointments", None)
     for doc in stable.get("faq_docs") or []:
         for volatile in ("status", "chunk_count", "superseded_by",
                          "version", "embedding_model"):
@@ -2846,7 +2997,8 @@ def _guard_issue(
             return {"reason": "service_not_found", "name": name,
                     "suggestion": _name_suggestion(
                         name, service_names)}
-    if kind in ("staff_update", "staff_deactivate"):
+    if kind in ("staff_update", "staff_deactivate",
+                "staff_delete"):
         matches = [n for n in staff_names if _norm_name(n) == norm]
         if len(matches) > 1:
             return {"reason": "duplicate_name", "name": name}
@@ -2862,6 +3014,20 @@ def _guard_issue(
         if len(matches) > 1:
             return {"reason": "duplicate_name", "name": name}
     return None
+
+
+async def _staff_booking_count(
+    db: AsyncSession, staff_id: int,
+) -> int:
+    """Staff ki booking history — asal delete ki hadd yahi hai.
+
+    Appointment.staff_id par ondelete nahi hai; history wala
+    staff delete karne se purani booking ka record tootega.
+    Order par staff hota hi nahi, isliye sirf appointment.
+    """
+    return int((await db.execute(
+        select(func.count()).select_from(Appointment).where(
+            Appointment.staff_id == staff_id))).scalar() or 0)
 
 
 async def _describe_actions(
@@ -3002,6 +3168,19 @@ async def _describe_actions(
                 action["price"], lang)
             if warn:
                 warn_row(warn)
+            # Duration sane chetaavni (price wali upar aa chuki
+            # hai, dohrao nahi): 480 minute se lamba duration
+            # aksar ghante-minute ki galti hoti hai.
+            from app.services.audit2_guards import (
+                sane_service_warning)
+            _sane_dur = sane_service_warning(
+                action["name"], None,
+                action.get("duration_min"))
+            if _sane_dur:
+                warn_row(_sane_dur + _pick(
+                    lang, " Haan bolne par hi save hoga.",
+                    " It saves only if you confirm.",
+                    " हाँ बोलने पर ही सेव होगा।"))
             if current is None:
                 warn_row(_pick(
                     lang,
@@ -3024,6 +3203,16 @@ async def _describe_actions(
                 action["price"], lang)
             if warn:
                 warn_row(warn)
+            from app.services.audit2_guards import (
+                sane_service_warning)
+            _sane = sane_service_warning(
+                action["name"], action.get("price"),
+                action.get("duration_min"))
+            if _sane:
+                warn_row(_sane + _pick(
+                    lang, " Haan bolne par hi save hoga.",
+                    " It saves only if you confirm.",
+                    " हाँ बोलने पर ही सेव होगा।"))
             if current is not None:
                 warn_row(_pick(
                     lang,
@@ -3073,12 +3262,122 @@ async def _describe_actions(
                     _pick(lang, "Chalu ho jayega",
                           "Will become active", "चालू हो जाएगा"))
             staff_side_rows(action, current)
-        elif kind == "staff_deactivate":
+        elif kind in ("staff_deactivate", "staff_delete"):
             current = staff_by_name.get(_norm_name(action["name"]))
             old = (_pick(lang, "Chalu", "Active", "चालू")
                    if current and current.active else none_label)
-            add(f"{words['staff']}: {action['name']}", old,
-                _pick(lang, "Band", "Inactive", "बंद"))
+            if kind == "staff_delete" and current is not None:
+                history = await _staff_booking_count(
+                    db, int(current.id))
+                if history:
+                    # Chup-chaap deactivate nahi — wajah card par
+                    # saaf, owner Haan kare tabhi band hoga.
+                    add(f"{words['staff']}: {action['name']}", old,
+                        _pick(lang, "Band (deactivate)",
+                              "Inactive (deactivate)",
+                              "बंद (deactivate)"))
+                    warn_row(_pick(
+                        lang,
+                        f"{action['name']} ki {history} purani "
+                        "booking hai — delete karne se purani "
+                        "booking ka record toot jayega, isliye "
+                        "delete ki jagah deactivate hoga. Haan "
+                        "karoge tabhi band hoga.",
+                        f"{action['name']} has {history} past "
+                        "booking(s) — deleting would break the "
+                        "old booking record, so they will be "
+                        "deactivated instead of deleted. It "
+                        "happens only if you confirm.",
+                        f"{action['name']} की {history} पुरानी "
+                        "बुकिंग है — डिलीट करने से पुराना रिकॉर्ड "
+                        "टूटेगा, इसलिए डिलीट की जगह deactivate "
+                        "होगा। हाँ करेंगे तभी बंद होगा।"))
+                else:
+                    add(f"{words['staff']}: {action['name']}", old,
+                        _pick(lang, "Delete — hamesha ke liye hat jayega",
+                              "Delete — removed permanently",
+                              "Delete — हमेशा के लिए हट जाएगा"))
+            else:
+                add(f"{words['staff']}: {action['name']}", old,
+                    _pick(lang, "Band", "Inactive", "बंद"))
+            if current is not None:
+                from app.services.audit2_guards import (
+                    booking_list_text, upcoming_staff_bookings)
+                _bk = await upcoming_staff_bookings(
+                    db, biz.id, int(current.id), biz.timezone)
+                _target_name = action.get("reassign_to")
+                _target = staff_by_name.get(
+                    _norm_name(_target_name)) \
+                    if _target_name else None
+                _target_ok = bool(
+                    _target is not None and _target.active
+                    and int(_target.id) != int(current.id))
+                if _target_name and _target_ok:
+                    # Card par saaf: booking kise jayegi + salah.
+                    add(_pick(lang, "Booking reassign",
+                              "Booking reassign",
+                              "बुकिंग reassign"),
+                        action["name"],
+                        f"{_target.name} "
+                        f"({len(_bk)} booking)")
+                    if _bk:
+                        warn_row(_pick(
+                            lang,
+                            f"Salah: Haan bolne par "
+                            f"{action['name']} band hoga aur "
+                            f"uski {len(_bk)} aane wali booking "
+                            f"({booking_list_text(_bk)}) "
+                            f"{_target.name} ko chali jayegi. "
+                            f"{_target.name} ke us samay koi aur "
+                            "booking ya chhutti ho to takraav ho "
+                            "sakta hai — Haan se pehle Bookings "
+                            "me check kar lo.",
+                            f"Note: confirming deactivates "
+                            f"{action['name']} and moves their "
+                            f"{len(_bk)} upcoming bookings "
+                            f"({booking_list_text(_bk)}) to "
+                            f"{_target.name}. If {_target.name} "
+                            "already has a booking or leave at "
+                            "that time there may be a clash — "
+                            "check Bookings before confirming.",
+                            f"सलाह: हाँ बोलने पर "
+                            f"{action['name']} बंद होगा और उसकी "
+                            f"{len(_bk)} booking {_target.name} "
+                            "को चली जाएगी।"))
+                elif _target_name:
+                    warn_row(_pick(
+                        lang,
+                        f"Chetaavni: '{_target_name}' naam ka "
+                        "chalu staff nahi mila — Haan dabane par "
+                        "kuch apply nahi hoga. Sahi naam ke saath "
+                        "dobara bolo, jaise 'Ravi ko band kar do, "
+                        "booking Sana ko de do'.",
+                        f"Warning: no active staff named "
+                        f"'{_target_name}' was found — confirming "
+                        "will apply nothing. Say it again with "
+                        "the correct name.",
+                        f"चेतावनी: '{_target_name}' नाम का चालू "
+                        "staff नहीं मिला — हाँ दबाने पर कुछ "
+                        "apply नहीं होगा।"))
+                elif _bk:
+                    warn_row(_pick(
+                        lang,
+                        f"Chetaavni: {action['name']} ki "
+                        f"{len(_bk)} aane wali booking hai: "
+                        f"{booking_list_text(_bk)}. Haan bolne "
+                        "par staff band hoga, booking waisi "
+                        "rahegi — booking kisi aur ko deni ho to "
+                        "naam ke saath bolo, jaise 'booking Sana "
+                        "ko de do', ya pehle Settings se reassign "
+                        "karna behtar hai.",
+                        f"Warning: {action['name']} has "
+                        f"{len(_bk)} upcoming bookings: "
+                        f"{booking_list_text(_bk)}. Confirming "
+                        "deactivates the staff; bookings stay — "
+                        "name who should get them, or reassign "
+                        "from Settings first if needed.",
+                        f"चेतावनी: {action['name']} की "
+                        f"{len(_bk)} आने वाली बुकिंग है।"))
         elif kind == "working_hours":
             for day in DAY_KEYS:
                 if day in action["hours"]:
@@ -3118,6 +3417,32 @@ async def _describe_actions(
                         "अंदर एडजस्ट होगी: "
                         + ", ".join(m.name for m in all_staff)))
         elif kind == "holiday_add":
+            try:
+                from datetime import date as _date
+
+                from app.services.audit2_guards import (
+                    booking_list_text, bookings_on_date)
+                _bk = await bookings_on_date(
+                    db, biz.id,
+                    _date.fromisoformat(action["date"]),
+                    biz.timezone)
+            except Exception:
+                _bk = []
+            if _bk:
+                warn_row(_pick(
+                    lang,
+                    f"Chetaavni: {action['date']} ko "
+                    f"{len(_bk)} booking hai: "
+                    f"{booking_list_text(_bk)}. Haan bolne par "
+                    "din band hoga, booking waisi rahegi — "
+                    "pehle unhe cancel/reschedule karo.",
+                    f"Warning: {len(_bk)} bookings on "
+                    f"{action['date']}: "
+                    f"{booking_list_text(_bk)}. Confirming "
+                    "closes the day; bookings stay — cancel or "
+                    "reschedule them first.",
+                    f"चेतावनी: {action['date']} को "
+                    f"{len(_bk)} बुकिंग है।"))
             add(_pick(lang, "Band din", "Closed day", "बंद दिन"),
                 _pick(lang, "Khula", "Open", "खुला")
                 if action["date"] not in closed
@@ -3322,6 +3647,9 @@ def _draft_title(actions: list[dict[str, Any]], lang: str,
             "staff_deactivate": _pick(
                 lang, f"{words['staff']} band",
                 f"Deactivate {words['staff_one']}", "स्टाफ बंद"),
+            "staff_delete": _pick(
+                lang, f"{words['staff']} delete",
+                f"Delete {words['staff_one']}", "स्टाफ delete"),
             "working_hours": _pick(lang, "Working hours change",
                                    "Working hours change",
                                    "काम के घंटे बदलाव"),
@@ -3347,6 +3675,299 @@ def _draft_title(actions: list[dict[str, Any]], lang: str,
                  f"Draft of {len(actions)} changes",
                  f"{len(actions)} बदलाव का ड्राफ्ट")
 
+
+
+# ------------------------------------------- reassign / weekday guards
+# Audit2: staff deactivate+reassign teeno raaste (app/web/Help Bot)
+# ek hi jaanch padhte hain — target active, service mapping
+# eligibility, target ke working hours/weekly off/break us booking
+# samay par, aur target ki maujooda booking se overlap. Problem
+# mile to kuch move/deactivate nahi hota (aadha kabhi nahi).
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(
+        tzinfo=timezone.utc)
+
+
+def _when_text(starts_at: datetime, tz: ZoneInfo) -> str:
+    return _aware(starts_at).astimezone(tz).strftime(
+        "%d %b %I:%M %p")
+
+
+async def upcoming_reassign_bookings(
+        db: AsyncSession, biz: Business,
+        source_staff_id: int) -> list[dict[str, Any]]:
+    """Source staff ki aane wali confirmed booking (move wali)."""
+    tz = ZoneInfo(biz.timezone or "Asia/Kolkata")
+    rows = (await db.execute(
+        select(Appointment, Customer, Service)
+        .join(Customer, Customer.id == Appointment.customer_id)
+        .join(Service, Service.id == Appointment.service_id)
+        .where(Appointment.business_id == biz.id,
+               Appointment.staff_id == int(source_staff_id),
+               Appointment.status == "confirmed",
+               Appointment.starts_at >= _now())
+        .order_by(Appointment.starts_at))).all()
+    return [{
+        "id": int(appt.id), "customer": cust.name,
+        "service": svc.name, "service_id": int(appt.service_id),
+        "starts_at": _aware(appt.starts_at),
+        "ends_at": _aware(appt.ends_at),
+        "when": _when_text(appt.starts_at, tz),
+    } for appt, cust, svc in rows]
+
+
+def _reassign_problem(kind: str, code: str,
+                      booking: dict[str, Any], source_name: str,
+                      target_name: str) -> dict[str, Any]:
+    cust = booking["customer"]
+    svc = booking["service"]
+    when = booking["when"]
+    if kind == "ineligible":
+        head = (
+            f"{target_name} {svc} nahi karte — {cust} ki {when} "
+            "wali booking unhe reassign nahi ho sakti.",
+            f"{target_name} does not do {svc} — {cust}'s booking "
+            f"on {when} cannot be reassigned to them.",
+            f"{target_name} {svc} नहीं करते — {cust} की {when} "
+            "वाली booking उन्हें reassign नहीं हो सकती।")
+    elif kind == "weekly_off":
+        head = (
+            f"{target_name} us din kaam par nahi hain (weekly "
+            f"off/band din) — {cust} ki {when} ({svc}) booking "
+            "reassign nahi ho sakti.",
+            f"{target_name} is off that day (weekly off/closed) "
+            f"— {cust}'s booking on {when} ({svc}) cannot be "
+            "reassigned to them.",
+            f"{target_name} उस दिन काम पर नहीं हैं (weekly "
+            f"off/बंद दिन) — {cust} की {when} ({svc}) booking "
+            "reassign नहीं हो सकती।")
+    elif kind == "outside_hours":
+        head = (
+            f"{target_name} ki timing me {when} wala samay nahi "
+            f"aata — {cust} ki {svc} booking reassign nahi ho "
+            "sakti.",
+            f"{when} is outside {target_name}'s working hours "
+            f"— {cust}'s {svc} booking cannot be reassigned "
+            "to them.",
+            f"{target_name} की timing में {when} वाला समय नहीं "
+            f"आता — {cust} की {svc} booking reassign नहीं हो "
+            "सकती।")
+    elif kind == "break":
+        head = (
+            f"{target_name} ka break hai us samay — {cust} ki "
+            f"{when} ({svc}) booking reassign nahi ho sakti.",
+            f"That time falls in {target_name}'s break — "
+            f"{cust}'s booking on {when} ({svc}) cannot be "
+            "reassigned to them.",
+            f"{target_name} का break है उस समय — {cust} की "
+            f"{when} ({svc}) booking reassign नहीं हो सकती।")
+    elif kind == "overlap":
+        head = (
+            f"{target_name} ke paas us samay pehle se booking "
+            f"hai — {cust} ki {when} ({svc}) booking reassign "
+            "karne se overlap hoga.",
+            f"{target_name} already has a booking at that time "
+            f"— reassigning {cust}'s booking on {when} ({svc}) "
+            "would overlap.",
+            f"{target_name} के पास उस समय पहले से booking है — "
+            f"{cust} की {when} ({svc}) booking reassign करने से "
+            "overlap होगा।")
+    else:  # target_inactive / galat target
+        head = (
+            f"{target_name} chalu staff nahi hai — booking "
+            "reassign nahi ho sakti.",
+            f"{target_name} is not an active staff member — "
+            "bookings cannot be reassigned to them.",
+            f"{target_name} चालू staff नहीं है — booking "
+            "reassign नहीं हो सकती।")
+    tail = (
+        f"Doosra staff chuno; {source_name} band nahi hua aur "
+        "booking wahi hai.",
+        f"Choose another staff member; {source_name} was not "
+        "deactivated and the booking is unchanged.",
+        f"दूसरा staff चुनें; {source_name} बंद नहीं हुआ और "
+        "booking वहीं है।")
+    return {"kind": kind, "code": code, "booking": booking,
+            "message": f"{head[0]} {tail[0]}",
+            "message_en": f"{head[1]} {tail[1]}",
+            "message_hi": f"{head[2]} {tail[2]}"}
+
+
+async def staff_reassign_problem(
+        db: AsyncSession, biz: Business, source: Staff,
+        target: Staff | None,
+        bookings: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """None = reassign safe hai. Warna pehli rukawat ka problem.
+
+    Eligibility booking engine wala hi sach hai
+    (staff_eligible_for_service: service par mapping ho to sirf
+    mapped staff, mapping na ho to sab eligible). Working
+    hours/weekly off/break slots.parse_day_window se — wahi jo
+    slot engine padhta hai.
+    """
+    if not bookings:
+        return None
+    if target is None or not target.active or \
+            int(target.id) == int(source.id):
+        return _reassign_problem(
+            "target_inactive", "reassign_target_invalid",
+            bookings[0], source.name,
+            target.name if target is not None else "?")
+    from app.services.booking import staff_eligible_for_service
+    from app.services.slots import overlaps, parse_day_window
+
+    tz_name = biz.timezone or "Asia/Kolkata"
+    tz = ZoneInfo(tz_name)
+    eligible: dict[int, bool] = {}
+    for booking in bookings:
+        service_id = int(booking["service_id"])
+        if service_id not in eligible:
+            eligible[service_id] = \
+                await staff_eligible_for_service(
+                    db, business_id=int(biz.id),
+                    staff_id=int(target.id),
+                    service_id=service_id)
+        if not eligible[service_id]:
+            return _reassign_problem(
+                "ineligible", "reassign_ineligible", booking,
+                source.name, target.name)
+        start, end = booking["starts_at"], booking["ends_at"]
+        parsed = parse_day_window(
+            target.working_hours,
+            start.astimezone(tz).date(), tz_name)
+        if parsed is None:
+            return _reassign_problem(
+                "weekly_off", "reassign_unavailable", booking,
+                source.name, target.name)
+        day_start, day_end, breaks = parsed
+        if start < day_start or end > day_end:
+            return _reassign_problem(
+                "outside_hours", "reassign_unavailable", booking,
+                source.name, target.name)
+        if any(overlaps(start, end, bs, be) for bs, be in breaks):
+            return _reassign_problem(
+                "break", "reassign_unavailable", booking,
+                source.name, target.name)
+    # Overlap: target ki maujooda confirmed booking, aur move
+    # hone wali booking aapas me (dirty data par bhi saaf error,
+    # DB exclusion constraint wala 500 nahi).
+    lo = min(b["starts_at"] for b in bookings)
+    hi = max(b["ends_at"] for b in bookings)
+    clash_rows = (await db.execute(
+        select(Appointment.starts_at, Appointment.ends_at).where(
+            Appointment.business_id == biz.id,
+            Appointment.staff_id == int(target.id),
+            Appointment.status == "confirmed",
+            Appointment.starts_at < hi,
+            Appointment.ends_at > lo))).all()
+    busy = [(_aware(s), _aware(e)) for s, e in clash_rows]
+    for i, booking in enumerate(bookings):
+        others = busy + [
+            (b["starts_at"], b["ends_at"])
+            for j, b in enumerate(bookings) if j != i]
+        if any(overlaps(booking["starts_at"], booking["ends_at"],
+                        s, e) for s, e in others):
+            return _reassign_problem(
+                "overlap", "reassign_overlap", booking,
+                source.name, target.name)
+    return None
+
+
+def is_booking_overlap_error(exc: Exception) -> bool:
+    """Race par DB exclusion constraint (excl_no_double_booking)
+    pehchano — 500 ki jagah saaf 409/err milega aur rollback se
+    deactivate aadha nahi hoga."""
+    orig = getattr(exc, "orig", None)
+    constraint = getattr(
+        getattr(orig, "diag", None), "constraint_name", None)
+    return constraint == "excl_no_double_booking" or \
+        "excl_no_double_booking" in str(orig or exc)
+
+
+async def queue_google_sync_after_reassign(
+        db: AsyncSession, appointment_ids: list[int]) -> None:
+    """Reassign ke baad Sheet/Calendar sync queue — maujood
+    pattern (queue_google_sync + kick_delivery), best-effort.
+    Commit ke BAAD bulana hai: sync fail ho to booking/
+    deactivate nahi rukega."""
+    if not appointment_ids:
+        return
+    try:
+        from app.services.delivery import kick_delivery
+        from app.services.google_connect import queue_google_sync
+    except Exception as exc:  # noqa: BLE001 - best-effort hook
+        print(f"google sync hook fail reassign "
+              f"{type(exc).__name__}", flush=True)
+        return
+    queued = False
+    for appt_id in appointment_ids:
+        try:
+            if await queue_google_sync(db, int(appt_id)):
+                queued = True
+        except Exception as exc:  # noqa: BLE001
+            print(f"google sync hook fail reassign "
+                  f"{type(exc).__name__}", flush=True)
+    if queued:
+        try:
+            kick_delivery()
+        except Exception as exc:  # noqa: BLE001
+            print(f"google sync hook fail reassign "
+                  f"{type(exc).__name__}", flush=True)
+
+
+def _hours_window(value: Any) -> tuple[Any, Any] | None:
+    """Ek din ka (open, close) — list/dict dono shape; band par
+    None (dashboard _day_window wala hi sach)."""
+    if isinstance(value, (list, tuple)) and len(value) == 2:
+        return value[0], value[1]
+    if isinstance(value, dict):
+        open_t = value.get("open") or value.get("start")
+        close_t = value.get("close") or value.get("end")
+        if open_t and close_t:
+            return open_t, close_t
+    return None
+
+
+async def closed_weekday_bookings(
+        db: AsyncSession, biz: Business, old_hours: Any,
+        new_hours: Any) -> tuple[list[str], list[dict[str, Any]]]:
+    """Naye band hue weekday + un dinon ki aane wali booking.
+
+    Pehle se band din dobara save karne par warning nahi (band
+    din/chhutti wala hi niyam); hours pehle set hi na hon to
+    band din naya mana jayega. Booking shape audit2_guards
+    jaisi hai taaki booking_list_text wahi chale.
+    """
+    old = old_hours if isinstance(old_hours, dict) else {}
+    new = new_hours if isinstance(new_hours, dict) else {}
+    newly = [
+        key for key in DAY_KEYS
+        if _hours_window(new.get(key)) is None
+        and (not old or _hours_window(old.get(key)) is not None)]
+    if not newly:
+        return [], []
+    tz = ZoneInfo(biz.timezone or "Asia/Kolkata")
+    rows = (await db.execute(
+        select(Appointment, Customer, Service, Staff)
+        .join(Customer, Customer.id == Appointment.customer_id)
+        .join(Service, Service.id == Appointment.service_id)
+        .join(Staff, Staff.id == Appointment.staff_id)
+        .where(Appointment.business_id == biz.id,
+               Appointment.status == "confirmed",
+               Appointment.starts_at >= _now())
+        .order_by(Appointment.starts_at))).all()
+    bookings = []
+    for appt, cust, svc, staff in rows:
+        day = DAY_KEYS[_aware(appt.starts_at).astimezone(
+            tz).weekday()]
+        if day in newly:
+            bookings.append({
+                "id": int(appt.id), "customer": cust.name,
+                "service": svc.name, "staff": staff.name,
+                "day": day,
+                "when": _when_text(appt.starts_at, tz)})
+    return newly, bookings
 
 # ---------------------------------------------------------------- apply
 
@@ -3415,7 +4036,10 @@ async def _apply_actions(
                 current.active = True
             else:
                 row = Service(
-                    business_id=biz.id, name=action["name"],
+                    # Collapsed-whitespace naam — double-space
+                    # duplicate live list me na bane.
+                    business_id=biz.id,
+                    name=" ".join(str(action["name"]).split()),
                     duration_min=action.get("duration_min"),
                     unit_label=action.get("unit"),
                     price_inr=price, offer_price_inr=None,
@@ -3474,9 +4098,11 @@ async def _apply_actions(
                 await db.flush()
             if action.get("services"):
                 wanted = []
+                unknown = []
                 for svc_name in action["services"]:
                     target = live.get(_norm_name(svc_name))
                     if target is None:
+                        unknown.append(svc_name)
                         summary["warnings"].append(_pick(
                             lang,
                             f"'{svc_name}' price list me nahi hai "
@@ -3487,13 +4113,32 @@ async def _apply_actions(
                             "— मैपिंग में नहीं जुड़ा।"))
                     else:
                         wanted.append(int(target.id))
-                await db.execute(delete(StaffService).where(
-                    StaffService.staff_id == current.id))
-                await db.flush()
-                for service_id in sorted(set(wanted)):
-                    db.add(StaffService(staff_id=current.id,
-                                        service_id=service_id))
-        elif kind == "staff_deactivate":
+                if unknown:
+                    # Unknown naam par purani mapping delete NAHI
+                    # hogi: pehle saare naam galat hon to mapping
+                    # khaali ho jati thi, aur khaali mapping ka
+                    # matlab hai "saare kaam" — typo se staff ko
+                    # sab service mil jati thi. Purani mapping
+                    # waisi hi rahegi, sahi naam se dobara bolo.
+                    summary["warnings"].append(_pick(
+                        lang,
+                        f"'{action['name']}' ki purani service "
+                        "mapping waisi hi rakhi hai — sahi naam "
+                        "se dobara bolo.",
+                        f"'{action['name']}' keeps the old "
+                        "service mapping — say it again with "
+                        "the correct name.",
+                        f"'{action['name']}' की पुरानी सर्विस "
+                        "मैपिंग वैसी ही रखी है।"))
+                else:
+                    await db.execute(delete(StaffService).where(
+                        StaffService.staff_id == current.id))
+                    await db.flush()
+                    for service_id in sorted(set(wanted)):
+                        db.add(StaffService(
+                            staff_id=current.id,
+                            service_id=service_id))
+        elif kind in ("staff_deactivate", "staff_delete"):
             current = staff_by_name.get(_norm_name(action["name"]))
             if current is None:
                 raise HelpBotError(
@@ -3502,7 +4147,118 @@ async def _apply_actions(
                         f"'{action['name']}' naam ka staff nahi mila.",
                         f"No staff named '{action['name']}' found.",
                         f"'{action['name']}' नाम का स्टाफ़ नहीं मिला।"))
-            current.active = False
+            # Delete ki hadd reassign se pehle naapo:
+            # card par history ho to deactivate bola
+            # tha — booking move hone ke baad count 0
+            # dikhe to bhi wahi hoga jo card par dikha.
+            # Draft ke baad booking bani ho to ye taaza
+            # count use bhi pakad lega.
+            _delete_history = (
+                await _staff_booking_count(
+                    db, int(current.id))
+                if kind == "staff_delete" else 0)
+            target = None
+            if action.get("reassign_to"):
+                target = staff_by_name.get(
+                    _norm_name(action["reassign_to"]))
+                if target is None or not target.active \
+                        or int(target.id) == int(current.id):
+                    # Card par yahi bola tha: galat target par
+                    # aadha apply nahi hoga.
+                    raise HelpBotError(
+                        422, "validation_error", _pick(
+                            lang,
+                            f"'{action['reassign_to']}' naam ka "
+                            "chalu staff nahi mila — kuch apply "
+                            "nahi hua. Sahi naam ke saath dobara "
+                            "bolo.",
+                            f"No active staff named "
+                            f"'{action['reassign_to']}' was found "
+                            "— nothing was applied. Say it again "
+                            "with the correct name.",
+                            f"'{action['reassign_to']}' नाम का "
+                            "चालू staff नहीं मिला — कुछ apply "
+                            "नहीं हुआ।"))
+            if target is not None:
+                # Jaanch pehle, move baad me: eligibility/hours/
+                # weekly off/break/overlap me rukawat ho to
+                # kuch apply nahi hoga (deactivate aadha nahi).
+                _bookings = await upcoming_reassign_bookings(
+                    db, biz, int(current.id))
+                _problem = await staff_reassign_problem(
+                    db, biz, current, target, _bookings)
+                if _problem is not None:
+                    raise HelpBotError(
+                        409, _problem["code"], _pick(
+                            lang, _problem["message"],
+                            _problem["message_en"],
+                            _problem["message_hi"]))
+                _moved_ids = [b["id"] for b in _bookings]
+                _target_name = target.name
+                if _moved_ids:
+                    try:
+                        await db.execute(
+                            update(Appointment).where(
+                                Appointment.business_id == biz.id,
+                                Appointment.id.in_(_moved_ids),
+                                Appointment.staff_id == current.id,
+                                Appointment.status == "confirmed",
+                            ).values(staff_id=target.id))
+                        await db.flush()
+                    except IntegrityError as exc:
+                        # Race overlap: DB constraint ne roka —
+                        # 500 nahi, saaf 409; caller rollback
+                        # karega, deactivate aadha nahi hoga.
+                        if not is_booking_overlap_error(exc):
+                            raise
+                        raise HelpBotError(
+                            409, "reassign_overlap", _pick(
+                                lang,
+                                f"{_target_name} ke paas us samay "
+                                "pehle se booking hai — reassign "
+                                "nahi hua, kuch apply nahi hua. "
+                                "Doosra staff chuno.",
+                                f"{_target_name} already has a "
+                                "booking at that time — nothing "
+                                "was applied. Choose another "
+                                "staff member.",
+                                f"{_target_name} के पास उस समय पहले "
+                                "से booking है — कुछ apply नहीं "
+                                "हुआ। दूसरा staff चुनें।")
+                        ) from None
+                    # Google sync commit ke baad (confirm_draft).
+                    summary.setdefault(
+                        "reassigned_appointment_ids",
+                        []).extend(_moved_ids)
+                summary["warnings"].append(_pick(
+                    lang,
+                    f"{len(_moved_ids)} aane wali booking "
+                    f"{target.name} ko reassign ho gayi.",
+                    f"{len(_moved_ids)} upcoming bookings "
+                    f"were reassigned to {target.name}.",
+                    f"{len(_moved_ids)} आने वाली booking "
+                    f"{target.name} को reassign हो गई।"))
+            if kind == "staff_delete":
+                if _delete_history:
+                    current.active = False
+                    summary["warnings"].append(_pick(
+                        lang,
+                        f"{action['name']} ki booking history hai, "
+                        "isliye delete ki jagah deactivate kiya.",
+                        f"{action['name']} has booking history, "
+                        "so they were deactivated instead of "
+                        "deleted.",
+                        f"{action['name']} की बुकिंग history है, "
+                        "इसलिए delete की जगह deactivate किया।"))
+                else:
+                    await db.execute(delete(StaffService).where(
+                        StaffService.staff_id == current.id))
+                    await db.delete(current)
+                    await db.flush()
+                    staff_by_name.pop(
+                        _norm_name(action["name"]), None)
+            else:
+                current.active = False
         elif kind == "working_hours":
             opening = dict(biz.opening_hours or {})
             for day, value in action["hours"].items():
@@ -3626,7 +4382,7 @@ async def _apply_actions(
 async def _restore_snapshot(
     db: AsyncSession, biz: Business, snapshot: dict[str, Any],
     after_snapshot: dict[str, Any] | None = None,
-) -> int | None:
+) -> tuple[int | None, list[int]]:
     """Undo: sirf chhue hue rows/keys purane karo (C1).
 
     Beech me hua unrelated manual change (dusri service ka
@@ -3635,7 +4391,7 @@ async def _restore_snapshot(
     poora snapshot kabhi nahi lagega. Flush-only; commit caller.
     """
     if not after_snapshot:
-        return None
+        return None, []
     before = _stable_snapshot(snapshot)
     after = _stable_snapshot(after_snapshot)
     touched = _touched_rows(before, after)
@@ -3734,6 +4490,22 @@ async def _restore_snapshot(
         if saved.get("service_ids") != after_row.get(
                 "service_ids"):
             mapping_touched.append(row_id)
+    # Delete hua staff snapshot se wapas — wahi id, naam,
+    # timing, haalat. Mapping neeche wale hisse se judti hai.
+    current_staff_ids = {int(r.id) for r in current_staff}
+    for row_id in touched["staff"]:
+        saved = snap_staff.get(row_id)
+        if saved is None or row_id in current_staff_ids:
+            continue
+        if row_id in after_staff:
+            continue
+        db.add(Staff(
+            id=row_id, business_id=biz.id,
+            name=saved.get("name") or "",
+            working_hours=copy.deepcopy(
+                saved.get("working_hours") or {}),
+            active=bool(saved.get("active", True))))
+        mapping_touched.append(row_id)
     await db.flush()
     # Mapping sirf un staff ki jinki mapping is change ne chhui.
     live_service_ids = {int(s.id) for s in current_services}
@@ -3749,6 +4521,30 @@ async def _restore_snapshot(
             if int(service_id) in live_service_ids:
                 db.add(StaffService(staff_id=staff_id,
                                     service_id=int(service_id)))
+    await db.flush()
+
+    # Reassign Undo: sirf wahi booking wapas jaye jo is change
+    # ne hilayi thi aur abhi bhi target par hai — beech me
+    # manual reassign hua ho to wo bacha rahega.
+    before_appts = {int(a["id"]): int(a["staff_id"])
+                    for a in (snapshot or {}).get(
+                        "appointments") or []}
+    after_appts = {int(a["id"]): int(a["staff_id"])
+                   for a in (after_snapshot or {}).get(
+                       "appointments") or []}
+    moved_appt_ids: list[int] = []
+    for appt_id, before_staff in before_appts.items():
+        after_staff = after_appts.get(appt_id)
+        if after_staff is None or after_staff == before_staff:
+            continue
+        _res = await db.execute(
+            update(Appointment).where(
+                Appointment.id == appt_id,
+                Appointment.business_id == biz.id,
+                Appointment.staff_id == after_staff,
+            ).values(staff_id=before_staff))
+        if _res.rowcount:
+            moved_appt_ids.append(int(appt_id))
     await db.flush()
 
     snap_docs = {int(d["id"]): d
@@ -3778,7 +4574,7 @@ async def _restore_snapshot(
             doc.superseded_by = None
             faq_doc_id = int(doc.id)
     await db.flush()
-    return faq_doc_id
+    return faq_doc_id, moved_appt_ids
 
 
 # ---------------------------------------------------------- public API
@@ -3974,6 +4770,41 @@ def draft_shape(draft: HelpBotDraft) -> dict[str, Any]:
     }
 
 
+
+def _remember_pending_clarify(biz_id, admin_id, action, suggestion):
+    _PENDING_CLARIFY[(int(biz_id), int(admin_id))] = {
+        "action": dict(action, name=suggestion),
+        "suggestion": suggestion,
+        "expires": _now() + timedelta(
+            seconds=_PENDING_CLARIFY_TTL_SEC)}
+
+
+def _pop_pending_clarify(biz_id, admin_id):
+    pending = _PENDING_CLARIFY.pop(
+        (int(biz_id), int(admin_id)), None)
+    if pending and _now() > pending["expires"]:
+        return None
+    return pending
+
+
+def _yes_no_reply(text: str, suggestion: str = "") -> str:
+    """'Yes'/'haan'/'Yes prakash hai' -> yes; 'nahi' -> no."""
+    norm = " ".join(re.sub(
+        r"[^a-z0-9\u0900-\u097f ]", " ",
+        str(text or "").lower()).split())
+    if norm in ("no", "nahi", "nahin", "na", "nope", "नहीं", "ना"):
+        return "no"
+    yes_words = ("yes", "haan", "han", "ha", "ji haan", "haan ji",
+                 "yes please", "wahi", "haan wahi", "correct",
+                 "sahi hai", "हाँ", "हा")
+    if norm in yes_words:
+        return "yes"
+    if suggestion and norm and _norm_name(suggestion) in norm and \
+            norm.split()[0] in ("yes", "haan", "han", "हाँ"):
+        return "yes"
+    return ""
+
+
 async def _create_draft(
     db: AsyncSession, biz: Business, admin_id: int,
     actions: list[dict[str, Any]], lang: str,
@@ -4096,6 +4927,9 @@ async def _create_draft(
                     f" Did you mean '{suggestion}'?",
                     f" क्या आपका मतलब '{suggestion}' था?") \
                     if suggestion else ""
+                if suggestion:
+                    _remember_pending_clarify(
+                        biz.id, admin_id, action, suggestion)
                 return clarify_reply(_pick(
                     lang,
                     f"'{name}' price list me nahi mili — nayi "
@@ -4111,6 +4945,9 @@ async def _create_draft(
                 f" Did you mean '{suggestion}'?",
                 f" क्या आपका मतलब '{suggestion}' था?") \
                 if suggestion else ""
+            if suggestion:
+                _remember_pending_clarify(
+                    biz.id, admin_id, action, suggestion)
             return clarify_reply(_pick(
                 lang,
                 f"'{name}' naam ka staff nahi mila." + hint +
@@ -4132,7 +4969,9 @@ async def _create_draft(
                 and not action.get("unit") and current.active
         elif kind == "staff_deactivate":
             current = staff_by_name.get(_norm_name(action["name"]))
-            noop = bool(current) and not current.active
+            # Band staff ki booking reassign karna noop nahi hai.
+            noop = bool(current) and not current.active \
+                and not action.get("reassign_to")
         elif kind == "staff_add":
             current = staff_by_name.get(_norm_name(action["name"]))
             noop = bool(current) and current.active and not any(
@@ -4286,9 +5125,60 @@ async def _handle_message_inner(
                 "reply": _unsupported_reply(lang, biz),
                 "draft": None}
 
+    # Pending "Did you mean?" ka jawab: Yes/haan par wahi kaam
+    # suggestion wale naam se aage badhe, generic jawab kabhi nahi.
+    pending = _PENDING_CLARIFY.get((int(biz.id), int(admin_id)))
+    if pending and _now() > pending["expires"]:
+        _pop_pending_clarify(biz.id, admin_id)
+        pending = None
+    if pending:
+        verdict = _yes_no_reply(
+            clean_text, pending.get("suggestion") or "")
+        if verdict == "yes":
+            _pop_pending_clarify(biz.id, admin_id)
+            return await _create_draft(
+                db, biz, admin_id, [pending["action"]], lang,
+                clean_text)
+        if verdict == "no":
+            _pop_pending_clarify(biz.id, admin_id)
+            return {"ok": True, "kind": "clarify",
+                    "reply": _pick(
+                        lang,
+                        "Theek hai, wo nahi. Sahi naam bolo, "
+                        "main usi ka draft bana dunga.",
+                        "Okay, not that one. Please say the "
+                        "correct name and I will draft it.",
+                        "ठीक है, वह नहीं। सही नाम बताएँ।"),
+                    "draft": None}
+        # Koi aur baat: purana sawal chhodo, nayi baat samjho.
+        _pop_pending_clarify(biz.id, admin_id)
+    elif _yes_no_reply(clean_text):
+        # Bina sawal ke akela Yes/haan: generic setup jawab nahi,
+        # saaf poochho kis cheez ke liye haan hai.
+        return {"ok": True, "kind": "clarify",
+                "reply": _pick(
+                    lang,
+                    "Kis cheez ke liye haan bola? Jo change "
+                    "chahiye wo bolo, jaise 'Ravi ko band kar do'.",
+                    "Yes to what? Please say the change you "
+                    "want, like 'deactivate Ravi'.",
+                    "किस चीज़ के लिए हाँ कहा? जो बदलाव चाहिए "
+                    "वह बताएँ।"),
+                "draft": None}
+
     # Onboarding bulk (multiline details) deterministic se pehle —
     # warna pehli price line hi single change ban jayegi.
-    onboarding = _onboarding_from_lines(biz, text, lang)
+    # Raw text nahi, saaf kiya hua text hi jayega: clean_text
+    # wali MAX_TEXT_CHARS seema onboarding par bhi lage (lamba
+    # message warning me "pehle itne akshar liye" bolta tha par
+    # onboarding poora raw padh leta tha). Line-break bachana
+    # zaroori hai — clean_text saari whitespace ek space kar
+    # deta hai, usse multiline parsing hi toot jati; isliye har
+    # line ke andar wahi safai, linein alag rakhi hain.
+    clean_lines = "\n".join(
+        " ".join(line.split())
+        for line in str(text or "").splitlines())[:MAX_TEXT_CHARS]
+    onboarding = _onboarding_from_lines(biz, clean_lines, lang)
     if onboarding is not None:
         return await _create_draft(
             db, biz, admin_id,
@@ -4417,7 +5307,7 @@ def _stale_blockers(
             if base_row != current_row:
                 blockers.append(f"service:{name}")
         elif kind in ("staff_add", "staff_update",
-                      "staff_deactivate"):
+                      "staff_deactivate", "staff_delete"):
             name = _norm_name(action.get("name"))
             base_row = next(
                 (r for r in base.get("staff") or []
@@ -4427,6 +5317,18 @@ def _stale_blockers(
                  if _norm_name(r.get("name")) == name), None)
             if base_row != current_row:
                 blockers.append(f"staff:{name}")
+            if action.get("reassign_to"):
+                target_name = _norm_name(action["reassign_to"])
+                base_target = next(
+                    (r for r in base.get("staff") or []
+                     if _norm_name(r.get("name")) == target_name),
+                    None)
+                current_target = next(
+                    (r for r in current.get("staff") or []
+                     if _norm_name(r.get("name")) == target_name),
+                    None)
+                if base_target != current_target:
+                    blockers.append(f"staff:{target_name}")
         elif kind == "working_hours":
             base_hours = base_biz.get("opening_hours") or {}
             current_hours = current_biz.get("opening_hours") or {}
@@ -4465,11 +5367,25 @@ def _stale_blockers(
 
 
 async def _lock_business(db: AsyncSession, biz: Business) -> None:
-    """Business row lock — confirm/undo race me stale apply na ho."""
+    """Business row lock — confirm/undo race me stale apply na ho.
+
+    Sirf lock query kaafi nahi: identity map wala biz purane
+    attributes ke saath wapas aa sakta hai (dusri jagah setting
+    badal chuki ho). Isliye lock ke saath db.refresh — biz ke
+    saare column taaze row se bhar jate hain. biz dusre session
+    ka ho (row alag object) to taaze row se copy hi raasta hai,
+    db.refresh us par fail hoga.
+    """
+    biz_id_plain = int(biz.id)
     row = (await db.execute(
-        select(Business).where(Business.id == biz.id)
-        .with_for_update())).scalar_one_or_none()
-    if row is not None:
+        select(Business).where(Business.id == biz_id_plain)
+        .with_for_update().execution_options(
+            populate_existing=True))).scalar_one_or_none()
+    if row is None:
+        return
+    if row is biz:
+        await db.refresh(biz, with_for_update=True)
+    else:
         biz.name = row.name
         biz.type = row.type
         biz.opening_hours = copy.deepcopy(row.opening_hours or {})
@@ -4487,7 +5403,12 @@ async def _own_draft(
     if lock:
         # Double-confirm lock: doosra confirm yahin rukega,
         # status applied dekhkar saaf 409 dega.
-        query = query.with_for_update()
+        # populate_existing zaroori hai: confirm gate draft ko
+        # pehle hi identity map me la chuka hota hai, bina iske
+        # lock query taaza row laakar bhi purana status wala
+        # object hi deti thi (discarded/applied dikhta hi nahi).
+        query = query.with_for_update().execution_options(
+            populate_existing=True)
     draft = (await db.execute(query)).scalar_one_or_none()
     if draft is None:
         # Dusre business ka draft bhi 404 — existence leak nahi.
@@ -4602,6 +5523,29 @@ async def confirm_draft(
     except HelpBotError:
         await db.rollback()
         raise
+    except IntegrityError as exc:
+        await db.rollback()
+        if is_booking_overlap_error(exc):
+            raise HelpBotError(
+                409, "reassign_overlap", _pick(
+                    lang,
+                    "Us samay pehle se booking hai — overlap "
+                    "hoga, isliye kuch apply nahi hua. Doosra "
+                    "staff chuno.",
+                    "There is already a booking at that time — "
+                    "nothing was applied. Choose another staff "
+                    "member.",
+                    "उस समय पहले से booking है — कुछ apply "
+                    "नहीं हुआ। दूसरा staff चुनें।")) from None
+        raise HelpBotError(
+            500, "apply_failed", _pick(
+                lang,
+                "Save nahi hua, dobara try karo. Kuch aadha "
+                "apply nahi hua hai.",
+                "Could not save, please try again. Nothing was "
+                "half-applied.",
+                "सेव नहीं हुआ, दोबारा कोशिश करें। कुछ आधा लागू "
+                "नहीं हुआ है।")) from None
     except Exception:
         await db.rollback()
         raise HelpBotError(
@@ -4613,6 +5557,11 @@ async def confirm_draft(
                 "half-applied.",
                 "सेव नहीं हुआ, दोबारा कोशिश करें। कुछ आधा लागू "
                 "नहीं हुआ है।")) from None
+    # Reassign Google sync commit ke BAAD, best-effort — sync
+    # fail ho to apply nahi rukega.
+    if summary.get("reassigned_appointment_ids"):
+        await queue_google_sync_after_reassign(
+            db, summary["reassigned_appointment_ids"])
     # FAQ vectors commit ke BAAD (business_pdf wala niyam).
     faq_warning = None
     if summary.get("faq_doc_id"):
@@ -4628,12 +5577,21 @@ async def confirm_draft(
         "**Undo** to reverse it.",
         "**हो गया** — बदलाव **सेव** हो गया है। गलती लगे तो **Undo** दबाकर "
         "वापस कर सकते हैं।")
-    if faq_warning:
-        reply = reply + " " + faq_warning
-    if summary.get("warnings"):
-        reply = reply + " " + " ".join(summary["warnings"][:3])
+    # Saari warnings payload me bhi aur reply me bhi — pehli 3
+    # wali seema se baaki chetaavni owner tak pahunchti hi nahi
+    # thi, aur payload me warnings na hone se API _finalize bhi
+    # unhe reply me nahi jod sakta tha.
+    all_warnings: list[str] = []
+    for warning in ([faq_warning] if faq_warning else []) + list(
+            summary.get("warnings") or []):
+        text = str(warning).strip()
+        if text and text not in all_warnings:
+            all_warnings.append(text)
+    if all_warnings:
+        reply = reply + " " + " ".join(all_warnings)
     return {"ok": True, "reply": reply,
-            "change_id": change_id_plain, "can_undo": True}
+            "change_id": change_id_plain, "can_undo": True,
+            "warnings": all_warnings}
 
 
 async def undo_change(
@@ -4697,7 +5655,7 @@ async def undo_change(
                 "नहीं किया — वरना बाद का सही बदलाव भी उड़ जाता। "
                 "पहले सबसे नया बदलाव Undo करें।"))
     try:
-        faq_doc_id = await _restore_snapshot(
+        faq_doc_id, _moved_ids = await _restore_snapshot(
             db, biz, change.before_snapshot or {},
             change.after_snapshot or {})
         change.status = "undone"
@@ -4713,6 +5671,23 @@ async def undo_change(
     except HelpBotError:
         await db.rollback()
         raise
+    except IntegrityError as exc:
+        await db.rollback()
+        if is_booking_overlap_error(exc):
+            raise HelpBotError(
+                409, "reassign_overlap", _pick(
+                    lang,
+                    "Undo se booking overlap hogi — Undo nahi "
+                    "hua, kuch badla nahi.",
+                    "Undo would overlap a booking — nothing "
+                    "was changed.",
+                    "Undo से booking overlap होगी — कुछ नहीं "
+                    "बदला।")) from None
+        raise HelpBotError(
+            500, "undo_failed", _pick(
+                lang, "Undo nahi hua, dobara try karo.",
+                "Undo did not work, please try again.",
+                "Undo नहीं हुआ, दोबारा कोशिश करें।")) from None
     except Exception:
         await db.rollback()
         raise HelpBotError(
@@ -4720,6 +5695,8 @@ async def undo_change(
                 lang, "Undo nahi hua, dobara try karo.",
                 "Undo did not work, please try again.",
                 "Undo नहीं हुआ, दोबारा कोशिश करें।")) from None
+    if _moved_ids:
+        await queue_google_sync_after_reassign(db, _moved_ids)
     if faq_doc_id:
         from app.services.business_pdf import index_faq_document
 

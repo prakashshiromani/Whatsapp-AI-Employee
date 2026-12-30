@@ -23,6 +23,13 @@ from app.services.audience_core import (
     detect_audience_question,
     is_availability_question,
 )
+from app.services.audit2_core import (
+    invalid_date_phrase,
+    is_booking_request_text,
+    is_implicit_reschedule_request,
+    unknown_salon_service,
+)
+from app.services.injection_core import injection_pattern_match
 
 _CONFIRM_WORDS = frozenset(
     {
@@ -101,11 +108,17 @@ _SUPPORT_HINTS = (
     "service",
     "menu",
     "khula",
+    "khule",
     "open hai",
     "open rehta",
     "band hai",
     "kab khulta",
     "kab band",
+    "opening hours",
+    "address",
+    "pata kya",
+    "location kya",
+    "kidhar hai",
     "available",
     "package",
 )
@@ -844,7 +857,8 @@ def classify_intent(
     # purana order/offer kabhi resume nahi hoga.
     if _is_opt_out_text(text):
         return "opt_out"
-    if any(h in text for h in _INJECTION_HINTS):
+    if any(h in text for h in _INJECTION_HINTS) \
+            or injection_pattern_match(text):
         return "unclear"
     # Approval pending hai to customer ka koi bhi jawab owner ka
     # faisla nahi hai (M28): waiting-status wala raasta.
@@ -892,6 +906,13 @@ def classify_intent(
     # me nahi khayega. Approval-pending wala raasta upar hi
     # band ho chuka hai (M28/M29 waise hi).
     if _explicit_appointment_change(text):
+        return "booking"
+    # Audit-2 High: "meri booking 1 baje kar do" — badal/shift
+    # shabd bina bhi reschedule maang hai. Booking node DB se
+    # tay karega: maujooda booking ho to reschedule raasta,
+    # na ho to purana nayi-booking bartav. Pending order use
+    # order-confirm me nahi khayega, isliye explicit ke saath hai.
+    if is_implicit_reschedule_request(text):
         return "booking"
     # A2: typed "Order confirm" hamesha order raasta hai — pending
     # order na ho tab bhi (double-confirm par nodes DB se duplicate
@@ -1149,9 +1170,32 @@ def classify_intent(
                 return "support"
             if booking_word:
                 return "booking"
+            # Audit-2: English booking ("I want a haircut tomorrow
+            # at 3 pm") — want/need ya din+samay dono hon to booking
+            # deterministic picker par jayega, LLM par nirbhar nahi.
+            # Galat date ("31 February") bhi booking node saaf error
+            # dega, price+offer me date chupchaap nahi giregi.
+            if (
+                any(w in text for w in ("want", "need"))
+                or (_has_date_signal(text) and _has_time_signal(text))
+                or invalid_date_phrase(text)
+            ):
+                return "booking"
             # Akela service naam ("Keratin"): price + booking offer
             # (support node deterministic), clarify sawal kabhi nahi.
             return "support"
+        # Audit-2: live list se bahar ki salon service booking
+        # maang ("massage karwana hai") — booking node saaf
+        # "available nahi" bolega, clarify sawal nahi. Price sawal
+        # yahan nahi aata (unknown_price handoff purana raasta).
+        if (
+            not price_word
+            and is_booking_request_text(text)
+            and unknown_salon_service(
+                text, [name for _, name in service_names]
+            )
+        ):
+            return "booking"
         if addon:
             # Sirf unknown add-on ("hair spa bhi add kar do"): support
             # guard unknown_price handoff karega, scope reply nahi.
@@ -1296,7 +1340,11 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "approval_request": None,
                         "discount_context": None,
                     }
-                if _disc_tap > _limit_tap(_biz_tap) or _disc_tap >= _price_tap:
+                if (
+                    _disc_tap > _limit_tap(_biz_tap)
+                    or _disc_tap >= _price_tap
+                    or _disc_tap * 2 > _price_tap
+                ):
                     return {
                         **_base_tap,
                         "intent": "approval",
@@ -1689,7 +1737,11 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                             "price_inr": _live_total_ask,
                             "discount_inr": _amt,
                             "final_price_inr": _live_total_ask - _amt,
-                            "needs_approval": _amt > _limit_ask or _amt >= _live_total_ask,
+                            "needs_approval": (
+                                _amt > _limit_ask
+                                or _amt >= _live_total_ask
+                                or _amt * 2 > _live_total_ask
+                            ),
                             "ask_amount": False,
                         }
             if req is None:
@@ -1825,7 +1877,11 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                     "price_inr": _price_ask,
                     "discount_inr": _amt_s,
                     "final_price_inr": _price_ask - _amt_s,
-                    "needs_approval": _amt_s > _limit_s or _amt_s >= _price_ask,
+                    "needs_approval": (
+                        _amt_s > _limit_s
+                        or _amt_s >= _price_ask
+                        or _amt_s * 2 > _price_ask
+                    ),
                     "ask_amount": False,
                 }
                 _ask_reply_handled = True
@@ -2038,7 +2094,10 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                             _target_bare = int(_co["ambiguous_inr"])
                             _disc_bare = _live_q - _target_bare
                             _counter_handled = True
-                            if _disc_bare > discount_limit_inr(biz_row):
+                            if (
+                                _disc_bare > discount_limit_inr(biz_row)
+                                or _disc_bare * 2 > _live_q
+                            ):
                                 intent = "approval"
                                 approval_request = {
                                     "service_id": _neg_sid,
@@ -2119,7 +2178,11 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                         "price_inr": _multi_total,
                         "discount_inr": _disc_m,
                         "final_price_inr": _multi_total - _disc_m,
-                        "needs_approval": _disc_m > _limit_m or _disc_m >= _multi_total,
+                        "needs_approval": (
+                            _disc_m > _limit_m
+                            or _disc_m >= _multi_total
+                            or _disc_m * 2 > _multi_total
+                        ),
                         "service_ids": list(_multi_ids),
                     }
             if req is not None:
@@ -2215,6 +2278,7 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
                     elif (
                         _disc_ask > discount_limit_inr(biz_row)
                         or _disc_ask >= _price_ask_svc
+                        or _disc_ask * 2 > _price_ask_svc
                     ):
                         intent = "approval"
                         approval_request = {

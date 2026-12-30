@@ -44,6 +44,11 @@ class Business(Base):
     # approval ka raasta). Maujooda connected business untouched.
     wa_pending_phone_number_id: Mapped[str | None] = mapped_column(Text)
     wa_claim_status: Mapped[str | None] = mapped_column(Text)
+    # Audit-2: ownership proof code (hash) + expiry. Owner code
+    # business number par WhatsApp se bhejta hai, tabhi approve.
+    wa_claim_code_hash: Mapped[str | None] = mapped_column(Text)
+    wa_claim_code_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True))
     # Q59: business logo DB me rehta hai (Render disk redeploy par saaf
     # ho jata hai); 1 MB cap route par hai.
     logo_data: Mapped[bytes | None] = mapped_column(LargeBinary)
@@ -72,6 +77,16 @@ class Business(Base):
             "wa_claim_status IS NULL OR wa_claim_status IN ('pending_approval','approved','rejected')",
             name="ck_businesses_wa_claim_status",
         ),
+        # Audit-2: ek Number ID ka pending claim ek hi business
+        # ke paas — parallel claim race DB par rukega, webhook
+        # proof lookup par duplicate bhi nahi milega.
+        Index(
+            "uq_businesses_wa_pending_phone_number_id",
+            "wa_pending_phone_number_id",
+            unique=True,
+            postgresql_where=text(
+                "wa_pending_phone_number_id IS NOT NULL"),
+        ),
     )
 
 
@@ -84,6 +99,10 @@ class AdminUser(Base):
     )
     username: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    # Audit-2 part3: password badle to version badhe, purana
+    # web/mobile JWT har request par mismatch se marega.
+    token_version: Mapped[int] = mapped_column(
+        Integer, nullable=False, server_default=text("0"))
     role: Mapped[str] = mapped_column(Text, nullable=False, server_default="owner")
     # P14 (21 Dec): dashboard screen ki bhasha — har admin ki apni
     # pasand. Bot ke jawab ki bhasha (P4) isse alag hai; wo customer
@@ -153,6 +172,15 @@ class Conversation(Base):
             "idx_conversations_status",
             "status",
             postgresql_where=text("status != 'closed'"),
+        ),
+        # Audit-2 (30 Dec): ek customer ki ek hi khuli asal
+        # conversation — parallel webhook par duplicate band.
+        Index(
+            "uq_conversations_open_customer",
+            "customer_id",
+            unique=True,
+            postgresql_where=text(
+                "is_test = false AND status <> 'closed'"),
         ),
     )
 
@@ -362,6 +390,19 @@ class Service(Base):
     )
 
     __table_args__ = (
+        # Audit2-19: ek business, ek live service naam
+        # (Massage/massage duplicate DB par rukta hai).
+        # Expression migration audit2_20261230 jaisa hi hai —
+        # collapsed whitespace norm, taaki "Hair  Spa"/"hair spa"
+        # (double-space) bhi ek hi naam gina jaye aur model/
+        # migration drift na ho.
+        Index(
+            "uq_services_business_name_live",
+            "business_id",
+            text(r"regexp_replace(lower(trim(name)), '\s+', ' ', 'g')"),
+            unique=True,
+            postgresql_where=text("status = 'live'"),
+        ),
         CheckConstraint(
             "duration_min IS NULL OR (duration_min > 0 AND duration_min <= 1440)",
             name="ck_services_duration",

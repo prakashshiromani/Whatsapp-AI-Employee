@@ -18,7 +18,8 @@ from qdrant_client import QdrantClient
 from app.providers.embeddings import EmbeddingProvider
 from app.providers.vector_store import VectorStore
 from app.rag.hybrid_core import HybridCandidate, hybrid_rank
-from app.rag.ingest import _resolve_store, collection_name
+from app.rag.ingest import (
+    _resolve_store, collection_name, has_prompt_injection)
 
 log = logging.getLogger(__name__)
 
@@ -112,6 +113,20 @@ async def search_kb(
     hits = await _filter_indexed_docs(
         hits, business_id=business_id, db=db,
         allowed_doc_ids=allowed_doc_ids)
+    # Quarantine doosri deewar (audit-2): pehle se index hua
+    # flagged chunk (purana doc, delete fail, ya quarantine se
+    # pehle ka index) jawab me kabhi nahi jayega. Vector hit par
+    # flagged field har store se nahi aata, isliye chunk text
+    # dobara jaancha jata hai — wahi pehchan jo ingest par hai.
+    clean_hits = [
+        h for h in hits
+        if not getattr(h, "flagged_injection", False)
+        and not has_prompt_injection(h.text)]
+    if len(clean_hits) != len(hits):
+        log.info("search_kb: flagged injection chunks dropped "
+                 "biz=%s count=%s", business_id,
+                 len(hits) - len(clean_hits))
+    hits = clean_hits
     # chunk_id har doc me 0 se shuru hota hai (ingest idx), isliye
     # alag doc ke chunk ka chunk_id takra sakta hai. Ranking ke
     # liye har hit ko asthaayi unique id do, warna by_chunk_id

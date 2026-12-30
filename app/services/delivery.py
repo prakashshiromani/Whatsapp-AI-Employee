@@ -102,14 +102,32 @@ def _template_configured(settings: Any, name: str) -> bool:
     )
 
 
+class WhatsAppNotConnectedError(RuntimeError):
+    """Business ka apna WhatsApp number juda hi nahi hai."""
+
+
+def resolve_sender_phone_id(biz: Any, settings: Any) -> str:
+    """Audit-2 (Low 6): .env platform number sirf demo business
+    ke liye. Baaki business ka apna number na ho to platform
+    number se message kabhi nahi jayega — saaf error milega,
+    customer ko galat number se message nahi."""
+    phone_id = biz if isinstance(biz, str) or biz is None \
+        else biz.wa_phone_number_id
+    if phone_id == "demo_salon_phone_id":
+        if settings.wa_phone_number_id:
+            return settings.wa_phone_number_id
+        raise WhatsAppNotConnectedError(
+            "Demo WhatsApp number setup nahi hai")
+    if not phone_id:
+        raise WhatsAppNotConnectedError(
+            "Is business ka WhatsApp number juda nahi hai")
+    return phone_id
+
+
 def default_sender_for(settings: Any) -> SenderFor:
     def _make(biz: Business) -> MetaWhatsAppClient:
-        # jobs.py wala hi usool: demo business par env number.
-        phone_id = biz.wa_phone_number_id
-        if phone_id == "demo_salon_phone_id" and settings.wa_phone_number_id:
-            phone_id = settings.wa_phone_number_id
         return MetaWhatsAppClient(
-            phone_id or settings.wa_phone_number_id,
+            resolve_sender_phone_id(biz, settings),
             settings.wa_access_token,
         )
 

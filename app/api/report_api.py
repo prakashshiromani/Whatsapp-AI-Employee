@@ -54,7 +54,12 @@ _REPORT_FAILS: dict[str, list] = {}
 
 
 def _report_ip(request: Request) -> str:
-    return (request.client.host if request.client else "") or "unknown"
+    # Audit-2 part3: socket IP Render proxy ka hota tha, saare
+    # caller ek hi bucket me girte the. _client_ip trusted-proxy
+    # niyam se asal client deta hai, XFF spoof wala fix waisa hi.
+    from app.api.auth import _client_ip
+
+    return _client_ip(request) or "unknown"
 
 
 def _prune(store: dict, key: str, now: datetime, window_s: int) -> list:

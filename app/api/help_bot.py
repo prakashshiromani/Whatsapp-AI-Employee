@@ -670,11 +670,20 @@ def _is_expired(draft: HelpBotDraft) -> bool:
 async def _own_draft_row(db: AsyncSession, biz: Any, draft_id: int,
                          lang: str, *, lock: bool = False,
                          ) -> HelpBotDraft:
+    # Audit-2: biz ORM object bhi ho sakta hai aur plain id bhi.
+    # Confirm fail par service rollback karti hai, rollback ke
+    # baad expired biz.id chhoona MissingGreenlet deta tha —
+    # isliye caller plain id bhej sakta hai.
+    biz_id = int(biz) if isinstance(biz, int) else int(biz.id)
     query = select(HelpBotDraft).where(
         HelpBotDraft.id == int(draft_id),
-        HelpBotDraft.business_id == biz.id)
+        HelpBotDraft.business_id == biz_id)
     if lock:
-        query = query.with_for_update()
+        # populate_existing: identity map me pada purana status
+        # (dusri jagah confirm/reject ho chuka ho) lock query ke
+        # taaze row se badal jaye, stale par faisla na ho.
+        query = query.with_for_update().execution_options(
+            populate_existing=True)
     draft = (await db.execute(query)).scalar_one_or_none()
     if draft is None:
         # Dusre business ka draft bhi 404 — existence leak nahi.
@@ -690,8 +699,11 @@ async def _confirm_with_gate(db, biz, admin_id, draft_id, language):
     draft_not_pending deta tha), reject kiya = 409
     draft_rejected. Asal apply service ka hi hai."""
     lang = _lang(language)
-    draft = await _own_draft_row(db, biz, draft_id, lang)
-    if draft.status == "rejected":
+    biz_id_plain = int(biz.id)
+    draft = await _own_draft_row(db, biz_id_plain, draft_id, lang)
+    # DB status 'discarded' hai (ck_help_bot_drafts_status me
+    # 'rejected' hai hi nahi); error code draft_rejected hi rahega.
+    if draft.status == "discarded":
         raise hb.HelpBotError(409, "draft_rejected", hb.pick_text(
             lang,
             "Ye draft Nahi karke band kiya gaya tha, ab apply "
@@ -706,7 +718,7 @@ async def _confirm_with_gate(db, biz, admin_id, draft_id, language):
             await db.execute(
                 update(HelpBotDraft)
                 .where(HelpBotDraft.id == int(draft_id),
-                       HelpBotDraft.business_id == biz.id,
+                       HelpBotDraft.business_id == biz_id_plain,
                        HelpBotDraft.status == "pending")
                 .values(status="expired"))
             await db.commit()
@@ -717,10 +729,11 @@ async def _confirm_with_gate(db, biz, admin_id, draft_id, language):
     except hb.HelpBotError as exc:
         if exc.code == "draft_not_pending":
             # Race: beech me reject/expire ho gaya ho to saaf code.
-            fresh = await _own_draft_row(db, biz, draft_id, lang)
+            fresh = await _own_draft_row(
+                db, biz_id_plain, draft_id, lang)
             if fresh.status == "expired" or _is_expired(fresh):
                 raise _draft_expired_error(lang) from None
-            if fresh.status == "rejected":
+            if fresh.status == "discarded":
                 raise hb.HelpBotError(
                     409, "draft_rejected", exc.message) from None
         raise
@@ -728,9 +741,12 @@ async def _confirm_with_gate(db, biz, admin_id, draft_id, language):
 
 
 async def _reject_draft(db, biz, admin_id, draft_id, language):
-    """Server par reject (Medium): status=rejected, dusri jagah
-    (dusra device/web) confirm nahi hoga. Dobara reject wahi
-    safal jawab (idempotent vyavhaar), applied par 409."""
+    """Server par reject (Medium): status=discarded (DB constraint
+    me 'rejected' hai hi nahi — wo likhne par commit fail hota
+    tha), dusri jagah (dusra device/web) confirm nahi hoga.
+    Dobara reject wahi safal jawab (idempotent vyavhaar),
+    applied par 409. Jawab ka kind='rejected' mobile/web
+    contract hai, DB status 'discarded' jayega."""
     lang = _lang(language)
     draft = await _own_draft_row(db, biz, draft_id, lang, lock=True)
     if draft.status == "applied":
@@ -744,8 +760,8 @@ async def _reject_draft(db, biz, admin_id, draft_id, language):
             draft.status = "expired"
             await db.commit()
         raise _draft_expired_error(lang)
-    if draft.status != "rejected":
-        draft.status = "rejected"
+    if draft.status != "discarded":
+        draft.status = "discarded"
         await db.commit()
     reply = hb.pick_text(
         lang,
@@ -754,7 +770,7 @@ async def _reject_draft(db, biz, admin_id, draft_id, language):
         "Okay, this draft is closed — nothing was saved.",
         "ठीक है, यह ड्राफ़्ट बंद कर दिया — कुछ सेव नहीं हुआ।")
     return {"ok": True, "reply": reply, "kind": "rejected",
-            "draft_id": int(draft_id), "status": "rejected",
+            "draft_id": int(draft_id), "status": "discarded",
             "draft": None}
 
 

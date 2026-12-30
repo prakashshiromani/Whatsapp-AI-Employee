@@ -48,6 +48,7 @@ from app.api.auth import (
     _client_ip,
     _login_failures,
     _record_login_failure,
+    _reserve_login_attempt,
     _reset_login_failures,
 )
 from app.api.dashboard_q60 import approval_price_parts
@@ -318,7 +319,9 @@ def _token_pair(
     return ok_body(
         {
             "access_token": create_access_token(
-                admin.id, session.id, get_settings().jwt_secret
+                admin.id, session.id, get_settings().jwt_secret,
+                token_version=int(
+                    getattr(admin, "token_version", 0) or 0),
             ),
             "refresh_token": refresh_token,
             "access_expires_in": ACCESS_TTL_SECONDS,
@@ -417,8 +420,8 @@ async def mobile_login(
     business_id = admin.business_id if admin is not None else None
     # Rate limit pehle, wahi shared counter jo website ka hai — app
     # alag darwaza bana kar limit bypass nahi hogi.
-    failures, remaining_minutes = await _login_failures(db, ip)
-    if failures >= LOGIN_LIMIT:
+    attempts, remaining_minutes = await _reserve_login_attempt(db, ip)
+    if attempts > LOGIN_LIMIT:
         db.add(_security_event(business_id, "rate_limit",
                                endpoint="/api/mobile/v1/auth/login",
                                action="mobile_login_rate_limit",
@@ -435,7 +438,6 @@ async def mobile_login(
     else:
         password_ok = _password_hash.verify(body.password, admin.password_hash)
     if not password_ok:
-        await _record_login_failure(db, ip)
         db.add(_security_event(business_id, "auth_failure",
                                endpoint="/api/mobile/v1/auth/login",
                                action="mobile_login_failed",
@@ -444,7 +446,7 @@ async def mobile_login(
         raise MobileError(401, "invalid_credentials",
                           "Username ya password galat hai.")
     await _reset_login_failures(db, ip)
-    if (admin.role or "owner") != "owner":
+    if admin.role != "owner":
         # Demo sirf owner login (Prakash, 27 Dec); staff last step me.
         db.add(_security_event(business_id, "auth_failure",
                                endpoint="/api/mobile/v1/auth/login",
@@ -489,7 +491,6 @@ async def mobile_signup(
                     code: str = "validation") -> None:
         # Web _fail jaisa: har galat koshish shared counter me ginti
         # hai, taaki app alag darwaza bana kar limit bypass na kare.
-        await _record_login_failure(db, ip)
         db.add(_security_event(None, "auth_failure",
                                endpoint="/api/mobile/v1/auth/signup",
                                action="mobile_signup_failed",
@@ -497,8 +498,8 @@ async def mobile_signup(
         await db.commit()
         raise MobileError(status_code, code, message)
 
-    failures, remaining_minutes = await _login_failures(db, ip)
-    if failures >= LOGIN_LIMIT:
+    attempts, remaining_minutes = await _reserve_login_attempt(db, ip)
+    if attempts > LOGIN_LIMIT:
         db.add(_security_event(None, "rate_limit",
                                endpoint="/api/mobile/v1/auth/signup",
                                action="mobile_signup_rate_limit",
@@ -664,7 +665,13 @@ async def mobile_refresh(
         raise MobileError(401, "token_invalid",
                           "Session khatam ho gaya hai. Dobara login karo.")
     admin, biz = pair
-    if (admin.role or "owner") != "owner":
+    # Audit-2 BLOCKER fix: yahan claims naam ki cheez hai hi nahi
+    # (refresh token se aaye hain, access token ke claims nahi) —
+    # purana tv check har refresh par NameError deta tha. tv ka
+    # asal check require_mobile_admin me hai (access token par);
+    # password badalne par sessions revoke hote hain, aur bacha
+    # hua apna session refresh par naya tv wala token le lega.
+    if admin.role != "owner":
         session.revoked_at = now
         await db.commit()
         raise MobileError(403, "forbidden",
@@ -725,7 +732,18 @@ async def require_mobile_admin(
         raise MobileError(401, "token_invalid",
                           "Session khatam ho gaya hai. Dobara login karo.")
     admin, biz = pair
-    if (admin.role or "owner") != "owner":
+    # Audit-2: token_version (tv) check — password badalne par
+    # token_version badhta hai, purana access token yahin marega
+    # (session revoke ke saath doosri parat). tv na ho (purana
+    # token) to 0 mana jayega, jaisa create_access_token deta hai.
+    try:
+        _tv = int(claims.get("tv") or 0)
+    except (TypeError, ValueError):
+        _tv = -1
+    if _tv != int(getattr(admin, "token_version", 0) or 0):
+        raise MobileError(401, "token_invalid",
+                          "Session khatam ho gaya hai. Dobara login karo.")
+    if admin.role != "owner":
         db.add(_security_event(biz.id, "auth_failure",
                                endpoint=request.url.path,
                                action="role_reject",
@@ -751,7 +769,7 @@ async def require_mobile_owner(
     isliye kuch tootta nahi; staff login khulte hi owner write
     staff ko nahi milega, ye gate pehle se sach hai.
     """
-    if (ctx.admin.role or "owner") != "owner":
+    if ctx.admin.role != "owner":
         raise MobileError(
             403, "forbidden", "Ye kaam sirf owner kar sakta hai.")
     return ctx
@@ -1723,6 +1741,10 @@ async def mobile_booking_status(
             409, "conflict",
             f"Ye booking pehle hi {appt.status} hai.",
         )
+    from app.services.audit2_guards import future_done_blocked
+    _blocked = future_done_blocked(appt.starts_at, status)
+    if _blocked:
+        raise MobileError(409, "future_booking", _blocked)
     # Audit-fix race: conditional UPDATE — do saath request me
     # sirf ek jeetega, doosra saaf 409/idempotent jawab payega.
     result = await db.execute(
@@ -2336,6 +2358,7 @@ class ServiceCreateBody(BaseModel):
     price_inr: Decimal = Field(ge=0, le=Decimal("10000000"))
     duration_min: int | None = Field(default=None, ge=1, le=1440)
     unit_label: str | None = Field(default=None, max_length=40)
+    confirm_sane: bool = False
 
 
 class ServiceUpdateBody(BaseModel):
@@ -2344,6 +2367,7 @@ class ServiceUpdateBody(BaseModel):
         default=None, ge=0, le=Decimal("10000000"))
     duration_min: int | None = Field(default=None, ge=1, le=1440)
     unit_label: str | None = Field(default=None, max_length=40)
+    confirm_sane: bool = False
 
 
 class ServiceToggleBody(BaseModel):
@@ -2496,6 +2520,17 @@ async def mobile_service_create(
         if duration <= 0:
             raise MobileError(422, "validation_error",
                               "Duration 0 se bada rakho.")
+    from app.services.audit2_guards import (
+        duplicate_live_service, sane_service_warning)
+    _dup = await duplicate_live_service(db, ctx.biz.id, name)
+    if _dup is not None:
+        raise MobileError(409, "duplicate_service",
+                          f"{_dup.name} pehle se hai — duplicate "
+                          "service nahi banegi.")
+    _sane = sane_service_warning(
+        name, body.price_inr, None if is_kirana else duration)
+    if _sane and not body.confirm_sane:
+        raise MobileError(409, "sane_warning", _sane)
     svc = Service(
         business_id=ctx.biz.id,
         name=name[:80],
@@ -2507,7 +2542,16 @@ async def mobile_service_create(
         active=True,
     )
     db.add(svc)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Audit-2 race: upar wala duplicate check aur commit ke
+        # beech doosra create jeet gaya — unique index ka
+        # IntegrityError 500 nahi, wahi saaf 409 jayega.
+        await db.rollback()
+        raise MobileError(409, "duplicate_service",
+                          f"{name} pehle se hai — duplicate "
+                          "service nahi banegi.") from None
     await db.refresh(svc)
     payload = await _services_payload(db, ctx)
     created = next((i for i in payload["items"] if i["id"] == svc.id), None)
@@ -2526,8 +2570,24 @@ async def mobile_service_update(
     editor wala hi niyam (dashboard service_update_price).
     Offer naye price se bada/barabar ho jaye to offer saaf."""
     svc = await _own_service(db, ctx.biz.id, service_id)
+    from app.services.audit2_guards import (
+        duplicate_live_service, sane_service_warning)
     if body.name is not None and body.name.strip():
+        _dup = await duplicate_live_service(
+            db, ctx.biz.id, body.name.strip(), exclude_id=svc.id)
+        if _dup is not None:
+            raise MobileError(409, "duplicate_service",
+                              f"{_dup.name} pehle se hai — "
+                              "duplicate naam nahi hoga.")
         svc.name = body.name.strip()[:80]
+    _sane = sane_service_warning(
+        svc.name,
+        body.price_inr if body.price_inr is not None else svc.price_inr,
+        body.duration_min if body.duration_min is not None
+        else svc.duration_min)
+    if _sane and not body.confirm_sane and (
+            body.price_inr is not None or body.duration_min is not None):
+        raise MobileError(409, "sane_warning", _sane)
     is_kirana = (ctx.biz.type or "salon") == "kirana"
     if is_kirana:
         if body.unit_label is not None:
@@ -2546,7 +2606,14 @@ async def mobile_service_update(
         if (svc.offer_price_inr is not None
                 and Decimal(str(svc.offer_price_inr)) >= body.price_inr):
             svc.offer_price_inr = None
-    await db.commit()
+    _svc_name = svc.name
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        raise MobileError(409, "duplicate_service",
+                          f"{_svc_name} pehle se hai — "
+                          "duplicate naam nahi hoga.") from None
     payload = await _services_payload(db, ctx)
     updated = next((i for i in payload["items"] if i["id"] == service_id), None)
     return ok_body({"service": updated, "items": payload["items"],
@@ -3972,6 +4039,29 @@ async def _resend_one_failed(
             422, "window_closed",
             "Customer ka 24h window band hai, message nahi gaya — "
             "customer ko WhatsApp par alag se bata dein.")
+    # Audit-2: sender superseded claim se PEHLE pakka karo.
+    # WhatsApp juda hi na ho to purani failed row waisi ki waisi
+    # rahegi (superseded hokar kho nahi jayegi) aur saaf error
+    # milega — connect karke wahi row phir resend hogi.
+    from app.services.delivery import (
+        WhatsAppNotConnectedError, resolve_sender_phone_id)
+    wa_sender = (
+        sender if (sender is not None and hasattr(sender, "send_text"))
+        else None
+    )
+    if wa_sender is None:
+        settings = get_settings()
+        try:
+            _phone_id = resolve_sender_phone_id(
+                biz_wa_phone_number_id, settings)
+        except WhatsAppNotConnectedError:
+            raise MobileError(
+                422, "whatsapp_not_connected",
+                "WhatsApp number juda nahi hai — pehle Settings "
+                "me WhatsApp connect karo, phir dobara bhejo."
+            ) from None
+        wa_sender = MetaWhatsAppClient(
+            _phone_id, settings.wa_access_token)
     # Audit-fix (High 7): bhejne se PEHLE purani row conditional
     # UPDATE se superseded claim karo. Dobara "Resend all" ya
     # concurrent resend wahi message phir nahi bhejega; send fail
@@ -3986,22 +4076,19 @@ async def _resend_one_failed(
         raise MobileError(
             409, "conflict",
             "Ye message pehle hi dobara bheja ja chuka hai.")
-    wa_sender = (
-        sender if (sender is not None and hasattr(sender, "send_text"))
-        else None
-    )
-    if wa_sender is None:
-        settings = get_settings()
-        wa_sender = MetaWhatsAppClient(
-            (settings.wa_phone_number_id
-             if biz_wa_phone_number_id == "demo_salon_phone_id"
-             and settings.wa_phone_number_id
-             else biz_wa_phone_number_id)
-            or settings.wa_phone_number_id,
-            settings.wa_access_token,
-        )
     try:
         retry_result = await wa_sender.send_text(cust_wa_id, body_text)
+    except WhatsAppNotConnectedError:
+        # Sender check ke baad bhi number hat gaya (race) — nayi
+        # failed row banao taaki message khoye nahi, error saaf do.
+        db.add(Message(
+            conversation_id=conv_id, direction="out", type="text",
+            body=body_text, status="failed"))
+        await db.commit()
+        raise MobileError(
+            422, "whatsapp_not_connected",
+            "WhatsApp number juda nahi hai — pehle Settings "
+            "me WhatsApp connect karo, phir dobara bhejo.") from None
     except Exception:
         db.add(Message(
             conversation_id=conv_id, direction="out", type="text",
@@ -4166,6 +4253,16 @@ async def _settings_payload(
     services_by_staff: dict[int, list[int]] = {}
     for m in mapping_rows:
         services_by_staff.setdefault(m.staff_id, []).append(m.service_id)
+    # Delete icon ka sach: booking history hai to asal delete
+    # nahi, wajah ke saath deactivate (bot wala hi niyam).
+    booking_counts: dict[int, int] = {}
+    if staff_rows:
+        count_rows = (await db.execute(
+            select(Appointment.staff_id, func.count())
+            .where(Appointment.staff_id.in_(
+                [s.id for s in staff_rows]))
+            .group_by(Appointment.staff_id))).all()
+        booking_counts = {int(r[0]): int(r[1]) for r in count_rows}
     staff = []
     for s in staff_rows:
         wh = s.working_hours or {}
@@ -4186,6 +4283,7 @@ async def _settings_payload(
             "break_start": break_start,
             "break_end": break_end,
             "service_ids": sorted(services_by_staff.get(s.id, [])),
+            "booking_count": booking_counts.get(s.id, 0),
             "timing_label": dash._timing_label(wh),
             "working_hours": wh,
         })
@@ -4203,9 +4301,9 @@ async def _settings_payload(
         {
             "id": a.id,
             "username": a.username,
-            "role": a.role or "owner",
+            "role": a.role or "staff",
             "role_label": dash._msg(admin, "settings.role_admin")
-            if (a.role or "owner") == "owner"
+            if a.role == "owner"
             else dash._msg(admin, "settings.role_dashboard_access"),
             "created_label": (
                 dash._fmt_dt(a.created_at, tz, admin)
@@ -4478,6 +4576,10 @@ async def mobile_settings_profile(
 
 class SettingsHoursBody(BaseModel):
     hours: dict[str, Any]
+    # Weekday band karne par us din ki booking ho to pehle 409
+    # warning; confirm_with_bookings=true ke saath dobara bhejo
+    # tabhi save hoga (band din wala hi niyam).
+    confirm_with_bookings: bool = False
 
 
 @router.post("/settings/hours")
@@ -4535,6 +4637,25 @@ async def mobile_settings_hours(
                 422, "validation_error",
                 "Band hone ka time khulne ke baad rakho.")
         hours[key] = [open_t.strftime("%H:%M"), close_t.strftime("%H:%M")]
+    if not body.confirm_with_bookings:
+        # Weekday band + us din aane wali booking = warning,
+        # confirm bina kuch save nahi (patch_business se pehle).
+        from app.services.audit2_guards import booking_list_text
+        from app.services.help_bot import closed_weekday_bookings
+
+        _closed_days, _bk = await closed_weekday_bookings(
+            db, ctx.biz, ctx.biz.opening_hours, hours)
+        if _bk:
+            _labels = ", ".join(
+                dash.DAY_LABELS[d] for d in _closed_days
+                if any(b["day"] == d for b in _bk))
+            raise MobileError(
+                409, "weekday_has_bookings",
+                f"{_labels} band karne par us din ki "
+                f"{len(_bk)} aane wali booking hai: "
+                f"{booking_list_text(_bk)}. Pehle unhe "
+                "cancel/reschedule karo, ya confirm karke phir "
+                "save karo — confirm bina kuch save nahi hua.")
     await patch_business(
         payload=BusinessPatch(opening_hours=hours),
         admin=ctx.admin, db=db)
@@ -4731,8 +4852,9 @@ async def mobile_settings_whatsapp_connect(
         raise MobileError(422, "validation_error",
                           "Number ID sahi daalo (sirf ank).")
     if ctx.biz.wa_phone_number_id == number_id:
-        ctx.biz.wa_pending_phone_number_id = None
-        ctx.biz.wa_claim_status = None
+        from app.services.wa_claim import clear_claim
+
+        clear_claim(ctx.biz)
         await db.commit()
         payload = await _settings_payload(db, ctx)
         payload["wa_claim_status"] = "already_connected"
@@ -4749,11 +4871,16 @@ async def mobile_settings_whatsapp_connect(
         raise MobileError(
             409, "conflict",
             "Ye Number ID pehle se kisi aur business se judi hai.")
+    # Audit-2 squatting band (web jaisa hi niyam): sirf taaza
+    # (expiry baki) pending claim rokega, expired nahi.
+    now = datetime.now(timezone.utc)
     pending_clash = (
         await db.execute(
             select(Business.id).where(
                 Business.wa_pending_phone_number_id == number_id,
                 Business.id != ctx.biz.id,
+                Business.wa_claim_code_expires_at.is_not(None),
+                Business.wa_claim_code_expires_at > now,
             )
         )
     ).scalars().first()
@@ -4761,19 +4888,49 @@ async def mobile_settings_whatsapp_connect(
         raise MobileError(
             409, "conflict",
             "Ye Number ID pehle se approval ke intezaar me hai.")
-    ctx.biz.wa_pending_phone_number_id = number_id
-    ctx.biz.wa_claim_status = "pending_approval"
+    # Expired pending claim saaf karo, warna pending unique
+    # index naya claim DB par rok dega.
+    await db.execute(
+        update(Business)
+        .where(
+            Business.wa_pending_phone_number_id == number_id,
+            Business.id != ctx.biz.id,
+            or_(
+                Business.wa_claim_code_expires_at.is_(None),
+                Business.wa_claim_code_expires_at <= now,
+            ),
+        )
+        .values(
+            wa_pending_phone_number_id=None,
+            wa_claim_status=None,
+            wa_claim_code_hash=None,
+            wa_claim_code_expires_at=None,
+        )
+    )
+    from app.services.wa_claim import set_claim
+
+    claim_code = set_claim(ctx.biz, number_id)
     db.add(_security_event(
         ctx.biz.id, "owner_alert",
         endpoint="/api/mobile/v1/settings/whatsapp-connect",
         action="wa_number_claim_pending",
         username=ctx.admin.username))
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        # Parallel claim race: pending unique index ne roka.
+        await db.rollback()
+        raise MobileError(
+            409, "conflict",
+            "Ye Number ID pehle se approval ke intezaar me hai."
+        ) from None
     payload = await _settings_payload(db, ctx)
     payload["wa_claim_status"] = "pending_approval"
+    payload["wa_claim_code"] = claim_code
     payload["message"] = (
-        "Number ID approval ke liye bhej diya gaya hai. "
-        "Approval ke baad hi WhatsApp judega.")
+        f"Proof code {claim_code} hai. Apne WhatsApp se "
+        "business number par ye code bhejo, tabhi WhatsApp "
+        "judega. Code 30 minute chalega.")
     return ok_body(payload)
 
 
@@ -4782,9 +4939,11 @@ async def mobile_settings_whatsapp_disconnect(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
+    from app.services.wa_claim import clear_claim
+
     ctx.biz.wa_phone_number_id = None
-    ctx.biz.wa_pending_phone_number_id = None
-    ctx.biz.wa_claim_status = None
+    # Audit-2: disconnect par claim code (hash+expiry) bhi saaf.
+    clear_claim(ctx.biz)
     await db.commit()
     return ok_body(await _settings_payload(db, ctx))
 
@@ -4969,21 +5128,134 @@ async def mobile_settings_staff_services(
     return ok_body(payload)
 
 
+class StaffDeactivateBody(BaseModel):
+    confirm_with_bookings: bool = False
+    reassign_to_staff_id: int | None = None
+
+
 @router.post("/settings/staff/{staff_id}/deactivate")
 async def mobile_settings_staff_deactivate(
     staff_id: int,
+    body: StaffDeactivateBody | None = None,
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Staff band karo — asal DB UPDATE active=false (web jaisa).
-    Naam dobara istemal ho sakta hai."""
+    Upcoming booking ho to confirm/reassign bina band nahi."""
     member = await _own_staff(db, ctx.biz.id, staff_id)
     member_name = member.name
-    member.active = False
-    await db.commit()
+    body = body or StaffDeactivateBody()
+    from app.services.audit2_guards import (
+        booking_list_text, upcoming_staff_bookings)
+    _bk = await upcoming_staff_bookings(
+        db, ctx.biz.id, member.id, ctx.biz.timezone)
+    # Reassign chuna hai to alag confirm nahi chahiye (web wala
+    # hi niyam); galat target/rukawat par saaf error, band nahi.
+    if _bk and not body.confirm_with_bookings \
+            and not body.reassign_to_staff_id:
+        raise MobileError(
+            409, "staff_has_bookings",
+            f"{member_name} ki {len(_bk)} aane wali booking hai: "
+            f"{booking_list_text(_bk)}. Pehle reassign karo ya "
+            "confirm karke band karo.")
+    _moved_ids: list[int] = []
+    if _bk and body.reassign_to_staff_id:
+        _target = (await db.execute(select(Staff).where(
+            Staff.id == body.reassign_to_staff_id,
+            Staff.business_id == ctx.biz.id,
+            Staff.active.is_(True),
+            Staff.id != member.id))).scalar_one_or_none()
+        if _target is None:
+            raise MobileError(422, "validation_error",
+                              "Reassign wala staff sahi chuno.")
+        # Jaanch pehle, move baad me (teeno raaste ek hi sach):
+        # service mapping eligibility, target ke working
+        # hours/weekly off/break us samay par, overlap.
+        from app.services.help_bot import (
+            is_booking_overlap_error,
+            queue_google_sync_after_reassign,
+            staff_reassign_problem,
+            upcoming_reassign_bookings,
+        )
+
+        _bookings = await upcoming_reassign_bookings(
+            db, ctx.biz, int(member.id))
+        _problem = await staff_reassign_problem(
+            db, ctx.biz, member, _target, _bookings)
+        if _problem is not None:
+            raise MobileError(
+                409, _problem["code"], _problem["message"])
+        _moved_ids = [b["id"] for b in _bookings]
+        _target_name = _target.name
+        try:
+            if _moved_ids:
+                await db.execute(update(Appointment).where(
+                    Appointment.business_id == ctx.biz.id,
+                    Appointment.id.in_(_moved_ids),
+                    Appointment.staff_id == member.id,
+                    Appointment.status == "confirmed",
+                ).values(staff_id=_target.id))
+            member.active = False
+            await db.commit()
+        except IntegrityError as exc:
+            # Race overlap: DB constraint — 500 nahi, saaf 409;
+            # rollback se deactivate aadha nahi hoga.
+            await db.rollback()
+            if not is_booking_overlap_error(exc):
+                raise
+            raise MobileError(
+                409, "reassign_overlap",
+                f"{_target_name} ke paas us samay pehle se "
+                "booking hai — reassign nahi hua, kuch change "
+                "nahi hua. Doosra staff chuno.") from None
+        # Google sync commit ke baad, best-effort — sync fail
+        # ho to deactivate/booking nahi rukega.
+        await queue_google_sync_after_reassign(db, _moved_ids)
+    else:
+        member.active = False
+        await db.commit()
     payload = await _settings_payload(db, ctx)
     payload["message"] = _dash()._msg(
         ctx.admin, "msg.staff_deactivated", name=member_name)
+    return ok_body(payload)
+
+
+@router.post("/settings/staff/{staff_id}/delete")
+async def mobile_settings_staff_delete(
+    staff_id: int,
+    ctx: MobileContext = Depends(require_mobile_owner),
+    db: AsyncSession = Depends(get_db),
+) -> Any:
+    """Staff delete — bina booking history asal delete.
+
+    History hai to purani booking ka record tootega, isliye
+    deactivate hoga aur jawab me wajah saaf jayegi (chup-chaap
+    nahi). business_id token se, doosre business ka staff 404.
+    """
+    member = await _own_staff(db, ctx.biz.id, staff_id)
+    member_name = member.name
+    history = int((await db.execute(
+        select(func.count()).select_from(Appointment).where(
+            Appointment.staff_id == member.id))).scalar() or 0)
+    if history:
+        member.active = False
+        await db.commit()
+        payload = await _settings_payload(db, ctx)
+        payload["message"] = _dash()._msg(
+            ctx.admin, "msg.staff_delete_history",
+            name=member_name, count=history)
+        payload["deleted"] = False
+        payload["deactivated"] = True
+        return ok_body(payload)
+    await db.execute(delete(StaffService).where(
+        StaffService.staff_id == member.id))
+    await db.delete(member)
+    await db.commit()
+    payload = await _settings_payload(db, ctx)
+    payload["message"] = _dash()._msg(
+        ctx.admin, "msg.staff_deleted", name=member_name)
+    payload["deleted"] = True
+    payload["deactivated"] = False
     return ok_body(payload)
 
 
@@ -5035,6 +5307,7 @@ class ClosedDateBody(BaseModel):
     # Holiday ka naam (Christmas) — optional, settings JSON me
     # booking.closed_date_labels me rehta hai (morefix3).
     label: str | None = Field(default=None, max_length=80)
+    confirm_with_bookings: bool = False
 
 
 def _parse_closed_date(raw: str) -> date:
@@ -5071,6 +5344,19 @@ async def mobile_settings_closed_date_add(
         raise MobileError(
             422, "validation_error",
             "Band din zyada se zyada 60 ho sakte hain.")
+    if parsed.isoformat() not in cfg["closed_dates"] and \
+            not body.confirm_with_bookings:
+        from app.services.audit2_guards import (
+            booking_list_text, bookings_on_date)
+        _bk = await bookings_on_date(
+            db, ctx.biz.id, parsed, ctx.biz.timezone)
+        if _bk:
+            raise MobileError(
+                409, "closed_day_has_bookings",
+                f"{parsed.isoformat()} ko {len(_bk)} booking hai: "
+                f"{booking_list_text(_bk)}. Band karne se pehle "
+                "unhe cancel/reschedule karo, ya confirm karke "
+                "phir band karo.")
     closed = sorted(set(cfg["closed_dates"]) | {parsed.isoformat()})
     labels = dict(cfg["closed_date_labels"])
     clean_label = " ".join((body.label or "").split())[:80]
@@ -5222,8 +5508,16 @@ async def mobile_settings_team_login_password(
         raise MobileError(422, "validation_error",
                           "Dono password ek jaise nahi hain.")
     target = await _own_team_login(db, ctx.biz.id, account_id)
+    # Audit-2 (web jaisa niyam): team reset sirf staff ke liye;
+    # doosre owner ka password yahan se nahi badlega.
+    if target.role != "staff":
+        raise MobileError(
+            422, "validation_error",
+            "Owner ka password yahan se nahi badalta.")
     target_username = target.username
     target.password_hash = _password_hash.hash(body.password)
+    target.token_version = int(
+        getattr(target, "token_version", 0) or 0) + 1
     # Audit-fix: password badla to us account ke purane mobile
     # sessions revoke — chori token nahi chalega.
     await db.execute(
@@ -5306,6 +5600,8 @@ async def mobile_settings_password(
         raise MobileError(422, "validation_error",
                           "Dono naye password ek jaise nahi hain.")
     ctx.admin.password_hash = _password_hash.hash(body.new_password)
+    ctx.admin.token_version = int(
+        getattr(ctx.admin, "token_version", 0) or 0) + 1
     # Audit-fix: baaki saare mobile sessions revoke (ye wala
     # session chalta rahega taaki owner bahar na ho jaye).
     await db.execute(
@@ -5319,8 +5615,16 @@ async def mobile_settings_password(
                 push_platform=None, push_updated_at=None)
     )
     await db.commit()
-    return ok_body({"password_changed": True,
-                    "message": "Password badal gaya"})
+    return ok_body({
+        "password_changed": True,
+        "message": "Password badal gaya",
+        # Ye device naya token lega, purane sab mar gaye.
+        "access_token": create_access_token(
+            ctx.admin.id, ctx.session.id,
+            get_settings().jwt_secret,
+            token_version=int(ctx.admin.token_version or 0)),
+        "access_expires_in": ACCESS_TTL_SECONDS,
+    })
 
 
 # ---------------------------------------------------------------- Setup review

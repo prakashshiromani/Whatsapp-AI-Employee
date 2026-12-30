@@ -94,6 +94,16 @@ from app.providers.voice import (
 
 DAILY_CUSTOMER_CAP = 50
 STUCK_JOB_TIMEOUT = timedelta(minutes=5)
+# Poison-job cap: ek job zyada se zyada itni baar claim/process
+# hoga. Claim par attempts badhta hai; cap par pahuncha job
+# 'failed' (dead) hota hai — sweep use pending nahi karega aur
+# restart/redrive use phir nahi chalega. Crash-loop wala message
+# (process har baar mare, handled exception wala raasta failed
+# pehle hi karta hai) isi se rukta hai. Deferral release claim
+# ulta karta hai (attempts wapas), isliye interactive burst ka
+# legit job cap me nahi phansta.
+MAX_JOB_ATTEMPTS = 5
+JOB_ATTEMPTS_EXHAUSTED_ERROR = "max_attempts_exceeded"
 
 # WA-11: polite reply for unsupported message types. Grounding-safe
 # (no numbers, no facts) — safe to send without the agent.
@@ -362,7 +372,12 @@ def _human_dt_ist(dt: datetime) -> str:
 
 
 @asynccontextmanager
-async def customer_advisory_lock(db: AsyncSession, customer_id: int):
+async def customer_advisory_lock(
+    db: AsyncSession,
+    customer_id: int,
+    *,
+    try_timeout_seconds: float | None = None,
+):
     """Per-customer turn lock jo commits ke paar bhi zinda rahe (G3/G4).
 
     Purana pg_advisory_xact_lock pehle commit par chhoot jata tha —
@@ -377,6 +392,13 @@ async def customer_advisory_lock(db: AsyncSession, customer_id: int):
     jata tha). Ab AsyncExitStack se sahi tareeke se connection khulta
     hai; unlock ke baad stack band hota hai (connection band hote hi
     session lock waise bhi chhoot jata hai).
+
+    Audit2: ``try_timeout_seconds`` diya ho to lock ke liye hamesha
+    intezaar nahi hoga — pg_try_advisory_lock se utne samay tak
+    koshish, phir ``yield False`` (caller kaam chhod/tal sakta hai).
+    Bina timeout ke purana blocking behavior aur ``yield True``.
+    Expiry sweep jaise best-effort kaam isi se deadlock se bachte
+    hain (do worker ek dusre ke customer ka lock maang kar atkein).
     """
     from contextlib import AsyncExitStack
 
@@ -391,26 +413,69 @@ async def customer_advisory_lock(db: AsyncSession, customer_id: int):
     bind = getattr(db, "bind", None)
     connect = getattr(bind, "connect", None)
     session_locked = False
+    acquired = True
     if connect is not None:
         try:
             conn = await stack.enter_async_context(connect())
-            await conn.execute(
-                text("SELECT pg_advisory_lock(:cid)"), {"cid": int(customer_id)}
-            )
-            await conn.commit()
-            session_locked = True
+            if try_timeout_seconds is None:
+                await conn.execute(
+                    text("SELECT pg_advisory_lock(:cid)"),
+                    {"cid": int(customer_id)},
+                )
+                await conn.commit()
+                session_locked = True
+            else:
+                _deadline = time.monotonic() + max(0.0, try_timeout_seconds)
+                while True:
+                    _got = (
+                        await conn.execute(
+                            text("SELECT pg_try_advisory_lock(:cid)"),
+                            {"cid": int(customer_id)},
+                        )
+                    ).scalar_one()
+                    await conn.commit()
+                    if _got:
+                        session_locked = True
+                        break
+                    if time.monotonic() >= _deadline:
+                        acquired = False
+                        break
+                    await asyncio.sleep(0.05)
+                if not session_locked:
+                    # Lock mila hi nahi — connection band karo, unlock
+                    # ki koshish bhi nahi (dusre ka lock nahi chhuega).
+                    conn = None
+                    await stack.aclose()
         except Exception:
             conn = None
+            session_locked = False
             try:
                 await stack.aclose()
             except Exception:
                 pass
-    if not session_locked:
-        await db.execute(
-            text("SELECT pg_advisory_xact_lock(:cid)"), {"cid": int(customer_id)}
-        )
+    if not session_locked and acquired:
+        if try_timeout_seconds is None:
+            await db.execute(
+                text("SELECT pg_advisory_xact_lock(:cid)"),
+                {"cid": int(customer_id)},
+            )
+        else:
+            _deadline = time.monotonic() + max(0.0, try_timeout_seconds)
+            while True:
+                _got = (
+                    await db.execute(
+                        text("SELECT pg_try_advisory_xact_lock(:cid)"),
+                        {"cid": int(customer_id)},
+                    )
+                ).scalar_one()
+                if _got:
+                    break
+                if time.monotonic() >= _deadline:
+                    acquired = False
+                    break
+                await asyncio.sleep(0.05)
     try:
-        yield
+        yield acquired
     finally:
         if conn is not None:
             try:
@@ -511,17 +576,75 @@ async def _mark_job_reply_sent(db: AsyncSession, job_id: int | None) -> None:
     )
 
 
-async def sweep_stuck_jobs(db: AsyncSession) -> int:
+async def _notify_capped_jobs_dead(
+    db: AsyncSession, dead: list[tuple[int, int]]
+) -> None:
+    """Cap par mare jobs ki owner ko ek khabar (P10 pattern).
+
+    ``dead`` = [(job_id, message_id)]. Failed outbound row pehle
+    se ho to _maybe_notify_job_failed khud chup rehta hai
+    (delivery listener khabar de chuka hai) — do khabar nahi.
+    Commit caller ka hai; ye helper kabhi raise nahi karta."""
+    for job_id, message_id in dead:
+        try:
+            row = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT cu.business_id, m.conversation_id
+                        FROM messages m
+                        JOIN conversations conv
+                          ON conv.id = m.conversation_id
+                        JOIN customers cu ON cu.id = conv.customer_id
+                        WHERE m.id = :mid
+                        """
+                    ),
+                    {"mid": int(message_id)},
+                )
+            ).first()
+            if row is None:
+                continue
+            await _maybe_notify_job_failed(
+                db,
+                business_id=int(row[0]),
+                conversation_id=int(row[1]),
+                after_message_id=int(message_id),
+                detail=(
+                    "Customer ka message baar-baar fail ho gaya — "
+                    "chat me dekho"
+                ),
+                job_id=int(job_id),
+            )
+        except Exception as exc:
+            print(
+                f"job_id={job_id} capped-job notification fail "
+                f"{type(exc).__name__}",
+                flush=True,
+            )
+
+
+async def sweep_stuck_jobs(db: AsyncSession, *, startup: bool = False) -> int:
     """Reset stale 'processing' jobs back to 'pending' on startup or webhook (no polling).
 
     Audit-fix: jis stuck job ka reply pehle hi ja chuka hai
     (claim ke baad sent outbound row maujood hai) use pending
     NAHI, done karo — warna turn dobara chalega aur duplicate
-    reply jayega. Baaki stuck jobs purani tarah pending."""
-    if _STUCK_SWEEP_CACHE.get("stuck_sweep") is not None:
+    reply jayega. Baaki stuck jobs purani tarah pending.
+
+    Poison cap: attempts cap par pahuncha job pending NAHI,
+    'failed' (dead) hoga — chahe wo stuck 'processing' ho ya
+    pehle se 'pending' pada ho. Reply-ja-chuka done-guard cap
+    se pehle chalta hai (jawab gaya hai to job done hi sahi hai).
+    """
+    if not startup and _STUCK_SWEEP_CACHE.get("stuck_sweep") is not None:
         return 0
     _STUCK_SWEEP_CACHE.set("stuck_sweep", True, ttl_seconds=STUCK_SWEEP_TTL_SECONDS)
-    cutoff = datetime.now(timezone.utc) - STUCK_JOB_TIMEOUT
+    # Startup par purana process mar chuka hai: har 'processing' job
+    # stuck hai, 5-minute intezaar ka matlab nahi (reply-ja-chuka
+    # wala done-guard neeche waisa hi hai).
+    cutoff = datetime.now(timezone.utc) if startup else (
+        datetime.now(timezone.utc) - STUCK_JOB_TIMEOUT
+    )
     done_res = await db.execute(
         text(
             """
@@ -544,18 +667,112 @@ async def sweep_stuck_jobs(db: AsyncSession) -> int:
         ),
         {"cutoff": cutoff},
     )
+    # Cap paar = dead. Pending capped bhi yahin marega, warna
+    # restart redrive use uthakar phir chala deta.
+    dead_rows = (
+        await db.execute(
+            text(
+                """
+                UPDATE jobs
+                SET status = 'failed',
+                    last_error = :err,
+                    locked_at = NULL, updated_at = now()
+                WHERE attempts >= :max_attempts
+                  AND (
+                    status = 'pending'
+                    OR (status = 'processing' AND locked_at < :cutoff)
+                  )
+                RETURNING id, message_id
+                """
+            ),
+            {
+                "cutoff": cutoff,
+                "max_attempts": MAX_JOB_ATTEMPTS,
+                "err": JOB_ATTEMPTS_EXHAUSTED_ERROR,
+            },
+        )
+    ).all()
+    if dead_rows:
+        print(
+            f"sweep: {len(dead_rows)} job attempts cap "
+            f"({MAX_JOB_ATTEMPTS}) par failed",
+            flush=True,
+        )
+        await _notify_capped_jobs_dead(
+            db, [(int(r[0]), int(r[1])) for r in dead_rows]
+        )
     res = await db.execute(
         text(
             """
             UPDATE jobs
             SET status = 'pending', locked_at = NULL, updated_at = now()
             WHERE status = 'processing' AND locked_at < :cutoff
+              AND attempts < :max_attempts
             """
         ),
-        {"cutoff": cutoff},
+        {"cutoff": cutoff, "max_attempts": MAX_JOB_ATTEMPTS},
     )
     await db.commit()
-    return (done_res.rowcount or 0) + (res.rowcount or 0)
+    return (done_res.rowcount or 0) + len(dead_rows) + (res.rowcount or 0)
+
+
+async def redrive_pending_jobs(
+    session_factory, *, limit: int = 50
+) -> int:
+    """Startup par ek baar pending jobs dobara chalao (Audit-2).
+
+    Webhook 200 dekar job BackgroundTasks me chalti thi; beech me
+    server band ho to pending job ko koi nahi uthata tha aur Meta
+    dobara nahi bhejta — message atak jata tha. Ab lifespan
+    shuru hote hi ek baar (polling nahi) sabse purane pending
+    jobs process_job se chalte hain. Duplicate reply nahi jayega:
+    process_job ka claim atomic hai (pending -> processing, ek hi
+    jeetega) aur sweep_stuck_jobs reply-ja-chuka job ko done
+    karta hai. Wapas: kitne job uthaye."""
+    total = 0
+    async with session_factory() as db:
+        await sweep_stuck_jobs(db, startup=True)
+    # Batch me saare due pending uthao (50 par rukna nahi); ye
+    # startup par ek baar ka kaam hai, polling loop nahi. Failed
+    # job pending nahi rehta isliye loop hamesha khatam hoga;
+    # suraksha ke liye batch cap bhi hai. Attempts cap wala job
+    # upar startup sweep me failed ho chuka hota hai; SELECT ka
+    # cap filter dusri parat hai — poison job restart par phir
+    # kabhi nahi chalega.
+    for _batch in range(200):
+        async with session_factory() as db:
+            rows = (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id FROM jobs
+                        WHERE status = 'pending'
+                          AND attempts < :max_attempts
+                          AND available_at <= now()
+                        ORDER BY id ASC
+                        LIMIT :limit
+                        """
+                    ),
+                    {"limit": int(limit),
+                     "max_attempts": MAX_JOB_ATTEMPTS},
+                )
+            ).scalars().all()
+        job_ids = [int(r) for r in rows]
+        if not job_ids:
+            break
+        for job_id in job_ids:
+            try:
+                async with session_factory() as db:
+                    await process_job(db, job_id=job_id)
+            except Exception as exc:  # ek job fail, baaki na rukein
+                print(
+                    f"redrive job_id={job_id} fail {type(exc).__name__}",
+                    flush=True,
+                )
+        total += len(job_ids)
+    if total:
+        print(f"startup redrive: {total} pending job", flush=True)
+    return total
 
 
 async def _ai_enabled_fresh(db: AsyncSession, business_id: int) -> bool:
@@ -2530,8 +2747,49 @@ async def _collect_burst_group(
     """
     messages: dict[int, Message] = {int(first_msg.id): first_msg}
     sibling_job_ids: list[int] = []
+    dead_lettered = False
+    cap_checked = False
     waited = 0.0
     while True:
+        # Poison cap: capped pending sibling is turn me coalesce
+        # hokar phir nahi chalega — use dead karo, group se bahar.
+        # Sirf pehle round me: capped sibling pehle se pending
+        # hota hai (naya job attempts=0 se aata hai), har debounce
+        # round me ye UPDATE bekaar ka DB chakkar hoga. Baad ke
+        # rounds me neeche wala SELECT cap filter suraksha hai.
+        dead_rows = [] if cap_checked else (
+            await db.execute(
+                text(
+                    """
+                    UPDATE jobs j
+                    SET status = 'failed',
+                        last_error = :err,
+                        locked_at = NULL, updated_at = now()
+                    FROM messages m
+                    WHERE j.message_id = m.id
+                      AND m.conversation_id = :cid
+                      AND j.status = 'pending'
+                      AND j.attempts >= :max_attempts
+                      AND j.id <> :jid
+                    RETURNING j.id, j.message_id
+                    """
+                ),
+                {
+                    "cid": int(conversation_id),
+                    "jid": int(first_job_id),
+                    "max_attempts": MAX_JOB_ATTEMPTS,
+                    "err": JOB_ATTEMPTS_EXHAUSTED_ERROR,
+                },
+            )
+        ).all()
+        if dead_rows:
+            dead_lettered = True
+            await _notify_capped_jobs_dead(
+                db, [(int(r[0]), int(r[1])) for r in dead_rows]
+            )
+            await db.commit()
+            await _sync_job_identity(db, [int(r[0]) for r in dead_rows])
+        cap_checked = True
         rows = (
             await db.execute(
                 text(
@@ -2541,12 +2799,17 @@ async def _collect_burst_group(
                     JOIN messages m ON m.id = j.message_id
                     WHERE m.conversation_id = :cid
                       AND j.status = 'pending'
+                      AND j.attempts < :max_attempts
                       AND j.id <> :jid
                     ORDER BY m.id
                     LIMIT 20
                     """
                 ),
-                {"cid": int(conversation_id), "jid": int(first_job_id)},
+                {
+                    "cid": int(conversation_id),
+                    "jid": int(first_job_id),
+                    "max_attempts": MAX_JOB_ATTEMPTS,
+                },
             )
         ).all()
         new_job_ids = [int(r[0]) for r in rows if int(r[1]) not in messages]
@@ -2560,10 +2823,12 @@ async def _collect_burst_group(
                         SET status = 'processing', locked_at = now(),
                             attempts = attempts + 1, updated_at = now()
                         WHERE id IN :ids AND status = 'pending'
+                          AND attempts < :max_attempts
                         RETURNING id, message_id
                         """
                     ).bindparams(bindparam("ids", expanding=True)),
-                    {"ids": new_job_ids},
+                    {"ids": new_job_ids,
+                     "max_attempts": MAX_JOB_ATTEMPTS},
                 )
             ).all()
             await db.commit()
@@ -2619,7 +2884,9 @@ async def _collect_burst_group(
     # hai, isliye group messages taaza karke do. Latency pack 4:
     # sibling claim hi na hua ho to koi commit hua hi nahi,
     # first_msg claim JOIN se taaza hai — refresh bekaar tha.
-    if sibling_job_ids:
+    # Dead-letter commit bhi wahi expire karta hai, isliye wo
+    # hua ho to bhi refresh lazmi hai.
+    if sibling_job_ids or dead_lettered:
         await _refresh_rows(db, *ordered)
     if sibling_job_ids:
         print(
@@ -2631,14 +2898,21 @@ async def _collect_burst_group(
 
 
 async def _release_jobs(db: AsyncSession, job_ids: list[int]) -> None:
-    """Claim kiye jobs wapas pending karo (interactive burst raasta)."""
+    """Claim kiye jobs wapas pending karo (interactive burst raasta).
+
+    Release matlab turn chala hi nahi (deferral) — claim par
+    badha attempts wapas ghatao, warna legit job sirf defer
+    hote-hote poison cap par mar jayega. Crash par release
+    hota hi nahi, isliye asal attempts cap me gine rehte hain."""
     if not job_ids:
         return
     await db.execute(
         text(
             """
             UPDATE jobs
-            SET status = 'pending', locked_at = NULL, updated_at = now()
+            SET status = 'pending', locked_at = NULL,
+                attempts = GREATEST(attempts - 1, 0),
+                updated_at = now()
             WHERE id IN :ids AND status = 'processing'
             """
         ).bindparams(bindparam("ids", expanding=True)),
@@ -3824,11 +4098,30 @@ async def _process_claimed_job(
     conv_id = int(conv.id)
     cust_id = int(cust.id)
     biz_id = int(biz.id)
-    wa_sender = sender or MetaWhatsAppClient(
-        (settings.wa_phone_number_id if biz.wa_phone_number_id == "demo_salon_phone_id" and settings.wa_phone_number_id else biz.wa_phone_number_id)
-        or settings.wa_phone_number_id,
-        settings.wa_access_token,
-    )
+    if sender is not None:
+        wa_sender = sender
+    else:
+        from app.services.delivery import (
+            WhatsAppNotConnectedError,
+            resolve_sender_phone_id,
+        )
+
+        try:
+            _phone_id = resolve_sender_phone_id(biz, settings)
+        except WhatsAppNotConnectedError as exc:
+            # Saaf error, platform number se chup-chaap nahi.
+            await db.execute(
+                text(
+                    "UPDATE jobs SET status = 'failed', "
+                    "last_error = :err, updated_at = now() "
+                    "WHERE id = :id AND status = 'processing'"
+                ),
+                {"err": f"wa_not_connected: {exc}", "id": int(job_id)},
+            )
+            await db.commit()
+            return False
+        wa_sender = MetaWhatsAppClient(
+            _phone_id, settings.wa_access_token)
 
     group_job_ids: list[int] = [job_id]
     # P10: fail-notify ka watermark — is turn me bani failed
@@ -3987,7 +4280,18 @@ async def _process_claimed_job(
                 _sweep_ran = True
                 from app.api.admin import notify_expired_approvals
 
-                await notify_expired_approvals(db, business_id=biz_id, sender=wa_sender, now=now)
+                # Audit2 deadlock: ye turn cust_id ka advisory lock
+                # pehle se pakde hai — sweep usi customer ke liye lock
+                # dobara maangega to khud se atak jayega. Current
+                # customer already-locked batao (khabar bina re-lock
+                # jayegi); baaki customers par try-lock timeout lagega.
+                await notify_expired_approvals(
+                    db,
+                    business_id=biz_id,
+                    sender=wa_sender,
+                    now=now,
+                    already_locked_customer_id=cust_id,
+                )
                 _EXPIRY_SWEEP_CACHE.set(
                     _sweep_key, True, ttl_seconds=EXPIRY_SWEEP_TTL_SECONDS
                 )
@@ -4787,10 +5091,12 @@ async def process_job(
             await db.execute(
                 text(
                     """
-                    SELECT j.message_id, c.customer_id, c.id
+                    SELECT j.message_id, c.customer_id, c.id,
+                           cu.business_id
                     FROM jobs j
                     JOIN messages m ON m.id = j.message_id
                     JOIN conversations c ON c.id = m.conversation_id
+                    JOIN customers cu ON cu.id = c.customer_id
                     WHERE j.id = :job_id
                     """
                 ),
@@ -4811,6 +5117,8 @@ async def process_job(
         return False
     customer_id = int(peek[1])
     peek_conversation_id = int(peek[2])
+    peek_message_id = int(peek[0])
+    peek_business_id = int(peek[3]) if peek[3] is not None else None
     # P10 fail-notify ke nishan: claim ke baad pakde jate hain.
     fail_watermark = 0
     claimed_business_id: int | None = None
@@ -4837,6 +5145,7 @@ async def process_job(
                             WHERE id = (
                                 SELECT id FROM jobs
                                 WHERE id = :job_id AND status = 'pending'
+                                  AND attempts < :max_attempts
                                 FOR UPDATE SKIP LOCKED
                             )
                             RETURNING id, message_id,
@@ -4844,7 +5153,9 @@ async def process_job(
                                 WHERE m2.conversation_id = :conv_id) AS watermark
                             """
                         ),
-                        {"job_id": job_id, "conv_id": peek_conversation_id},
+                        {"job_id": job_id,
+                         "conv_id": peek_conversation_id,
+                         "max_attempts": MAX_JOB_ATTEMPTS},
                     )
                 ).first()
                 if claimed is None:
@@ -4852,15 +5163,67 @@ async def process_job(
                     # pehle hi settle ho chuka ho sakta hai (text
                     # burst me sibling turn ne use coalesce karke
                     # done kar diya). DB wala status hi sach hai.
-                    status = (
+                    _job_row = (
                         await db.execute(
-                            text("SELECT status FROM jobs WHERE id = :id"),
+                            text(
+                                "SELECT status, attempts FROM jobs "
+                                "WHERE id = :id"
+                            ),
                             {"id": int(job_id)},
                         )
-                    ).scalar_one_or_none()
+                    ).first()
+                    status = _job_row[0] if _job_row else None
                     if status in ("done", "skipped"):
                         return True
                     if status is None or status == "failed":
+                        return False
+                    if (
+                        status == "pending"
+                        and int(_job_row[1] or 0) >= MAX_JOB_ATTEMPTS
+                    ):
+                        # Poison cap: ye job phir kabhi nahi
+                        # chalega — dead karo (atomic guard ke
+                        # saath, taaki race me koi aur haalat na
+                        # badle) aur owner ko khabar do.
+                        _dead = await db.execute(
+                            text(
+                                """
+                                UPDATE jobs
+                                SET status = 'failed',
+                                    last_error = :err,
+                                    locked_at = NULL,
+                                    updated_at = now()
+                                WHERE id = :id AND status = 'pending'
+                                  AND attempts >= :max_attempts
+                                """
+                            ),
+                            {
+                                "id": int(job_id),
+                                "err": JOB_ATTEMPTS_EXHAUSTED_ERROR,
+                                "max_attempts": MAX_JOB_ATTEMPTS,
+                            },
+                        )
+                        if _dead.rowcount:
+                            print(
+                                f"job_id={job_id} attempts cap "
+                                f"({MAX_JOB_ATTEMPTS}) — job failed",
+                                flush=True,
+                            )
+                            await _maybe_notify_job_failed(
+                                db,
+                                business_id=peek_business_id,
+                                conversation_id=peek_conversation_id,
+                                after_message_id=max(
+                                    fail_watermark, peek_message_id
+                                ),
+                                detail=(
+                                    "Customer ka message baar-baar "
+                                    "fail ho gaya — chat me dekho"
+                                ),
+                                job_id=int(job_id),
+                            )
+                            await db.commit()
+                            await _sync_job_identity(db, [int(job_id)])
                         return False
                     # pending/processing: kisi aur ke claim se
                     # takraav — lock chhod kar agle round me uthao.

@@ -31,9 +31,7 @@ import {
   Animated,
   Image,
   Keyboard,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -64,6 +62,7 @@ import {
   saveHelpBotChat,
 } from '../../helpBotState';
 import { friendlyError, useI18n } from '../../i18n';
+import { useKeyboardPad } from '../../keyboardPad';
 import { playSound } from '../../sound';
 import { colors, fonts, radius, shadow, touch, type } from '../../theme';
 
@@ -338,6 +337,17 @@ export function HelpBotScreen() {
     retry: () => void;
   } | null>(null);
   const scrollRef = useRef<{ scrollToEnd: (o?: { animated?: boolean }) => void } | null>(null);
+  // Keyboard khule to typing bar uske upar rahe, chat bhi upar
+  // sarke (30 Dec phone bug). Naap keyboardPad hook leta hai.
+  const { rootRef: kbRootRef, pad: kbPad } = useKeyboardPad();
+  useEffect(() => {
+    if (kbPad <= 0) return;
+    const t = setTimeout(
+      () => scrollRef.current?.scrollToEnd({ animated: true }),
+      60,
+    );
+    return () => clearTimeout(t);
+  }, [kbPad]);
   const busyRef = useRef(false);
   // C3 generation-token: clear/new-chat/cancel par generation
   // badhta hai, purani generation ka jawab phenk diya jata hai.
@@ -1577,10 +1587,7 @@ export function HelpBotScreen() {
   };
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-    >
+    <View ref={kbRootRef} style={[styles.root, { paddingBottom: kbPad }]}>
       {/* Chat header: bot naam + online dot + Q&A / nayi baat */}
       <View style={styles.chatHead}>
         <View>
@@ -2199,7 +2206,7 @@ export function HelpBotScreen() {
         onConfirm={confirmNewChat}
         onCancel={() => setNewChatOpen(false)}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

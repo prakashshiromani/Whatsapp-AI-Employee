@@ -777,6 +777,51 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "english": "Deactivate {name}? They will not get new bookings.",
   "hindi": "{name} को बंद कर दें? नई बुकिंग इन्हें नहीं मिलेगी।"
  },
+ "settings.closed_day_confirm_suffix": {
+  "hinglish": "Phir bhi is din ko band kar dein? Booking waisi ki waisi rahegi — cancel ya reschedule alag se karna hoga.",
+  "english": "Close this day anyway? The bookings will stay as they are — cancel or reschedule them separately.",
+  "hindi": "फिर भी इस दिन को बंद कर दें? बुकिंग वैसी की वैसी रहेगी — रद्द या समय बदलना अलग से करना होगा।"
+ },
+ "settings.weekday_confirm_suffix": {
+  "hinglish": "Phir bhi ye din band kar dein? Booking waisi ki waisi rahegi — cancel ya reschedule alag se karna hoga.",
+  "english": "Close these days anyway? The bookings will stay as they are — cancel or reschedule them separately.",
+  "hindi": "फिर भी ये दिन बंद कर दें? बुकिंग वैसी की वैसी रहेगी — रद्द या समय बदलना अलग से करना होगा।"
+ },
+ "settings.staff_bookings_title": {
+  "hinglish": "Booking kise dein?",
+  "english": "Who should take the bookings?",
+  "hindi": "बुकिंग किसे दें?"
+ },
+ "settings.staff_bookings_hint": {
+  "hinglish": "Chune hue staff ko {name} ki aane wali booking chali jayegi, phir {name} band ho jayega.",
+  "english": "{name}'s upcoming bookings will move to the staff you pick, then {name} will be deactivated.",
+  "hindi": "चुने हुए स्टाफ़ को {name} की आने वाली बुकिंग चली जाएगी, फिर {name} बंद हो जाएगा।"
+ },
+ "settings.staff_reassign_none": {
+  "hinglish": "Reassign nahi — booking {name} par hi rahe",
+  "english": "No reassign — bookings stay with {name}",
+  "hindi": "Reassign नहीं — बुकिंग {name} पर ही रहे"
+ },
+ "settings.staff_no_other_active": {
+  "hinglish": "Doosra chalu staff nahi hai — booking isi staff par rahegi, cancel ya reschedule alag se karna hoga.",
+  "english": "There is no other active staff — the bookings will stay with this staff member; cancel or reschedule them separately.",
+  "hindi": "दूसरा चालू स्टाफ़ नहीं है — बुकिंग इसी स्टाफ़ पर रहेगी, रद्द या समय बदलना अलग से करना होगा।"
+ },
+ "settings.staff_delete": {
+  "hinglish": "Staff delete karo",
+  "english": "Delete staff",
+  "hindi": "स्टाफ़ delete करें"
+ },
+ "settings.staff_delete_confirm": {
+  "hinglish": "{name} ko delete kar dein? Ye hamesha ke liye hat jayega.",
+  "english": "Delete {name}? This removes them permanently.",
+  "hindi": "{name} को delete कर दें? यह हमेशा के लिए हट जाएगा।"
+ },
+ "settings.staff_delete_history_confirm": {
+  "hinglish": "{name} ki {count} purani booking hai — delete karne se purana record tootega, isliye delete ki jagah deactivate hoga. Kar dein?",
+  "english": "{name} has {count} past booking(s) — deleting would break the old record, so they will be deactivated instead. Continue?",
+  "hindi": "{name} की {count} पुरानी बुकिंग है — delete से पुराना रिकॉर्ड टूटेगा, इसलिए deactivate होगा। कर दें?"
+ },
  "settings.no_staff": {
   "hinglish": "Abhi koi staff nahi hai",
   "english": "No staff yet",
@@ -1092,11 +1137,24 @@ function parseHours(raw: unknown): HourRow[] {
 interface StaffItem {
   id: string; name: string; active: boolean; stateLabel: string; timing: string;
   breakStart: string; breakEnd: string; serviceIds: string[];
+  bookingCount: number;
 }
 interface TeamItem {
   id: string; username: string; role: string; roleLabel: string;
   created: string; lastLogin: string; isSelf: boolean;
 }
+
+// Audit-2: 409 confirm wale jawab (booking list ke saath) code se
+// pehchano — message me asal booking list aati hai, wahi popup me
+// dikhegi, apni taraf se list invent nahi hogi.
+const apiErrorCode = (e: unknown): string => {
+  const o = obj(e);
+  return typeof o.code === 'string' ? o.code : '';
+};
+const apiErrorMessage = (e: unknown): string => {
+  const o = obj(e);
+  return typeof o.message === 'string' && o.message ? o.message : '';
+};
 
 const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -1153,6 +1211,7 @@ export function SettingsScreen({
       breakStart: str(o, 'break_start'),
       breakEnd: str(o, 'break_end'),
       serviceIds: arr(o.service_ids).map(String),
+      bookingCount: Number(o.booking_count ?? 0) || 0,
     };
   });
   const servicesAll = arr(data.services_all ?? data.services).map((r) => {
@@ -1214,6 +1273,14 @@ export function SettingsScreen({
   const [motion, setMotion] = useState<'full' | 'kam'>('full');
   const [confirm, setConfirm] = useState<{ message: string; danger?: boolean; run: () => Promise<void> } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  // Audit-2: staff deactivate par 409 (aane wali booking) aaye to
+  // booking list + reassign picker wala popup. picked alag hai
+  // taaki "reassign nahi" bhi ek saaf chunaav ho, galti se khaali
+  // confirm na ho jaye.
+  const [staffBookings, setStaffBookings] = useState<{
+    staffId: string; staffName: string; message: string;
+    reassignId: string | null; picked: boolean; busy: boolean;
+  } | null>(null);
   // Crop ke baad preview — Upload dabane se pehle logo kaisa
   // lagega, wahi dikhta hai (other apps jaisa flow).
   const [pendingLogo, setPendingLogo] = useState<{
@@ -1274,10 +1341,29 @@ export function SettingsScreen({
   const [errors, setErrors] = useState<Record<string, string>>({});
   const lock = useRef(new Set<string>());
   const run = useCallback(
-    async (key: string, fn: () => Promise<void>, successMsg?: string): Promise<boolean> => {
+    async (
+      key: string,
+      fn: () => Promise<void>,
+      successMsg?: string,
+      // Audit-2: true lautaye to error yahin sambhal liya
+      // gaya (jaise 409 par confirm popup) — laal error
+      // line/toast nahi aayega. PC pack: string ho to wo
+      // errKey hai, error usi key par dikhega.
+      onErrorOrErrKey?:
+        | ((e: unknown) => boolean)
+        | string,
+    ): Promise<boolean> => {
+      const onError =
+        typeof onErrorOrErrKey === 'function'
+          ? onErrorOrErrKey
+          : undefined;
+      const errKey =
+        typeof onErrorOrErrKey === 'string'
+          ? onErrorOrErrKey
+          : undefined;
       if (lock.current.has(key)) return false;
       lock.current.add(key);
-      setErrors((e) => ({ ...e, [key]: '' }));
+      setErrors((e) => ({ ...e, [errKey ?? key]: '' }));
       setBtnState((b) => ({ ...b, [key]: 'busy' }));
       try {
         await fn();
@@ -1288,8 +1374,9 @@ export function SettingsScreen({
         return true;
       } catch (e) {
         setBtnState((b) => ({ ...b, [key]: 'idle' }));
+        if (onError?.(e)) return false;
         const msg = actionError(e);
-        setErrors((prev) => ({ ...prev, [key]: msg }));
+        setErrors((prev) => ({ ...prev, [errKey ?? key]: msg }));
         void playSound('error');
         return false;
       } finally {
@@ -1302,6 +1389,149 @@ export function SettingsScreen({
     setErrors((e) => ({ ...e, [key]: msg }));
     void playSound('error');
   };
+
+  // Audit-2: weekday band karne par us din ki aane wali booking
+  // ho to backend 409 weekday_has_bookings deta hai, message me
+  // booking list hoti hai. Wahi list ConfirmPopup me dikhao;
+  // owner confirm kare to confirm_with_bookings:true ke saath
+  // wahi hours dobara bhejo (band din wala hi niyam).
+  const saveHours = (
+    confirmWithBookings: boolean,
+    hoursPayload?: Record<string, [string, string] | null>,
+  ): Promise<boolean> => {
+    const payload = hoursPayload
+      ?? Object.fromEntries(
+        hours.map((h) => [h.key, h.closed ? null : [h.open, h.close]]),
+      ) as Record<string, [string, string] | null>;
+    return run(
+      'hours',
+      async () => {
+        await apiRequest('/settings/hours', {
+          method: 'POST',
+          body: {
+            hours: payload,
+            ...(confirmWithBookings
+              ? { confirm_with_bookings: true }
+              : {}),
+          },
+        });
+      },
+      undefined,
+      (e) => {
+        if (
+          !confirmWithBookings
+          && apiErrorCode(e) === 'weekday_has_bookings'
+        ) {
+          setConfirm({
+            message:
+              `${apiErrorMessage(e)}\n\n`
+              + s('settings.weekday_confirm_suffix'),
+            danger: true,
+            run: async () => {
+              await saveHours(true, payload);
+            },
+          });
+          return true;
+        }
+        return false;
+      },
+    );
+  };
+
+  // Audit-2 (16/17): band din par booking ho to backend 409
+  // closed_day_has_bookings deta hai, message me booking list
+  // hoti hai. Wahi list popup me dikhao; owner confirm kare to
+  // confirm_with_bookings:true ke saath wahi request dobara.
+  const addClosedDay = (
+    closedDate: string,
+    label: string | undefined,
+    confirmWithBookings: boolean,
+  ): Promise<boolean> =>
+    run(
+      'holiday',
+      async () => {
+        await apiRequest('/settings/closed-dates', {
+          method: 'POST',
+          body: {
+            closed_date: closedDate,
+            label,
+            ...(confirmWithBookings
+              ? { confirm_with_bookings: true }
+              : {}),
+          },
+        });
+        setNewHoliday(null);
+        setNewHolidayLabel('');
+      },
+      undefined,
+      (e) => {
+        if (
+          !confirmWithBookings
+          && apiErrorCode(e) === 'closed_day_has_bookings'
+        ) {
+          setConfirm({
+            message:
+              `${apiErrorMessage(e)}\n\n`
+              + s('settings.closed_day_confirm_suffix'),
+            danger: true,
+            run: async () => {
+              await addClosedDay(closedDate, label, true);
+            },
+          });
+          return true;
+        }
+        return false;
+      },
+    );
+
+  // Audit-2 (16/17): staff band karne par aane wali booking ho
+  // to backend 409 staff_has_bookings deta hai (list message
+  // me). Popup me list + chalu staff ka reassign picker dikhta
+  // hai; confirm par confirm_with_bookings:true aur chuna ho
+  // to reassign_to_staff_id saath jata hai.
+  const deactivateStaff = (
+    staffId: string,
+    staffName: string,
+    confirmWithBookings: boolean,
+    reassignId: string | null,
+  ): Promise<boolean> =>
+    run(
+      `staff-del-${staffId}`,
+      async () => {
+        await apiRequest(`/settings/staff/${staffId}/deactivate`, {
+          method: 'POST',
+          body: {
+            ...(confirmWithBookings
+              ? { confirm_with_bookings: true }
+              : {}),
+            ...(reassignId
+              ? { reassign_to_staff_id: Number(reassignId) }
+              : {}),
+          },
+        });
+      },
+      undefined,
+      (e) => {
+        if (
+          !confirmWithBookings
+          && apiErrorCode(e) === 'staff_has_bookings'
+        ) {
+          // Pehla confirm popup band hone ke baad hi ye popup
+          // khule — do Modal ek saath khulne par iOS doosra
+          // dikhata hi nahi.
+          setTimeout(() => setStaffBookings({
+            staffId,
+            staffName,
+            message: apiErrorMessage(e),
+            reassignId: null,
+            picked: false,
+            busy: false,
+          }), 350);
+          return true;
+        }
+        return false;
+      },
+    );
 
   // Logo: photo chuno -> crop screen (1:1, gol ghare me set karo)
   // -> preview -> Upload. Seedha upload nahi hota.
@@ -1381,6 +1611,13 @@ export function SettingsScreen({
     if (googlePoll.current) clearInterval(googlePoll.current);
   }, []);
   const connectGoogle = (service: 'sheet' | 'calendar') => {
+    // Setup pending ho to API call hi nahi — ek hi saaf message,
+    // generic error Sheet/Calendar dono par do baar nahi.
+    if (!(bool(obj(data.google), 'configured') ?? false)) {
+      setErrors((e) => ({ ...e, google: '', 'google-sheet': '', 'google-calendar': '' }));
+      showToast(s('settings.google_setup_pending'), 'error');
+      return;
+    }
     void run(`google-${service}`, async () => {
       const res = await apiRequest<Obj>('/settings/google/connect-url', {
         method: 'POST',
@@ -1400,7 +1637,7 @@ export function SettingsScreen({
           }
         }, 3000);
       }
-    });
+    }, undefined, 'google');
   };
   const disconnectGoogle = (service: 'sheet' | 'calendar') => {
     setConfirm({
@@ -1517,6 +1754,14 @@ export function SettingsScreen({
   const logoUrl =
     localLogoUrl ?? (str(profile, 'logo_url') || sessionLogoUrl);
   const weeklyClosed = str(data, 'weekly_closed_label') || hours.filter((h) => h.closed).map((h) => h.label).join(', ');
+  // Audit-2 reassign picker: sirf doosre CHALU staff — band staff
+  // ko booking nahi jayegi (backend bhi active hi maangta hai).
+  const reassignCandidates = staffBookings
+    ? staff.filter((x) => x.active && x.id !== staffBookings.staffId)
+    : [];
+  const reassignCanConfirm = !!staffBookings
+    && !staffBookings.busy
+    && (reassignCandidates.length === 0 || staffBookings.picked);
 
   const saveBtn = (
     key: string,
@@ -2053,8 +2298,7 @@ export function SettingsScreen({
                         <Text style={styles.rowSub}>{s('settings.google_setup_pending')}</Text>
                       </View>
                     ) : null}
-                    {errLine('google-sheet')}
-                    {errLine('google-calendar')}
+                    {errLine('google')}
                   </>
                 ) : (
                   ownerNote
@@ -2134,14 +2378,7 @@ export function SettingsScreen({
                       if (hours.some((h) => !h.closed && h.open >= h.close)) {
                         return fail('hours', s('hours_order'));
                       }
-                      void run('hours', async () => {
-                        await apiRequest('/settings/hours', {
-                          method: 'POST',
-                          body: {
-                            hours: Object.fromEntries(hours.map((h) => [h.key, h.closed ? null : [h.open, h.close]])),
-                          },
-                        });
-                      });
+                      void saveHours(false);
                     })
                   : ownerNote}
               </>
@@ -2440,14 +2677,11 @@ export function SettingsScreen({
                     {errLine('holiday')}
                     {saveBtn('holiday', s('settings.add_special_holiday'), 'magnetic', () => {
                       if (!newHoliday) return fail('holiday', s('choose_date'));
-                      void run('holiday', async () => {
-                        await apiRequest('/settings/closed-dates', {
-                          method: 'POST',
-                          body: { closed_date: toISODate(newHoliday), label: newHolidayLabel.trim() || undefined },
-                        });
-                        setNewHoliday(null);
-                        setNewHolidayLabel('');
-                      });
+                      void addClosedDay(
+                        toISODate(newHoliday),
+                        newHolidayLabel.trim() || undefined,
+                        false,
+                      );
                     })}
                   </View>
                 ) : (
@@ -2577,13 +2811,9 @@ export function SettingsScreen({
                                 onPress={() =>
                                   setConfirm({
                                     message: s('settings.staff_deactivate_confirm', { name: st.name }),
+                                    danger: true,
                                     run: async () => {
-                                      await run(`staff-del-${st.id}`, async () => {
-                                        await apiRequest(`/settings/staff/${st.id}/deactivate`, {
-                                          method: 'POST',
-                                          body: {},
-                                        });
-                                      });
+                                      await deactivateStaff(st.id, st.name, false, null);
                                     },
                                   })
                                 }
@@ -2610,8 +2840,33 @@ export function SettingsScreen({
                                 <Text style={styles.activateText}>{s('activate_staff')}</Text>
                               </Pressable>
                             )}
+                            <Pressable
+                              onPress={() =>
+                                setConfirm({
+                                  danger: true,
+                                  message: st.bookingCount > 0
+                                    ? s('settings.staff_delete_history_confirm', { name: st.name, count: String(st.bookingCount) })
+                                    : s('settings.staff_delete_confirm', { name: st.name }),
+                                  run: async () => {
+                                    await run(`staff-delete-${st.id}`, async () => {
+                                      await apiRequest(`/settings/staff/${st.id}/delete`, {
+                                        method: 'POST',
+                                        body: {},
+                                      });
+                                    });
+                                  },
+                                })
+                              }
+                              accessibilityRole="button"
+                              accessibilityLabel={`${s('settings.staff_delete')} ${st.name}`}
+                              style={styles.dangerBtn}
+                            >
+                              <Ionicons name="trash-outline" size={18} color="#DC2626" />
+                              <Text style={styles.dangerText}>{s('settings.staff_delete')}</Text>
+                            </Pressable>
                             {errLine(`staff-act-${st.id}`)}
                             {errLine(`staff-del-${st.id}`)}
+                            {errLine(`staff-delete-${st.id}`)}
                           </View>
                         ) : null}
                       </View>
@@ -2873,6 +3128,163 @@ export function SettingsScreen({
           </View>
         </View>
       </Modal>
+      {/* Audit-2: staff deactivate 409 — booking list (backend
+          message) + reassign picker + confirm. Confirm par
+          confirm_with_bookings:true aur chuna staff ho to
+          reassign_to_staff_id jata hai. */}
+      <Modal
+        visible={!!staffBookings}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!staffBookings?.busy) setStaffBookings(null);
+        }}
+      >
+        <View style={styles.modalScrim}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>
+              {s('settings.staff_bookings_title')}
+            </Text>
+            <Text style={styles.bookingListText}>
+              {staffBookings?.message ?? ''}
+            </Text>
+            {reassignCandidates.length ? (
+              <>
+                <Text style={styles.rowSub}>
+                  {s('settings.staff_bookings_hint', {
+                    name: staffBookings?.staffName ?? '',
+                  })}
+                </Text>
+                <View style={styles.chipRow}>
+                  {reassignCandidates.map((cand) => {
+                    const active = staffBookings?.picked
+                      && staffBookings.reassignId === cand.id;
+                    return (
+                      <Pressable
+                        key={cand.id}
+                        disabled={staffBookings?.busy}
+                        onPress={() => setStaffBookings((prev) => (
+                          prev
+                            ? { ...prev, reassignId: cand.id, picked: true }
+                            : prev
+                        ))}
+                        accessibilityRole="button"
+                        accessibilityLabel={cand.name}
+                        accessibilityState={{
+                          selected: !!active,
+                          disabled: !!staffBookings?.busy,
+                        }}
+                      >
+                        {active ? (
+                          <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
+                            <Text style={styles.chipTextActive}>{cand.name}</Text>
+                          </Gradient>
+                        ) : (
+                          <View style={styles.chip}>
+                            <Text style={styles.chipText}>{cand.name}</Text>
+                          </View>
+                        )}
+                      </Pressable>
+                    );
+                  })}
+                  <Pressable
+                    disabled={staffBookings?.busy}
+                    onPress={() => setStaffBookings((prev) => (
+                      prev
+                        ? { ...prev, reassignId: null, picked: true }
+                        : prev
+                    ))}
+                    accessibilityRole="button"
+                    accessibilityLabel={s('settings.staff_reassign_none', {
+                      name: staffBookings?.staffName ?? '',
+                    })}
+                    accessibilityState={{
+                      selected: !!staffBookings?.picked
+                        && staffBookings.reassignId === null,
+                      disabled: !!staffBookings?.busy,
+                    }}
+                  >
+                    {staffBookings?.picked
+                    && staffBookings.reassignId === null ? (
+                      <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
+                        <Text style={styles.chipTextActive}>
+                          {s('settings.staff_reassign_none', {
+                            name: staffBookings.staffName,
+                          })}
+                        </Text>
+                      </Gradient>
+                    ) : (
+                      <View style={styles.chip}>
+                        <Text style={styles.chipText}>
+                          {s('settings.staff_reassign_none', {
+                            name: staffBookings?.staffName ?? '',
+                          })}
+                        </Text>
+                      </View>
+                    )}
+                  </Pressable>
+                </View>
+              </>
+            ) : (
+              <Text style={styles.rowSub}>
+                {s('settings.staff_no_other_active')}
+              </Text>
+            )}
+            {staffBookings
+              ? errLine(`staff-del-${staffBookings.staffId}`)
+              : null}
+            <Pressable
+              disabled={!reassignCanConfirm}
+              onPress={() => {
+                if (!staffBookings || !reassignCanConfirm) return;
+                const target = staffBookings;
+                setStaffBookings({ ...target, busy: true });
+                void deactivateStaff(
+                  target.staffId,
+                  target.staffName,
+                  true,
+                  target.reassignId,
+                ).then((ok) => {
+                  // Fail ho to popup khula rahe, error yahin
+                  // dikhega (errLine upar); safal ho to band.
+                  setStaffBookings((prev) => (
+                    ok ? null : (prev ? { ...prev, busy: false } : prev)
+                  ));
+                });
+              }}
+              accessibilityRole="button"
+              accessibilityLabel={s('settings.staff_deactivate')}
+              accessibilityState={{
+                disabled: !reassignCanConfirm,
+                busy: !!staffBookings?.busy,
+              }}
+              style={[
+                styles.modalPrimary,
+                !reassignCanConfirm && styles.modalPrimaryOff,
+              ]}
+            >
+              {staffBookings?.busy ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.primaryText}>
+                  {s('settings.staff_deactivate')}
+                </Text>
+              )}
+            </Pressable>
+            <View style={styles.modalBtnRow}>
+              <Pressable
+                disabled={staffBookings?.busy}
+                onPress={() => setStaffBookings(null)}
+                accessibilityRole="button"
+                accessibilityLabel={t('common.confirm_no')}
+                style={styles.modalGhost}
+              >
+                <Text style={styles.editText}>{t('common.confirm_no')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
       <ConfirmPopup
         visible={!!confirm}
         title={t('common.confirm_title')}
@@ -2986,7 +3398,7 @@ const styles = StyleSheet.create({
   emptyBig: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   twoCol: { flexDirection: 'row', gap: 10 },
   col: { flex: 1, minWidth: 0 },
-  dangerBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
+  dangerBtn: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
   dangerText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#DC2626' },
   errorText: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 19, color: '#DC2626', paddingHorizontal: 13, paddingVertical: 6 },
   saveOuter: { marginHorizontal: 13, marginVertical: 10 },
@@ -3034,4 +3446,6 @@ const styles = StyleSheet.create({
   activateText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#15803D' },
   logoutBtn: { minHeight: 52, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   logoutText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
+  // Audit-2 booking list (409 message) popup ke andar.
+  bookingListText: { fontFamily: fonts.body, fontSize: 13.5, lineHeight: 20, color: colors.ink2 },
 });

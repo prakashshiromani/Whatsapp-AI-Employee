@@ -11,7 +11,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.auth import _client_ip
@@ -265,9 +265,58 @@ async def receive_webhook(
                 select(Business).where(Business.wa_phone_number_id == msg.phone_number_id)
             )
         ).scalar_one_or_none()
+        if biz is None:
+            # Audit-2 ownership proof PEHLE: pending claim wale
+            # number par sahi code aaya to approve. Ye check
+            # platform-number fallback se pehle hai, warna
+            # platform number ka claim kabhi approve hi nahi
+            # hota (fallback pehla business utha leta tha).
+            # Pending claim hai to message demo/fallback ko bhi
+            # nahi jayega — galat guess sirf attempt ginega
+            # (proof_matches settings me count badhata hai,
+            # neeche wala commit use DB me bachayega).
+            from app.services.wa_claim import approve_claim, proof_matches
+
+            pending_biz = (
+                await db.execute(
+                    select(Business).where(
+                        Business.wa_pending_phone_number_id
+                        == msg.phone_number_id,
+                        Business.wa_claim_status
+                        == "pending_approval",
+                    )
+                )
+            ).scalar_one_or_none()
+            if pending_biz is not None:
+                if proof_matches(pending_biz, msg.body):
+                    approve_claim(pending_biz)
+                    db.add(SecurityEvent(
+                        business_id=pending_biz.id,
+                        event_type="owner_alert",
+                        severity="low",
+                        details={"action": "wa_number_claim_approved",
+                                 "endpoint": "/webhook"}))
+                    await db.commit()
+                    print("wa claim approved by proof code", flush=True)
+                continue
         if biz is None and settings.wa_phone_number_id and msg.phone_number_id == settings.wa_phone_number_id:
+            # Platform (.env) number ka message sirf demo
+            # business ko — pehle business ko nahi. Demo marker:
+            # seed wala settings {"demo": true} ya demo Number
+            # ID. Demo na mile to message kisi ko nahi jayega,
+            # galat business ke customer nahi banenge.
             biz = (
-                await db.execute(select(Business).order_by(Business.id).limit(1))
+                await db.execute(
+                    select(Business)
+                    .where(or_(
+                        Business.wa_phone_number_id
+                        == "demo_salon_phone_id",
+                        Business.settings["demo"]
+                        .as_boolean().is_(True),
+                    ))
+                    .order_by(Business.id)
+                    .limit(1)
+                )
             ).scalar_one_or_none()
         if biz is None:
             continue
@@ -289,13 +338,17 @@ async def receive_webhook(
                           name = COALESCE(NULLIF(customers.name, ''), NULLIF(EXCLUDED.name, ''))
                       RETURNING id
                     ), cv AS (
-                      SELECT id FROM conversations
-                      WHERE customer_id = (SELECT id FROM c)
-                        AND is_test = false AND status <> 'closed'
-                      ORDER BY id DESC LIMIT 1
-                    ), u AS (
-                      UPDATE conversations SET last_inbound_at = :now
-                      WHERE id IN (SELECT id FROM cv)
+                      -- Audit-2: get-or-create ek hi atomic
+                      -- statement me. Partial unique index par
+                      -- ON CONFLICT — parallel message aaye to
+                      -- doosra wahi conversation uthayega,
+                      -- duplicate kabhi nahi banega.
+                      INSERT INTO conversations
+                        (customer_id, status, is_test, last_inbound_at)
+                      SELECT id, 'bot', false, :now FROM c
+                      ON CONFLICT (customer_id)
+                        WHERE is_test = false AND status <> 'closed'
+                      DO UPDATE SET last_inbound_at = :now
                       RETURNING id
                     )
                     SELECT (SELECT id FROM c) AS cust_id,
@@ -306,17 +359,7 @@ async def receive_webhook(
             )
         ).first()
         cust_id = int(_cc[0])
-        conv_id = int(_cc[1]) if _cc[1] is not None else None
-        if conv_id is None:
-            conv = Conversation(
-                customer_id=cust_id,
-                status="bot",
-                is_test=False,
-                last_inbound_at=now,
-            )
-            db.add(conv)
-            await db.flush()
-            conv_id = int(conv.id)
+        conv_id = int(_cc[1])
 
         # Atomic idempotent message insert (WA-04 replay defense).
         # Latency pack 2: message + job ek hi CTE statement me —

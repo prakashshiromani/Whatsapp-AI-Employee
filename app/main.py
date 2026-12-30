@@ -66,17 +66,35 @@ async def _delivery_sweep_loop() -> None:
         await asyncio.sleep(interval)
 
 
+async def _redrive_pending_once() -> None:
+    """Audit-2: restart par atke pending webhook jobs ek baar
+    uthao (polling nahi). Test run me band, taaki seeded data par
+    asal WhatsApp na chala jaye."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    try:
+        from app.db.connection import AsyncSessionLocal
+        from app.worker.jobs import redrive_pending_jobs
+
+        await redrive_pending_jobs(AsyncSessionLocal)
+    except Exception as exc:  # startup kabhi na mare
+        print(f"startup redrive fail {type(exc).__name__}", flush=True)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     task = asyncio.create_task(_delivery_sweep_loop())
+    redrive_task = asyncio.create_task(_redrive_pending_once())
     try:
         yield
     finally:
         task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+        redrive_task.cancel()
+        for pending in (task, redrive_task):
+            try:
+                await pending
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(
@@ -163,9 +181,42 @@ async def body_limit_and_csrf(request, call_next):
     return await call_next(request)
 
 
+# CSP safe default: dashboard ke maujood inline script/style
+# (templates me <script>/onclick/style= hai) isliye script-src/
+# style-src me 'unsafe-inline' lazmi hai — bina iske dashboard
+# tootega. Baaki sab 'self' band hai: bahar ka script/style/
+# font/connect/img nahi chalega. img/media me data:/blob: hai
+# kyunki CSS ke data-SVG aur Help Bot photo preview (blob URL)
+# wahi use karte hain. form-action jaan-boojh kar nahi lagaya:
+# Google connect form POST ke baad accounts.google.com par
+# redirect karta hai, form-action 'self' use rok sakta hai.
+# Mobile API JSON hai — CSP header wahan be-asar, nuksaan nahi.
+_CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "font-src 'self' data:; "
+    "connect-src 'self'; "
+    "media-src 'self' data: blob:; "
+    "worker-src 'self'; "
+    "manifest-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
     response = await call_next(request)
+    # Dev /docs (Swagger UI) CDN se script/style laata hai; wahan
+    # CSP lagaya to docs tootenge. Production me docs band hi
+    # hain, isliye ye chhoot sirf local dev ko bachati hai.
+    if request.url.path not in ("/docs", "/redoc", "/openapi.json"):
+        response.headers.setdefault(
+            "Content-Security-Policy", _CONTENT_SECURITY_POLICY
+        )
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "same-origin")

@@ -21,8 +21,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
   Easing,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -50,6 +48,7 @@ import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
 import { AiPulseDot } from '../../components/fx';
 import { normBizType, useI18n, type Lang } from '../../i18n';
+import { useKeyboardPad } from '../../keyboardPad';
 import { useSession } from '../../auth/session';
 import { colors, fonts, radius } from '../../theme';
 
@@ -275,6 +274,17 @@ export function TestChatScreen({
   const resendingRef = useRef(false);
   // RN 0.88 ke ref type alag hain — sirf kaam ke method rakhe hain.
   const scrollRef = useRef<{ scrollToEnd: (o?: { animated?: boolean }) => void } | null>(null);
+  // Keyboard khule to input row uske upar rahe (Help Bot wala
+  // 30 Dec bug yahan bhi tha: Android par behavior undefined).
+  const { rootRef: kbRootRef, pad: kbPad } = useKeyboardPad();
+  useEffect(() => {
+    if (kbPad <= 0) return;
+    const t = setTimeout(
+      () => scrollRef.current?.scrollToEnd({ animated: true }),
+      60,
+    );
+    return () => clearTimeout(t);
+  }, [kbPad]);
   const inputRef = useRef<{ focus: () => void } | null>(null);
 
   const q = useQuery({
@@ -470,10 +480,7 @@ export function TestChatScreen({
   }
 
   return (
-    <KeyboardAvoidingView
-      style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
+    <View ref={kbRootRef} style={[styles.root, { paddingBottom: kbPad }]}>
       <ScrollView
         ref={(r: unknown) => {
           scrollRef.current = r as typeof scrollRef.current;
@@ -758,7 +765,7 @@ export function TestChatScreen({
         onConfirm={() => void doClearChat()}
         onCancel={() => setConfirmClear(false)}
       />
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

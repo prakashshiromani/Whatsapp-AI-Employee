@@ -1051,6 +1051,7 @@ async def run_agent_turn(
                     await db.execute(
                         select(Service).where(
                             Service.business_id == business_id,
+                            Service.status == "live",
                             Service.active.is_(True),
                         )
                     )
