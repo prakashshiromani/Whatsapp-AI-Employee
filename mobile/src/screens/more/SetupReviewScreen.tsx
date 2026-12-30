@@ -809,6 +809,7 @@ export function SetupReviewScreen({
           onPress={() => setStep(backTo)}
           accessibilityRole="button"
           accessibilityLabel={s('onboarding.back')}
+          hitSlop={6}
           style={styles.backLink}
         >
           <Text style={styles.backLinkText}>← {s('onboarding.back')}</Text>
@@ -862,6 +863,7 @@ export function SetupReviewScreen({
         onPress={onPress}
         accessibilityRole="button"
         accessibilityLabel={label}
+        hitSlop={6}
         style={({ pressed }) => [styles.addRowBtn, pressed && styles.chipPressed]}
       >
         <Ionicons name="add" size={17} color={colors.brandDeep} />
@@ -1352,6 +1354,7 @@ export function SetupReviewScreen({
                                     }
                                     accessibilityRole="button"
                                     accessibilityLabel={`${label}: ${range ? s('f_closed') : s('f_open')}`}
+                                    hitSlop={6}
                                     style={({ pressed }) => [pressed && styles.chipPressed]}
                                   >
                                     <View style={range ? styles.chip : styles.chipClosed}>
@@ -1702,9 +1705,9 @@ const styles = StyleSheet.create({
   rowSub: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C' },
   bodyText: { fontFamily: fonts.body, fontSize: 13.5, lineHeight: 20, color: '#45698C', marginBottom: 12 },
   formBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 8 },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
-  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 }, // elevation nahi: Android chaukor shadow-box,
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 },
+  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 }, // elevation nahi: Android chaukor shadow-box,
   chipPressed: { transform: [{ scale: 0.97 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
   chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
@@ -1719,12 +1722,12 @@ const styles = StyleSheet.create({
   pendingRow: { flexDirection: 'row', gap: 9, alignItems: 'flex-start', marginTop: 4 },
   checkLink: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brand },
   checkLinkBtn: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start' },
-  foot: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 },
-  backLink: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 6, minWidth: 84 },
+  foot: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
+  backLink: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 6, minWidth: 84 },
   backLinkText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
-  primaryOuter: { flex: 1, marginBottom: 12 },
-  primaryBtn: { minHeight: 52, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, overflow: 'hidden' },
-  ghostBtn: { minHeight: 52, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
+  primaryOuter: { flex: 1, marginBottom: 10 },
+  primaryBtn: { minHeight: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13, overflow: 'hidden' },
+  ghostBtn: { minHeight: 44, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13 },
   ghostText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
@@ -1758,17 +1761,17 @@ const styles = StyleSheet.create({
     gap: 9,
     backgroundColor: '#fff',
   },
-  editRow: { flexDirection: 'row', gap: 10, alignItems: 'flex-end' },
+  editRow: { flexDirection: 'row', gap: 8, alignItems: 'flex-end' },
   editField: { gap: 5 },
   editFieldFlex: { flex: 1, minWidth: 0 },
   editLabel: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brandInk },
   editInput: {
-    minHeight: 48,
+    minHeight: 43,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
     fontFamily: fonts.body,
     fontSize: 14.5,
     color: colors.ink2,
@@ -1777,7 +1780,7 @@ const styles = StyleSheet.create({
   editInputMulti: { minHeight: 72, textAlignVertical: 'top' },
   deleteBtn: {
     width: 44,
-    height: 48,
+    height: 44,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1787,7 +1790,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    minHeight: 46,
+    minHeight: 42,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -1810,17 +1813,17 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
   },
   greenDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#22C55E' },
-  waBtnRow: { flexDirection: 'row', gap: 10 },
+  waBtnRow: { flexDirection: 'row', gap: 8 },
   waBtnFlex: { flex: 1 },
   removeBtn: {
-    minHeight: 52,
+    minHeight: 44,
     borderRadius: 13,
     borderWidth: 1.5,
     borderColor: '#F3C2C2',
     backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: 13,
     overflow: 'hidden',
   },
   removeText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#DC2626' },

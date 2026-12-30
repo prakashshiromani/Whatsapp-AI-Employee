@@ -55,6 +55,7 @@ export function ActionSheet({
                 }}
                 accessibilityRole="button"
                 accessibilityLabel={opt.label}
+                hitSlop={6}
                 style={({ pressed }) => [
                   styles.dialogBtn,
                   opt.danger ? styles.dialogBtnDanger : styles.dialogBtnPrimary,
@@ -67,6 +68,7 @@ export function ActionSheet({
                 onPress={onClose}
                 accessibilityRole="button"
                 accessibilityLabel={cancelLabel}
+                hitSlop={6}
                 style={({ pressed }) => [
                   styles.dialogBtn,
                   styles.dialogBtnCancel,
@@ -262,13 +264,14 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     color: colors.ink3,
   },
-  dialogBtns: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  dialogBtns: { flexDirection: 'row', gap: 8, marginTop: 10 },
   dialogBtn: {
     flex: 1,
-    minHeight: 50,
+    minHeight: 44,
     borderRadius: radius.md,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 9,
     paddingHorizontal: 12,
   },
   dialogBtnPrimary: { backgroundColor: colors.brand },

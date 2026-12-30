@@ -329,6 +329,7 @@ export function FxButton({
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled: locked, busy }}
+      hitSlop={{ top: 6, bottom: 6 }}
       style={outerStyle}
     >
       <Animated.View
@@ -503,7 +504,7 @@ export function FxButton({
 }
 
 const styles = StyleSheet.create({
-  clip: { overflow: 'hidden', minHeight: 44 },
+  clip: { overflow: 'hidden', minHeight: 42 },
   fillLayer: {
     position: 'absolute',
     left: 0,
@@ -515,6 +516,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 6,
   },
 });

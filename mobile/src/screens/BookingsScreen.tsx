@@ -244,6 +244,7 @@ export function BookingsScreen({
           return (
             <Pressable
               key={day}
+              hitSlop={6}
               style={styles.chipPress}
               onPress={() => pickDay(day)}
               accessibilityRole="button"
@@ -281,6 +282,7 @@ export function BookingsScreen({
         })}
         <Pressable
           onPress={() => setCalendarOpen(true)}
+          hitSlop={6}
           accessibilityRole="button"
           accessibilityLabel={t('bookings.pick_day')}
         >
@@ -537,6 +539,7 @@ function CalendarModal({
           </View>
           <Pressable
             onPress={onClose}
+            hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={t('common.close')}
             style={({ pressed }) => [styles.calClose, pressed && styles.pressed]}
@@ -779,6 +782,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
               <View style={styles.dangerRow}>
                 <Pressable
                   onPress={() => setConfirm('cancel')}
+                  hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel={t('bookings.cancel')}
                   style={({ pressed }) => [
@@ -790,6 +794,7 @@ export function BookingDetailScreen({ bookingId }: { bookingId: number }) {
                 </Pressable>
                 <Pressable
                   onPress={() => setConfirm('no_show')}
+                  hitSlop={6}
                   accessibilityRole="button"
                   accessibilityLabel={t('bookings.no_show')}
                   style={({ pressed }) => [
@@ -886,12 +891,12 @@ const styles = StyleSheet.create({
   chipPress: { flex: 1 },
   chipWrap: { position: 'relative' },
   chip: {
-    height: 60,
+    height: 54,
     borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 1,
-    paddingVertical: 7,
+    paddingVertical: 5,
   },
   chipOff: {
     backgroundColor: '#fff',
@@ -1018,7 +1023,7 @@ const styles = StyleSheet.create({
     textAlign: 'right',
     flexShrink: 1,
   },
-  contactRow: { flexDirection: 'row', gap: 10 },
+  contactRow: { flexDirection: 'row', gap: 8 },
   contactOuter: { flex: 1 },
   contactBtn: {
     flex: 1,
@@ -1026,7 +1031,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 8,
-    minHeight: 50,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -1034,7 +1041,9 @@ const styles = StyleSheet.create({
   },
   contactText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
   primaryBtn: {
-    minHeight: 54,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1058,7 +1067,8 @@ const styles = StyleSheet.create({
   rsField: { flex: 1, gap: 5 },
   rsLabel: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: '#45698C' },
   rsInput: {
-    minHeight: 50,
+    minHeight: 44,
+    paddingVertical: 9,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
@@ -1070,7 +1080,9 @@ const styles = StyleSheet.create({
   },
   rsHint: { fontFamily: fonts.body, fontSize: 12, color: colors.faint },
   rsBtn: {
-    minHeight: 50,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -1083,10 +1095,12 @@ const styles = StyleSheet.create({
   },
   rsBtnText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   rsSuccessText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
-  dangerRow: { flexDirection: 'row', gap: 10 },
+  dangerRow: { flexDirection: 'row', gap: 8 },
   dangerBtn: {
     flex: 1,
-    minHeight: 50,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1148,7 +1162,9 @@ const styles = StyleSheet.create({
   calDayTextOn: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   calSunday: { color: '#DC2626' },
   calClose: {
-    minHeight: 48,
+    minHeight: 43,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.line,

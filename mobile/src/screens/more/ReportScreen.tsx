@@ -714,11 +714,11 @@ const styles = StyleSheet.create({
     padding: 14,
     gap: 10,
   },
-  rangeFields: { flexDirection: 'row', gap: 10 },
+  rangeFields: { flexDirection: 'row', gap: 8 },
   field: { flex: 1, gap: 5 },
   fieldLabel: { fontFamily: fonts.bodyBold, fontSize: 12.5, color: colors.brandInk },
   input: {
-    minHeight: 48,
+    minHeight: 43,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
@@ -731,7 +731,7 @@ const styles = StyleSheet.create({
   rangeHint: { fontFamily: fonts.body, fontSize: 12.5, color: colors.muted },
   rangeError: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: '#DC2626' },
   viewBtn: {
-    minHeight: 48,
+    minHeight: 43,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',

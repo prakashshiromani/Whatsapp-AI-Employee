@@ -92,6 +92,7 @@ export function ConfirmPopup({
               accessibilityRole="button"
               accessibilityLabel={cancelText}
               accessibilityState={{ disabled: busy }}
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.btnOuter,
                 styles.btn,
@@ -108,6 +109,7 @@ export function ConfirmPopup({
               accessibilityRole="button"
               accessibilityLabel={confirmText}
               accessibilityState={{ disabled: busy, busy }}
+              hitSlop={6}
               style={({ pressed }) => [styles.btnOuter, pressed && !busy && styles.btnPressed]}
             >
               {danger ? (
@@ -178,13 +180,14 @@ const styles = StyleSheet.create({
   title: { fontFamily: fonts.bodyBold, fontSize: 19, color: colors.brandInk },
   message: { fontFamily: fonts.body, fontSize: 15, lineHeight: 22, color: colors.ink2 },
   centered: { textAlign: 'center' },
-  btnRow: { flexDirection: 'row', gap: 12, marginTop: 12 },
+  btnRow: { flexDirection: 'row', gap: 8, marginTop: 10 },
   btnOuter: { flex: 1 },
   btn: {
-    minHeight: 52,
+    minHeight: 44,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
+    paddingVertical: 9,
     paddingHorizontal: 12,
   },
   btnDanger: { backgroundColor: '#DC2626' },

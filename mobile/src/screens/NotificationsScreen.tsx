@@ -298,7 +298,9 @@ const styles = StyleSheet.create({
   when: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: colors.ink3 },
   dot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.brand },
   moreBtn: {
-    minHeight: 48,
+    minHeight: 43,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,

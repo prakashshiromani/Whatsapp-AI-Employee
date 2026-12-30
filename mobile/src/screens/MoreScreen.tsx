@@ -119,6 +119,7 @@ export function MoreScreen({
             return (
               <Pressable
                 key={option.value}
+                hitSlop={6}
                 onPress={() => {
                   setLang(option.value);
                   // Backend me bhi save (audit 29) — web wali hi
@@ -290,7 +291,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     minHeight: touch.min,
     justifyContent: 'center',
-    paddingHorizontal: 18,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
   },
   // Web .more-lang-chips selected: gradient 135deg #4db2f0 -> #1d7fe0,
   // border transparent, shadow 0 4px 12px rgba(29,127,224,.22).
@@ -300,7 +302,8 @@ const styles = StyleSheet.create({
     borderRadius: radius.md,
     minHeight: touch.min,
     justifyContent: 'center',
-    paddingHorizontal: 18,
+    paddingVertical: 9,
+    paddingHorizontal: 13,
   }, // elevation nahi: Android chaukor shadow-box
   chipPressed: { transform: [{ scale: 0.96 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.ink2 },

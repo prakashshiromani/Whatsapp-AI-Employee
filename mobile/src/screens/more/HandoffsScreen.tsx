@@ -333,6 +333,7 @@ function HandoffCard({ item }: { item: HandoffItem }) {
                 onPress={() => void detailQ.refetch()}
                 accessibilityRole="button"
                 accessibilityLabel={t('app.retry')}
+                hitSlop={6}
                 style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
               >
                 <Text style={styles.expandText}>{t('app.retry')}</Text>
@@ -580,7 +581,7 @@ const styles = StyleSheet.create({
   threadLoading: { alignItems: 'center', gap: 8, paddingVertical: 8 },
   retryBtn: {
     minHeight: 44,
-    paddingHorizontal: 18,
+    paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -617,10 +618,10 @@ const styles = StyleSheet.create({
   bubbleWhen: { fontFamily: fonts.body, fontSize: 11, color: colors.faint, textAlign: 'right' },
   bubbleWhenMine: { color: '#BFDBFE' },
   failRow: { flexDirection: 'row', marginTop: 5 },
-  contactRow: { flexDirection: 'row', gap: 10 },
+  contactRow: { flexDirection: 'row', gap: 8 },
   contactOuter: { flex: 1, borderRadius: 12 },
   contactBtn: {
-    minHeight: 46,
+    minHeight: 42,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -657,19 +658,19 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   primaryBtn: {
-    minHeight: 52,
+    minHeight: 44,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
   },
   btnBg: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15.5, color: '#15803D' },
   resolveBtn: {
-    minHeight: 50,
+    minHeight: 44,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -677,7 +678,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
   },
   resolveText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },

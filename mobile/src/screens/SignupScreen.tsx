@@ -615,10 +615,10 @@ const styles = StyleSheet.create({
     color: colors.ink2, marginBottom: 8, marginLeft: 2,
   },
   field: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: '#F8FBFF',
     borderWidth: 1.5, borderColor: colors.line,
-    borderRadius: 16, minHeight: 57,
+    borderRadius: 16, minHeight: 44,
     paddingLeft: 9, paddingRight: 10, marginBottom: 6,
   },
   iconTile: {
@@ -632,8 +632,8 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
   },
   input: {
-    flex: 1, minHeight: 48, fontFamily: fonts.bodyMedium, fontSize: 15.5,
-    color: colors.ink2, paddingVertical: 10, includeFontPadding: false,
+    flex: 1, minHeight: 42, fontFamily: fonts.bodyMedium, fontSize: 15.5,
+    color: colors.ink2, paddingVertical: 9, includeFontPadding: false,
     textAlignVertical: 'center',
   },
   eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
@@ -646,8 +646,8 @@ const styles = StyleSheet.create({
     shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 5, marginTop: 8,
   },
   btn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9,
-    borderRadius: 16, minHeight: 57, paddingVertical: 14, paddingHorizontal: 20,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+    borderRadius: 16, minHeight: 44, paddingVertical: 9, paddingHorizontal: 14,
   },
   btnText: { fontFamily: fonts.bodyBold, fontSize: 16.5, letterSpacing: 0.2, color: '#fff' },
   btnTextSuccess: { color: '#15803D' },

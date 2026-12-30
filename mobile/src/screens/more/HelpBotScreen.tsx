@@ -1769,6 +1769,7 @@ export function HelpBotScreen() {
               disabled={busy || sessionExpired}
               accessibilityRole="button"
               accessibilityLabel={t('help.draft_again')}
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.draftAgainBtn,
                 pressed && styles.pressed,
@@ -1792,6 +1793,7 @@ export function HelpBotScreen() {
                 disabled={state !== 'pending' || busy || !hasContent}
                 accessibilityRole="button"
                 accessibilityLabel={t('help.haan')}
+                hitSlop={6}
                 accessibilityState={{
                   disabled: state !== 'pending' || busy || !hasContent,
                 }}
@@ -1820,6 +1822,7 @@ export function HelpBotScreen() {
                 disabled={state !== 'pending' || busy}
                 accessibilityRole="button"
                 accessibilityLabel={t('help.nahi')}
+                hitSlop={6}
                 accessibilityState={{ disabled: state !== 'pending' || busy }}
                 style={({ pressed }) => [styles.nahiBtn, pressed && styles.pressed]}
               >
@@ -2629,6 +2632,7 @@ export function HelpBotScreen() {
               onPress={() => setPhotoSheet(false)}
               accessibilityRole="button"
               accessibilityLabel={t('help.photo_cancel')}
+              hitSlop={6}
               style={({ pressed }) => [
                 styles.sheetCancel,
                 pressed && styles.pressed,
@@ -2983,7 +2987,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 7,
-    minHeight: 48,
+    minHeight: 43,
     borderRadius: radius.md,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -2997,21 +3001,21 @@ const styles = StyleSheet.create({
   },
   haanBtnOff: { backgroundColor: '#B9CFE8' },
   draftNote: { fontFamily: fonts.body, fontSize: type.small, lineHeight: 19, color: colors.ink3 },
-  draftBtns: { flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' },
+  draftBtns: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   haanWrap: { flex: 1, minWidth: 150 },
   haanBtn: {
-    minHeight: 50,
+    minHeight: 44,
     borderRadius: radius.md,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
-    paddingHorizontal: 16,
+    gap: 7,
+    paddingHorizontal: 13,
   },
   haanText: { fontFamily: fonts.bodyBold, fontSize: type.title, color: '#fff' },
   nahiBtn: {
     flex: 1,
-    minHeight: 50,
+    minHeight: 44,
     minWidth: 120,
     flexDirection: 'row',
     gap: 7,
@@ -3021,7 +3025,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: 13,
   },
   nahiText: { fontFamily: fonts.bodyBold, fontSize: type.title, color: colors.brandDeep },
   draftStateText: { fontFamily: fonts.bodyMedium, fontSize: type.small, color: colors.muted },
@@ -3351,8 +3355,8 @@ const styles = StyleSheet.create({
     color: colors.muted,
   },
   sheetCancel: {
-    marginTop: 10,
-    minHeight: 50,
+    marginTop: 8,
+    minHeight: 44,
     borderRadius: 14,
     backgroundColor: '#EEF2F7',
     alignItems: 'center',

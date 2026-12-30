@@ -651,6 +651,7 @@ export function TestChatScreen({
                         disabled={sending}
                         accessibilityRole="button"
                         accessibilityLabel={tr(lang, L.retry)}
+                        hitSlop={6}
                         style={({ pressed }) => [styles.retryBtn, pressed && styles.chipPressed]}
                       >
                         <Text style={styles.retryText}>{tr(lang, L.retry)}</Text>
@@ -830,14 +831,14 @@ const styles = StyleSheet.create({
   failError: { fontFamily: fonts.body, fontSize: 12, lineHeight: 16, color: '#DC2626' },
   noFailed: { fontFamily: fonts.body, fontSize: 13.5, color: '#45698C' },
   resendBtn: {
-    minHeight: 52,
+    minHeight: 44,
     borderRadius: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
-    paddingHorizontal: 16,
+    paddingHorizontal: 13,
   },
   btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   resendText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
@@ -922,7 +923,7 @@ const styles = StyleSheet.create({
   retryBtn: {
     alignSelf: 'flex-start',
     minHeight: 44,
-    paddingHorizontal: 16,
+    paddingHorizontal: 13,
     borderRadius: 10,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -937,8 +938,8 @@ const styles = StyleSheet.create({
   typingText: { fontFamily: fonts.bodyMedium, fontSize: 13, color: '#45698C' },
   inputRow: {
     flexDirection: 'row',
-    gap: 10,
-    padding: 14,
+    gap: 8,
+    padding: 11,
     borderWidth: 1,
     borderColor: colors.line,
     borderTopWidth: 0,
@@ -949,7 +950,7 @@ const styles = StyleSheet.create({
   input: {
     flex: 1,
     minWidth: 0,
-    minHeight: 48,
+    minHeight: 43,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
@@ -959,19 +960,19 @@ const styles = StyleSheet.create({
     color: colors.ink2,
   },
   sendBtn: {
-    minHeight: 48,
+    minHeight: 43,
     minWidth: 84,
     borderRadius: 12,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
-    paddingHorizontal: 16,
+    paddingHorizontal: 13,
   },
   sendText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: '#fff' },
-  btnRow: { flexDirection: 'row', gap: 10 },
+  btnRow: { flexDirection: 'row', gap: 8 },
   ghostBtn: {
-    minHeight: 48,
-    paddingHorizontal: 18,
+    minHeight: 43,
+    paddingHorizontal: 14,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,

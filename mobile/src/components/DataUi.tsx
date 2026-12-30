@@ -103,6 +103,7 @@ export function ErrorCard({ onRetry, message }: { onRetry: () => void; message?:
         onPress={onRetry}
         accessibilityRole="button"
         accessibilityLabel={t('app.retry')}
+        hitSlop={6}
         style={({ pressed }) => [styles.retryBtn, pressed && styles.pressed]}
       >
         <Text style={styles.retryText}>{t('app.retry')}</Text>
@@ -259,6 +260,7 @@ export function LoadMoreButton({
       accessibilityRole="button"
       accessibilityLabel={t('audit.load_more')}
       accessibilityState={{ disabled: !!busy, busy: !!busy }}
+      hitSlop={6}
       style={({ pressed }) => [styles.loadMoreBtn, pressed && styles.pressed]}
     >
       {busy ? <ActivityIndicator color={colors.brand} /> : null}
@@ -390,9 +392,10 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   retryBtn: {
-    marginTop: 6,
+    marginTop: 4,
     minHeight: touch.min,
-    paddingHorizontal: 20,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: radius.md,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -447,7 +450,8 @@ const styles = StyleSheet.create({
   },
   staleText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: type.small, color: colors.warn, lineHeight: 19 },
   loadMoreBtn: {
-    minHeight: 48, flexDirection: 'row', gap: 8, alignItems: 'center', justifyContent: 'center',
+    minHeight: 44, flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'center',
+    paddingVertical: 9, paddingHorizontal: 14,
     borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.lineStrong,
     backgroundColor: colors.surface,
   },

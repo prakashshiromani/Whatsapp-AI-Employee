@@ -1930,6 +1930,7 @@ export function SettingsScreen({
             accessibilityRole="button"
             accessibilityLabel={btnA11y}
             accessibilityState={{ disabled: busy, busy }}
+            hitSlop={6}
             style={({ pressed }) => [
               styles.googleBtn,
               on && !googleReconnect && styles.googleBtnDanger,
@@ -2012,6 +2013,7 @@ export function SettingsScreen({
             accessibilityRole="button"
             accessibilityLabel={o.label}
             accessibilityState={{ selected: active, disabled }}
+            hitSlop={6}
             style={({ pressed }) => [oneLine && styles.chipFlex, pressed && !disabled && styles.chipPressed]}
           >
             {active ? (
@@ -2174,6 +2176,7 @@ export function SettingsScreen({
                         onPress={() => void pickLogo()}
                         accessibilityRole="button"
                         accessibilityLabel={s(logoUrl ? 'settings.logo_change' : 'settings.logo_add')}
+                        hitSlop={6}
                         style={styles.logoBtn}
                       >
                         <Ionicons name="image-outline" size={17} color={colors.brandDeep} />
@@ -2184,6 +2187,7 @@ export function SettingsScreen({
                           onPress={removeLogo}
                           accessibilityRole="button"
                           accessibilityLabel={s('settings.logo_remove')}
+                          hitSlop={6}
                           style={styles.logoRemoveBtn}
                         >
                           <Ionicons name="trash-outline" size={16} color="#DC2626" />
@@ -2289,6 +2293,7 @@ export function SettingsScreen({
                         accessibilityRole="button"
                         accessibilityLabel={waMasked ? s('change_number') : s('connect_number')}
                         accessibilityState={{ expanded: waChangeOpen }}
+                        hitSlop={6}
                         style={styles.waBtn}
                       >
                         <Text style={styles.waBtnText}>{waMasked ? s('change_number') : s('connect_number')}</Text>
@@ -2308,6 +2313,7 @@ export function SettingsScreen({
                           }
                           accessibilityRole="button"
                           accessibilityLabel={s('settings.remove')}
+                          hitSlop={6}
                           style={styles.waBtn}
                         >
                           <Text style={styles.waBtnText}>{s('settings.remove')}</Text>
@@ -2636,7 +2642,7 @@ export function SettingsScreen({
                       ['handoff', 'settings.snd_handoff'], ['error', 'settings.snd_error'],
                       ['order', 'settings.snd_order'], ['report', 'settings.snd_report'],
                     ] as [SoundName, string][]).map(([name, key]) => (
-                      <Pressable key={name} onPress={() => void previewSound(name, volume)} accessibilityRole="button" accessibilityLabel={s(key)} style={[styles.chip, styles.soundChip]}>
+                      <Pressable key={name} onPress={() => void previewSound(name, volume)} accessibilityRole="button" accessibilityLabel={s(key)} hitSlop={6} style={[styles.chip, styles.soundChip]}>
                         <Ionicons name="play-circle-outline" size={17} color={colors.brandDeep} />
                         <Text style={styles.chipText}>{s(key)}</Text>
                       </Pressable>
@@ -2683,6 +2689,7 @@ export function SettingsScreen({
                         accessibilityRole="button"
                         accessibilityLabel={o.label}
                         accessibilityState={{ selected: active }}
+                        hitSlop={6}
                       >
                         {active ? (
                           <Gradient colors={GRADIENTS.chip} style={styles.chipActive}><Text style={styles.chipTextActive}>{o.label}</Text></Gradient>
@@ -2831,6 +2838,7 @@ export function SettingsScreen({
                                     accessibilityRole="button"
                                     accessibilityLabel={svc.name}
                                     accessibilityState={{ selected: active }}
+                                    hitSlop={6}
                                   >
                                     {active ? (
                                       <Gradient colors={GRADIENTS.chip} style={styles.chipActive}><Text style={styles.chipTextActive}>{svc.name}</Text></Gradient>
@@ -2924,6 +2932,7 @@ export function SettingsScreen({
                                 }
                                 accessibilityRole="button"
                                 accessibilityLabel={`${s('activate_staff')} ${st.name}`}
+                                hitSlop={6}
                                 style={styles.activateBtn}
                               >
                                 <Text style={styles.activateText}>{s('activate_staff')}</Text>
@@ -3168,7 +3177,7 @@ export function SettingsScreen({
             ))}
 
             {onLogout ? (
-              <Pressable onPress={onLogout} accessibilityRole="button" accessibilityLabel={t('more.logout')} style={styles.logoutBtn}>
+              <Pressable onPress={onLogout} accessibilityRole="button" accessibilityLabel={t('more.logout')} hitSlop={6} style={styles.logoutBtn}>
                 <Text style={styles.logoutText}>{t('more.logout')}</Text>
               </Pressable>
             ) : null}
@@ -3217,6 +3226,7 @@ export function SettingsScreen({
               disabled={logoBusy || (pendingLogo?.size ?? 0) > 1024 * 1024}
               accessibilityRole="button"
               accessibilityLabel={s('settings.logo_use')}
+              hitSlop={6}
               style={[styles.modalPrimary, (logoBusy || (pendingLogo?.size ?? 0) > 1024 * 1024) && styles.modalPrimaryOff]}
             >
               {logoBusy ? (
@@ -3234,6 +3244,7 @@ export function SettingsScreen({
                 disabled={logoBusy}
                 accessibilityRole="button"
                 accessibilityLabel={s('settings.logo_choose_another')}
+                hitSlop={6}
                 style={styles.modalGhost}
               >
                 <Text style={styles.editText}>{s('settings.logo_choose_another')}</Text>
@@ -3243,6 +3254,7 @@ export function SettingsScreen({
                 disabled={logoBusy}
                 accessibilityRole="button"
                 accessibilityLabel={s('settings.logo_cancel')}
+                hitSlop={6}
                 style={styles.modalGhost}
               >
                 <Text style={styles.editText}>{s('settings.logo_cancel')}</Text>
@@ -3297,6 +3309,7 @@ export function SettingsScreen({
                           selected: !!active,
                           disabled: !!staffBookings?.busy,
                         }}
+                        hitSlop={6}
                       >
                         {active ? (
                           <Gradient colors={GRADIENTS.chip} style={styles.chipActive}>
@@ -3326,6 +3339,7 @@ export function SettingsScreen({
                         && staffBookings.reassignId === null,
                       disabled: !!staffBookings?.busy,
                     }}
+                    hitSlop={6}
                   >
                     {staffBookings?.picked
                     && staffBookings.reassignId === null ? (
@@ -3381,6 +3395,7 @@ export function SettingsScreen({
                 disabled: !reassignCanConfirm,
                 busy: !!staffBookings?.busy,
               }}
+              hitSlop={6}
               style={[
                 styles.modalPrimary,
                 !reassignCanConfirm && styles.modalPrimaryOff,
@@ -3400,6 +3415,7 @@ export function SettingsScreen({
                 onPress={() => setStaffBookings(null)}
                 accessibilityRole="button"
                 accessibilityLabel={t('common.confirm_no')}
+                hitSlop={6}
                 style={styles.modalGhost}
               >
                 <Text style={styles.editText}>{t('common.confirm_no')}</Text>
@@ -3459,8 +3475,8 @@ const styles = StyleSheet.create({
   profileName: { fontFamily: fonts.bodyBold, fontSize: 16, color: colors.brandInk },
   logoWrap: { position: 'relative', flexShrink: 0 },
   logoBadge: { position: 'absolute', right: -2, bottom: -2, width: 20, height: 20, borderRadius: 10, backgroundColor: colors.brand, borderWidth: 2, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' },
-  logoBtn: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 46, justifyContent: 'center', paddingHorizontal: 16, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: colors.surface2 },
-  logoRemoveBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 46, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1.5, borderColor: '#FECACA', backgroundColor: '#FEF2F2' },
+  logoBtn: { flexDirection: 'row', alignItems: 'center', gap: 7, minHeight: 42, justifyContent: 'center', paddingHorizontal: 13, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: colors.surface2 },
+  logoRemoveBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 42, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1.5, borderColor: '#FECACA', backgroundColor: '#FEF2F2' },
   logoRemoveText: { fontFamily: fonts.bodyBold, fontSize: 13, color: '#DC2626' },
   modalScrim: { flex: 1, backgroundColor: colors.scrim, alignItems: 'center', justifyContent: 'center', padding: 20 },
   modalCard: { width: '100%', maxWidth: 420, backgroundColor: '#fff', borderRadius: 20, padding: 20, gap: 12, shadowColor: '#14509E', shadowOpacity: 0.22, shadowRadius: 24, shadowOffset: { width: 0, height: 10 }, elevation: 8 },
@@ -3473,24 +3489,24 @@ const styles = StyleSheet.create({
   previewTopAvatar: { width: 42, height: 42, borderRadius: 21, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface2 },
   previewSize: { fontFamily: fonts.body, fontSize: 12.5, color: colors.ink3, textAlign: 'center' },
   previewError: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 19, color: '#DC2626', textAlign: 'center' },
-  modalPrimary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 52, borderRadius: 13, backgroundColor: colors.brand },
+  modalPrimary: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, minHeight: 44, borderRadius: 13, backgroundColor: colors.brand },
   modalPrimaryOff: { backgroundColor: '#9FB6CC' },
-  modalBtnRow: { flexDirection: 'row', gap: 10 },
-  modalGhost: { flex: 1, minHeight: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  modalBtnRow: { flexDirection: 'row', gap: 8 },
+  modalGhost: { flex: 1, minHeight: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   editBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 11, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignSelf: 'flex-start' },
   editText: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.brandDeep },
   formBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 10 },
   typeBlock: { paddingHorizontal: 13, paddingVertical: 11, gap: 6, borderTopWidth: 1, borderTopColor: colors.line },
-  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 },
-  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 16 }, // elevation nahi: Android chaukor shadow-box,
+  chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  chip: { borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: '#fff', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 },
+  chipActive: { borderWidth: 1, borderColor: 'transparent', borderRadius: 12, minHeight: 44, justifyContent: 'center', paddingHorizontal: 13 }, // elevation nahi: Android chaukor shadow-box,
   chipDisabled: { opacity: 0.55 },
   chipPressed: { transform: [{ scale: 0.96 }] },
   chipText: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: colors.ink2 },
   chipTextActive: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#fff' },
   fieldWrap: { gap: 5 },
   fieldLabel: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.ink2 },
-  input: { minHeight: 48, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 13, fontFamily: fonts.body, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
+  input: { minHeight: 43, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 13, fontFamily: fonts.body, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
   inputDisabled: { backgroundColor: colors.surface2, color: colors.muted },
   guideText: { fontFamily: fonts.body, fontSize: 12.5, lineHeight: 18, color: '#45698C', paddingHorizontal: 13, paddingBottom: 11 },
   hoursRow: { gap: 8, paddingHorizontal: 13, paddingVertical: 10 },
@@ -3506,26 +3522,26 @@ const styles = StyleSheet.create({
   stateChipText: { fontFamily: fonts.bodyBold, fontSize: 12 },
   stateTextOpen: { color: colors.ok },
   stateTextClosed: { color: colors.bad },
-  hoursInputs: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  hoursInputs: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   hoursDash: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.muted },
   timeInput: { width: 64, minHeight: 44, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 10, paddingHorizontal: 8, textAlign: 'center', fontFamily: fonts.bodySemi, fontSize: 14, color: colors.ink2, backgroundColor: '#fff' },
   halfChip: { fontFamily: fonts.bodyBold, fontSize: 11, color: '#B45309', backgroundColor: '#FEF3D8', borderRadius: 999, paddingHorizontal: 8, paddingVertical: 3, overflow: 'hidden' },
   comingHead: { paddingHorizontal: 13, paddingTop: 12, paddingBottom: 2, borderTopWidth: 1, borderTopColor: colors.line, gap: 1 },
-  stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   stepBtn: { width: 44, height: 44, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: colors.surface2, alignItems: 'center', justifyContent: 'center' },
   stepText: { fontFamily: fonts.bodyBold, fontSize: 18, color: colors.brandDeep },
   stepVal: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk, minWidth: 52, textAlign: 'center' },
-  numInput: { width: 84, minHeight: 48, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 10, textAlign: 'center', fontFamily: fonts.bodySemi, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
+  numInput: { width: 84, minHeight: 43, borderWidth: 1.5, borderColor: colors.lineStrong, borderRadius: 12, paddingHorizontal: 10, textAlign: 'center', fontFamily: fonts.bodySemi, fontSize: 15, color: colors.ink2, backgroundColor: '#fff' },
   volBar: { height: 6, borderRadius: 3, backgroundColor: colors.surface3, marginTop: 8, overflow: 'hidden' },
   volFill: { height: 6, borderRadius: 3, backgroundColor: colors.brand },
   emptyBig: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
-  twoCol: { flexDirection: 'row', gap: 10 },
+  twoCol: { flexDirection: 'row', gap: 8 },
   col: { flex: 1, minWidth: 0 },
   dangerBtn: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 6 },
   dangerText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#DC2626' },
   errorText: { fontFamily: fonts.bodySemi, fontSize: 13, lineHeight: 19, color: '#DC2626', paddingHorizontal: 13, paddingVertical: 6 },
-  saveOuter: { marginHorizontal: 13, marginVertical: 10 },
-  primaryBtn: { minHeight: 50, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, overflow: 'hidden' },
+  saveOuter: { marginHorizontal: 13, marginVertical: 8 },
+  primaryBtn: { minHeight: 44, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13, overflow: 'hidden' },
   btnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
@@ -3538,8 +3554,8 @@ const styles = StyleSheet.create({
   waTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   waDot: { width: 11, height: 11, borderRadius: 6 },
   waTitle: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.ink2 },
-  waBtnRow: { flexDirection: 'row', gap: 10 },
-  waBtn: { minHeight: 50, justifyContent: 'center', paddingHorizontal: 20, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
+  waBtnRow: { flexDirection: 'row', gap: 8 },
+  waBtn: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff' },
   waBtnText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
   googleMain: { minWidth: 0 },
   // Status pill: app ke Badge chip jaisa (radius 999, padding 4/9,
@@ -3550,7 +3566,7 @@ const styles = StyleSheet.create({
   // Connect button (Prakash 28 Dec, professional redesign): filled
   // gradient blue (Login/Done wali bhasha), white bold + icon, halki
   // shadow. Teeno state ek size (132x46) taaki row jump na kare.
-  googleBtn: { minWidth: 132, height: 46, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, borderRadius: 14, backgroundColor: '#fff', flexShrink: 0, shadowColor: '#1D7FE0', shadowOpacity: 0.28, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
+  googleBtn: { minWidth: 132, height: 42, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 13, borderRadius: 14, backgroundColor: '#fff', flexShrink: 0, shadowColor: '#1D7FE0', shadowOpacity: 0.28, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 4 },
   googleBtnBg: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, borderRadius: 14 },
   googleBtnInner: { flexDirection: 'row', alignItems: 'center', gap: 7 },
   googleBtnDanger: { borderWidth: 1.5, borderColor: '#FECACA', shadowColor: '#DC2626', shadowOpacity: 0.12, elevation: 2 },
@@ -3565,9 +3581,9 @@ const styles = StyleSheet.create({
   holidayEmptyTitle: { fontFamily: fonts.bodyBold, fontSize: 16.5, color: colors.brandInk, textAlign: 'center' },
   holidayEmptySub: { fontFamily: fonts.body, fontSize: 13.5, color: '#45698C', textAlign: 'center' },
   holidayAdd: { backgroundColor: colors.surface2 },
-  activateBtn: { minHeight: 48, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 18, borderRadius: 12, borderWidth: 1.5, borderColor: '#86EFAC', backgroundColor: '#F0FDF4' },
+  activateBtn: { minHeight: 43, justifyContent: 'center', alignSelf: 'flex-start', paddingHorizontal: 14, borderRadius: 12, borderWidth: 1.5, borderColor: '#86EFAC', backgroundColor: '#F0FDF4' },
   activateText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#15803D' },
-  logoutBtn: { minHeight: 52, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  logoutBtn: { minHeight: 44, borderRadius: 13, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
   logoutText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   // Audit-2 booking list (409 message) popup ke andar.
   bookingListText: { fontFamily: fonts.body, fontSize: 13.5, lineHeight: 20, color: colors.ink2 },

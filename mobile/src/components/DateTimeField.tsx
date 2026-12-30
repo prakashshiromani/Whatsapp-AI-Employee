@@ -185,6 +185,7 @@ export function DateTimeField({
         accessibilityRole="button"
         accessibilityLabel={label ?? display}
         accessibilityState={{ disabled }}
+        hitSlop={6}
         style={({ pressed }) => [
           styles.field,
           disabled && styles.fieldDisabled,
@@ -219,6 +220,7 @@ export function DateTimeField({
           onPress={() => setOpen(false)}
           accessibilityRole="button"
           accessibilityLabel={t('audit.done')}
+          hitSlop={6}
           style={styles.iosDone}
         >
           <Text style={styles.iosDoneText}>{t('audit.done')}</Text>
@@ -239,6 +241,7 @@ export function DateTimeField({
                   onPress={() => shiftMonth(-1)}
                   accessibilityRole="button"
                   accessibilityLabel={t('audit.prev_month')}
+                  hitSlop={6}
                   style={styles.navBtn}
                 >
                   <Ionicons name="chevron-back" size={20} color={colors.brandDeep} />
@@ -250,6 +253,7 @@ export function DateTimeField({
                   onPress={() => shiftMonth(1)}
                   accessibilityRole="button"
                   accessibilityLabel={t('audit.next_month')}
+                  hitSlop={6}
                   style={styles.navBtn}
                 >
                   <Ionicons name="chevron-forward" size={20} color={colors.brandDeep} />
@@ -310,6 +314,7 @@ export function DateTimeField({
                 onPress={() => setOpen(false)}
                 accessibilityRole="button"
                 accessibilityLabel={t('audit.cancel')}
+                hitSlop={6}
                 style={styles.cancelBtn}
               >
                 <Text style={styles.cancelText}>{t('audit.cancel')}</Text>
@@ -325,25 +330,26 @@ export function DateTimeField({
 export default DateTimeField;
 
 const styles = StyleSheet.create({
-  wrap: { gap: 5 },
+  wrap: { gap: 4 },
   label: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.ink2 },
   field: {
-    minHeight: 50,
+    minHeight: 44,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
-    paddingHorizontal: 13,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: 8,
+    gap: 6,
     backgroundColor: '#fff',
   },
   fieldDisabled: { backgroundColor: colors.surface2, opacity: 0.6 },
   fieldPressed: { transform: [{ scale: 0.98 }] },
   fieldText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 15, color: colors.ink2 },
   fieldPlaceholder: { fontFamily: fonts.body, color: colors.faint },
-  iosDone: { alignSelf: 'flex-end', minHeight: 44, justifyContent: 'center', paddingHorizontal: 10 },
+  iosDone: { alignSelf: 'flex-end', minHeight: 42, justifyContent: 'center', paddingHorizontal: 10 },
   iosDoneText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
   backdrop: {
     flex: 1,
@@ -369,8 +375,8 @@ const styles = StyleSheet.create({
   calHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   calTitle: { fontFamily: fonts.bodyBold, fontSize: 16.5, color: colors.brandInk },
   navBtn: {
-    width: 44,
-    height: 44,
+    width: 42,
+    height: 42,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -403,6 +409,6 @@ const styles = StyleSheet.create({
   todayDot: { width: 5, height: 5, borderRadius: 3, backgroundColor: colors.brand, marginTop: 1 },
   todayDotSelected: { backgroundColor: colors.brandInk },
   todayDotSpacer: { width: 5, height: 5, marginTop: 1 },
-  cancelBtn: { minHeight: 46, alignItems: 'center', justifyContent: 'center', marginTop: 4 },
+  cancelBtn: { minHeight: 42, alignItems: 'center', justifyContent: 'center', marginTop: 2 },
   cancelText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
 });

@@ -77,6 +77,7 @@ export function ApprovalsScreen({
           <EmptyCard big={t('approvals.empty')} sub={t('approvals.empty_sub')} />
           <Pressable
             onPress={onOpenSettings}
+            hitSlop={6}
             accessibilityRole="button"
             accessibilityLabel={t('approvals.limit_link')}
             style={({ pressed }) => [styles.limitBtn, pressed && styles.pressed]}
@@ -337,6 +338,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
           </Text>
           <Pressable
             onPress={() => setTick((v) => !v)}
+            hitSlop={6}
             accessibilityRole="checkbox"
             accessibilityState={{ checked: tick }}
             accessibilityLabel={t('approvals.high_discount_confirm')}
@@ -447,14 +449,15 @@ const styles = StyleSheet.create({
   pendingLine: { fontFamily: fonts.bodySemi, fontSize: 13.5, color: '#45698C' },
   emptyWrap: { gap: 12, alignItems: 'center' },
   limitBtn: {
-    minHeight: 48,
+    minHeight: 43,
     borderRadius: 12,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     backgroundColor: '#fff',
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: 18,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
   },
   limitText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
   pressed: { backgroundColor: colors.accentSoft },
@@ -545,14 +548,14 @@ const styles = StyleSheet.create({
   tickRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    minHeight: 52,
+    gap: 8,
+    minHeight: 44,
     backgroundColor: '#FDECEC',
     borderWidth: 1,
     borderColor: '#F3C2C2',
     borderRadius: 12,
     paddingHorizontal: 12,
-    paddingVertical: 10,
+    paddingVertical: 9,
   },
   checkbox: {
     width: 24,
@@ -598,7 +601,7 @@ const styles = StyleSheet.create({
   breakValue: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandInk },
   expiry: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   expiryText: { fontFamily: fonts.bodySemi, fontSize: 13, color: '#B45309' },
-  actionRow: { flexDirection: 'row', gap: 12, marginTop: 2 },
+  actionRow: { flexDirection: 'row', gap: 10, marginTop: 2 },
   approveOuter: {
     flex: 1.25,
     borderRadius: 14,
@@ -609,7 +612,9 @@ const styles = StyleSheet.create({
     elevation: 4,
   },
   approveBtn: {
-    minHeight: 54,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',
@@ -636,7 +641,9 @@ const styles = StyleSheet.create({
   approveSuccessText: { fontFamily: fonts.bodyBold, fontSize: 16, color: '#15803D' },
   rejectOuter: { flex: 1, borderRadius: 14 },
   rejectBtn: {
-    minHeight: 54,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: 14,
     alignItems: 'center',
     justifyContent: 'center',

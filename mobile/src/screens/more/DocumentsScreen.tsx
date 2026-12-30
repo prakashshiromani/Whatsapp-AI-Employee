@@ -804,6 +804,7 @@ function DraftPanel({ draft, isOwner }: { draft: PriceDraft; isOwner: boolean })
                     disabled={busy}
                     accessibilityRole="button"
                     accessibilityLabel={t('svc.save')}
+                    hitSlop={6}
                     style={styles.rowSaveBtn}
                   >
                     <Text style={styles.rowSaveText}>{rowBusy === String(row.id) ? '…' : t('svc.save')}</Text>
@@ -1166,7 +1167,7 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   pickBtn: {
-    minHeight: 50,
+    minHeight: 44,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -1174,7 +1175,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
   },
   pickText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   fileName: { fontFamily: fonts.bodySemi, fontSize: 13, color: colors.brandInk },
@@ -1188,12 +1189,12 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   primaryBtn: {
-    minHeight: 52,
+    minHeight: 44,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
   },
   btnBg: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
@@ -1275,7 +1276,7 @@ const styles = StyleSheet.create({
   rowEditBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 7,
     paddingHorizontal: 12,
     paddingVertical: 10,
     backgroundColor: colors.surface2,
@@ -1298,7 +1299,7 @@ const styles = StyleSheet.create({
     borderRadius: 10,
     minHeight: 44,
     justifyContent: 'center',
-    paddingHorizontal: 16,
+    paddingHorizontal: 13,
   },
   rowSaveText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#fff' },
   rollbackText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.accentDeep },
@@ -1324,7 +1325,7 @@ const styles = StyleSheet.create({
     color: '#DC2626',
   },
   discardBtn: {
-    minHeight: 48,
+    minHeight: 43,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: '#F3C2C2',
@@ -1332,7 +1333,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
   },
   discardText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: '#DC2626' },

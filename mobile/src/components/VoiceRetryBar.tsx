@@ -34,6 +34,7 @@ export function VoiceRetryBar({
         onPress={onRetry}
         accessibilityRole="button"
         accessibilityLabel={L.retry[lang]}
+        hitSlop={6}
         style={({ pressed }) => [styles.btn, pressed && styles.pressed]}
       >
         <Ionicons name="mic-outline" size={18} color={colors.brandDeep} />
@@ -43,6 +44,7 @@ export function VoiceRetryBar({
         onPress={() => void Linking.openSettings()}
         accessibilityRole="button"
         accessibilityLabel={L.settings[lang]}
+        hitSlop={6}
         style={({ pressed }) => [styles.btn, pressed && styles.pressed]}
       >
         <Ionicons name="settings-outline" size={18} color={colors.brandDeep} />
@@ -53,13 +55,14 @@ export function VoiceRetryBar({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', gap: 10, flexWrap: 'wrap' },
+  row: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
   btn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 7,
-    minHeight: 44,
-    paddingHorizontal: 14,
+    gap: 6,
+    minHeight: 42,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
     borderRadius: radius.md,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,

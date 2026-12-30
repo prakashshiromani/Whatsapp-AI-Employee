@@ -23,6 +23,7 @@ function CrashScreen({ onRetry }: { onRetry: () => void }) {
           onPress={onRetry}
           accessibilityRole="button"
           accessibilityLabel={t('audit.retry')}
+          hitSlop={6}
           style={({ pressed }) => [styles.btn, pressed && styles.btnPressed]}
         >
           <Text style={styles.btnText}>{t('audit.retry')}</Text>
@@ -82,9 +83,10 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   btn: {
-    marginTop: 6,
-    minHeight: 48,
-    paddingHorizontal: 24,
+    marginTop: 4,
+    minHeight: 44,
+    paddingVertical: 9,
+    paddingHorizontal: 14,
     borderRadius: 14,
     backgroundColor: colors.brand,
     alignItems: 'center',

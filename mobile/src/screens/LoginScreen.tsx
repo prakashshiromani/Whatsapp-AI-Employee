@@ -327,6 +327,7 @@ export function LoginScreen({
                 (account par recovery email set ho tabhi jayega,
                 jawab hamesha ek jaisa generic hai). */}
             <Pressable
+              hitSlop={6}
               onPress={() => {
                 setForgotOpen((v) => !v);
                 setForgotId(username.trim());
@@ -358,6 +359,7 @@ export function LoginScreen({
                   />
                 </View>
                 <Pressable
+                  hitSlop={6}
                   disabled={forgotBusy || !forgotId.trim()}
                   onPress={() => {
                     setForgotBusy(true);
@@ -391,6 +393,7 @@ export function LoginScreen({
             <Text style={styles.alt}>{t('login.new_here')}</Text>
             <Pressable
               onPress={onSignup}
+              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={t('login.signup_link')}
               style={({ pressed }) => [styles.signupBtn, pressed && styles.signupPressed]}
@@ -464,10 +467,10 @@ const styles = StyleSheet.create({
     color: colors.ink2, marginBottom: 8, marginLeft: 2,
   },
   field: {
-    flexDirection: 'row', alignItems: 'center', gap: 10,
+    flexDirection: 'row', alignItems: 'center', gap: 8,
     backgroundColor: '#F8FBFF',
     borderWidth: 1.5, borderColor: colors.line,
-    borderRadius: 16, minHeight: 57,
+    borderRadius: 16, minHeight: 44,
     paddingLeft: 9, paddingRight: 10, marginBottom: 16,
   },
   iconTile: {
@@ -481,8 +484,8 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 3 },
   },
   input: {
-    flex: 1, minHeight: 48, fontFamily: fonts.bodyMedium, fontSize: 15.5,
-    color: colors.ink2, paddingVertical: 10, includeFontPadding: false,
+    flex: 1, minHeight: 42, fontFamily: fonts.bodyMedium, fontSize: 15.5,
+    color: colors.ink2, paddingVertical: 9, includeFontPadding: false,
     textAlignVertical: 'center',
   },
   eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
@@ -495,8 +498,8 @@ const styles = StyleSheet.create({
     shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 5,
   },
   btn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9,
-    borderRadius: 16, minHeight: 57, paddingVertical: 14, paddingHorizontal: 20,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+    borderRadius: 16, minHeight: 44, paddingVertical: 9, paddingHorizontal: 14,
   },
   btnText: { fontFamily: fonts.bodyBold, fontSize: 16.5, letterSpacing: 0.2, color: '#fff' },
   btnTextSuccess: { color: '#15803D' },
@@ -532,10 +535,10 @@ const styles = StyleSheet.create({
     textAlign: 'center', marginBottom: 12,
   },
   signupBtn: {
-    minHeight: 54, borderRadius: 16, borderWidth: 1.5,
+    minHeight: 44, borderRadius: 16, borderWidth: 1.5,
     borderColor: colors.lineStrong, backgroundColor: '#F8FBFF',
     alignItems: 'center', justifyContent: 'center',
-    paddingVertical: 13, paddingHorizontal: 12,
+    paddingVertical: 9, paddingHorizontal: 12,
   },
   signupPressed: { backgroundColor: colors.surface2, transform: [{ scale: 0.98 }] },
   signupText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },

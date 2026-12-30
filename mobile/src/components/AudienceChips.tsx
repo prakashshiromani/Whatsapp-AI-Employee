@@ -39,6 +39,7 @@ export function AudienceChips({
             accessibilityRole="button"
             accessibilityLabel={o.label}
             accessibilityState={{ selected: active, disabled }}
+            hitSlop={{ top: 6, bottom: 6 }}
             style={({ pressed }) => [{ flex: o.flex }, pressed && !disabled && styles.pressed]}
           >
             {active ? (
@@ -62,25 +63,27 @@ export function AudienceChips({
 }
 
 const styles = StyleSheet.create({
-  row: { flexDirection: 'row', flexWrap: 'nowrap', gap: 6 },
+  row: { flexDirection: 'row', flexWrap: 'nowrap', gap: 5 },
   pressed: { transform: [{ scale: 0.97 }] },
   chip: {
     borderWidth: 1,
     borderColor: colors.lineStrong,
     backgroundColor: '#fff',
     borderRadius: 12,
-    minHeight: 44,
+    minHeight: 42,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingVertical: 9,
     paddingHorizontal: 4,
   },
   chipActive: {
     borderWidth: 1,
     borderColor: 'transparent',
     borderRadius: 12,
-    minHeight: 44,
+    minHeight: 42,
     justifyContent: 'center',
     alignItems: 'center',
+    paddingVertical: 9,
     paddingHorizontal: 4,
   },
   chipDisabled: { backgroundColor: '#F1F5F9' },

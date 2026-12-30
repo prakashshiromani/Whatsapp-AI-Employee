@@ -108,6 +108,7 @@ export function HomeScreen({
           {today.pending_approvals > 0 ? (
             <Pressable
               onPress={() => onOpenTab('Approvals')}
+              hitSlop={6}
               accessibilityRole="button"
               style={({ pressed }) => [styles.alert, pressed && styles.pressed]}
             >
@@ -123,6 +124,7 @@ export function HomeScreen({
           {(today.failed_jobs ?? 0) > 0 ? (
             <Pressable
               onPress={() => onOpenMore('more.test_chat')}
+              hitSlop={6}
               accessibilityRole="button"
               accessibilityLabel={t('home.alert_failed', {
                 n: String(today.failed_jobs),
@@ -570,14 +572,14 @@ const styles = StyleSheet.create({
   statLabel: { fontFamily: fonts.bodySemi, fontSize: 11.5, color: '#45698C' },
   statSub: { fontFamily: fonts.bodySemi, fontSize: 11.5, lineHeight: 15 },
   alert: {
-    minHeight: 48,
+    minHeight: 43,
     justifyContent: 'center',
     backgroundColor: '#FFF7E6',
     borderWidth: 1.5,
     borderColor: '#F2D5A0',
     borderRadius: 12,
     paddingHorizontal: 13,
-    paddingVertical: 10,
+    paddingVertical: 9,
   },
   alertText: { fontFamily: fonts.bodyBold, fontSize: 14, color: '#92400E' },
   strip: {

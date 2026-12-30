@@ -541,6 +541,7 @@ function ServiceEditor({ item, bizType, onClose }: { item: ServiceItem; bizType:
           disabled={busy}
           accessibilityRole="button"
           accessibilityLabel={t('common.close')}
+          hitSlop={6}
           style={({ pressed }) => [styles.ghostBtn, pressed && styles.pressed]}
         >
           <Text style={styles.ghostText}>{t('common.close')}</Text>
@@ -720,6 +721,7 @@ function AddService({ bizType }: { bizType: string }) {
           disabled={addState !== 'idle'}
           accessibilityRole="button"
           accessibilityLabel={t('common.close')}
+          hitSlop={6}
           style={({ pressed }) => [styles.ghostBtn, pressed && styles.pressed]}
         >
           <Text style={styles.ghostText}>{t('common.close')}</Text>
@@ -856,7 +858,7 @@ const styles = StyleSheet.create({
   },
   fieldLabel: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.brandInk },
   input: {
-    minHeight: 48,
+    minHeight: 43,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
     borderRadius: 12,
@@ -866,7 +868,7 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: colors.ink2,
   },
-  edRow: { flexDirection: 'row', gap: 10, marginTop: 2 },
+  edRow: { flexDirection: 'row', gap: 8, marginTop: 2 },
   edCol: { flex: 1, gap: 6 },
   saveOuter: {
     flex: 1,
@@ -878,20 +880,20 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   primaryBtn: {
-    minHeight: 50,
+    minHeight: 44,
     borderRadius: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
   },
   btnBg: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0 },
   primaryText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#fff' },
   successText: { fontFamily: fonts.bodyBold, fontSize: 15, color: '#15803D' },
   ghostBtn: {
-    minHeight: 50,
-    paddingHorizontal: 20,
+    minHeight: 44,
+    paddingHorizontal: 14,
     borderRadius: 14,
     borderWidth: 1.5,
     borderColor: colors.lineStrong,
@@ -913,7 +915,7 @@ const styles = StyleSheet.create({
   },
   deleteText: { fontFamily: fonts.bodyBold, fontSize: 13.5, color: '#DC2626' },
   addRow: {
-    minHeight: 52,
+    minHeight: 44,
     borderRadius: 16,
     borderWidth: 1,
     borderColor: colors.line,
@@ -926,7 +928,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 8,
+    gap: 7,
     overflow: 'hidden',
   },
   addText: { fontFamily: fonts.bodyBold, fontSize: 14.5, color: colors.brandDeep },
