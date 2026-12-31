@@ -2182,13 +2182,18 @@ async def _send_whatsapp_reply(
             # Kram hi badalta hai — price row me live table se pehle
             # se hai, memory se rakam kabhi nahi aati. Toggle band
             # ho to list bilkul purani tarah jati hai.
-            try:
-                _mem = read_memory(
-                    customer.preferences,
-                    (business_settings if business_settings is not None else await _business_settings_fresh(db, business_id)),
-                )
-            except Exception:
-                _mem = None
+            # Bas-loop fix (31 Dec screenshot): sujhaav line sirf
+            # pehli service list par — add-on loop (addon_choice)
+            # ki har list par "Pichhli baar..." line repeat hoti thi.
+            _mem = None
+            if (pending_booking_context or {}).get("kind") != "addon_choice":
+                try:
+                    _mem = read_memory(
+                        customer.preferences,
+                        (business_settings if business_settings is not None else await _business_settings_fresh(db, business_id)),
+                    )
+                except Exception:
+                    _mem = None
             _pref_svc = (_mem or {}).get("preferred_service") or {}
             if _pref_svc.get("id"):
                 _reordered = preferred_first(

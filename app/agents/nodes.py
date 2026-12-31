@@ -5610,7 +5610,15 @@ async def _run_tool_loop_inner(
         _parsed_p = parse_hinglish_datetime(_pmsg, ctx.now)
         _typed = _parse_typed_time(_pmsg)
         _detected_p = [int(i) for i in (state.get("detected_service_ids") or [])]
-        _tap_service_id = parse_service_row_id(state.get("service_tap_id"))
+        # Bas-loop fix (31 Dec screenshot): "Bas, aage badho" row ka
+        # asal WhatsApp id service_0 hai (worker build_service_row_id(0)
+        # bhejta hai) — parse par 0 banta hai, jo "koi service tap
+        # nahi" hai, add karne wali service nahi. Pehle 0 add-ids me
+        # jaata tha aur neeche wala add-on-loop branch tap dekh kar
+        # wahi list dobara khol deta tha (loop); typed "Bas" par tap
+        # hota hi nahi, isliye wo chal jaata tha. 0 ko None rakho —
+        # done ka faisla raw id (service_0/addon_done) se hota hai.
+        _tap_service_id = parse_service_row_id(state.get("service_tap_id")) or None
         _dc_p = state.get("discount_context") or {}
         # 21 Dec discountfix (g43): ask_amount turn bhi discount turn
         # hai — warna upar wale booking branches ("1900" ko typed time
@@ -5926,7 +5934,7 @@ async def _run_tool_loop_inner(
             if _tap_service_id is not None and _tap_service_id not in _addon_ids:
                 _add_ids_p.append(int(_tap_service_id))
             for _sid_a in _detected_p:
-                if _sid_a not in _addon_ids and _sid_a not in _add_ids_p:
+                if _sid_a and _sid_a not in _addon_ids and _sid_a not in _add_ids_p:
                     _add_ids_p.append(_sid_a)
             # Matrixfix3: list par number/ordinal jawab ("2",
             # "dusra wala") choice hai, samay nahi — pehle "2" ko
