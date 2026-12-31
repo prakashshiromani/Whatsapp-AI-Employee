@@ -225,6 +225,27 @@ def _content_security_policy(nonce: str) -> str:
     )
 
 
+def _rebuild_with_body(response, body: bytes):
+    """Body badal kar naya Response banao, headers hu-bahu rakho.
+
+    Raw headers seedha lagaye jate hain: set-cookie jaise duplicate
+    header bhi bachte hain (dict me ek gir jata). Response(headers=
+    list) naye Starlette me chalta nahi — headers dict maangta hai,
+    list par AttributeError aata hai (31 Dec live /dashboard/login
+    500 yahi tha). Sirf content-length naye body ke hisaab se banta
+    hai.
+    """
+    from starlette.responses import Response as _Resp
+
+    rebuilt = _Resp(content=body, status_code=response.status_code)
+    rebuilt.raw_headers = [
+        (k, v)
+        for k, v in response.headers.raw
+        if k.decode("latin-1").lower() != "content-length"
+    ] + [(b"content-length", str(len(body)).encode("latin-1"))]
+    return rebuilt
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
     nonce = secrets.token_urlsafe(16)
@@ -245,21 +266,7 @@ async def security_headers(request, call_next):
         text_body = text_body.replace(
             "<script ", f'<script nonce="{nonce}" ')
         body = text_body.encode("utf-8")
-        from starlette.responses import Response as _Resp
-
-        # Raw headers hu-bahu rakho (set-cookie kai ho sakte
-        # hain, dict me ek gir jayega) — sirf content-length
-        # naya hisaab hoga.
-        _headers = [
-            (k.decode("latin-1"), v.decode("latin-1"))
-            for k, v in response.headers.raw
-            if k.decode("latin-1").lower() != "content-length"
-        ]
-        response = _Resp(
-            content=body,
-            status_code=response.status_code,
-            headers=_headers,
-        )
+        response = _rebuild_with_body(response, body)
     # Dev /docs (Swagger UI) CDN se script/style laata hai; wahan
     # CSP lagaya to docs tootenge. Production me docs band hi
     # hain, isliye ye chhoot sirf local dev ko bachati hai.
@@ -364,18 +371,7 @@ async def mobile_idempotency(request, call_next):
         print(
             f"idempotency save fail {type(exc).__name__}",
             flush=True)
-    from starlette.responses import Response as _Resp
-
-    _headers = [
-        (k.decode("latin-1"), v.decode("latin-1"))
-        for k, v in response.headers.raw
-        if k.decode("latin-1").lower() != "content-length"
-    ]
-    return _Resp(
-        content=body,
-        status_code=response.status_code,
-        headers=_headers,
-    )
+    return _rebuild_with_body(response, body)
 
 
 app.include_router(auth_router)
