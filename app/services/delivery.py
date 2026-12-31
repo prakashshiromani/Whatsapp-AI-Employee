@@ -322,6 +322,7 @@ async def enqueue_n8n_booking_event(
     old_starts_at: datetime | None = None,
     settings: Any = None,
     kick: bool = True,
+    google_force: bool = True,
 ) -> list[int]:
     """Booking event queue karo: Google sync + n8n owner alert.
 
@@ -336,7 +337,7 @@ async def enqueue_n8n_booking_event(
     try:
         cfg = settings or get_settings()
         google_queued = await queue_google_sync(
-            db, appointment_id, event=event)
+            db, appointment_id, event=event, force=google_force)
         routes = ["owner_alert"] if event == "booking_created" else []
         for route in routes:
             ok, _reason = validate_webhook_url(
@@ -656,7 +657,7 @@ async def sweep_n8n_backstop(
     for appt_id in ids:
         made += len(await enqueue_n8n_booking_event(
             db, int(appt_id), event="booking_created",
-            settings=settings, kick=False))
+            settings=settings, kick=False, google_force=False))
     # Dashboard/engine cancel hook chook gaya ho to taaza cancel
     # ka sync event yahan se jayega (dedupe duplicate rokta hai).
     cancelled_ids = (
@@ -673,7 +674,7 @@ async def sweep_n8n_backstop(
     for appt_id in cancelled_ids:
         made += len(await enqueue_n8n_booking_event(
             db, int(appt_id), event="booking_cancelled",
-            settings=settings, kick=False))
+            settings=settings, kick=False, google_force=False))
     return made
 
 
@@ -1243,54 +1244,78 @@ async def run_sweep_once(
                                "processed": {}}
     try:
         async with session_factory() as db:
-            await db.execute(
-                update(DeliveryQueue)
-                .where(
-                    DeliveryQueue.status == "processing",
-                    DeliveryQueue.updated_at < moment - STUCK_PROCESSING,
+            try:
+                await db.execute(
+                    update(DeliveryQueue)
+                    .where(
+                        DeliveryQueue.status == "processing",
+                        DeliveryQueue.updated_at
+                        < moment - STUCK_PROCESSING,
+                    )
+                    .values(status="pending", available_at=moment)
                 )
-                .values(status="pending", available_at=moment)
-            )
-            await db.commit()
-            summary["reminders_queued"] = await sweep_reminders(
-                db, now=moment, settings=cfg
-            )
-            summary["n8n_queued"] = await sweep_n8n_backstop(
-                db, now=moment, settings=cfg
-            )
-            summary["leads_queued"] = await sweep_lead_backstop(
-                db, now=moment, settings=cfg
-            )
-            summary["reports_queued"] = await sweep_morning_reports(
-                db, now=moment, settings=cfg
-            )
-            # Done/Nahi-aaya (28 Dec approved): samay khatam par
-            # one-tap notification + raat 9 bachi list.
-            from app.services.done_noshow import (
-                sweep_day_end_lists,
-                sweep_done_checks,
-            )
+                await db.commit()
+                summary["reminders_queued"] = await sweep_reminders(
+                    db, now=moment, settings=cfg
+                )
+                summary["n8n_queued"] = await sweep_n8n_backstop(
+                    db, now=moment, settings=cfg
+                )
+                summary["leads_queued"] = await sweep_lead_backstop(
+                    db, now=moment, settings=cfg
+                )
+                summary["reports_queued"] = (
+                    await sweep_morning_reports(
+                        db, now=moment, settings=cfg
+                    ))
+                # Done/Nahi-aaya (28 Dec approved): samay khatam
+                # par one-tap notification + raat 9 bachi list.
+                from app.services.done_noshow import (
+                    sweep_day_end_lists,
+                    sweep_done_checks,
+                )
 
-            summary["done_checks"] = await sweep_done_checks(
-                db, now=moment)
-            summary["day_end_lists"] = await sweep_day_end_lists(
-                db, now=moment)
-            total: dict[str, int] = {}
-            for _round in range(3):
-                counts = await process_queue(
-                    db, now=moment, settings=cfg,
-                    sender_for=sender_fn, http_post=post_fn,
-                )
-                for key, value in counts.items():
-                    total[key] = total.get(key, 0) + value
-                if sum(counts.values()) < 20:
-                    break
-            summary["processed"] = total
-            summary["google_processed"] = await process_google_syncs(
-                db, now=moment, settings=cfg
-            )
+                summary["done_checks"] = await sweep_done_checks(
+                    db, now=moment)
+                summary["day_end_lists"] = (
+                    await sweep_day_end_lists(db, now=moment))
+                total: dict[str, int] = {}
+                for _round in range(3):
+                    counts = await process_queue(
+                        db, now=moment, settings=cfg,
+                        sender_for=sender_fn, http_post=post_fn,
+                    )
+                    for key, value in counts.items():
+                        total[key] = total.get(key, 0) + value
+                    if sum(counts.values()) < 20:
+                        break
+                summary["processed"] = total
+            except Exception as exc:
+                # Pehle hisse ki galti Google sync ko na roke:
+                # session saaf karke neeche Google hissa chalega.
+                print(f"delivery sweep fail {type(exc).__name__}: "
+                      f"{exc}", flush=True)
+                summary["error"] = type(exc).__name__
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+            try:
+                summary["google_processed"] = (
+                    await process_google_syncs(
+                        db, now=moment, settings=cfg
+                    ))
+            except Exception as exc:
+                print(f"google sync sweep fail "
+                      f"{type(exc).__name__}: {exc}", flush=True)
+                summary["google_error"] = type(exc).__name__
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
     except Exception as exc:
-        print(f"delivery sweep fail {type(exc).__name__}: {exc}", flush=True)
+        print(f"delivery sweep fail {type(exc).__name__}: {exc}",
+              flush=True)
         summary["error"] = type(exc).__name__
     return summary
 

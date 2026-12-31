@@ -252,6 +252,7 @@ async def _seed(s, tag, *, connected=True):
 
 
 def _mock_google(seen, *, fail=False, invalid_grant=False,
+                 calendar_fail=False,
                  sheet_rows=None, sheet_header=None):
     """Google ka nakli server: token, sheet, calendar sab yahin.
 
@@ -337,6 +338,8 @@ def _mock_google(seen, *, fail=False, invalid_grant=False,
             return httpx.Response(200, json={})
         if "/values/" in path:
             return httpx.Response(200, json={})
+        if calendar_fail and "/events" in path:
+            return httpx.Response(500, json={"error": {"status": "x"}})
         if "/events" in path and request.method == "POST":
             return httpx.Response(200, json={"id": "waai-event"})
         if "/events/" in path:
@@ -574,3 +577,199 @@ def test_complete_connect_creates_sheet_once():
         asyncio.run(_main())
     finally:
         _reset_state()
+
+
+@db_only
+def test_backstop_queue_does_not_reset_attempts_or_retry():
+    """Har minute wala backstop pending/failed mapping ke attempts
+    aur next_retry_at reset na kare, warna failed kabhi dikhega
+    hi nahi aur asal error chhupa rahega."""
+    _reset_state()
+    tag = uuid.uuid4().hex[:8]
+    try:
+        async def _main():
+            from sqlalchemy import select
+
+            from app.db.models import GoogleBookingSync
+            from app.services.google_connect import queue_google_sync
+
+            engine, Session = _db()
+            async with Session() as s:
+                ids = await _seed(s, tag)
+                assert await queue_google_sync(s, ids["appt"])
+                mapping = (await s.execute(select(GoogleBookingSync)
+                    .where(GoogleBookingSync.appointment_id
+                           == ids["appt"]))).scalar_one()
+                retry_at = datetime.now(timezone.utc) + timedelta(
+                    hours=2)
+                mapping.status = "pending"
+                mapping.attempts = 3
+                mapping.next_retry_at = retry_at
+                mapping.last_error = "sheet_500"
+                await s.commit()
+
+                assert await queue_google_sync(
+                    s, ids["appt"], event="booking_created",
+                    force=False)
+                await s.refresh(mapping)
+                assert mapping.status == "pending"
+                assert mapping.attempts == 3
+                assert mapping.next_retry_at == retry_at
+                assert mapping.last_error == "sheet_500"
+
+                mapping.status = "failed"
+                mapping.attempts = 8
+                await s.commit()
+                assert await queue_google_sync(
+                    s, ids["appt"], event="booking_created",
+                    force=False)
+                await s.refresh(mapping)
+                assert mapping.status == "failed"
+                assert mapping.attempts == 8
+                assert mapping.next_retry_at == retry_at
+                assert mapping.last_error == "sheet_500"
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _reset_state()
+
+
+@db_only
+def test_status_change_requeues_pending_sync_immediately():
+    """Asal status change par pending/failed mapping turant due
+    ho: attempts reset, next_retry abhi, purana error saaf."""
+    _reset_state()
+    tag = uuid.uuid4().hex[:8]
+    try:
+        async def _main():
+            from sqlalchemy import select
+
+            from app.db.models import Appointment, GoogleBookingSync
+            from app.services.google_connect import queue_google_sync
+
+            engine, Session = _db()
+            async with Session() as s:
+                ids = await _seed(s, tag)
+                assert await queue_google_sync(s, ids["appt"])
+                mapping = (await s.execute(select(GoogleBookingSync)
+                    .where(GoogleBookingSync.appointment_id
+                           == ids["appt"]))).scalar_one()
+                mapping.status = "failed"
+                mapping.attempts = 8
+                mapping.next_retry_at = (
+                    datetime.now(timezone.utc) + timedelta(hours=6))
+                mapping.last_error = "sheet_500"
+                appt = await s.get(Appointment, ids["appt"])
+                appt.status = "cancelled"
+                await s.commit()
+
+                before = datetime.now(timezone.utc)
+                assert await queue_google_sync(
+                    s, ids["appt"], event="booking_cancelled")
+                await s.refresh(mapping)
+                assert mapping.status == "pending"
+                assert mapping.attempts == 0
+                assert mapping.next_retry_at is not None
+                assert mapping.next_retry_at <= (
+                    datetime.now(timezone.utc) + timedelta(minutes=1))
+                assert mapping.next_retry_at >= (
+                    before - timedelta(minutes=1))
+                assert mapping.last_error is None
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _reset_state()
+
+
+@db_only
+def test_calendar_fail_keeps_sheet_progress_no_duplicate():
+    """Sheet row likh jaye aur Calendar fail ho jaye to
+    sheet_row/sheet_status DB me bacha rahe; retry wahi row
+    update kare, duplicate row na bane."""
+    _reset_state()
+    tag = uuid.uuid4().hex[:8]
+    try:
+        async def _main():
+            from sqlalchemy import select
+
+            from app.db.models import GoogleBookingSync
+            from app.services.google_connect import (
+                process_google_syncs, queue_google_sync)
+
+            engine, Session = _db()
+            async with Session() as s:
+                ids = await _seed(s, tag)
+                assert await queue_google_sync(s, ids["appt"])
+                sheet_rows = []
+                counts = await process_google_syncs(
+                    s, settings=_settings(),
+                    client=_mock_google(
+                        [], calendar_fail=True,
+                        sheet_rows=sheet_rows))
+                assert counts.get("failed") == 1, counts
+                assert len(sheet_rows) == 1
+                mapping = (await s.execute(select(GoogleBookingSync)
+                    .where(GoogleBookingSync.appointment_id
+                           == ids["appt"]))).scalar_one()
+                assert mapping.status == "pending"
+                assert mapping.sheet_row == 2
+                assert mapping.sheet_status == "confirmed"
+                assert mapping.attempts >= 1
+
+                mapping.next_retry_at = (
+                    datetime.now(timezone.utc) - timedelta(minutes=1))
+                await s.commit()
+                counts = await process_google_syncs(
+                    s, settings=_settings(),
+                    client=_mock_google([], sheet_rows=sheet_rows))
+                assert counts.get("synced") == 1, counts
+                assert len(sheet_rows) == 1
+                await s.refresh(mapping)
+                assert mapping.status == "synced"
+                assert mapping.sheet_row == 2
+            await engine.dispose()
+
+        asyncio.run(_main())
+    finally:
+        _reset_state()
+
+
+def test_sweep_early_failure_still_runs_google_sync(monkeypatch):
+    """Sweep ke pehle hisse (reminder/backstop/report/delivery)
+    me galti aaye to bhi Google sync wala hissa chale."""
+    from app.services import delivery
+
+    class _FakeDb:
+        async def execute(self, *args, **kwargs):
+            return None
+
+        async def commit(self):
+            return None
+
+        async def rollback(self):
+            return None
+
+    class _FakeCtx:
+        async def __aenter__(self):
+            return _FakeDb()
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("reminder sweep toota")
+
+    async def _google_ok(*args, **kwargs):
+        return {"synced": 1}
+
+    monkeypatch.setattr(delivery, "sweep_reminders", _boom)
+    monkeypatch.setattr(delivery, "process_google_syncs", _google_ok)
+    summary = asyncio.run(delivery.run_sweep_once(
+        session_factory=lambda: _FakeCtx(),
+        settings=_settings(),
+        sender_for=lambda cfg: None,
+        http_post=lambda *args, **kwargs: None))
+    assert summary["error"] == "RuntimeError"
+    assert summary["google_processed"] == {"synced": 1}
