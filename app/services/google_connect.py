@@ -894,7 +894,7 @@ async def _backfill_upcoming(db: AsyncSession, business_id: int,
                     made += 1
             elif await queue_google_sync(
                     db, int(appt_id), event="booking_created",
-                    commit=False):
+                    commit=False, force=False):
                 made += 1
         offset += len(ids)
         if offset >= BACKFILL_MAX:
@@ -1166,9 +1166,16 @@ def _sync_dedupe_key(status: str | None, staff_id: Any,
 
 async def queue_google_sync(db: AsyncSession, appointment_id: int, *,
                             event: str = "booking_created",
-                            commit: bool = True) -> bool:
+                            commit: bool = True,
+                            force: bool = True) -> bool:
     """Booking event ko Google sync queue me dalo. Kabhi raise nahi
-    karta — booking ispar nahi rukegi. True matlab row pending hai."""
+    karta — booking ispar nahi rukegi. True matlab row pending hai.
+
+    force=True sirf asal nayi booking/status/staff change wale
+    raaston ke liye hai: pending/failed mapping turant dobara
+    due ho jati hai. Backstop/backfill force=False bulata hai,
+    taaki har minute ki jaanch attempts aur next_retry_at reset
+    karke asal error aur failed haalat chhupa na de."""
     try:
         appt = await db.get(Appointment, int(appointment_id))
         if appt is None:
@@ -1183,6 +1190,13 @@ async def queue_google_sync(db: AsyncSession, appointment_id: int, *,
                     GoogleBookingSync.appointment_id == int(appt.id))
             )
         ).scalar_one_or_none()
+        if (mapping is not None and not force
+                and mapping.status in ("pending", "failed",
+                                       "processing")):
+            # Pehle se queue me hai: attempts, next_retry_at aur
+            # last_error bilkul mat chhuo. Retry apne samay par
+            # chalega aur hadd paar hone par failed saaf dikhega.
+            return True
         if mapping is not None and mapping.status == "synced":
             # Backstop sweep dobara bulaye to duplicate kaam nahi:
             # wahi status + wahi staff (id+naam) + wahi samay
@@ -1312,6 +1326,19 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
         mapping.updated_at = now
         await db.commit()
         return "skipped"
+    # Sheet ke baad commit hoga; uske baad ORM object expire ho
+    # sakte hain, isliye Calendar/final hisse ke plain value
+    # pehle pakad lo (MissingGreenlet wala purana jaal).
+    appt_status = appt.status
+    appt_starts_at = appt.starts_at
+    appt_staff_id = appt.staff_id
+    staff_name = staff.name
+    sheet_enabled = bool(conn.sheet_enabled)
+    calendar_enabled = bool(conn.calendar_enabled)
+    calendar_id = conn.calendar_id or "primary"
+    calendar_body = (
+        _calendar_body(appt, cust, svc, staff, biz)
+        if calendar_enabled else None)
     try:
         if conn.status == "needs_reconnect":
             raise GoogleError(
@@ -1321,7 +1348,7 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
             conn.refresh_token_encrypted or "", settings=settings)
         access = await client.refresh_access_token(refresh)
 
-        if conn.sheet_enabled:
+        if sheet_enabled:
             await _ensure_spreadsheet(db, conn, biz, access, client)
             values = _sheet_values(appt, cust, svc, staff, biz)
             # Row number par andha bharosa nahi: owner ne row
@@ -1352,19 +1379,29 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
                 appended = await client.sheet_append_row(
                     access, conn.spreadsheet_id, values)
                 mapping.sheet_row = appended
-            mapping.sheet_status = appt.status
+            mapping.sheet_status = appt_status
+            mapping.updated_at = now
+            if calendar_enabled:
+                # Sheet progress pehle pakka karo. Calendar fail
+                # ho jaye to rollback sheet_row/sheet_status na
+                # mitaye; retry wahi row dhoondhkar update karegi,
+                # duplicate row nahi banegi.
+                await db.commit()
+                await db.refresh(mapping)
+                await db.refresh(conn)
 
-        if conn.calendar_enabled:
-            event_id = mapping.calendar_event_id or _event_id(appt.id)
-            if appt.status == "cancelled":
+        if calendar_enabled:
+            event_id = mapping.calendar_event_id or _event_id(
+                appointment_id)
+            if appt_status == "cancelled":
                 await client.calendar_delete_event(
-                    access, conn.calendar_id or "primary", event_id)
+                    access, calendar_id, event_id)
                 mapping.calendar_event_id = event_id
             else:
                 mapping.calendar_event_id = (
                     await client.calendar_upsert_event(
-                        access, conn.calendar_id or "primary", event_id,
-                        _calendar_body(appt, cust, svc, staff, biz)))
+                        access, calendar_id, event_id,
+                        calendar_body))
 
         mapping.status = "synced"
         mapping.attempts = int(mapping.attempts or 0) + 1
@@ -1374,8 +1411,8 @@ async def _sync_one(db: AsyncSession, mapping: GoogleBookingSync, *,
         # Dedupe key status+staff ke saath — staff-only change
         # par queue_google_sync dobara sync karega (upar dekho).
         mapping.last_synced_status = _sync_dedupe_key(
-            appt.status, appt.staff_id, staff.name)
-        mapping.last_synced_starts_at = appt.starts_at
+            appt_status, appt_staff_id, staff_name)
+        mapping.last_synced_starts_at = appt_starts_at
         mapping.updated_at = now
         _set_last_error(conn, None)
         conn.updated_at = now
