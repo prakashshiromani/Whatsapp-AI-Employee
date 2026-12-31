@@ -84,6 +84,9 @@ _USED_NONCES: dict[str, int] = {}
 _ENCRYPTION_KEY_WARNED = False
 # Sheet banane ki race rokne ke liye per-business lock.
 _SHEET_LOCKS: dict[int, asyncio.Lock] = {}
+# Process me ek baar format ho chuki Sheet IDs (existing Sheet
+# par bhi naya design lage, har sync par dobara nahi).
+_FORMATTED_SHEETS: set[str] = set()
 MAX_SYNC_ATTEMPTS = 8
 SERVICES = ("sheet", "calendar")
 
@@ -466,6 +469,13 @@ class GoogleClient:
             raise GoogleError("sheet_create", "Sheet nahi ban payi.")
         await self.sheet_update_row(access_token, sheet_id, 1,
                                     SHEET_COLUMNS)
+        # Formatting sirf design hai — fail ho jaye to bhi
+        # Sheet ID wapas jaye, warna bani hui Sheet ka ID
+        # database me save hi nahi hoga (test 2027-01-01).
+        try:
+            await self.format_spreadsheet(access_token, sheet_id)
+        except Exception:
+            log.warning("sheet format fail")
         return sheet_id
 
     async def sheet_find_row(self, access_token: str, spreadsheet_id: str,
@@ -527,6 +537,122 @@ class GoogleClient:
             "?valueInputOption=RAW",
             access_token=access_token,
             json_body={"values": [values]})
+
+    async def format_spreadsheet(self, access_token: str,
+                                 spreadsheet_id: str) -> None:
+        """Professional Sheet design (style inspiration, apne
+        columns ke hisaab se): dark green header, white bold,
+        freeze row, sahi column width, Status dropdown + rang,
+        banded rows. Data nahi chhuta, sirf formatting."""
+        if spreadsheet_id in _FORMATTED_SHEETS:
+            return
+        _status, meta = await self._request(
+            "GET",
+            f"{SHEETS_API}/{spreadsheet_id}"
+            "?fields=sheets(properties,bandedRanges,"
+            "conditionalFormats)",
+            access_token=access_token)
+        sheets = meta.get("sheets") or []
+        target = None
+        for sh in sheets:
+            if (sh.get("properties") or {}).get("title") == SHEET_TAB:
+                target = sh
+                break
+        if target is None and sheets:
+            target = sheets[0]
+        if target is None:
+            return
+        gid = int((target.get("properties") or {}).get("sheetId", 0))
+        dark = {"red": 0.12, "green": 0.30, "blue": 0.20}
+        white = {"red": 1, "green": 1, "blue": 1}
+
+        def rng(r1, r2, c1, c2):
+            return {"sheetId": gid, "startRowIndex": r1,
+                    "endRowIndex": r2, "startColumnIndex": c1,
+                    "endColumnIndex": c2}
+
+        requests: list[dict[str, Any]] = [
+            {"updateSheetProperties": {
+                "properties": {"sheetId": gid, "tabColor": dark,
+                               "gridProperties": {"frozenRowCount": 1}},
+                "fields": "tabColor,gridProperties.frozenRowCount"}},
+            {"repeatCell": {
+                "range": rng(0, 1, 0, len(SHEET_COLUMNS)),
+                "cell": {"userEnteredFormat": {
+                    "backgroundColor": dark,
+                    "textFormat": {"foregroundColor": white,
+                                   "bold": True, "fontSize": 11},
+                    "verticalAlignment": "MIDDLE"}},
+                "fields": "userEnteredFormat(backgroundColor,"
+                          "textFormat,verticalAlignment)"}},
+            {"updateDimensionProperties": {
+                "range": {"sheetId": gid, "dimension": "ROWS",
+                          "startIndex": 0, "endIndex": 1},
+                "properties": {"pixelSize": 32},
+                "fields": "pixelSize"}},
+            # Status (H) dropdown — owner galti se kuch aur na likhe
+            {"setDataValidation": {
+                "range": rng(1, 1000, 7, 8),
+                "rule": {"condition": {
+                    "type": "ONE_OF_LIST",
+                    "values": [{"userEnteredValue": v} for v in (
+                        "confirmed", "completed", "cancelled",
+                        "no_show")]},
+                    "showCustomUi": True, "strict": False}}},
+            # Price (I) number format
+            {"repeatCell": {
+                "range": rng(1, 1000, 8, 9),
+                "cell": {"userEnteredFormat": {"numberFormat": {
+                    "type": "NUMBER", "pattern": "#,##0"}}},
+                "fields": "userEnteredFormat.numberFormat"}},
+        ]
+        widths = [95, 170, 145, 155, 125, 110, 80, 135, 90]
+        for i, w in enumerate(widths):
+            requests.append({"updateDimensionProperties": {
+                "range": {"sheetId": gid, "dimension": "COLUMNS",
+                          "startIndex": i, "endIndex": i + 1},
+                "properties": {"pixelSize": w},
+                "fields": "pixelSize"}})
+        # Status rang: Confirmed blue, Completed green,
+        # Cancelled red (app ke rang hi)
+        if not target.get("conditionalFormats"):
+            for value, bg, fg in (
+                ("confirmed", {"red": .85, "green": .91, "blue": 1},
+                 {"red": .05, "green": .25, "blue": .65}),
+                ("completed", {"red": .85, "green": .96, "blue": .87},
+                 {"red": .05, "green": .45, "blue": .15}),
+                ("cancelled", {"red": 1, "green": .87, "blue": .87},
+                 {"red": .65, "green": .08, "blue": .08}),
+                ("no_show", {"red": .93, "green": .93, "blue": .93},
+                 {"red": .35, "green": .35, "blue": .35}),
+            ):
+                requests.append({"addConditionalFormatRule": {
+                    "rule": {"ranges": [rng(1, 1000, 7, 8)],
+                             "booleanRule": {
+                                 "condition": {"type": "TEXT_EQ",
+                                               "values": [{
+                                                   "userEnteredValue":
+                                                   value}]},
+                                 "format": {
+                                     "backgroundColor": bg,
+                                     "textFormat": {
+                                         "foregroundColor": fg,
+                                         "bold": True}}}},
+                    "index": 0}})
+        if not target.get("bandedRanges"):
+            requests.append({"addBanding": {"bandedRange": {
+                "range": rng(0, 1000, 0, len(SHEET_COLUMNS)),
+                "rowProperties": {
+                    "headerColor": dark,
+                    "firstBandColor": white,
+                    "secondBandColor": {"red": .95, "green": .97,
+                                        "blue": .96}}}}})
+        await self._request(
+            "POST", f"{SHEETS_API}/{spreadsheet_id}:batchUpdate",
+            access_token=access_token,
+            json_body={"requests": requests})
+        _FORMATTED_SHEETS.add(spreadsheet_id)
+
 
     async def calendar_upsert_event(self, access_token: str,
                                     calendar_id: str, event_id: str,
@@ -687,6 +813,14 @@ async def _ensure_spreadsheet(db: AsyncSession, conn: GoogleConnection,
                               biz: Business, access_token: str,
                               client: GoogleClient) -> None:
     if conn.spreadsheet_id:
+        # Existing Sheet par bhi naya design lage (process me
+        # ek baar). Formatting fail ho to sync na ruke.
+        fmt = getattr(client, "format_spreadsheet", None)
+        if fmt is not None:
+            try:
+                await fmt(access_token, conn.spreadsheet_id)
+            except Exception:
+                log.warning("sheet format fail")
         return
     lock = _SHEET_LOCKS.setdefault(int(biz.id), asyncio.Lock())
     async with lock:
