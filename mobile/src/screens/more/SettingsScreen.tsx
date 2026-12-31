@@ -154,6 +154,11 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "english": "{n} bookings could not reach Google — retrying in the background.",
   "hindi": "{n} बुकिंग Google में नहीं जा पाई — पीछे दोबारा try हो रहा है।"
  },
+ "settings.google_pending": {
+  "hinglish": "{n} booking ka Google sync baki hai — peeche dobara try ho raha hai.",
+  "english": "{n} bookings are still syncing to Google — retrying in the background.",
+  "hindi": "{n} बुकिंग का Google sync बाकी है — पीछे दोबारा try हो रहा है।"
+ },
  "settings.working_hours": {
   "hinglish": "Working Hours",
   "english": "Working hours",
@@ -1824,6 +1829,7 @@ export function SettingsScreen({
   const googleEmail = str(google, 'email');
   const googleReconnect = bool(google, 'needs_reconnect') ?? false;
   const googleFailed = num(google, 'failed_syncs');
+  const googlePending = num(google, 'pending_syncs');
   const sessionLogoUrl =
     state.status === 'signedIn' ? state.business?.logo_url ?? '' : '';
   const logoUrl =
@@ -2384,7 +2390,17 @@ export function SettingsScreen({
                     <Badge kind="warm" label={String(googleFailed)} />
                   </View>
                 ) : null}
-                {googleRow('sheet', googleSheetOn, googleReconnect || (googleFailed ?? 0) > 0)}
+                {googlePending !== null && googlePending > 0 ? (
+                  <View style={[styles.row, (googleReconnect || (googleFailed ?? 0) > 0) && styles.rowBorderTop]}>
+                    <View style={styles.main}>
+                      <Text style={styles.rowSub}>
+                        {boldPart(s('settings.google_pending'), '{n}', String(googlePending))}
+                      </Text>
+                    </View>
+                    <Badge kind="warm" label={String(googlePending)} />
+                  </View>
+                ) : null}
+                {googleRow('sheet', googleSheetOn, googleReconnect || (googleFailed ?? 0) > 0 || (googlePending ?? 0) > 0)}
                 {googleRow('calendar', googleCalendarOn, true)}
                 {isOwner ? (
                   <>
