@@ -1,0 +1,101 @@
+# DB backup schedule — Step 9 item 4 (2027-01-01 Shivam ka faisla).
+#
+# Design:
+# - Roz raat 2:00 baje IST backup banta hai. GitHub cron UTC me hota
+#   hai, isliye 20:30 UTC = agle din 02:00 IST.
+# - Repo PUBLIC hai, isliye backup file bina encrypt artifact me
+#   kabhi nahi jayegi. Pehle tar, phir openssl AES-256 se encrypt,
+#   phir plaintext delete, tab artifact upload. Koi step fail ho to
+#   upload step chalega hi nahi (GitHub ka default).
+# - Retention 14 din: usse purana artifact GitHub khud delete karta
+#   hai, storage badhta nahi rehta.
+# - DATABASE_URL aur BACKUP_PASSPHRASE sirf GitHub Secrets se aate
+#   hain. Log me kabhi print nahi hote — echo hi nahi hai, masking
+#   par bharosa nahi rakha.
+# - Neon free par 6 ghante ka point-in-time restore pehle se hai;
+#   ye roz wala encrypted backup usse purane data ke liye hai.
+# - Restore ka poora raasta: docs/backup-restore.md
+name: db-backup
+
+on:
+  schedule:
+    # 20:30 UTC = 02:00 IST (agle din)
+    - cron: "30 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: db-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Secrets maujood hain ya nahi (value print nahi hogi)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "DATABASE_URL secret nahi mila — Settings > Secrets me dalo"
+            exit 1
+          fi
+          if [ -z "$BACKUP_PASSPHRASE" ]; then
+            echo "BACKUP_PASSPHRASE secret nahi mila — Settings > Secrets me dalo"
+            exit 1
+          fi
+          echo "Dono secret maujood hain"
+
+      - name: pg_dump client 18 (Neon server se purana na ho)
+        # Naya pg_dump purane server ko dump kar leta hai, purana
+        # pg_dump naye server par version mismatch se fail hota hai.
+        # Isliye hamesha sabse naya stable client lagao.
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-18
+          pg_dump --version
+
+      - name: Backup banao (scripts/db_backup.py)
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: python scripts/db_backup.py backup --dir backups --keep 1
+
+      - name: Encrypt karo, plaintext hatao
+        env:
+          BACKUP_PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifact
+          stamp="$(date -u +%Y%m%d-%H%M%S)"
+          tar -czf "backup-${stamp}.tar.gz" -C backups .
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 \
+            -pass env:BACKUP_PASSPHRASE \
+            -in "backup-${stamp}.tar.gz" \
+            -out "artifact/wa-backup-${stamp}.tar.gz.enc"
+          cd artifact
+          sha256sum "wa-backup-${stamp}.tar.gz.enc" \
+            > "wa-backup-${stamp}.tar.gz.enc.sha256"
+          cd ..
+          rm -rf backups "backup-${stamp}.tar.gz"
+          ls -la artifact
+
+      - name: Encrypted backup artifact upload (14 din)
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup-encrypted
+          path: artifact/
+          retention-days: 14
+          if-no-files-found: error
