@@ -1175,7 +1175,14 @@ body.no-nav {
   align-items: center; border-radius: 10px; }
 .login .remember-row input[type="checkbox"] { width: 20px; height: 20px; }
 .login .btn-primary { min-height: 44px; font-size: 16px; border-radius: 14px; margin-top: 14px; }
-.login-forgot { margin-top: 12px; }
+.login-forgot-btn { margin-top: 12px; min-height: 44px; border-radius: 14px; }
+.login-back { display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+  padding: 0 12px 0 0; margin-bottom: 8px; background: none; border: 0; cursor: pointer;
+  color: var(--brand-deep); font-weight: 700; font-size: 14px; }
+.login-back:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; }
+.login-forgot-title { margin: 0 0 6px; font-size: 24px; line-height: 1.25; color: var(--brand-ink); }
+.login-forgot-sub { margin: 0 0 20px; font-size: 13.5px; line-height: 1.5; color: var(--muted); font-weight: 500; }
+#forgot-view .btn-primary { margin-top: 2px; }
 .login-forgot summary { list-style: none; cursor: pointer; min-height: 44px; border-radius: 14px;
   border: 1.5px solid var(--brand-line); background: #f8fbff; color: var(--brand-deep);
   font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center;

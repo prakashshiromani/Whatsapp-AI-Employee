@@ -87,7 +87,7 @@ export function LoginScreen({
   const [busy, setBusy] = useState(false);
   const [loginDone, setLoginDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [focused, setFocused] = useState<'username' | 'password' | null>(null);
+  const [focused, setFocused] = useState<'username' | 'password' | 'forgot' | null>(null);
   // Audit3-D forgot password: username/email par reset link.
   const [forgotOpen, setForgotOpen] = useState(false);
   const [forgotId, setForgotId] = useState('');
@@ -184,6 +184,69 @@ export function LoginScreen({
               <Text style={styles.sub}>{t('login.sub')}</Text>
             </View>
 
+            {forgotOpen ? (
+              <View>
+                <Pressable
+                  onPress={() => { setForgotOpen(false); setForgotMsg(null); }}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('auth.back_login')}
+                  hitSlop={8}
+                  style={({ pressed }) => [styles.backRow, pressed && styles.backPressed]}
+                >
+                  <Ionicons name="arrow-back" size={18} color={colors.brandDeep} />
+                  <Text style={styles.backText}>{t('auth.back_login')}</Text>
+                </Pressable>
+                <Text style={styles.forgotTitle} accessibilityRole="header">{t('auth.forgot_title')}</Text>
+                <Text style={styles.forgotSub}>{t('auth.forgot_sub')}</Text>
+                <Text style={styles.label}>{t('auth.forgot_id')}</Text>
+                <View style={[styles.field, focused === 'forgot' && styles.fieldFocus]}>
+                  <View style={styles.iconTile} pointerEvents="none"><Ionicons name="mail-outline" size={18} color={colors.brandDeep} /></View>
+                  <TextInput
+                    style={styles.input}
+                    value={forgotId}
+                    onChangeText={setForgotId}
+                    placeholder={t('auth.forgot_ph')}
+                    placeholderTextColor={WEB.faint}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    autoComplete="username"
+                    returnKeyType="send"
+                    onFocus={() => setFocused('forgot')}
+                    onBlur={() => setFocused(null)}
+                    accessibilityLabel={t('auth.forgot_id')}
+                  />
+                </View>
+                <View style={[styles.btnShadow, styles.forgotSendWrap]}>
+                  <FxButton
+                    variant="liquid"
+                    state={forgotBusy ? 'busy' : 'idle'}
+                    disabled={forgotBusy || !forgotId.trim()}
+                    onPress={() => {
+                      setForgotBusy(true);
+                      setForgotMsg(null);
+                      forgotPassword(forgotId.trim())
+                        .then(() => setForgotMsg(t('auth.forgot_sent')))
+                        .catch(() => setForgotMsg(t('login.network')))
+                        .finally(() => setForgotBusy(false));
+                    }}
+                    accessibilityLabel={t('auth.forgot_send')}
+                    style={styles.btn}
+                    background={<LinearGradient colors={['#4DB2F0', '#1D7FE0']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />}
+                    busyContent={<><ActivityIndicator color="#fff" size="small" /><Text style={styles.btnText}>{t('common.loading')}</Text></>}
+                  >
+                    <Text style={styles.btnText}>{t('auth.forgot_send')}</Text>
+                    <Ionicons name="arrow-forward" size={18} color="#fff" />
+                  </FxButton>
+                </View>
+                {forgotMsg ? (
+                  <View style={styles.info} accessibilityRole="alert">
+                    <Text style={styles.infoText}>{forgotMsg}</Text>
+                  </View>
+                ) : null}
+                <Text style={styles.hint}>{t('login.hint')}</Text>
+              </View>
+            ) : (
+              <>
             {notice ? (
               <View style={styles.info} accessibilityRole="alert">
                 <Text style={styles.infoText}>{notice}</Text>
@@ -322,67 +385,19 @@ export function LoginScreen({
               </FxButton>
             </View>
 
-            {/* Audit3-D: password bhool gaye — reset link email par
-                (account par recovery email set ho tabhi jayega,
-                jawab hamesha ek jaisa generic hai). */}
             <Pressable
               hitSlop={6}
               onPress={() => {
-                setForgotOpen((v) => !v);
+                setForgotOpen(true);
                 setForgotId(username.trim());
                 setForgotMsg(null);
               }}
               accessibilityRole="button"
               accessibilityLabel={t('auth.forgot')}
-              accessibilityState={{ expanded: forgotOpen }}
               style={({ pressed }) => [styles.signupBtn, styles.forgotBtn, pressed && styles.signupPressed]}
             >
               <Text style={styles.signupText}>{t('auth.forgot')}</Text>
             </Pressable>
-            {forgotOpen ? (
-              <View>
-                <Text style={styles.fieldHint}>{t('auth.forgot_sub')}</Text>
-                <View style={styles.field}>
-                  <View style={styles.iconTile} pointerEvents="none"><Ionicons name="mail-outline" size={18} color={colors.brandDeep} /></View>
-                  <TextInput
-                    style={styles.input}
-                    value={forgotId}
-                    onChangeText={setForgotId}
-                    placeholder={t('auth.forgot_sub')}
-                    placeholderTextColor={WEB.faint}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    autoComplete="username"
-                    returnKeyType="send"
-                    accessibilityLabel={t('auth.forgot')}
-                  />
-                </View>
-                <Pressable
-                  hitSlop={6}
-                  disabled={forgotBusy || !forgotId.trim()}
-                  onPress={() => {
-                    setForgotBusy(true);
-                    setForgotMsg(null);
-                    forgotPassword(forgotId.trim())
-                      .then(() => setForgotMsg(t('auth.forgot_sent')))
-                      .catch(() => setForgotMsg(t('login.network')))
-                      .finally(() => setForgotBusy(false));
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('auth.forgot')}
-                  style={({ pressed }) => [styles.signupBtn, pressed && styles.signupPressed]}
-                >
-                  <Text style={styles.signupText}>
-                    {forgotBusy ? t('common.loading') : t('auth.forgot')}
-                  </Text>
-                </Pressable>
-                {forgotMsg ? (
-                  <Text style={styles.fieldHint} accessibilityRole="alert">
-                    {forgotMsg}
-                  </Text>
-                ) : null}
-              </View>
-            ) : null}
 
             {/* Web .login-hint */}
             <Text style={styles.hint}>{t('login.hint')}</Text>
@@ -399,6 +414,8 @@ export function LoginScreen({
             >
               <Text style={styles.signupText}>{t('login.signup_link')}</Text>
             </Pressable>
+              </>
+            )}
           </View>
         </View>
 
@@ -490,7 +507,7 @@ const styles = StyleSheet.create({
   eyeBtn: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   fieldHint: {
     fontFamily: fonts.bodyMedium, fontSize: 12.5, lineHeight: 17,
-    color: WEB.muted, marginTop: -8, marginBottom: 18, marginLeft: 4,
+    color: WEB.muted, marginTop: 4, marginBottom: 14, marginLeft: 4,
   },
   btnShadow: {
     marginTop: 14,
@@ -535,6 +552,12 @@ const styles = StyleSheet.create({
     textAlign: 'center', marginBottom: 12,
   },
   forgotBtn: { marginTop: 12 },
+  backRow: { flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44, alignSelf: 'flex-start', paddingRight: 12, marginBottom: 8 },
+  backPressed: { opacity: 0.6 },
+  backText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.brandDeep },
+  forgotTitle: { fontFamily: fonts.heading, fontSize: 24, lineHeight: 30, color: colors.brandInk, marginBottom: 6 },
+  forgotSub: { fontFamily: fonts.bodyMedium, fontSize: 13.5, lineHeight: 19, color: WEB.muted, marginBottom: 20 },
+  forgotSendWrap: { marginTop: 2 },
   signupBtn: {
     minHeight: 44, borderRadius: 16, borderWidth: 1.5,
     borderColor: colors.lineStrong, backgroundColor: '#F8FBFF',

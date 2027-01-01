@@ -14,10 +14,15 @@ export const EXTRA_STRINGS: Record<string, Record<Lang, string>> = {
     hindi: 'पासवर्ड भूल गए?',
   },
   'auth.forgot_sub': {
-    hinglish: 'Username ya email dalo, reset link email par jayega',
-    english: 'Enter your username or email, we will email a reset link',
-    hindi: 'यूज़रनेम या ईमेल डालें, रीसेट लिंक ईमेल पर जाएगा',
+    hinglish: 'Reset link email par jayega',
+    english: 'We will email you a reset link',
+    hindi: 'रीसेट लिंक ईमेल पर जाएगा',
   },
+  'auth.forgot_title': { hinglish: 'Password bhool gaye', english: 'Forgot password', hindi: 'पासवर्ड भूल गए' },
+  'auth.forgot_id': { hinglish: 'Username ya email', english: 'Username or email', hindi: 'यूज़रनेम या ईमेल' },
+  'auth.forgot_ph': { hinglish: 'Username ya email likho', english: 'Type your username or email', hindi: 'यूज़रनेम या ईमेल लिखें' },
+  'auth.forgot_send': { hinglish: 'Reset link bhejo', english: 'Send reset link', hindi: 'रीसेट लिंक भेजें' },
+  'auth.back_login': { hinglish: 'Login par wapas', english: 'Back to login', hindi: 'लॉगिन पर वापस' },
   'auth.forgot_sent': {
     hinglish: 'Agar account par email set hai to reset link bhej diya gaya hai',
     english: 'If an email is set on the account, a reset link has been sent',
