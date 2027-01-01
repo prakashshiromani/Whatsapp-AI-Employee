@@ -1,0 +1,3 @@
+# Sirf local eval/dev ke liye — production image me nahi jayega.
+-r requirements.txt
+deepeval

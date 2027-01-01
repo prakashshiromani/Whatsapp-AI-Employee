@@ -269,9 +269,10 @@ async def execute_tool(
             human_next_open: str | None = None
             next_open_slots: list[str] = []
             next_open_human_slots: list[str] = []
+            next_open_slot_staff: dict[str, int] = {}
 
             async def _find_next_open(from_date: Any, upto_date: Any) -> None:
-                nonlocal next_open_date, human_next_open, next_open_slots, next_open_human_slots
+                nonlocal next_open_date, human_next_open, next_open_slots, next_open_human_slots, next_open_slot_staff
                 cand_date = from_date
                 while cand_date <= upto_date:
                     cand = await check_slots_detailed(
@@ -291,8 +292,28 @@ async def execute_tool(
                     if cand_slots:
                         next_open_date = cand_date.isoformat()
                         human_next_open = format_human_date(cand_date, ctx.now)
-                        next_open_slots = [s.isoformat() for s in cand_slots[:6]]
-                        next_open_human_slots = [_fmt_time(s) for s in cand_slots[:6]]
+                        # MT-01 (1 Jan 2027): poori din ki list —
+                        # sirf pehle 6 rakhne se shaam 5 manga
+                        # hua slot list me tha hi nahi aur
+                        # proposal subah 10 ban gaya. Display
+                        # window builder chunta hai, sach poora
+                        # yahin se jayega.
+                        next_open_slots = [s.isoformat() for s in cand_slots]
+                        next_open_human_slots = [_fmt_time(s) for s in cand_slots]
+                        # Har next-open slot ka asal staff: named
+                        # staff ho to wahi, warna slot_options ka
+                        # pehla free staff us samay par.
+                        if cand["requested_staff"] is not None:
+                            _req_sid = int(cand["requested_staff"]["staff_id"])
+                            next_open_slot_staff = {
+                                s.isoformat(): _req_sid for s in cand_slots
+                            }
+                        else:
+                            next_open_slot_staff = {
+                                o["starts_at"].isoformat(): int(o["staff_ids"][0])
+                                for o in cand["slot_options"]
+                                if o.get("staff_ids")
+                            }
                         return
                     cand_date = cand_date + timedelta(days=1)
 
@@ -342,7 +363,7 @@ async def execute_tool(
                 else ""
             )
             next_info = (
-                f" Next open: {human_next_open} ({next_open_date}) slots: {', '.join(next_open_human_slots)}."
+                f" Next open: {human_next_open} ({next_open_date}) slots: {', '.join(next_open_human_slots[:6])}."
                 if next_open_date
                 else ""
             )
@@ -453,6 +474,7 @@ async def execute_tool(
                 "human_next_open": human_next_open,
                 "next_open_slots": next_open_slots,
                 "next_open_human_slots": next_open_human_slots,
+                "next_open_slot_staff": next_open_slot_staff,
                 "human_summary": human_summary,
             }
             await _log_tool_call(

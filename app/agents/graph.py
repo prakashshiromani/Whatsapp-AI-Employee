@@ -1218,6 +1218,9 @@ async def run_agent_turn(
             "changes_made": 0,
             "no_change_reason": None,
             "handoff": False,
+            # HARD-12: purana handoff_reason agle turn me leak nahi
+            # hoga — har turn fresh, supervisor is turn ka tay karega.
+            "handoff_reason": None,
             "llm_usage": [],
         }
         if _refresh:
@@ -1530,6 +1533,7 @@ async def run_agent_turn(
         "conversation_id": conversation_id,
         "reply": reply,
         "handoff": handoff,
+        "handoff_reason": final_state.get("handoff_reason"),
         "intent": final_state.get("intent"),
         "pending_action": final_state.get("pending_action"),
         "pending_offer": final_state.get("pending_offer"),

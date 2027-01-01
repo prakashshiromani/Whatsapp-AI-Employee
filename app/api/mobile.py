@@ -894,6 +894,22 @@ async def mobile_push_token_unregister(
     return ok_body({"push_registered": False})
 
 
+@router.get("/push-token/status")
+async def mobile_push_token_status(
+    ctx: MobileContext = Depends(require_mobile_owner),
+) -> Any:
+    """Token server par hai ya nahi — sirf haan/na, token kabhi
+    wapas nahi jata. Band-app push check ka step 1 yahi hai."""
+    return ok_body({
+        "push_registered": bool(ctx.session.expo_push_token),
+        "platform": ctx.session.push_platform,
+        "updated_at": (
+            ctx.session.push_updated_at.isoformat()
+            if ctx.session.push_updated_at else None
+        ),
+    })
+
+
 # ---------------------------------------------------------------- read
 
 def _day_bounds(d: date, tz: ZoneInfo) -> tuple[datetime, datetime]:

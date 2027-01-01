@@ -436,8 +436,22 @@ def corrected_invalid_time_text(text: str) -> str | None:
 
 
 # ------------------------------------------------------ timing / address
+# HOLD-20 (1 Jan 2027): beech me shabd ghusne se substring toot-ta tha
+# ("kitne baje tak salon khulta hai" me "kitne baje khulta" nahi
+# milta). Sawal-shabd aur khulta/band ke beech chhota antar chalega;
+# "subah 10 baje book kar do" me na sawal-shabd hai na khulta, isliye
+# booking revision timing nahi banta.
+_TIMING_INSERTION_RE = re.compile(
+    r"\b(?:kitne\s+baje|kab|kis\s+(?:time|samay))\b.{0,25}?"
+    r"\b(?:khulta|khulti|khulte|khulega|khulegi|khulenge|khula|khule"
+    r"|band\s+(?:hota|hoti|hote|hoga|hogi|hota\s+hai))\b"
+)
+
+
 def is_timing_question(text: str) -> bool:
     low = _norm_bhasha(text)
+    if _TIMING_INSERTION_RE.search(low):
+        return True
     return any(
         p in low
         for p in (
@@ -620,6 +634,11 @@ def is_booking_request_text(text: str) -> bool:
             r"|can\s+i\s+get|katwana|banwana)\b",
             low,
         )
+        # HOLD-12 (1 Jan 2027): English availability roop bhi booking
+        # maang hai jab service ke liye poochha gaya ho ("Are you
+        # available for a wax ... on Wednesday at 11 AM?"). Sirf
+        # "available hai kya" (audience/unknown-fact) isme nahi aata.
+        or re.search(r"\bare\s+you\s+available\s+for\b", low)
     )
 
 

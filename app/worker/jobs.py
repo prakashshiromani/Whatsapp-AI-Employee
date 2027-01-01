@@ -3689,6 +3689,72 @@ async def _approval_pending_precheck(
     price = int(action.get("price_inr") or 0)
     current_discount = int(action.get("discount_inr") or 0)
 
+    # HARD-12/6a/6b (1 Jan 2027): complaint, time-change aur
+    # maujooda-booking sawal amount/supersede logic se PEHLE
+    # escape honge — "2000 wapas do" naya discount amount kabhi
+    # nahi banega, approval apni jagah pending rahega.
+    from app.agents.supervisor import (
+        _approval_escape_intent,
+        _existing_booking_query,
+        _is_complaint_text,
+        _time_change_query,
+    )
+
+    if _is_complaint_text(text) or _time_change_query(text):
+        # Agent turn: complaint handoff / time-change slot list.
+        return None
+    # 6b typed choice (1 Jan 2027): dikhai gayi list (slot/booking/
+    # staff/service) khuli ho to typed number/'aur'/chhota Haan usi
+    # list ka jawab hai — waiting reply use nahi dabayega. Agent
+    # turn typed choice ko tap me badalkar confirm card banayega;
+    # approval apni jagah pending rahega. Bina khuli list ke bare
+    # number/Haan purana waiting raasta hi lega.
+    _stored_choice = _fresh_last_list(cust, now)
+    if _stored_choice is not None and (
+        _typed_list_choice(text, _stored_choice) is not None
+        or _norm_text(text) in (
+            "haan", "haan confirm", "ok", "okay", "yes", "theek hai",
+            "haan kar do", "kar do", "confirm", "pakka", "haan pakka",
+        )
+    ):
+        return None
+    if _existing_booking_query(text):
+        _appt = (
+            await db.execute(
+                select(Appointment, Service.name, Staff.name)
+                .join(Service, Service.id == Appointment.service_id)
+                .join(Staff, Staff.id == Appointment.staff_id)
+                .where(
+                    Appointment.business_id == business_id,
+                    Appointment.customer_id == int(cust.id),
+                    Appointment.status == "confirmed",
+                    Appointment.starts_at >= now,
+                )
+                .order_by(Appointment.starts_at)
+                .limit(1)
+            )
+        ).first()
+        if _appt is not None:
+            _a, _svc_b, _staff_b = _appt
+            _when = _a.starts_at.astimezone(IST).strftime("%d %b, %I:%M %p").replace(" 0", " ")
+            return (
+                f"Aapki *{_svc_b}* booking *{_when}* par hai "
+                f"({_staff_b} ke saath, Appointment ID: {_a.id}). "
+                "Samay badalna ho to 'time change ho sakta hai' "
+                "likh dijiye. Saath me, "
+                f"*{svc_name}* par *₹{current_discount}* discount ki "
+                "request admin ke paas baki hai — faisla aate hi "
+                "bata dunga."
+            )
+        # Booking nahi hai to sach + approval status; agent clarify
+        # ya service list me nahi ghumega.
+        return (
+            "Aapki koi upcoming confirmed booking nahi mili. "
+            f"Saath me, *{svc_name}* par *₹{current_discount}* "
+            "discount ki request admin ke paas baki hai — faisla "
+            "aate hi bata dunga."
+        )
+
     if is_discount_withdrawal(text):
         from app.services.approval import cancel_pending_approval
 
@@ -3774,6 +3840,12 @@ async def _approval_pending_precheck(
                 f"Aapki *₹{current_discount}* discount request ka faisla "
                 "admin ke paas baki hai — aate hi bata dunga."
             )
+    # Maujooda-booking sawal upar hi handle ho chuka hai (6a).
+    # Dusri booking cancel/reschedule, handoff, timing/info,
+    # off-topic: agent turn apne raaste par chalega (supervisor
+    # escape wahi niyam rakhta hai), waiting jawab nahi milega.
+    if _approval_escape_intent(text) is not None:
+        return None
     # Baaki har text turn: DB-true waiting status (Area A ke
     # approval_wait node jaisa hi sach, lekin amount hamesha DB se —
     # supersede ke baad checkpoint wala purana amount kabhi nahi

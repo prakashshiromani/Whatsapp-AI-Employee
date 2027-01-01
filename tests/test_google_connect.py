@@ -773,3 +773,87 @@ def test_sweep_early_failure_still_runs_google_sync(monkeypatch):
         http_post=lambda *args, **kwargs: None))
     assert summary["error"] == "RuntimeError"
     assert summary["google_processed"] == {"synced": 1}
+
+
+def test_sheet_phone_plus91_format():
+    """Sheet me phone +91 ke saath padhne layak text jaye,
+    bina + ke 12-ank wala chipka number kabhi nahi."""
+    from app.services.google_connect import _format_phone, _sheet_values
+
+    assert _format_phone("917309772423") == "+91 7309772423"
+    assert _format_phone("+91 7309772423") == "+91 7309772423"
+    assert _format_phone("7309772423") == "+91 7309772423"
+    assert _format_phone("07309772423") == "+91 7309772423"
+    assert _format_phone("9.17309772423E+11") == "+91 7309772423"
+    assert _format_phone("") == ""
+    assert _format_phone(None) == ""
+    # Dobara chalana surakshit hai (purani row sudhar).
+    assert _format_phone(_format_phone("917309772423")) == (
+        "+91 7309772423")
+    appt = SimpleNamespace(
+        id=16, starts_at=datetime(2027, 1, 2, 5, 30,
+                                  tzinfo=timezone.utc),
+        status="confirmed", price_inr=500)
+    cust = SimpleNamespace(name="prakash", wa_id="917309772423")
+    svc = SimpleNamespace(name="Haircut", offer_price_inr=None,
+                          price_inr=500)
+    staff = SimpleNamespace(name="Ravi")
+    biz = SimpleNamespace(timezone="Asia/Kolkata")
+    values = _sheet_values(appt, cust, svc, staff, biz)
+    assert values[2] == "+91 7309772423"
+    assert isinstance(values[2], str)
+
+
+def test_format_sheet_phone_text_and_old_rows_fixed():
+    """Phone column TEXT format lage aur purani chipki rows
+    ek baar +91 roop me dobara likhi jayein."""
+    import json
+    from urllib.parse import unquote
+
+    import httpx
+
+    from app.services import google_connect as gc
+
+    seen = {}
+
+    def handler(request):
+        path = unquote(request.url.path)
+        if request.method == "GET" and path.endswith(
+                "/sheet-phone-test"):
+            return httpx.Response(200, json={"sheets": [{
+                "properties": {"title": "Bookings", "sheetId": 0},
+                "bandedRanges": [{}], "conditionalFormats": [{}]}]})
+        if path.endswith(":batchUpdate"):
+            seen["batch"] = json.loads(request.content)
+            return httpx.Response(200, json={})
+        if request.method == "GET" and "!C2:C1000" in path:
+            return httpx.Response(200, json={"values": [
+                ["917309772423"], ["+91 8888888888"], [],
+                ["07309772423"]]})
+        if request.method == "PUT" and "!C2:C5" in path:
+            seen["put"] = json.loads(request.content)
+            seen["put_url"] = str(request.url)
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={})
+
+    gc._FORMATTED_SHEETS.discard("sheet-phone-test")
+    try:
+        client = gc.GoogleClient(
+            _settings(), transport=httpx.MockTransport(handler))
+        asyncio.run(client.format_spreadsheet(
+            "access-test", "sheet-phone-test"))
+    finally:
+        gc._FORMATTED_SHEETS.discard("sheet-phone-test")
+    requests = seen["batch"]["requests"]
+    phone_fmt = [
+        r["repeatCell"] for r in requests
+        if r.get("repeatCell", {}).get("range", {}).get(
+            "startColumnIndex") == 2]
+    assert phone_fmt, requests
+    assert phone_fmt[0]["range"]["endColumnIndex"] == 3
+    assert phone_fmt[0]["cell"]["userEnteredFormat"][
+        "numberFormat"] == {"type": "TEXT", "pattern": "@"}
+    assert seen["put"]["values"] == [
+        ["+91 7309772423"], ["+91 8888888888"], [""],
+        ["+91 7309772423"]]
+    assert "valueInputOption=RAW" in seen["put_url"]

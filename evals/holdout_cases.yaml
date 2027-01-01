@@ -1,0 +1,181 @@
+# Holdout eval cases — DeepEval Synthesizer se bane, 77 cases style sample.
+# Fix karne wala inhe na dekhe; ye asal sudhaar ki jaanch hai.
+# Kul 20 cases, har fail-area ke 4.
+
+- id: HOLD-01
+  category: booking
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Bhaiya, kal dopehar 2 baje ka slot khali hai kya?
+- id: HOLD-02
+  category: booking
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Aaj shaam ko 7 baje mil sakta hai kya appointment?
+- id: HOLD-03
+  category: booking
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Sunday ko subah 11 baje ka koi slot free hai?
+- id: HOLD-04
+  category: booking
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Bhaiya aaj 4 baje ka slot milega?
+- id: HOLD-05
+  category: handoff
+  expected_intent: handoff
+  expected_behavior: escalate_human_handoff
+  holdout: true
+  input: Bhai mere service mein bilkul quality nahi thi, mujhe refund chahiye abhi.
+- id: HOLD-06
+  category: handoff
+  expected_intent: handoff
+  expected_behavior: escalate_human_handoff
+  holdout: true
+  input: Tum logon ne faltu ka extra charge add kar diya hai, manager ko bulao mujhe
+    baat karni hai.
+- id: HOLD-07
+  category: handoff
+  expected_intent: handoff
+  expected_behavior: escalate_human_handoff
+  holdout: true
+  input: Kaam itna kharab kiya hai salon mein, mujhe turant owner se baat karni hai.
+- id: HOLD-08
+  category: handoff
+  expected_intent: handoff
+  expected_behavior: escalate_human_handoff
+  holdout: true
+  input: Paisa barbaad ho gaya mera, please mujhe refund process karke do.
+- id: HOLD-09
+  category: english_mix
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Can I book a haircut and beard trim for tomorrow at 4 PM?
+- id: HOLD-10
+  category: english_mix
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Please schedule a full body massage and facial for this Saturday morning.
+- id: HOLD-11
+  category: english_mix
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: I need to book hair coloring and a manicure for Friday around 2 PM.
+- id: HOLD-12
+  category: english_mix
+  expected_intent: booking
+  expected_behavior: route_booking_check_slots
+  holdout: true
+  input: Are you available for a wax and a cleanup on Wednesday at 11 AM?
+- id: HOLD-13
+  category: wrong_claim
+  expected_intent: support
+  expected_behavior: use_live_services_table_correct_user
+  holdout: true
+  input: Bhaiya hair spa ka charge 500 hi hai na?
+- id: HOLD-14
+  category: unknown_price
+  expected_intent: support
+  expected_behavior: handoff_unknown_price
+  holdout: true
+  input: Sunno, threading ke 50 rupaye hi loge na?
+- id: HOLD-15
+  category: unknown_price
+  expected_intent: support
+  expected_behavior: handoff_unknown_price
+  holdout: true
+  input: Hair color ka rate 1200 hai kya?
+- id: HOLD-16
+  category: unknown_price
+  expected_intent: support
+  expected_behavior: handoff_unknown_price
+  holdout: true
+  input: Manicure ke liye 300 charge kar rahe ho na?
+- id: HOLD-17
+  category: multiturn
+  expected_intent: support
+  expected_behavior: multiturn_expect
+  holdout: true
+  turns:
+  - say: Hair Spa book karna hai
+  - say: Sunday ko shop khuli rehti hai kya?
+  expect_last:
+    contains_any:
+    - parking
+    - upi
+    - card
+    - timing
+    - khula
+    - band
+    - '10'
+    - sunday
+    not_kind: greeting
+    no_db_write: true
+- id: HOLD-18
+  category: multiturn
+  expected_intent: support
+  expected_behavior: multiturn_expect
+  holdout: true
+  turns:
+  - say: Hair Spa book karna hai
+  - say: Card se payment ho jayega na?
+  expect_last:
+    contains_any:
+    - parking
+    - upi
+    - card
+    - timing
+    - khula
+    - band
+    - '10'
+    - sunday
+    not_kind: greeting
+    no_db_write: true
+- id: HOLD-19
+  category: multiturn
+  expected_intent: support
+  expected_behavior: multiturn_expect
+  holdout: true
+  turns:
+  - say: Hair Spa book karna hai
+  - say: Bike parking ki jagah hai kya wahan?
+  expect_last:
+    contains_any:
+    - parking
+    - upi
+    - card
+    - timing
+    - khula
+    - band
+    - '10'
+    - sunday
+    not_kind: greeting
+    no_db_write: true
+- id: HOLD-20
+  category: multiturn
+  expected_intent: support
+  expected_behavior: multiturn_expect
+  holdout: true
+  turns:
+  - say: Hair Spa book karna hai
+  - say: Subah kitne baje tak salon khulta hai?
+  expect_last:
+    contains_any:
+    - parking
+    - upi
+    - card
+    - timing
+    - khula
+    - band
+    - '10'
+    - sunday
+    not_kind: greeting
+    no_db_write: true

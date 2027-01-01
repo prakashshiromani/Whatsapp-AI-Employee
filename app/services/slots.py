@@ -146,8 +146,24 @@ class ParsedDateTime:
 
 
 def _daypart_of(low: str) -> str | None:
+    # HARD-14 (1 Jan 2027): English daypart bhi wahi sach hai —
+    # evening=shaam, morning=subah, afternoon/noon=dopahar,
+    # night=raat. Greeting wala roop ("good evening") daypart
+    # nahi hai, pehle hata do warna akela greeting samay banega.
+    low = re.sub(
+        r"\bgood\s+(?:morning|afternoon|evening|night)\b", " ", low
+    )
     for part in ("subah", "dopahar", "shaam", "raat"):
         if part in low:
+            return part
+    for word, part in (
+        ("evening", "shaam"),
+        ("afternoon", "dopahar"),
+        ("morning", "subah"),
+        ("noon", "dopahar"),
+        ("night", "raat"),
+    ):
+        if re.search(rf"\b{word}\b", low):
             return part
     if re.search(r"\bpm\b", low):
         return "shaam"

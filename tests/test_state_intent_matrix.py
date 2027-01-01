@@ -406,6 +406,27 @@ def expect_for(state_id: str, intent_id: str, cat: str):
             return Expect(kinds=(None,), contains=("admin",), db="none",
                           after={"pending_approval": "set"},
                           note="wahi maang dobara: wahi approval pending, status jawab")
+        # 1 Jan 2027 hijack fix: unrelated sawal approval ke
+        # peeche nahi dabega — cancel/reschedule booking raaste,
+        # price/info support, handoff/offtopic apne raaste;
+        # approval har haal me pending rahega.
+        if I in ("explicit_id_cancel", "booking_cancel", "resched_time",
+                 "resched_notime"):
+            return Expect(kinds=(None, "confirm", "booking_list"),
+                          db="none", after={"pending_approval": "set"},
+                          note="dusri booking ka kaam approval se alag chalega")
+        if I in ("price_q", "service_info"):
+            return Expect(kinds=(None,), db="none",
+                          after={"pending_approval": "set"},
+                          note="price/info jawab milega, approval pending rahega")
+        if I == "handoff_req":
+            return Expect(kinds=(None,), db="none",
+                          after={"pending_approval": "set"},
+                          note="handoff maang waiting jawab se nahi dabegi")
+        if I == "offtopic":
+            return Expect(kinds=(None,), db="none",
+                          after={"pending_approval": "set"},
+                          note="off-topic scope jawab, approval pending rahega")
         return Expect(kinds=(None,), contains=("admin",), db="none",
                       after={"pending_approval": "set"},
                       note="approval_wait: waiting status, koi write nahi (M28)")

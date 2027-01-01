@@ -1540,3 +1540,89 @@ def test_g_list_message_truncation_ellipsis():
     assert len(row["description"]) <= 72, row
     section_title = result["payload"]["interactive"]["action"]["sections"][0]["title"]
     assert len(section_title) <= 24, section_title
+
+
+def test_g_approval_pending_reminder_reply_and_other_booking_not_hijacked():
+    """1 Jan 2027 bug: pending discount + reminder reply / dusri booking.
+
+    Golden dirty-state: pehle asal booking, phir Keratin discount
+    approval pending, phir "Kya time ho sakta hai" — jawab me
+    booking ka sach + approval status dono; approval pending
+    rahe. Phir usi booking ka explicit cancel bhi waiting jawab
+    ke peeche nahi dabega.
+    """
+
+    async def _case(s, biz_id, cust_ids):
+        cust_id, conv_id = await _new_customer(s, biz_id, "appr-hijack")
+        cust_ids.append(cust_id)
+        _msg, slot_ist, staff_id, _d = await _free_slot(s, biz_id, "Haircut")
+        haircut_id = await _service_id(s, biz_id, "Haircut")
+        appt = await book_appointment(
+            s, business_id=biz_id, customer_id=cust_id,
+            service_id=haircut_id, staff_id=staff_id, starts_at=slot_ist,
+            idempotency_key=f"hijack_{uuid.uuid4().hex[:8]}",
+            confirmed=True, now=NOW,
+        )
+        appt_id = int(appt.id)
+        await s.commit()
+
+        message, _slot = await _keratin_discount_message(s, biz_id, 600)
+        fake = _FakeSender()
+        await _process(s, await _enqueue(s, conv_id, message), fake)
+        assert await _pending_approval(s, conv_id) is not None
+
+        fake2 = _FakeSender()
+        await _process(s, await _enqueue(s, conv_id, "Kya time ho sakta hai"), fake2)
+        sent = fake2.all_texts()
+        assert sent and "Haircut" in sent[0], sent
+        assert f"Appointment ID: {appt_id}" in sent[0], sent
+        assert "admin ke paas baki" in sent[0], sent
+        assert await _pending_approval(s, conv_id) is not None
+
+        fake3 = _FakeSender()
+        await _process(
+            s,
+            await _enqueue(s, conv_id, f"Meri Appointment ID {appt_id} cancel kar do"),
+            fake3,
+        )
+        sent = fake3.all_texts()
+        assert sent and "koi booking pakki nahi" not in sent[0], sent
+        fake4 = _FakeSender()
+        await _process(s, await _enqueue(s, conv_id, "haan"), fake4)
+        status = (
+            await s.execute(select(Appointment.status).where(Appointment.id == appt_id))
+        ).scalar_one()
+        assert status == "cancelled", status
+        assert await _pending_approval(s, conv_id) is not None
+
+    _run(_case)
+
+
+def test_classify_pending_states_unrelated_question_escapes():
+    """Har pending state me naya sawal purane state se nahi dabega."""
+    from app.agents.supervisor import classify_intent
+
+    services = [(1, "Haircut"), (2, "Keratin"), (3, "Hair Spa")]
+    # approval_pending / switch_choice: escape intents
+    for kw in (
+        dict(has_pending_approval=True),
+        dict(has_pending_approval=True, has_switch_choice=True),
+    ):
+        base = dict(has_pending=False, service_names=services,
+                    approval_service_ids=(2,), **kw)
+        assert classify_intent("Meri Appointment ID 5 cancel kar do", **base) == "booking"
+        assert classify_intent("appointment reschedule kar do", **base) == "booking"
+        assert classify_intent("meri booking kab hai", **base) == "booking"
+        assert classify_intent("owner se baat karni hai", **base) == "handoff"
+        assert classify_intent("Hair Spa ka price kya hai", **base) == "support"
+        assert classify_intent("haan", **base) == "approval_wait"
+    # baaki pending states: explicit cancel/price/handoff pehle se khule
+    for kw in (
+        dict(has_pending=True),
+        dict(has_pending=False, has_pending_order=True),
+        dict(has_pending=True, has_discount_ask=True),
+        dict(has_pending=False, has_booking_offer=True),
+    ):
+        base = dict(service_names=services, **kw)
+        assert classify_intent("Meri Appointment ID 5 cancel kar do", **base) == "booking"
+        assert classify_intent("Hair Spa ka price kya hai", **base) == "support"

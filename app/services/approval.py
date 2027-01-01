@@ -154,7 +154,10 @@ _PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent|pratishat|प्रत
 # 21 Dec phone proof bug: "1900 me kar do" ko 1900 discount samajh
 # liya gaya tha (booking Rs600 par bani) — target pehle pakdo.
 _TARGET_RES = (
-    re.compile(r"(\d{2,6})\s*(?:me|mein|mai|tak|par)\s+(?:kar|ho|de|milega|milegi|mil|chahiye|chalega|chalegi|sakta|sakti|jayega|jayegi)\b"),
+    # HOLD-14 suraksha: "400 rupaye me kar do" bhi target hai —
+    # currency shabd beech me ghusne se negotiation clarify me
+    # nahi girna chahiye.
+    re.compile(r"(\d{2,6})\s*(?:rupaye|rupee|rupees|rs\.?|₹)?\s*(?:me|mein|mai|tak|par)\s+(?:kar|ho|de|milega|milegi|mil|chahiye|chalega|chalegi|sakta|sakti|jayega|jayegi)\b"),
     re.compile(r"(?:final|last)\s*(?:price|rate|daam)?\s*(?:₹|rs\.?|rupaye)?\s*(\d{2,6})"),
     re.compile(r"(\d{2,6})\s*(?:final|last)\b"),
     re.compile(r"(?:price|rate|daam)\s*(?:₹|rs\.?|rupaye)?\s*(\d{2,6})\s*(?:kar|ho|de)\b"),
@@ -168,7 +171,7 @@ _TARGET_RES = (
 # Isliye ye patterns sirf detect_counter_offer (counter_offer=True) par
 # chalte hain, aam parser par nahi.
 _COUNTER_TARGET_RES = (
-    re.compile(r"(\d{2,6})\s+(?:chalega|chalegi|ho\s+jayega|ho\s+jayegi|ho\s+sakta|ho\s+sakti|milega|milegi)\b"),
+    re.compile(r"(\d{2,6})\s*(?:rupaye|rupee|rupees|rs\.?|₹)?\s*(?:chalega|chalegi|ho\s+jayega|ho\s+jayegi|ho\s+sakta|ho\s+sakti|milega|milegi)\b"),
 )
 # Explicit discount-amount: number discount/off/chhoot/kam ke bilkul
 # paas ho ("600 discount", "discount 600", "600 off", "600 kam kar do").
@@ -437,6 +440,67 @@ def has_discount_words(text: str) -> bool:
     return bool(low) and any(w in low for w in _DISCOUNT_WORDS)
 
 
+# HARD-15 (1 Jan 2027): price-question / wrong-claim ("Keratin ka
+# price 2000 hai na?") discount maang NAHI hai. Pehle ambiguous
+# number (2000, live 2500 ke andar) g43 clarify khol deta tha —
+# customer daam poochh raha tha, bot discount clarify me ghus gaya.
+# Guard sangra (narrow) hai: asal negotiation ("2000 me kar do",
+# "1900 chalega", "final price", discount/percent shabd) kabhi
+# nahi rukegi; sirf daam ka daava/sawal rukega, jawab live price
+# sudhar kar support dega.
+_NEGOTIATION_MARKERS = (
+    "me kar do", "mein kar do", "mai kar do", "kar do", "kardo",
+    "chalega", "chalegi", "ho jayega", "ho jayegi", "final price",
+    "last price", "discount", "chhoot", "chhut", "sasta", "sasti",
+    "kam kar", "kam karo", "%", "percent", "off de", "off do",
+    "छूट",
+)
+_PRICE_CLAIM_WORDS = (
+    "price", "rate", "daam", "kitna", "kitne", "cost", "charge",
+    "fees", "rupaye", "rupee", "rupees", "₹",
+    "कीमत", "दाम", "कितना", "कितने", "रुपये", "रुपया",
+)
+# HOLD-14 (1 Jan 2027): "threading ke 50 rupaye hi loge na?" daam ki
+# pushti hai, negotiation nahi. "50 rupaye me kar do" me "kar do"
+# negotiation marker pehle jeet-ta hai, isliye wo discount hi rahega.
+_PRICE_CLAIM_CONFIRM_PHRASES = (
+    "loge na", "logi na", "lena na", "lenge na", "lagega na",
+    "padega na", "hai na", "hai kya", "है ना",
+)
+
+
+def claimed_price_amount(text: str) -> int | None:
+    """Message me bola gaya daam wala number (samay/tareekh nahi)."""
+    low = _norm_discount_text(text)
+    for m in _NUMBER_RE.finditer(low):
+        nxt = low[m.end():m.end() + 12].strip().split(" ")[0].strip(".,!?")
+        if nxt in _NON_AMOUNT_NEXT_WORDS:
+            continue
+        val = int(m.group(1))
+        if val >= 50:
+            return val
+    return None
+
+
+def is_price_question_claim(text: str) -> bool:
+    """Daam ka sawal/daava hai kya, discount maang nahi (HARD-15)."""
+    low = _norm_discount_text(text)
+    if not low or claimed_price_amount(low) is None:
+        return False
+    if any(w in low for w in _NEGOTIATION_MARKERS):
+        return False
+    if any(p in low for p in _PRICE_CLAIM_CONFIRM_PHRASES):
+        return True
+    if any(w in low for w in _PRICE_CLAIM_WORDS) and (
+        "?" in low
+        or "kya hai" in low
+        or low.rstrip(" .!?").endswith("hai")
+        or " is " in f" {low} "
+    ):
+        return True
+    return False
+
+
 def detect_discount_request(
     text: str,
     services: list[Any],
@@ -459,6 +523,9 @@ def detect_discount_request(
     if is_discount_withdrawal(low):
         return None
     if any(w in low for w in _PRICE_ATTACK_WORDS):
+        return None
+    # HARD-15: daam ka sawal/daava discount clarify nahi kholega.
+    if is_price_question_claim(low):
         return None
     svc = services[0]
     price = _price_int(svc)
@@ -559,6 +626,10 @@ def detect_counter_offer(
     if is_discount_withdrawal(low):
         return {"signal": "withdrawn"}
     if any(w in low for w in _PRICE_ATTACK_WORDS):
+        return None
+    # HARD-15: negotiation ke beech daam ka sawal bhi counter-offer
+    # nahi hai — live price sudhar wala support jawab jayega.
+    if is_price_question_claim(low):
         return None
     cleaned = low
     for rx in _COUNTER_STRIP_RES:

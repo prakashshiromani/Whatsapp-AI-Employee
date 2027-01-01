@@ -325,6 +325,10 @@ _DATE_SIGNALS = (
 _TIME_SIGNALS = (
     "baje", "saade", "sade", "sava", "paune", "dedh", "dhai",
     "subah", "shaam", "dopahar", "raat", "am", "pm",
+    # HARD-14 (1 Jan 2027): English daypart bhi samay signal hai
+    # ("tomorrow evening"). Greeting wala roop ("good evening")
+    # _has_time_signal me pehle hata diya jata hai.
+    "evening", "morning", "afternoon", "noon",
     "बजे", "सुबह", "शाम", "दोपहर", "रात",
 )
 
@@ -443,6 +447,12 @@ def _has_time_signal(text: str) -> bool:
     # Word-boundary zaroori hai: "namaste" ke andar ka "am" samay
     # nahi hai, "savaal" ke andar ka "sava" bhi nahi — substring
     # match greeting ko booking bana raha tha (AMB-02, 21 Dec).
+    # HARD-14: "good evening/morning" greeting hai, daypart nahi —
+    # greeting wala hissa hata kar hi samay signal dekho, warna
+    # akela greeting booking ban jayega.
+    text = re.sub(
+        r"\bgood\s+(?:morning|afternoon|evening|night)\b", " ", text
+    )
     if any(re.search(rf"\b{re.escape(w)}\b", text) for w in _TIME_SIGNALS):
         return True
     return (
@@ -839,6 +849,249 @@ def _resolve_discount_ask_reply(
     return None, None
 
 
+# HARD-12 (1 Jan 2027): complaint/refund maang phrase-based hai.
+# Bare "paise"/"bura" complaint nahi hai; "refund policy kya hai"
+# jaankari wala sawal support/KB par rahega, handoff nahi banega.
+_COMPLAINT_PHRASES = (
+    "bakwaas", "bakwas", "paise wapas", "paisa wapas",
+    "paise return", "paisa return", "refund kar", "refund do",
+    "refund chahiye", "refund karo", "refund de do", "shikayat",
+    "dhokha", "dhoka diya", "fraud", "complaint hai",
+    "complaint karni", "complaint karna", "galat bill",
+    "bill galat", "zyada paise le liye", "zyada paisa le liya",
+    "loot liya", "बकवास", "पैसे वापस", "पैसा वापस", "रिफंड",
+    "शिकायत", "धोखा", "फ्रॉड", "गलत बिल",
+)
+
+
+def _is_complaint_text(text: str) -> bool:
+    """Complaint/refund maang hai kya (HARD-12).
+
+    Phrase-based: bakwaas/paise wapas/refund maang/shikayat/
+    dhokha/fraud + Devanagari roop. "refund policy kya hai"
+    jaankari hai — support rahega. Bare paise/bura nahi.
+    """
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return False
+    if any(
+        p in low
+        for p in ("shikayat nahi", "complaint nahi", "koi shikayat nahi")
+    ):
+        return False
+    _strong = any(p in low for p in _COMPLAINT_PHRASES)
+    # Refund policy/info sawal: maang wala shabd na ho to support.
+    if "refund" in low and any(
+        w in low for w in ("policy", "kya hai", "kaise", "how", "what")
+    ) and not any(
+        w in low
+        for w in ("kar do", "kardo", "wapas do", "chahiye", "bakwaas", "bakwas")
+    ):
+        return False
+    if _strong:
+        return True
+    # Akela "refund"/"complaint" bhi maang hai (policy upar band hai).
+    if re.search(r"\brefund\b", low) or re.search(r"\bcomplaint\b", low):
+        return True
+    return False
+
+
+def _is_refund_info_text(text: str) -> bool:
+    """Refund policy/jaankari sawal — support/KB, handoff nahi."""
+    low = " ".join((text or "").lower().split())
+    return "refund" in low and any(
+        w in low for w in ("policy", "kya hai", "kaise", "how", "what", "rules")
+    ) and not _is_complaint_text(low)
+
+
+def _time_change_query(text: str) -> bool:
+    """Samay badalne ki sambhavna wala sawal, naya samay bola nahi.
+
+    6b (1 Jan 2027, Shivam live case): "Kya time change ho sakta
+    hai" par "naya samay bata dijiye" nahi poochhna hai — maujooda
+    booking ke BAAD wale khaali slots ki list seedha jayegi
+    (nodes handler). Pakka naya samay bola ho ("time change karke
+    4 baje kar do") to ye query nahi hai: purana explicit
+    reschedule confirm flow chalega. Mana wala roop bhi nahi.
+    """
+    low = " ".join((text or "").lower().split())
+    if not low:
+        return False
+    if any(
+        p in low
+        for p in (
+            "time change nahi", "samay change nahi", "time nahi badal",
+            "samay nahi badal", "change nahi karna", "badalna nahi",
+        )
+    ):
+        return False
+    # Pakka naya samay bola hai to explicit reschedule hai, ye nahi.
+    if re.search(r"\b\d{1,2}(?::\d{2})?\s*(?:baje|am|pm)\b", low):
+        return False
+    if any(
+        p in low
+        for p in (
+            "kya time change ho sakta hai", "time change ho sakta hai",
+            "time change ho sakti hai", "samay change ho sakta hai",
+            "samay badal sakta hai", "time badal sakta hai",
+            "time badal sakte", "samay badal sakte",
+            "time badal ho sakta", "can i change the time",
+            "can the time be changed", "can time be changed",
+            "change the appointment time", "appointment time change",
+            "booking time change", "समय बदल सकता है",
+            "टाइम चेंज हो सकता है",
+        )
+    ):
+        return True
+    return bool(
+        re.search(
+            r"\b(?:time|samay)\b.{0,20}\b(?:change|badal\w*)\b"
+            r".{0,20}\b(?:ho sakta|ho sakti|sakta hai|sakti hai|"
+            r"kar sakte|ho jayega|possible)\b",
+            low,
+        )
+    )
+
+
+def _existing_booking_query(text: str) -> bool:
+    """Maujooda booking ka sawal (reminder reply samet).
+
+    1 Jan 2027 bug: reminder quote karke "Kya time ho sakta hai"
+    aaya aur pending discount approval ne jawab hijack kar liya.
+    Ye sawal discount faisle se alag hai — booking ka sach milega,
+    approval apni jagah pending rahega.
+    """
+    low = " ".join((text or "").lower().split())
+    # 6b alag hai: time-change sawal maujooda samay poochhna nahi
+    # hai — use slot list milegi, sirf booking samay nahi.
+    if _time_change_query(low):
+        return False
+    if low in ("kya time ho sakta hai", "kya time ho sakta hai?",
+               "time kya ho sakta hai", "aur kya time ho sakta hai",
+               "mera time kya hai", "meri booking kab hai",
+               "mera appointment kab hai"):
+        return True
+    if ("booking" in low or "appointment" in low) and any(
+        w in low for w in ("kab", "time", "samay", "kitne baje", "details", "detail")
+    ):
+        return True
+    return False
+
+
+def _approval_escape_intent(text: str, service_names=None) -> str | None:
+    """Approval pending rehte bhi ye sawal apne raaste par jayenge.
+
+    Sirf approval se juda jawab (Haan/amount/withdraw) waiting
+    status lega. Dusri booking cancel/reschedule, price/info,
+    timing/address, handoff aur saaf off-topic sawal purane
+    pending state ke peeche nahi dabenge.
+    """
+    low = " ".join((text or "").lower().split())
+    # HARD-12/6b: complaint aur time-change approval ke peeche
+    # kabhi nahi dabenge; approval apni jagah pending rahega.
+    if _is_complaint_text(low):
+        return "handoff"
+    if _is_refund_info_text(low):
+        return "support"
+    if _time_change_query(low):
+        return "booking"
+    if _explicit_appointment_change(low) or is_implicit_reschedule_request(low):
+        return "booking"
+    if _existing_booking_query(low):
+        return "booking"
+    if any(h in low for h in _HANDOFF_HINTS):
+        return "handoff"
+    if is_timing_question(low) or is_address_question(low):
+        return "support"
+    # Facility sawal (parking/payment) KB se deterministic jawab
+    # deta hai — approval ke peeche waiting me nahi dabega.
+    if any(
+        w in low
+        for w in ("parking", "upi", "card payment", "wifi", "washroom")
+    ):
+        return "support"
+    if service_names and match_services(low, service_names) and (
+        any(h in low for h in _PRICE_HINTS)
+        or any(h in low for h in _INFO_PATTERNS)
+    ):
+        return "support"
+    if _is_offtopic(low) and not (
+        (service_names and match_services(low, service_names))
+        or any(h in low for h in _PRICE_HINTS)
+        or any(h in low for h in _BOOKING_WORDS)
+        or any(h in low for h in _DISCOUNT_HINTS)
+        or _has_date_signal(low) or _has_time_signal(low)
+        or _has_confirm(low) or _has_cancel(low)
+    ):
+        return "offtopic"
+    return None
+
+
+def _typed_choice_text(text: str) -> bool:
+    """Dikhai gayi list ka typed jawab: number, 'aur', ya chhota Haan.
+
+    6b fix (1 Jan 2027): time-change slot list ke baad customer
+    "1" likhe to wo slot choice hai, discount amount nahi —
+    approval pending rehte bhi booking handler tak jayega.
+    Bare number bina pending choice ke yahan istemal nahi hota
+    (caller pending offer/context check karta hai), isliye
+    amount ambiguity nahi toot ti.
+    """
+    low = " ".join((text or "").lower().split()).strip(" .!?।")
+    if re.fullmatch(r"\d{1,2}", low):
+        return 1 <= int(low) <= 10
+    if low in ("aur", "aur slots", "aur samay", "more", "next", "aage"):
+        return True
+    return low in _SHORT_CONFIRM_TEXTS
+
+
+_SHORT_CONFIRM_TEXTS = (
+    "haan", "haan confirm", "ok", "okay", "yes", "theek hai",
+    "haan kar do", "kar do", "confirm", "pakka", "haan pakka",
+)
+
+
+def _short_confirm_text(text: str) -> bool:
+    low = " ".join((text or "").lower().split()).strip(" .!?।")
+    return low in _SHORT_CONFIRM_TEXTS
+
+
+def _has_open_choice(state: dict) -> bool:
+    """Khuli list hai ya nahi — confirm card list NAHI hai.
+
+    BK-04/BK-12 (1 Jan 2027): reschedule confirm card
+    (pending_action=reschedule_appointment, koi slot list nahi)
+    ko khuli choice manne se "haan" booking node par jaakar
+    wahi confirm card dobara de deta tha, appointment move
+    kabhi nahi hota tha. Asal khuli list sirf tab hai jab
+    slots/options dikhaye gaye hon aur customer ne abhi
+    pakka slot na chuna ho (confirm_ready False).
+    """
+    offer = state.get("pending_offer") or {}
+    if list(offer.get("slots") or []) and not offer.get("confirm_ready"):
+        return True
+    pctx = state.get("pending_booking_context") or {}
+    if list(pctx.get("options") or []):
+        return True
+    return str(pctx.get("kind") or "") in (
+        "booking_choice", "staff_choice", "addon_choice",
+    )
+
+
+def _has_existing_booking_confirm(state: dict) -> bool:
+    """Cancel/reschedule confirm card khula hai (list nahi).
+
+    Discount approval pending rehte bhi ye confirm chalega —
+    maujooda booking ka samay badalna/radd karna discount
+    faisle se alag hai. Book-appointment card isme nahi hai:
+    wo discounted booking ho sakti hai, approval bypass
+    kabhi nahi hoga.
+    """
+    tool = str((state.get("pending_action") or {}).get("tool_name") or "")
+    return tool in ("cancel_appointment", "reschedule_appointment") \
+        and not _has_open_choice(state)
+
+
 def classify_intent(
     message: str,
     has_pending: bool,
@@ -854,6 +1107,8 @@ def classify_intent(
     has_switch_choice: bool = False,
     has_discount_ask: bool = False,
     has_confirm_action: bool = False,
+    has_pending_choice: bool = False,
+    has_existing_booking_confirm: bool = False,
 ) -> str:
     text = message.lower().strip()
     # G15: emergency sabse pehle — booking/price raasta band, fixed
@@ -868,6 +1123,31 @@ def classify_intent(
     if any(h in text for h in _INJECTION_HINTS) \
             or injection_pattern_match(text):
         return "unclear"
+    # HARD-12 (1 Jan 2027): complaint emergency/injection ke turant
+    # baad, pending/confirm/approval blocks se PEHLE — mid-booking
+    # "refund kar do" confirm kabhi nahi banega, approval pending
+    # par bhi handoff escape hoga (approval pending rahega).
+    if _is_complaint_text(text):
+        return "handoff"
+    if _is_refund_info_text(text):
+        return "support"
+    # 6a/6b (1 Jan 2027): maujooda booking samay / time-change
+    # sawal pending confirm ya approval-wait me nahi phasenge.
+    # Dono booking node ke deterministic handler par jayenge;
+    # jawab alag hai (6a samay+status, 6b baad wale slots).
+    if _time_change_query(text) or _existing_booking_query(text):
+        return "booking"
+    # 6b typed choice: slot/booking list khuli ho to number/Haan
+    # usi list ka jawab hai — approval-wait use nahi dabayega,
+    # approval apni jagah pending rahega, write confirm par hi.
+    if has_pending_choice and _typed_choice_text(text):
+        return "booking"
+    # BK-04/BK-12: cancel/reschedule confirm card par chhota
+    # Haan confirm hai, booking nahi — warna wahi card dobara
+    # aata hai aur appointment move nahi hota. Approval
+    # pending ho tab bhi ye chalega (discount se alag kaam).
+    if has_existing_booking_confirm and _short_confirm_text(text):
+        return "confirm"
     # Approval pending hai to customer ka koi bhi jawab owner ka
     # faisla nahi hai (M28): waiting-status wala raasta.
     if has_pending_approval:
@@ -893,7 +1173,7 @@ def classify_intent(
                 )
             ):
                 return "approval_switch_confirm"
-            return "approval_wait"
+            return _approval_escape_intent(text, service_names) or "approval_wait"
         # M29: approval wali service se ALAG service ki maang ->
         # status + saaf choice (wait / withdraw karke switch).
         if service_names and approval_service_ids:
@@ -907,7 +1187,7 @@ def classify_intent(
                 or any(h in text for h in _PRICE_HINTS)
             ):
                 return "approval_switch"
-        return "approval_wait"
+        return _approval_escape_intent(text, service_names) or "approval_wait"
     # Q47: explicit appointment cancel/reschedule hamesha booking
     # node ke deterministic handler par jayega — pending state
     # (negotiation/order/offer) use cancel_pending/order_cancel
@@ -1132,7 +1412,28 @@ def classify_intent(
     # saath ho to booking hi chalega (booking-intent audience gate
     # v1 me nahi hai — spec me open decision). Jawab support guard
     # data se dega, data na ho to handoff — LLM invent nahi karega.
-    if not any(h in text for h in _BOOKING_WORDS) and (
+    # HOLD-12 (1 Jan 2027) chhoot: availability roop me din/samay ke
+    # saath live list se bahar ki salon service maangi gayi ho
+    # ("Are you available for a wax and a cleanup on Wednesday at
+    # 11 AM?") to ye booking maang hai — booking node saaf mana +
+    # live list dega, support unknown-fact handoff nahi. Audience
+    # sawal par chhoot kabhi nahi (guard barkarar).
+    _unknown_availability_booking = (
+        is_availability_question(text)
+        and detect_audience_question(text) is None
+        and (_has_date_signal(text) or _has_time_signal(text))
+        and bool(
+            unknown_salon_service(
+                text,
+                [name for _, name in service_names]
+                if service_names
+                else [],
+            )
+        )
+    )
+    if not _unknown_availability_booking and not any(
+        h in text for h in _BOOKING_WORDS
+    ) and (
         detect_audience_question(text) is not None
         or is_availability_question(text)
     ):
@@ -1192,12 +1493,30 @@ def classify_intent(
                 # lega, order phrasing "bhi add" order hi rahegi).
                 if price_word:
                     return "support"
+                # HARD-14 (1 Jan 2027): English multi booking
+                # ("Can I get a haircut and beard trim tomorrow
+                # evening?") — " and " akela kaafi nahi hai
+                # ("Haircut and beard kya hota hai" info hai);
+                # booking-request shabd ya din+samay signal
+                # chahiye. Availability ("hota hai kya") aur
+                # info sawal booking nahi banenge.
+                _multi_req = is_booking_request_text(text) or any(
+                    w in text
+                    for w in ("schedule", "can i get", "want", "need")
+                )
+                _multi_when = _has_date_signal(text) and _has_time_signal(text)
+                if (info_word or is_availability_question(text)) and not (
+                    _multi_req or _multi_when
+                ):
+                    return "support"
                 if (
                     booking_word
                     or "bhi" in text
                     or "ke saath" in text
                     or " aur " in f" {text} "
                     or "+" in text
+                    or _multi_req
+                    or _multi_when
                 ):
                     return "booking"
                 return "support"
@@ -1243,6 +1562,19 @@ def classify_intent(
             # guard unknown_price handoff karega, scope reply nahi.
             return "support"
 
+    # HOLD-14 (1 Jan 2027): live list se bahar ki salon service par
+    # daam ka daava ("threading ke 50 rupaye hi loge na?") price
+    # hint ("rate/charge") bina bhi support hai — wahan mana + live
+    # list + unknown_price team handoff milega, clarify sawal nahi.
+    # Negotiation ("50 rupaye me kar do") claim hai hi nahi
+    # (approval marker), isliye discount raasta nahi tutta.
+    from app.services.approval import is_price_question_claim
+
+    if is_price_question_claim(text) and unknown_salon_service(
+        text,
+        [name for _, name in service_names] if service_names else [],
+    ):
+        return "support"
     if price_word:
         return "support"
     if any(h in text for h in _BOOKING_ACTIONS):
@@ -1521,6 +1853,12 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         _sid = int(_it.get("service_id") or 0)
         if _sid and _sid not in _approval_ids:
             _approval_ids.append(_sid)
+    # 6b/BK-04: khuli list (slots/options, confirm_ready nahi)
+    # par typed number/Haan list ka jawab hai. Reschedule
+    # confirm card akela khuli list NAHI hai — wahan Haan
+    # confirm hai (_has_existing_booking_confirm).
+    _has_pending_choice = _has_open_choice(state)
+    _has_existing_confirm = _has_existing_booking_confirm(state)
     intent = classify_intent(
         msg,
         # Matrixfix2: discount_context (ask/negotiating) bhi
@@ -1539,6 +1877,8 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         has_switch_choice=bool(state.get("approval_switch_service")),
         has_discount_ask=bool((state.get("discount_context") or {}).get("ask_amount")),
         has_confirm_action=bool(state.get("pending_action")),
+        has_pending_choice=_has_pending_choice,
+        has_existing_booking_confirm=_has_existing_confirm,
     )
     # Fix18 (g24): discount wapasi pending state ke saath hamesha
     # booking node ka kaam hai (full-price summary/offer + dc
@@ -1704,6 +2044,9 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         # approval_wait par bhi chalega, par sirf nayi
         # needs_approval maang hi intent badlegi (neeche).
         and intent in ("support", "booking", "unclear", "handoff", "confirm", "approval_wait")
+        # HARD-12: complaint handoff discount gate me nahi ghusega
+        # ("Keratin bakwaas hai, refund do" discount maang nahi hai).
+        and not _is_complaint_text(msg)
         and (service_rows or has_pending_order)
     ):
         from app.db.models import Business
@@ -2399,6 +2742,20 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
     # jata tha.
     if state.get("pending_approval") and intent not in (
         "approval", "emergency", "opt_out",
+    ) and not (
+        intent in ("booking", "support", "handoff", "offtopic")
+        and _approval_escape_intent(msg, services or None) == intent
+    ) and not (
+        # 6b typed choice final guard se bhi escape hai.
+        intent == "booking"
+        and _has_pending_choice
+        and _typed_choice_text(msg)
+    ) and not (
+        # BK-04: reschedule/cancel confirm card ka Haan
+        # approval-wait final guard se bhi escape hai.
+        intent == "confirm"
+        and _has_existing_confirm
+        and _short_confirm_text(msg)
     ):
         intent = "approval_wait"
         approval_request = None
@@ -2456,4 +2813,13 @@ async def supervisor_node(state: AgentState, *, ctx=None) -> AgentState:
         if count > 2:
             return {"intent": "handoff", "handoff_reason": "unclear", "clarification_count": 0, **detection}
         return {"intent": intent, "clarification_count": count, **detection}
+    # HARD-12: complaint handoff ka reason "complaint" hai (DB check
+    # ck_handoffs_reason me pehle se hai, migration nahi chahiye);
+    # graph default customer_request sirf aam handoff maang par.
+    # Baaki intents par purana reason saaf — stale complaint reason
+    # agle unrelated handoff me leak nahi hoga.
+    if intent == "handoff" and _is_complaint_text(msg):
+        detection["handoff_reason"] = "complaint"
+    elif intent != "handoff":
+        detection["handoff_reason"] = None
     return {"intent": intent, "clarification_count": 0, **detection}

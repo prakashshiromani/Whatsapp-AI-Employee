@@ -1022,6 +1022,13 @@ export const api = {
     apiRequest<{ push_registered: boolean }>('/push-token', {
       method: 'DELETE',
     }),
+  // Token server par hai ya nahi (token khud kabhi nahi aata).
+  pushTokenStatus: () =>
+    apiRequest<{
+      push_registered: boolean;
+      platform: string | null;
+      updated_at: string | null;
+    }>('/push-token/status'),
   // Help Bot — saare endpoint wahi auth/refresh wale raste se.
   helpBotQa: (language: string) =>
     apiRequest<{ items: HelpBotQaItem[] }>(

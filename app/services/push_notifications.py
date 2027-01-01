@@ -12,6 +12,7 @@ ab push nahi le sakta (app uninstall / permission band).
 from __future__ import annotations
 
 import os
+import threading
 from typing import Any, Callable
 
 import httpx
@@ -75,6 +76,7 @@ def send_expo_push(
         return []
     factory = client_factory or (lambda: httpx.Client(timeout=10.0))
     invalid: list[str] = []
+    ticket_ids: list[str] = []
     try:
         with factory() as client:
             for start in range(0, len(messages), MAX_MESSAGES_PER_REQUEST):
@@ -93,6 +95,8 @@ def send_expo_push(
                 for message, ticket in zip(chunk, tickets):
                     if not isinstance(ticket, dict):
                         continue
+                    if ticket.get("status") == "ok" and ticket.get("id"):
+                        ticket_ids.append(str(ticket["id"]))
                     if ticket.get("status") == "error":
                         error = (ticket.get("details") or {}).get("error")
                         if error == "DeviceNotRegistered":
@@ -107,7 +111,61 @@ def send_expo_push(
             f"expo push fail error_class={type(exc).__name__}",
             flush=True,
         )
+    if ticket_ids:
+        # Ticket ok = Expo ne le liya, delivery nahi. Asal error
+        # receipt me aata hai (~15 min) — bina iske band-app push
+        # fail hone ki wajah kabhi dikhegi hi nahi. Sirf error
+        # code log hoga, token kabhi nahi.
+        print(f"expo push tickets_ok={len(ticket_ids)}", flush=True)
+        timer = threading.Timer(
+            900.0, check_push_receipts, args=(ticket_ids,)
+        )
+        timer.daemon = True
+        timer.start()
     return invalid
+
+
+def check_push_receipts(
+    ticket_ids: list[str],
+    *,
+    client_factory: Callable[..., Any] | None = None,
+) -> None:
+    """Receipt error log karo (InvalidCredentials /
+    MismatchSenderId / DeviceNotRegistered). Token log nahi."""
+    if not ticket_ids:
+        return
+    factory = client_factory or (lambda: httpx.Client(timeout=10.0))
+    try:
+        with factory() as client:
+            response = client.post(
+                EXPO_RECEIPTS_URL,
+                json={"ids": ticket_ids},
+                headers=_headers(),
+            )
+            if response.status_code >= 400:
+                print(
+                    f"expo receipts HTTP {response.status_code}",
+                    flush=True,
+                )
+                return
+            receipts = (response.json() or {}).get("data") or {}
+            for receipt in receipts.values():
+                if not isinstance(receipt, dict):
+                    continue
+                if receipt.get("status") == "error":
+                    error = (receipt.get("details") or {}).get("error")
+                    print(
+                        f"expo push receipt error={error}", flush=True
+                    )
+            print(
+                f"expo push receipts_checked={len(receipts)}",
+                flush=True,
+            )
+    except Exception as exc:  # best-effort, kabhi crash nahi
+        print(
+            f"expo receipts fail error_class={type(exc).__name__}",
+            flush=True,
+        )
 
 
 def _tokens_for_business(connection: Any, business_id: int) -> list[str]:
@@ -154,6 +212,13 @@ def dispatch_push_notifications(engine: Any, pending: list[dict[str, Any]]) -> N
                 )
                 connection.rollback()  # select wala transaction band
                 if not tokens:
+                    # Token hi nahi gaya to push chup-chaap gayab
+                    # hota tha — ab log me saaf dikhega.
+                    print(
+                        "expo push no_token "
+                        f"business_id={int(item['business_id'])}",
+                        flush=True,
+                    )
                     continue
                 messages = build_messages(
                     tokens,

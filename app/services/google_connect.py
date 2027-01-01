@@ -106,6 +106,47 @@ def _now(now: datetime | None = None) -> datetime:
     return now or datetime.now(timezone.utc)
 
 
+def _format_phone(raw: Any) -> str:
+    """Sheet/Calendar ke liye phone hamesha padhne layak text.
+
+    wa_id raw "917309772423" chipka hua dikhta tha aur Sheet use
+    number samajh sakti thi. Chuna gaya roop: +91 ke baad space,
+    phir 10 digit. Dobara chalane par wahi roop rehta hai
+    (idempotent), taaki purani rows bhi surakshit sudhar jayein.
+    """
+    if raw is None:
+        return ""
+    if isinstance(raw, float) and raw.is_integer():
+        raw = int(raw)
+    text = str(raw).strip()
+    if not text:
+        return ""
+    # Sheet ne number bana diya ho to scientific roop aa sakta
+    # hai (9.17309772423E+11) — asal ank wapas nikalo.
+    if "e" in text.lower() and all(
+            ch in "0123456789.eE+-" for ch in text):
+        try:
+            from decimal import Decimal
+
+            text = str(int(Decimal(text)))
+        except Exception:
+            pass
+    digits = "".join(ch for ch in text if ch.isdigit())
+    if not digits or digits != "".join(
+            ch for ch in text if ch.isalnum()):
+        # test_admin_ jaisi pehchan phone nahi hai — chhuo mat.
+        return text
+    if len(digits) == 12 and digits.startswith("91"):
+        return f"+91 {digits[2:]}"
+    if len(digits) == 11 and digits.startswith("0"):
+        return f"+91 {digits[1:]}"
+    if len(digits) == 10:
+        return f"+91 {digits}"
+    if 7 <= len(digits) <= 15:
+        return f"+{digits}"
+    return text
+
+
 def encryption_key_valid(settings: Any = None) -> bool:
     """Encryption key set hai to sahi Fernet roop me hai ya nahi.
 
@@ -599,6 +640,13 @@ class GoogleClient:
                         "confirmed", "completed", "cancelled",
                         "no_show")]},
                     "showCustomUi": True, "strict": False}}},
+            # Phone (C) hamesha TEXT — lambe ank number bankar
+            # scientific notation me na katein, +91 bhi bacha rahe.
+            {"repeatCell": {
+                "range": rng(1, 1000, 2, 3),
+                "cell": {"userEnteredFormat": {"numberFormat": {
+                    "type": "TEXT", "pattern": "@"}}},
+                "fields": "userEnteredFormat.numberFormat"}},
             # Price (I) number format
             {"repeatCell": {
                 "range": rng(1, 1000, 8, 9),
@@ -606,7 +654,7 @@ class GoogleClient:
                     "type": "NUMBER", "pattern": "#,##0"}}},
                 "fields": "userEnteredFormat.numberFormat"}},
         ]
-        widths = [95, 170, 145, 155, 125, 110, 80, 135, 90]
+        widths = [95, 170, 160, 155, 125, 110, 80, 135, 90]
         for i, w in enumerate(widths):
             requests.append({"updateDimensionProperties": {
                 "range": {"sheetId": gid, "dimension": "COLUMNS",
@@ -651,7 +699,40 @@ class GoogleClient:
             "POST", f"{SHEETS_API}/{spreadsheet_id}:batchUpdate",
             access_token=access_token,
             json_body={"requests": requests})
+        # Purani rows ke chipke hue ank bhi ek baar sudhar jayein
+        # (format process me ek hi baar chalta hai, deploy ke baad
+        # pehle sync par). Fail ho to formatted mat maano — agle
+        # sync par dobara koshish hogi, booking sync nahi rukegi
+        # kyunki bulane wala is galti ko pakadta hai.
+        await self.sheet_fix_phone_column(access_token, spreadsheet_id)
         _FORMATTED_SHEETS.add(spreadsheet_id)
+
+    async def sheet_fix_phone_column(self, access_token: str,
+                                     spreadsheet_id: str) -> int:
+        """Phone column (C) ki purani values +91 roop me likho.
+
+        Sirf tab likhta hai jab kuch badle; khaali cell khaali
+        rehte hain. Kitni rows sudhri, wo ginti wapas.
+        """
+        rng = quote(f"{SHEET_TAB}!C2:C1000", safe="")
+        _status, body = await self._request(
+            "GET", f"{SHEETS_API}/{spreadsheet_id}/values/{rng}",
+            access_token=access_token)
+        rows = body.get("values") or []
+        if not rows:
+            return 0
+        old = [str(row[0]).strip() if row else "" for row in rows]
+        new = [_format_phone(value) for value in old]
+        if new == old:
+            return 0
+        rng = quote(f"{SHEET_TAB}!C2:C{1 + len(rows)}", safe="")
+        await self._request(
+            "PUT",
+            f"{SHEETS_API}/{spreadsheet_id}/values/{rng}"
+            "?valueInputOption=RAW",
+            access_token=access_token,
+            json_body={"values": [[value] for value in new]})
+        return sum(1 for a, b in zip(old, new) if a != b)
 
 
     async def calendar_upsert_event(self, access_token: str,
@@ -1255,7 +1336,7 @@ def _sheet_values(appt: Appointment, cust: Customer, svc: Service,
     return [
         int(appt.id),
         cust.name or "",
-        cust.wa_id or "",
+        _format_phone(cust.wa_id),
         svc.name or "",
         staff.name or "",
         local.strftime("%Y-%m-%d"),
@@ -1273,7 +1354,7 @@ def _calendar_body(appt: Appointment, cust: Customer, svc: Service,
         "description": (
             f"Booking ID: {appt.id}\n"
             f"Customer: {cust.name or ''}\n"
-            f"Phone: {cust.wa_id or ''}\n"
+            f"Phone: {_format_phone(cust.wa_id)}\n"
             f"Staff: {staff.name or ''}\n"
             f"Status: {appt.status}"
         ),
