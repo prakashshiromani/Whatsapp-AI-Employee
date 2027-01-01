@@ -4347,7 +4347,19 @@ async def _settings_payload(
             .order_by(Service.id)
         )
     ).scalars().all()
-    services_all = [{"id": s.id, "name": s.name} for s in service_rows]
+    # Staff services picker me price dikhta hai (approved design
+    # 1 Jan) — offer price ho to wahi, warna list price.
+    services_all = [
+        {
+            "id": s.id,
+            "name": s.name,
+            "price_inr": int(
+                s.offer_price_inr if s.offer_price_inr is not None
+                else (s.price_inr or 0)
+            ),
+        }
+        for s in service_rows
+    ]
     mapping_rows = (
         await db.execute(
             select(StaffService).where(

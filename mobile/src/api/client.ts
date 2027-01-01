@@ -701,6 +701,7 @@ export interface ApprovalItem {
   high_discount?: boolean;
   is_injection?: boolean;
   limit_inr?: number;
+  limit_percent?: number;
   limit_over?: number | null;
   visit_count?: number;
   last_visit_at?: string | null;

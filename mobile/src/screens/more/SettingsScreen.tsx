@@ -15,8 +15,10 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   ActivityIndicator,
   Image,
+  KeyboardAvoidingView,
   Linking,
   Modal,
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -755,6 +757,61 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "english": "Save services",
   "hindi": "सेवाएँ सेव करें"
  },
+ "settings.staff_services_count": {
+  "hinglish": "{selected} of {total}",
+  "english": "{selected} of {total}",
+  "hindi": "{total} में से {selected}"
+ },
+ "settings.staff_services_tap": {
+  "hinglish": "Badalne ke liye tap karo",
+  "english": "Tap to change services",
+  "hindi": "बदलने के लिए टैप करें"
+ },
+ "settings.staff_services_all": {
+  "hinglish": "Sab services",
+  "english": "All services",
+  "hindi": "सारी सेवाएँ"
+ },
+ "settings.staff_services_more": {
+  "hinglish": "+{count} aur",
+  "english": "+{count} more",
+  "hindi": "+{count} और"
+ },
+ "settings.staff_services_select_all": {
+  "hinglish": "Sab chuno",
+  "english": "Select all",
+  "hindi": "सब चुनें"
+ },
+ "settings.staff_services_clear": {
+  "hinglish": "Saaf karo",
+  "english": "Clear",
+  "hindi": "साफ़ करें"
+ },
+ "settings.staff_services_selected": {
+  "hinglish": "{count} chuni hui",
+  "english": "{count} selected",
+  "hindi": "{count} चुनी हुई"
+ },
+ "settings.staff_services_search": {
+  "hinglish": "Service dhundho",
+  "english": "Search services",
+  "hindi": "सेवा खोजें"
+ },
+ "settings.staff_services_done": {
+  "hinglish": "Ho gaya",
+  "english": "Done",
+  "hindi": "हो गया"
+ },
+ "settings.staff_services_min_one": {
+  "hinglish": "Kam se kam ek service on rahegi",
+  "english": "At least one service stays on",
+  "hindi": "कम से कम एक सेवा चालू रहेगी"
+ },
+ "settings.staff_services_no_match": {
+  "hinglish": "Koi service nahi mili",
+  "english": "No service found",
+  "hindi": "कोई सेवा नहीं मिली"
+ },
  "settings.break_title": {
   "hinglish": "{name} ka break",
   "english": "{name}'s break",
@@ -776,9 +833,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "ब्रेक सेव करें"
  },
  "settings.break_note": {
-  "hinglish": "Break roz same rahega. Dono time khali karke save karne se break hat jayega.",
-  "english": "The break stays the same every day. Save with both times empty to remove the break.",
-  "hindi": "ब्रेक रोज़ एक जैसा रहेगा। दोनों समय खाली करके सेव करने से ब्रेक हट जाएगा।"
+  "hinglish": "Break roz same. Khali chhodo to break hat jayega.",
+  "english": "Same break every day. Leave empty to remove.",
+  "hindi": "ब्रेक रोज़ एक जैसा। खाली छोड़ें तो हट जाएगा।"
  },
  "settings.staff_deactivate": {
   "hinglish": "Staff band karo",
@@ -1247,7 +1304,7 @@ export function SettingsScreen({
   });
   const servicesAll = arr(data.services_all ?? data.services).map((r) => {
     const o = obj(r);
-    return { id: str(o, 'id'), name: str(o, 'name') };
+    return { id: str(o, 'id'), name: str(o, 'name'), price: Number(o.price_inr ?? 0) || 0 };
   }).filter((x) => x.id && x.name);
   const unmapped = arr(data.unmapped_services).map(String).filter(Boolean);
   // Payload ka asal naam closed_dates_rows hai ({date,label}) —
@@ -1296,6 +1353,13 @@ export function SettingsScreen({
   const [waClaimMsg, setWaClaimMsg] = useState('');
   const [newStaff, setNewStaff] = useState('');
   const [staffEdits, setStaffEdits] = useState<Record<string, { breakStart: string; breakEnd: string; serviceIds: string[] }>>({});
+  // Staff services picker (approved design 1 Jan): card par sirf
+  // summary, chunav bottom sheet me. Khaali serviceIds ka matlab
+  // purana hi hai — sab services (backend: khaali list = sab
+  // eligible). Clear wahi khaali list bhejta hai, Select all
+  // saari ids tick karta hai.
+  const [svcSheetStaffId, setSvcSheetStaffId] = useState<string | null>(null);
+  const [svcSearch, setSvcSearch] = useState('');
   const [teamUser, setTeamUser] = useState('');
   const [teamPw, setTeamPw] = useState('');
   const [teamPw2, setTeamPw2] = useState('');
@@ -2078,6 +2142,34 @@ export function SettingsScreen({
     </FxSlide>
   );
 
+  // Picker ke liye: khaali list = sab tick dikhenge. Ek bachi
+  // service band nahi hogi — khaali list server par "sab"
+  // ban jati, isliye aakhri tick hatana roka hai.
+  const effectiveSvcIds = (ids: string[]) =>
+    ids.length === 0
+      ? servicesAll.map((x) => x.id)
+      : ids.filter((id) => servicesAll.some((x) => x.id === id));
+  const toggleSvc = (staffId: string, svcId: string) => {
+    const st = staff.find((x) => x.id === staffId);
+    if (!st) return;
+    const cur = staffEdits[staffId] ?? { breakStart: st.breakStart, breakEnd: st.breakEnd, serviceIds: st.serviceIds };
+    const eff = effectiveSvcIds(cur.serviceIds);
+    if (eff.includes(svcId) && eff.length <= 1) return;
+    const next = eff.includes(svcId)
+      ? eff.filter((x) => x !== svcId)
+      : [...eff, svcId];
+    setStaffEdits((m) => ({ ...m, [staffId]: { ...cur, serviceIds: next } }));
+  };
+  const sheetStaff = svcSheetStaffId
+    ? staff.find((x) => x.id === svcSheetStaffId) ?? null
+    : null;
+  const sheetEdit = sheetStaff
+    ? staffEdits[sheetStaff.id] ?? { breakStart: sheetStaff.breakStart, breakEnd: sheetStaff.breakEnd, serviceIds: sheetStaff.serviceIds }
+    : null;
+  const sheetSelected = sheetEdit ? effectiveSvcIds(sheetEdit.serviceIds) : [];
+  const sheetRows = servicesAll.filter((x) =>
+    x.name.toLowerCase().includes(svcSearch.trim().toLowerCase()));
+
   let idx = 0;
   return (
     <View style={styles.root}>
@@ -2842,35 +2934,58 @@ export function SettingsScreen({
                         </View>
                         {isOwner && servicesAll.length ? (
                           <View style={[styles.formBlock, styles.rowBorderTop]}>
-                            <Text style={styles.rowTitle}>{s('settings.staff_services_title', { name: st.name })}</Text>
-                            <Text style={styles.rowSub}>{s('settings.staff_services_hint')}</Text>
-                            <View style={styles.chipRow}>
-                              {servicesAll.map((svc) => {
-                                const active = edit.serviceIds.includes(svc.id);
-                                return (
+                            {(() => {
+                              const eff = effectiveSvcIds(edit.serviceIds);
+                              const names = servicesAll.filter((x) => eff.includes(x.id)).map((x) => x.name);
+                              const summary = edit.serviceIds.length === 0
+                                ? s('settings.staff_services_all')
+                                : names.slice(0, 3).join(', ')
+                                  + (names.length > 3
+                                    ? ` ${s('settings.staff_services_more', { count: String(names.length - 3) })}`
+                                    : '');
+                              return (
+                                <>
+                                  <View style={styles.svcHeadRow}>
+                                    <Text style={[styles.rowTitle, styles.svcHeadTitle]}>{s('settings.staff_services_title', { name: st.name })}</Text>
+                                    <Text style={styles.svcCount}>{s('settings.staff_services_count', { selected: String(eff.length), total: String(servicesAll.length) })}</Text>
+                                  </View>
                                   <Pressable
-                                    key={svc.id}
-                                    onPress={() =>
-                                      setEdit({
-                                        serviceIds: active
-                                          ? edit.serviceIds.filter((x) => x !== svc.id)
-                                          : [...edit.serviceIds, svc.id],
-                                      })
-                                    }
+                                    onPress={() => { setSvcSearch(''); setSvcSheetStaffId(st.id); }}
                                     accessibilityRole="button"
-                                    accessibilityLabel={svc.name}
-                                    accessibilityState={{ selected: active }}
+                                    accessibilityLabel={`${s('settings.staff_services_title', { name: st.name })}: ${summary}`}
                                     hitSlop={6}
+                                    style={({ pressed }) => [styles.svcSummary, pressed && styles.svcSummaryPressed]}
                                   >
-                                    {active ? (
-                                      <Gradient colors={GRADIENTS.chip} style={styles.chipActive}><Text style={styles.chipTextActive}>{svc.name}</Text></Gradient>
-                                    ) : (
-                                      <View style={styles.chip}><Text style={styles.chipText}>{svc.name}</Text></View>
-                                    )}
+                                    <Ionicons name="checkmark-circle-outline" size={20} color={colors.brand} />
+                                    <View style={styles.main}>
+                                      <Text style={styles.svcSummaryText} numberOfLines={1}>{summary}</Text>
+                                      <Text style={styles.rowSub}>{s('settings.staff_services_tap')}</Text>
+                                    </View>
+                                    <Ionicons name="chevron-forward" size={18} color={colors.muted} />
                                   </Pressable>
-                                );
-                              })}
-                            </View>
+                                  <View style={styles.svcHeadRow}>
+                                    <Pressable
+                                      onPress={() => setEdit({ serviceIds: servicesAll.map((x) => x.id) })}
+                                      accessibilityRole="button"
+                                      accessibilityLabel={s('settings.staff_services_select_all')}
+                                      hitSlop={8}
+                                      style={styles.svcTextBtn}
+                                    >
+                                      <Text style={styles.editText}>{s('settings.staff_services_select_all')}</Text>
+                                    </Pressable>
+                                    <Pressable
+                                      onPress={() => setEdit({ serviceIds: [] })}
+                                      accessibilityRole="button"
+                                      accessibilityLabel={s('settings.staff_services_clear')}
+                                      hitSlop={8}
+                                      style={styles.svcTextBtn}
+                                    >
+                                      <Text style={styles.svcClearText}>{s('settings.staff_services_clear')}</Text>
+                                    </Pressable>
+                                  </View>
+                                </>
+                              );
+                            })()}
                             {errLine(`staff-svc-${st.id}`)}
                             {saveBtn(`staff-svc-${st.id}`, s('settings.staff_services_save'), 'tap', () => {
                               void run(`staff-svc-${st.id}`, async () => {
@@ -2926,6 +3041,7 @@ export function SettingsScreen({
                               }
                               void saveBreak(st.id, a, b, false);
                             })}
+                            <View style={styles.staffDangerRow}>
                             {st.active ? (
                               <Pressable
                                 onPress={() =>
@@ -2939,8 +3055,8 @@ export function SettingsScreen({
                                 }
                                 accessibilityRole="button"
                                 accessibilityLabel={`${s('settings.staff_deactivate')} ${st.name}`}
-                                hitSlop={6}
-                                style={styles.dangerBtn}
+                                hitSlop={8}
+                                style={styles.staffDangerBtn}
                               >
                                 <Text style={styles.dangerText}>{s('settings.staff_deactivate')}</Text>
                               </Pressable>
@@ -2981,12 +3097,13 @@ export function SettingsScreen({
                               }
                               accessibilityRole="button"
                               accessibilityLabel={`${s('settings.staff_delete')} ${st.name}`}
-                              hitSlop={6}
-                              style={styles.dangerBtn}
+                              hitSlop={8}
+                              style={styles.staffDangerBtn}
                             >
-                              <Ionicons name="trash-outline" size={18} color="#DC2626" />
+                              <Ionicons name="trash-outline" size={17} color="#DC2626" />
                               <Text style={styles.dangerText}>{s('settings.staff_delete')}</Text>
                             </Pressable>
+                            </View>
                             {errLine(`staff-act-${st.id}`)}
                             {errLine(`staff-del-${st.id}`)}
                             {errLine(`staff-delete-${st.id}`)}
@@ -3451,6 +3568,110 @@ export function SettingsScreen({
           </View>
         </View>
       </Modal>
+      {/* Staff services picker — approved design: search +
+          checklist bottom sheet, Done se band, save card wale
+          Save services se hi hota hai (purana behaviour). */}
+      <Modal
+        visible={!!sheetStaff}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setSvcSheetStaffId(null)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          style={styles.sheetWrap}
+        >
+          <Pressable
+            style={styles.sheetScrim}
+            onPress={() => setSvcSheetStaffId(null)}
+            accessibilityRole="button"
+            accessibilityLabel={s('settings.staff_services_done')}
+          />
+          <View style={styles.sheetCard} accessibilityViewIsModal>
+            <View style={styles.sheetHandle} />
+            <Text style={styles.sheetTitle}>
+              {sheetStaff ? s('settings.staff_services_title', { name: sheetStaff.name }) : ''}
+            </Text>
+            <Text style={styles.rowSub}>
+              {s('settings.staff_services_selected', { count: String(sheetSelected.length) })}
+            </Text>
+            <View style={styles.sheetSearch}>
+              <Ionicons name="search-outline" size={18} color={colors.muted} />
+              <TextInput
+                value={svcSearch}
+                onChangeText={setSvcSearch}
+                placeholder={s('settings.staff_services_search')}
+                placeholderTextColor={colors.faint}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="search"
+                accessibilityLabel={s('settings.staff_services_search')}
+                style={styles.sheetSearchInput}
+              />
+              {svcSearch ? (
+                <Pressable
+                  onPress={() => setSvcSearch('')}
+                  accessibilityRole="button"
+                  accessibilityLabel={s('settings.staff_services_clear')}
+                  hitSlop={8}
+                >
+                  <Ionicons name="close-circle" size={18} color={colors.muted} />
+                </Pressable>
+              ) : null}
+            </View>
+            <ScrollView
+              style={styles.sheetList}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {sheetRows.length === 0 ? (
+                <Text style={styles.sheetEmpty}>{s('settings.staff_services_no_match')}</Text>
+              ) : sheetRows.map((svc) => {
+                const active = sheetSelected.includes(svc.id);
+                return (
+                  <Pressable
+                    key={svc.id}
+                    onPress={() => { if (sheetStaff) toggleSvc(sheetStaff.id, svc.id); }}
+                    accessibilityRole="checkbox"
+                    accessibilityLabel={svc.name}
+                    accessibilityState={{ checked: active }}
+                    hitSlop={4}
+                    style={({ pressed }) => [styles.sheetRow, pressed && styles.sheetRowPressed]}
+                  >
+                    <View style={styles.main}>
+                      <Text style={styles.sheetRowName} numberOfLines={1}>{svc.name}</Text>
+                      {svc.price > 0 ? (
+                        <Text style={styles.rowSub}>₹{svc.price.toLocaleString('en-IN')}</Text>
+                      ) : null}
+                    </View>
+                    <View style={[styles.sheetCheck, active && styles.sheetCheckOn]}>
+                      {active ? <Ionicons name="checkmark" size={15} color="#fff" /> : null}
+                    </View>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+            {sheetSelected.length <= 1 ? (
+              <Text style={styles.sheetNote}>{s('settings.staff_services_min_one')}</Text>
+            ) : null}
+            <View style={styles.sheetFoot}>
+              <Text style={styles.svcCount}>
+                {s('settings.staff_services_selected', { count: String(sheetSelected.length) })}
+              </Text>
+              <Pressable
+                onPress={() => setSvcSheetStaffId(null)}
+                accessibilityRole="button"
+                accessibilityLabel={s('settings.staff_services_done')}
+                hitSlop={6}
+                style={({ pressed }) => [styles.sheetDone, pressed && styles.svcSummaryPressed]}
+              >
+                <Gradient colors={GRADIENTS.primary} style={styles.btnBg} />
+                <Text style={styles.primaryText}>{s('settings.staff_services_done')}</Text>
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
       <ConfirmPopup
         visible={!!confirm}
         title={t('common.confirm_title')}
@@ -3614,4 +3835,32 @@ const styles = StyleSheet.create({
   logoutText: { fontFamily: fonts.bodyBold, fontSize: 15, color: colors.brandDeep },
   // Audit-2 booking list (409 message) popup ke andar.
   bookingListText: { fontFamily: fonts.body, fontSize: 13.5, lineHeight: 20, color: colors.ink2 },
+  // Staff services summary + picker sheet (approved design).
+  svcHeadRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  svcHeadTitle: { flex: 1, minWidth: 0 },
+  svcCount: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: colors.muted },
+  svcSummary: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 56, paddingHorizontal: 12, paddingVertical: 9, borderRadius: 14, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface2 },
+  svcSummaryPressed: { opacity: 0.85, transform: [{ scale: 0.99 }] },
+  svcSummaryText: { fontFamily: fonts.bodyBold, fontSize: 14, color: colors.ink2 },
+  svcTextBtn: { minHeight: 36, justifyContent: 'center', paddingVertical: 6 },
+  svcClearText: { fontFamily: fonts.bodyBold, fontSize: 13, color: colors.muted },
+  staffDangerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  staffDangerBtn: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 6, justifyContent: 'center', paddingVertical: 9 },
+  sheetWrap: { flex: 1, justifyContent: 'flex-end' },
+  sheetScrim: { ...StyleSheet.absoluteFill, backgroundColor: colors.scrim },
+  sheetCard: { maxHeight: '84%', backgroundColor: '#fff', borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 16, paddingTop: 8, paddingBottom: 14, gap: 8, shadowColor: '#14509E', shadowOpacity: 0.22, shadowRadius: 24, shadowOffset: { width: 0, height: -6 }, elevation: 12 },
+  sheetHandle: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: colors.lineStrong, marginBottom: 4 },
+  sheetTitle: { fontFamily: fonts.bodyBold, fontSize: 17, color: colors.brandInk },
+  sheetSearch: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 44, paddingHorizontal: 12, borderRadius: 12, backgroundColor: colors.surface2 },
+  sheetSearchInput: { flex: 1, minWidth: 0, fontFamily: fonts.body, fontSize: 15, color: colors.ink2, paddingVertical: 9 },
+  sheetList: { flexGrow: 0 },
+  sheetRow: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 52, paddingVertical: 8, borderBottomWidth: 1, borderBottomColor: colors.line },
+  sheetRowPressed: { opacity: 0.8 },
+  sheetRowName: { fontFamily: fonts.bodySemi, fontSize: 14.5, color: colors.ink2 },
+  sheetCheck: { width: 24, height: 24, borderRadius: 7, borderWidth: 1.5, borderColor: colors.lineStrong, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  sheetCheckOn: { backgroundColor: colors.brand, borderColor: colors.brand },
+  sheetEmpty: { fontFamily: fonts.body, fontSize: 13.5, color: colors.muted, textAlign: 'center', paddingVertical: 18 },
+  sheetNote: { fontFamily: fonts.bodySemi, fontSize: 12.5, color: '#B45309' },
+  sheetFoot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, paddingTop: 6, borderTopWidth: 1, borderTopColor: colors.line },
+  sheetDone: { minWidth: 132, minHeight: 46, borderRadius: 13, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 20, overflow: 'hidden' },
 });
