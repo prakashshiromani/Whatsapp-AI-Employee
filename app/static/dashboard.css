@@ -1171,11 +1171,20 @@ body.no-nav {
 .login .field { margin-bottom: 16px; }
 .login .field-icon-wrap input { padding-left: 44px; min-height: 44px; }
 .login .field-icon-wrap .field-icon { left: 14px; }
-.login .remember-row { min-height: 44px; margin: 0 0 18px; padding: 4px 2px;
+.login .remember-row { min-height: 44px; margin: 0 0 4px; padding: 4px 2px;
   align-items: center; border-radius: 10px; }
 .login .remember-row input[type="checkbox"] { width: 20px; height: 20px; }
-.login .btn-primary { min-height: 44px; font-size: 16px; border-radius: 14px; }
-.login-hint { text-align: center; margin: 16px 4px 0; font-size: 12.5px; line-height: 1.55; }
+.login .btn-primary { min-height: 44px; font-size: 16px; border-radius: 14px; margin-top: 14px; }
+.login-forgot { margin-top: 12px; }
+.login-forgot summary { list-style: none; cursor: pointer; min-height: 44px; border-radius: 14px;
+  border: 1.5px solid var(--brand-line); background: #f8fbff; color: var(--brand-deep);
+  font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center;
+  padding: 9px 12px; }
+.login-forgot summary::-webkit-details-marker { display: none; }
+.login-forgot summary:hover { background: var(--brand-soft); }
+.login-forgot summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.login-forgot form { margin-top: 12px; }
+.login-hint { text-align: center; margin: 14px 4px 0; font-size: 12.5px; line-height: 1.55; }
 .login-divider { display: flex; align-items: center; margin: 20px 0 16px; }
 .login-divider span { flex: 1; height: 1px; background: var(--line); }
 .login-alt { text-align: center; margin: 0 0 10px; font-size: 13.5px; }

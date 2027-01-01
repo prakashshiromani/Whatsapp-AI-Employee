@@ -280,7 +280,6 @@ export function LoginScreen({
               </View>
               <Text style={styles.rememberText}>{t('login.remember15')}</Text>
             </View>
-            <Text style={styles.fieldHint}>{t('login.remember_app_hint')}</Text>
 
             {/* Confirm/Success Transition style (FAROS reel, Prakash
                 27 Dec): login chalte waqt progress fill, asal safalta
@@ -336,7 +335,7 @@ export function LoginScreen({
               accessibilityRole="button"
               accessibilityLabel={t('auth.forgot')}
               accessibilityState={{ expanded: forgotOpen }}
-              style={({ pressed }) => [styles.signupBtn, pressed && styles.signupPressed]}
+              style={({ pressed }) => [styles.signupBtn, styles.forgotBtn, pressed && styles.signupPressed]}
             >
               <Text style={styles.signupText}>{t('auth.forgot')}</Text>
             </Pressable>
@@ -494,6 +493,7 @@ const styles = StyleSheet.create({
     color: WEB.muted, marginTop: -8, marginBottom: 18, marginLeft: 4,
   },
   btnShadow: {
+    marginTop: 14,
     borderRadius: 16, shadowColor: colors.brand, shadowOpacity: 0.34,
     shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 5,
   },
@@ -527,13 +527,14 @@ const styles = StyleSheet.create({
   rememberText: { flex: 1, fontFamily: fonts.bodySemi, fontSize: 13.5, lineHeight: 19, color: colors.ink2 },
   hint: {
     fontFamily: fonts.bodyMedium, fontSize: 12.5, lineHeight: 19,
-    color: WEB.muted, textAlign: 'center', marginTop: 18, marginHorizontal: 6,
+    color: WEB.muted, textAlign: 'center', marginTop: 14, marginHorizontal: 6,
   },
   divider: { height: 1, backgroundColor: colors.line, marginTop: 22, marginBottom: 18 },
   alt: {
     fontFamily: fonts.bodyMedium, fontSize: 13.5, color: WEB.muted,
     textAlign: 'center', marginBottom: 12,
   },
+  forgotBtn: { marginTop: 12 },
   signupBtn: {
     minHeight: 44, borderRadius: 16, borderWidth: 1.5,
     borderColor: colors.lineStrong, backgroundColor: '#F8FBFF',

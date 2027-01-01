@@ -243,9 +243,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "hindi": "सत्र खत्म, फिर लॉगिन करें। लॉगिन के बाद वही पेज खुलेगा जहाँ थे।"
   },
   "login.hint": {
-    "hinglish": "Staff ho to owner se naya password lo. Owner ho aur password bhool gaye ho to neeche \"Password bhool gaye?\" se reset link mangao — link tabhi jayega jab account par recovery email set ho.",
-    "english": "Staff: ask the owner for a new password. Owner: use \"Forgot password?\" below to get a reset link — it is sent only if a recovery email is set on the account.",
-    "hindi": "स्टाफ़ हैं तो मालिक से नया पासवर्ड लें। मालिक हैं और पासवर्ड भूल गए हैं तो नीचे \"पासवर्ड भूल गए?\" से रीसेट लिंक मँगाएँ — लिंक तभी जाएगा जब खाते पर रिकवरी ईमेल सेट हो।"
+    "hinglish": "Reset link tabhi, jab recovery email set ho.",
+    "english": "Reset link only if a recovery email is set.",
+    "hindi": "रीसेट लिंक तभी, जब रिकवरी ईमेल सेट हो।"
   },
   "common.loading": {
     "hinglish": "Load ho raha hai…",
@@ -353,14 +353,14 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "hindi": "WhatsApp AI Employee OS का डैशबोर्ड"
   },
   "login.remember15": {
-    "hinglish": "Signed in rakho — 15 din tak login rahega (sirf apne phone par)",
-    "english": "Keep me signed in — stays logged in for 15 days (only on your own phone)",
-    "hindi": "साइन इन रखें — 15 दिन तक लॉगिन रहेगा (सिर्फ़ अपने फ़ोन पर)"
+    "hinglish": "Signed in rakho — 15 din",
+    "english": "Keep me signed in for 15 days",
+    "hindi": "साइन इन रखें — 15 दिन"
   },
   "login.remember_app_hint": {
-    "hinglish": "App me login hamesha 15 din ke liye rehta hai.",
-    "english": "In the app, login always stays for 15 days.",
-    "hindi": "ऐप में लॉगिन हमेशा 15 दिन के लिए रहता है।"
+    "hinglish": "App me hamesha 15 din.",
+    "english": "In the app, always 15 days.",
+    "hindi": "ऐप में हमेशा 15 दिन।"
   },
   "login.new_here": {
     "hinglish": "Pehli baar aaye ho?",

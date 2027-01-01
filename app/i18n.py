@@ -28,7 +28,7 @@ UI_LANGUAGES: list[dict[str, str]] = [
 TRANSLATIONS: dict[str, dict[str, str]] = {
     # Q60 (22 Dec): visibility + freshness + report sach
     'login.attempts_left': {"hinglish": '{n} koshish aur bachi hai, phir 15 minute rukna padega.', "english": '{n} attempt(s) left, then a 15-minute wait.', "hindi": '{n} कोशिश और बची है, फिर 15 मिनट रुकना पड़ेगा।'},
-    'login.remember_off': {"hinglish": 'Tick na karo to 60 minute me session khatm ho jayega.', "english": 'Without the tick, the session ends in 60 minutes.', "hindi": 'टिक न करें तो 60 मिनट में सत्र खत्म हो जाएगा।'},
+    'login.remember_off': {"hinglish": 'Tick nahi to sirf 60 minute.', "english": 'No tick: 60 minutes only.', "hindi": 'टिक नहीं तो सिर्फ़ 60 मिनट।'},
     'login.hide_password': {"hinglish": 'Password chhupao', "english": 'Hide password', "hindi": 'पासवर्ड छिपाएँ'},
     'signup.username_hint': {"hinglish": '3–32 akshar, sirf angrezi akshar, number, _ . -', "english": '3–32 characters, letters, numbers, _ . - only', "hindi": '3–32 अक्षर, सिर्फ़ अंग्रेज़ी अक्षर, नंबर, _ . -'},
     'signup.password_hint': {"hinglish": 'Kam se kam 8 akshar', "english": 'At least 8 characters', "hindi": 'कम से कम 8 अक्षर'},
@@ -485,7 +485,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     'leads.title': {"hinglish": 'Leads', "english": 'Leads', "hindi": 'लीड्स'},
     'login.error': {"hinglish": 'Password galat hai, dobara try karo.', "english": 'Wrong password, try again.', "hindi": 'पासवर्ड ग़लत है, फिर कोशिश करें।'},
     'login.footer': {"hinglish": 'WhatsApp AI Employee OS · apne business ka dashboard', "english": 'WhatsApp AI Employee OS · your business dashboard', "hindi": 'WhatsApp AI Employee OS · आपके बिज़नेस का डैशबोर्ड'},
-    'login.hint': {"hinglish": 'Staff ho to owner se naya password lo. Owner ho aur password bhool gaye ho to upar "Password bhool gaye?" se reset link mangao — link tabhi jayega jab account par recovery email set ho.', "english": 'Staff: ask the owner for a new password. Owner: use "Forgot password?" above to get a reset link — it is sent only if a recovery email is set on the account.', "hindi": 'स्टाफ़ हैं तो मालिक से नया पासवर्ड लें। मालिक हैं और पासवर्ड भूल गए हैं तो ऊपर "पासवर्ड भूल गए?" से रीसेट लिंक मँगाएँ — लिंक तभी जाएगा जब खाते पर रिकवरी ईमेल सेट हो।'},
+    'login.hint': {"hinglish": 'Reset link tabhi, jab recovery email set ho.', "english": 'Reset link only if a recovery email is set.', "hindi": 'रीसेट लिंक तभी, जब रिकवरी ईमेल सेट हो।'},
     'login.forgot': {"hinglish": 'Password bhool gaye?', "english": 'Forgot password?', "hindi": 'पासवर्ड भूल गए?'},
     'login.forgot_id': {"hinglish": 'Username ya email', "english": 'Username or email', "hindi": 'यूज़रनेम या ईमेल'},
     'login.forgot_ph': {"hinglish": 'Username ya email likho', "english": 'Type your username or email', "hindi": 'यूज़रनेम या ईमेल लिखें'},
@@ -506,7 +506,7 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     'login.password': {"hinglish": 'Password', "english": 'Password', "hindi": 'पासवर्ड'},
     'login.password_ph': {"hinglish": 'Password likho', "english": 'Type your password', "hindi": 'पासवर्ड लिखें'},
     'login.rate_limited': {"hinglish": 'Bahut zyada koshish ho gayi. {minutes} minute baad dobara try karo.', "english": 'Too many attempts. Try again in {minutes} minutes.', "hindi": 'बहुत ज़्यादा कोशिश हो गई। {minutes} मिनट बाद फिर कोशिश करें।'},
-    'login.remember': {"hinglish": 'Signed in rakho — 7 din tak login rahega (sirf apne phone par)', "english": 'Keep me signed in — stays logged in for 7 days (only on your own phone)', "hindi": 'साइन इन रखें — 7 दिन तक लॉगिन रहेगा (सिर्फ़ अपने फ़ोन पर)'},
+    'login.remember': {"hinglish": 'Signed in rakho — 7 din', "english": 'Keep me signed in for 7 days', "hindi": 'साइन इन रखें — 7 दिन'},
     'login.remember_hint': {"hinglish": 'Sirf apne phone par', "english": 'Only on your own phone', "hindi": 'सिर्फ़ अपने फ़ोन पर'},
     'login.session_expired': {"hinglish": 'Session khatam, dobara login karo. Login ke baad wahi page khulega jahan the.', "english": 'Session ended, please log in again. You will return to the page you were on.', "hindi": 'सत्र खत्म, फिर लॉगिन करें। लॉगिन के बाद वही पेज खुलेगा जहाँ थे।'},
     'login.show_password': {"hinglish": 'Password dikhao', "english": 'Show password', "hindi": 'पासवर्ड दिखाएँ'},
