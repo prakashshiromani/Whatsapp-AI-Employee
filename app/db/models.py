@@ -1133,6 +1133,25 @@ def _notify_insert(
     (booking/approval/lead) nahi rukega, sirf log jayega.
     """
     try:
+        # Duplicate rok (Shivam 2027-01-01): wahi notification
+        # 5 minute ke andar dobara bane to skip — Done/Nahi-aaya
+        # sweep har appointment par chalta tha, bell me do-do
+        # ek jaise dikhte the.
+        _dup = connection.execute(
+            text(
+                "SELECT 1 FROM notifications "
+                "WHERE business_id = :bid AND type = :ntype "
+                "AND title = :title AND body = :body "
+                "AND created_at > now() - interval '5 minutes' "
+                "LIMIT 1"
+            ),
+            {
+                "bid": int(business_id), "ntype": ntype,
+                "title": title, "body": body or "",
+            },
+        ).first()
+        if _dup is not None:
+            return
         with connection.begin_nested():
             connection.execute(
                 text(
@@ -1245,6 +1264,32 @@ def _notify_on_booking(mapper: Any, connection: Any, target: Appointment) -> Non
     ).first()
     if row is None or str(row[0] or "").startswith("test_admin_"):
         return
+    # Combined booking ek notification (Shivam 2027-01-01):
+    # Keratin + Hair Spa ek hi booking hai par do appointment
+    # bante hain (ID 17, 18) — dusra pehle ke ends_at se shuru
+    # hota hai. Chain wala dusra notification skip, pehla hi
+    # owner ko khabar dega.
+    try:
+        _chain = connection.execute(
+            text(
+                "SELECT 1 FROM appointments "
+                "WHERE business_id = :bid AND customer_id = :cid "
+                "AND id <> :aid AND status = 'confirmed' "
+                "AND ends_at = :starts "
+                "AND created_at > now() - interval '5 minutes' "
+                "LIMIT 1"
+            ),
+            {
+                "bid": int(target.business_id),
+                "cid": int(target.customer_id),
+                "aid": int(target.id),
+                "starts": target.starts_at,
+            },
+        ).first()
+        if _chain is not None:
+            return
+    except Exception:
+        pass
     # Q60-1: body me date/time aur link seedha usi date par —
     # bell se click karke owner kal ki booking bhi turant dekhe.
     _when = ""
