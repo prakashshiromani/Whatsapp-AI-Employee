@@ -136,9 +136,9 @@ function staffNames(s: ServiceItem): string[] {
 export function ServicesScreen() {
   const { t, lang } = useI18n();
   const { state } = useSession();
-  // Owner gating pakki: user na aaya ho to owner UI nahi
-  // (audit medium — offline restore me user null ho sakta hai).
-  const isOwner = state.status === 'signedIn' && state.user?.role === 'owner';
+  // Team ko price list sirf dikhegi, badlav owner ka hai.
+  // Role session se pakka; role na mile to owner (purana session).
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
   const biz = state.status === 'signedIn' ? state.business : null;
   const q = useQuery({
     queryKey: ['services'],

@@ -93,7 +93,7 @@ def check_price_draft(
     issues: list[DraftIssue] = []
     if not draft:
         return [DraftIssue("block", "empty_draft", "",
-                           "Draft me ek bhi price nahi mila — PDF sahi hai kya?")]
+                           "No prices found in the draft. Is the PDF correct?")]
 
     seen: dict[str, int] = {}
     matched_live_ids: set[int] = set()
@@ -102,7 +102,7 @@ def check_price_draft(
         key = _norm(row.name)
         if not key:
             issues.append(DraftIssue("block", "blank_name", row.name,
-                                     "Ek row ka naam khali hai."))
+                                     "One row has no name."))
             continue
         # Duplicate canonical naam par pakdo: 'Beard' + 'Beard Trim'
         # ek hi service do baar hai — par live me dono alag service
@@ -113,44 +113,44 @@ def check_price_draft(
         if seen[key] == 2:
             issues.append(DraftIssue(
                 "block", "duplicate_name", row.name,
-                f"'{row.name}' draft me do baar hai — AI kaunsa price bolega?"))
+                f"'{row.name}' is in the draft twice. Which price should the bot say?"))
         if row.price_inr < 0:
             issues.append(DraftIssue("block", "negative_price", row.name,
-                                     f"'{row.name}' ka price negative hai."))
+                                     f"'{row.name}' has a negative price."))
         elif row.price_inr == 0:
             issues.append(DraftIssue(
                 "warn", "zero_price", row.name,
-                f"'{row.name}' ₹0 hai — AI 'Free' bolega. Pakka hai?"))
+                f"'{row.name}' is ₹0. The bot will say Free. Is that right?"))
         if row.duration_min is not None and row.duration_min <= 0:
             issues.append(DraftIssue("block", "bad_duration", row.name,
-                                     f"'{row.name}' ka samay sahi nahi hai."))
+                                     f"'{row.name}' has a wrong time."))
 
         old = find_live_match(row.name, live)
         if old is None:
             issues.append(DraftIssue(
                 "warn", "new_service", row.name,
-                f"'{row.name}' nayi service jud jayegi (₹{row.price_inr})."))
+                f"'{row.name}' will be added as a new service (₹{row.price_inr})."))
         else:
             matched_live_ids.add(id(old))
             if _norm(old.name) != _norm(row.name):
                 issues.append(DraftIssue(
                     "warn", "name_matched", row.name,
-                    f"'{row.name}' ko live '{old.name}' se milaya gaya "
-                    f"hai — Confirm par naam '{row.name}' ho jayega."))
+                    f"'{row.name}' matches live '{old.name}'. "
+                    f"On Confirm, the name becomes '{row.name}'."))
         if old is not None and old.price_inr > 0 and row.price_inr >= 0:
             diff = abs(row.price_inr - old.price_inr)
             if diff > old.price_inr * big_change_ratio:
                 issues.append(DraftIssue(
                     "warn", "big_price_change", row.name,
                     f"'{row.name}' ₹{old.price_inr} → ₹{row.price_inr} — "
-                    "aadhe se zyada farak hai, ek zero to nahi bhoola?"))
+                    "more than half changed. Did you miss a zero?"))
 
     for old in live:
         if id(old) not in matched_live_ids:
             issues.append(DraftIssue(
                 "warn", "missing_service", old.name,
-                f"'{old.name}' naye draft me nahi hai — Confirm par ye "
-                "band ho jayegi."))
+                f"'{old.name}' is not in the new draft. "
+                "On Confirm, it will be turned off."))
     return issues
 
 

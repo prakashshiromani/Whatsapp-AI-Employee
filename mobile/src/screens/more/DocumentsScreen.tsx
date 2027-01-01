@@ -148,7 +148,7 @@ export function DocumentsScreen({
 }) {
   const { t } = useI18n();
   const { state } = useSession();
-  const isOwner = state.status === 'signedIn' && state.user?.role === 'owner';
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
   const q = useQuery({
     queryKey: ['documents'],
     queryFn: () => apiRequest<DocumentsData>('/documents'),

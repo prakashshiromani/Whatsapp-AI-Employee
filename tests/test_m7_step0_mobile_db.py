@@ -531,14 +531,19 @@ def test_session_expiry():
         _cleanup(ids)
 
 
-# Spec test 12 (badla hua faisla): staff login demo me 403
-def test_staff_login_demo_me_403():
+# Spec test 12 (2027-01-02 faisla): team (staff) login app me chalta hai
+def test_staff_login_app_me_chalta_hai():
     ids = _seed()
     try:
         with _client() as client:
             resp = _login(client, ids, username=f"m7staff{ids['tag']}")
-            assert resp.status_code == 403, resp.text[:300]
-            assert resp.json()["error"]["code"] == "forbidden"
+            assert resp.status_code == 200, resp.text[:300]
+            data = resp.json()["data"]
+            assert data["role"] == "staff"
+            me = client.get("/api/mobile/v1/me",
+                            headers=_auth(data["access_token"]))
+            assert me.status_code == 200, me.text[:300]
+            assert me.json()["data"]["role"] == "staff"
     finally:
         _cleanup(ids)
 
@@ -614,11 +619,41 @@ def test_approvals_aur_home():
             assert item["list_price_inr"] == 2500
             assert item["final_price_inr"] == 2000
             assert item["discount_inr"] == 500
+            # Collection sirf beeti booking ka hai (audit3-C):
+            # seed booking aaj 17:00 IST hai, isliye raat/subah
+            # ke run me wo future hoti thi aur collection 0
+            # aata tha — test ghadi par nirbhar tha (2 Jan
+            # 00:04 run). Samay khud pakka karo: booking ko
+            # aaj ke din ki shuruaat par rakho, jo hamesha beet
+            # chuki hoti hai, taaki collection ki jaanch har
+            # ghadi par wahi rahe.
+            async def _past_today():
+                from sqlalchemy import update
+
+                from app.db.models import Appointment
+
+                engine, Session = _db()
+                day_start = datetime.combine(
+                    datetime.now(IST).date(),
+                    datetime.min.time(), tzinfo=IST)
+                async with Session() as s:
+                    await s.execute(
+                        update(Appointment)
+                        .where(Appointment.id == ids["appt_ids"][0])
+                        .values(
+                            starts_at=day_start,
+                            ends_at=day_start + timedelta(minutes=30),
+                        ))
+                    await s.commit()
+                await engine.dispose()
+
+            asyncio.run(_past_today())
             home = client.get("/api/mobile/v1/home",
                               headers=_auth(token)).json()["data"]
             assert home["today"]["bookings_count"] == 1
             assert home["today"]["pending_approvals"] == 1
             assert home["today"]["collection_inr"] == 500
+            assert home["today"]["expected_today_inr"] == 0
             # Step 3 web-match: web Home week collection dikhata hai.
             assert home["today"]["week_collection_inr"] == 500
             assert len(home["week_chart"]) == 7

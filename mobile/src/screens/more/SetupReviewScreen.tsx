@@ -39,26 +39,26 @@ import { FxButton, type FxButtonState } from '../../components/FxButton';
 import { FxPop } from '../../components/fx';
 import { Gradient, GRADIENTS } from '../../components/Gradient';
 import { useToast } from '../../components/Toast';
-import { useI18n, type Lang } from '../../i18n';
+import { translateIn, type Lang } from '../../i18n';
 import { playSound } from '../../sound';
 import { colors, fonts, radius } from '../../theme';
 
 // Web app/i18n.py ke onboarding shabd hu-bahu.
 const STRINGS: Record<string, Record<Lang, string>> = {
  "onboarding.title": {
-  "hinglish": "Pehli baar setup",
+  "hinglish": "First-time setup",
   "english": "First-time setup",
-  "hindi": "पहली बार सेटअप"
+  "hindi": "First-time setup"
  },
  "onboarding.sub": {
-  "hinglish": "4 step · lagbhag 10 minute · code ya training nahi chahiye",
-  "english": "4 steps · about 10 minutes · no code or training needed",
-  "hindi": "4 चरण · लगभग 10 मिनट · कोड या प्रशिक्षण नहीं चाहिए"
+  "hinglish": "4 steps · About 10 minutes",
+  "english": "4 steps · About 10 minutes",
+  "hindi": "4 steps · About 10 minutes"
  },
  "onboarding.dot_type": {
   "hinglish": "Type",
   "english": "Type",
-  "hindi": "प्रकार"
+  "hindi": "Type"
  },
  "onboarding.dot_price": {
   "hinglish": "Business PDF",
@@ -68,7 +68,7 @@ const STRINGS: Record<string, Record<Lang, string>> = {
  "onboarding.dot_draft": {
   "hinglish": "Check",
   "english": "Check",
-  "hindi": "जाँच"
+  "hindi": "Check"
  },
  "onboarding.dot_whatsapp": {
   "hinglish": "WhatsApp",
@@ -76,268 +76,258 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "WhatsApp"
  },
  "onboarding.step1_title": {
-  "hinglish": "Step 1 · Business type chuno",
+  "hinglish": "Step 1 · Choose your business type",
   "english": "Step 1 · Choose your business type",
-  "hindi": "चरण 1 · व्यवसाय का प्रकार चुनें"
- },
- "onboarding.step1_note": {
-  "hinglish": "Type chunte hi template taiyaar — engine sab ke liye ek hi hai, sirf config badalti hai, code nahi.",
-  "english": "Picking a type readies the template — one engine for everyone, only the config changes, not the code.",
-  "hindi": "प्रकार चुनते ही टेम्पलेट तैयार — इंजन सबके लिए एक ही है, सिर्फ़ कॉन्फ़िग बदलती है, कोड नहीं।"
+  "hindi": "Step 1 · Choose your business type"
  },
  "onboarding.pick_type_hint": {
-  "hinglish": "Ek type chuno",
+  "hinglish": "Choose one type",
   "english": "Choose one type",
-  "hindi": "एक प्रकार चुनें"
+  "hindi": "Choose one type"
  },
  "onboarding.next": {
-  "hinglish": "Aage badho",
+  "hinglish": "Continue",
   "english": "Continue",
-  "hindi": "आगे बढ़ें"
+  "hindi": "Continue"
  },
  "onboarding.step2_title": {
-  "hinglish": "Step 2 · Business ki ek PDF dalo",
+  "hinglish": "Step 2 · Add one business PDF",
   "english": "Step 2 · Add one business PDF",
-  "hindi": "चरण 2 · Business की एक PDF डालें"
+  "hindi": "Step 2 · Add one business PDF"
  },
  "onboarding.step2_card_title": {
-  "hinglish": "Poori business details ki ek PDF",
+  "hinglish": "One PDF with all business details",
   "english": "One PDF with all business details",
-  "hindi": "पूरी business जानकारी की एक PDF"
+  "hindi": "One PDF with all business details"
  },
  "onboarding.step2_card_sub": {
-  "hinglish": "Services/price, staff, timing, holidays, FAQ — sab ek PDF me",
+  "hinglish": "Services/prices, staff, timings, holidays, FAQs — all in one PDF",
   "english": "Services/prices, staff, timings, holidays, FAQs — all in one PDF",
-  "hindi": "Services/कीमत, staff, timing, holidays, FAQ — सब एक PDF में"
+  "hindi": "Services/prices, staff, timings, holidays, FAQs — all in one PDF"
  },
  "onboarding.step2_choose_file": {
-  "hinglish": "File chuno",
+  "hinglish": "Choose file",
   "english": "Choose file",
-  "hindi": "फ़ाइल चुनें"
+  "hindi": "Choose file"
  },
  "onboarding.step2_return_line": {
-  "hinglish": "File dalne ke baad wapas yahin aao — Step 3 me price draft check hoga.",
+  "hinglish": "After adding the file, come back here — the price draft is checked in Step 3.",
   "english": "After adding the file, come back here — the price draft is checked in Step 3.",
-  "hindi": "फ़ाइल डालने के बाद वापस यहीं आएँ — चरण 3 में कीमत ड्राफ़्ट जाँच होगा।"
+  "hindi": "After adding the file, come back here — the price draft is checked in Step 3."
  },
  "onboarding.step2_return_link": {
-  "hinglish": "Onboarding par wapas aao",
+  "hinglish": "Back to onboarding",
   "english": "Back to onboarding",
-  "hindi": "ऑनबोर्डिंग पर वापस आएँ"
+  "hindi": "Back to onboarding"
  },
  "onboarding.step2_note": {
-  "hinglish": "Bina price list ke AI price nahi bolega — seedha handoff karega.",
-  "english": "Without a price list the AI won't quote prices — it will hand off instead.",
-  "hindi": "बिना कीमत सूची के AI कीमत नहीं बोलेगा — सीधे हैंडऑफ करेगा।"
+  "hinglish": "Without a price list, the bot won't quote prices.",
+  "english": "Without a price list, the bot won't quote prices.",
+  "hindi": "Without a price list, the bot won't quote prices."
  },
  "onboarding.back": {
-  "hinglish": "Peeche",
+  "hinglish": "Back",
   "english": "Back",
-  "hindi": "पीछे"
+  "hindi": "Back"
  },
  "onboarding.step3_title": {
-  "hinglish": "Step 3 · Sab check karke Confirm karo",
+  "hinglish": "Step 3 · Check everything and Confirm",
   "english": "Step 3 · Check everything and Confirm",
-  "hindi": "चरण 3 · सब देखकर Confirm करें"
+  "hindi": "Step 3 · Check everything and Confirm"
  },
  "onboarding.step3_text": {
-  "hinglish": "Price list se bana draft neeche hai. Har price check karo — Confirm karne par hi ye price live honge, tab tak bot purana price bolega.",
-  "english": "The draft made from your price list is below. Check every price — these prices go live only when you Confirm; until then the bot quotes the old price.",
-  "hindi": "कीमत सूची से बना ड्राफ़्ट नीचे है। हर कीमत देखें — Confirm करने पर ही ये कीमतें चालू होंगी, तब तक बॉट पुरानी कीमत बोलेगा।"
+  "hinglish": "Check every price. New prices apply only after Confirm.",
+  "english": "Check every price. New prices apply only after Confirm.",
+  "hindi": "Check every price. New prices apply only after Confirm."
  },
  "onboarding.step3_note": {
-  "hinglish": "Confirm ke baad bhi purana price wapas la sakte ho — Documents page par \"Purana price wapas lao\" milega.",
-  "english": "Even after Confirm you can bring the old prices back — \"Bring back old prices\" is on the Documents page.",
-  "hindi": "Confirm के बाद भी पुरानी कीमत वापस ला सकते हैं — Documents पेज पर \"पुरानी कीमत वापस लाएँ\" मिलेगा।"
+  "hinglish": "After Confirm, you can still restore old prices from Documents.",
+  "english": "After Confirm, you can still restore old prices from Documents.",
+  "hindi": "After Confirm, you can still restore old prices from Documents."
  },
  "onboarding.step3_no_price_line": {
-  "hinglish": "Abhi price draft nahi hai — price list nahi dali, ya draft Confirm/hataya ja chuka hai. Bina price list ke AI price nahi bolega.",
-  "english": "There is no price draft right now — no price list added yet, or the draft was already confirmed/discarded. Without a price list the AI will not quote prices.",
-  "hindi": "अभी कीमत ड्राफ़्ट नहीं है — कीमत सूची नहीं डाली, या ड्राफ़्ट Confirm/हटाया जा चुका है। बिना कीमत सूची के AI कीमत नहीं बोलेगा।"
+  "hinglish": "No price draft yet. Without a price list, the bot won't quote prices.",
+  "english": "No price draft yet. Without a price list, the bot won't quote prices.",
+  "hindi": "No price draft yet. Without a price list, the bot won't quote prices."
  },
  "onboarding.step3_upload_link": {
-  "hinglish": "Price list Documents me dalo",
+  "hinglish": "Add the price list in Documents",
   "english": "Add the price list in Documents",
-  "hindi": "कीमत सूची दस्तावेज़ों में डालें"
+  "hindi": "Add the price list in Documents"
  },
  "onboarding.step3_skip": {
-  "hinglish": "Baad me dalunga",
+  "hinglish": "I will add it later",
   "english": "I will add it later",
-  "hindi": "बाद में डालूँगा"
+  "hindi": "I will add it later"
  },
  "onboarding.step4_title": {
-  "hinglish": "Step 4 · WhatsApp jodo",
+  "hinglish": "Step 4 · Connect WhatsApp",
   "english": "Step 4 · Connect WhatsApp",
-  "hindi": "चरण 4 · WhatsApp जोड़ें"
+  "hindi": "Step 4 · Connect WhatsApp"
  },
  "onboarding.step4_done": {
-  "hinglish": "Setup ho gaya — AI employee taiyaar hai. Test message bhej diya gaya hai.",
+  "hinglish": "Setup done — your AI employee is ready. A test message has been sent.",
   "english": "Setup done — your AI employee is ready. A test message has been sent.",
-  "hindi": "सेटअप हो गया — AI कर्मचारी तैयार है। टेस्ट संदेश भेज दिया गया है।"
+  "hindi": "Setup done — your AI employee is ready. A test message has been sent."
  },
  "onboarding.step4_number_label": {
   "hinglish": "WhatsApp number",
   "english": "WhatsApp number",
-  "hindi": "WhatsApp नंबर"
+  "hindi": "WhatsApp number"
  },
  "onboarding.step4_number_missing": {
-  "hinglish": "Abhi number connect nahi hai",
+  "hinglish": "Number not connected yet",
   "english": "Number not connected yet",
-  "hindi": "अभी नंबर जुड़ा नहीं है"
+  "hindi": "Number not connected yet"
  },
  "onboarding.step4_pending_badge": {
   "hinglish": "Pending",
   "english": "Pending",
-  "hindi": "बाकी है"
+  "hindi": "Pending"
  },
  "onboarding.step4_pending_text": {
-  "hinglish": "Connect par dikha 6-ank ka proof code apne business WhatsApp number se hamare diye hue number par bhejo — code milte hi setup poora ho jayega.",
-  "english": "Send the 6-digit proof code shown on connect from your business WhatsApp number to the number we show you — setup completes as soon as the code arrives.",
-  "hindi": "Connect पर दिखा 6-अंक का proof code अपने business WhatsApp number से हमारे दिए हुए number पर भेजें — code मिलते ही सेटअप पूरा हो जाएगा।"
+  "hinglish": "Send the 6-digit code from your business WhatsApp. Setup completes when it arrives.",
+  "english": "Send the 6-digit code from your business WhatsApp. Setup completes when it arrives.",
+  "hindi": "Send the 6-digit code from your business WhatsApp. Setup completes when it arrives."
  },
  "onboarding.step4_connect": {
-  "hinglish": "WhatsApp connect karo",
+  "hinglish": "Connect WhatsApp",
   "english": "Connect WhatsApp",
-  "hindi": "WhatsApp जोड़ें"
+  "hindi": "Connect WhatsApp"
  },
  "onboarding.step4_open_dashboard": {
-  "hinglish": "Dashboard kholo — Aaj ka Din",
+  "hinglish": "Open dashboard — Today",
   "english": "Open dashboard — Today",
-  "hindi": "डैशबोर्ड खोलें — आज का दिन"
+  "hindi": "Open dashboard — Today"
  },
  "onboarding.checklist_title": {
-  "hinglish": "Go-live checklist",
-  "english": "Go-live checklist",
-  "hindi": "चालू होने की सूची"
- },
- "onboarding.checklist_sub": {
-  "hinglish": "tick sirf asal sthiti par",
-  "english": "ticks only on the real status",
-  "hindi": "निशान सिर्फ़ असली स्थिति पर"
+  "hinglish": "Setup checklist",
+  "english": "Setup checklist",
+  "hindi": "Setup checklist"
  },
  "onboarding.checklist_done": {
-  "hinglish": "Ho gaya",
+  "hinglish": "Done",
   "english": "Done",
-  "hindi": "हो गया"
+  "hindi": "Done"
  },
  "onboarding.checklist_note": {
   "hinglish": "Note",
   "english": "Note",
-  "hindi": "नोट"
+  "hindi": "Note"
  },
  "onboarding.checklist_pending": {
-  "hinglish": "Baaki hai",
+  "hinglish": "Pending",
   "english": "Pending",
-  "hindi": "बाकी है"
+  "hindi": "Pending"
  },
  "settings.audience": {
-  "hinglish": "Shop kis ke liye hai",
+  "hinglish": "Who is this shop for",
   "english": "Who is this shop for",
-  "hindi": "Shop किसके लिए है"
+  "hindi": "Who is this shop for"
  },
  "settings.audience_sub": {
-  "hinglish": "Bot ladies/gents wale sawal ka jawab isi se dega. Na chuno to aisa sawal team ko jayega, bot andaza nahi lagayega.",
-  "english": "The bot answers ladies/gents questions from this. If unset, such questions go to the team; the bot will not guess.",
-  "hindi": "Bot ladies/gents वाले सवाल का जवाब इसी से देगा। न चुनो तो ऐसा सवाल team को जाएगा, bot अंदाज़ा नहीं लगाएगा।"
+  "hinglish": "This helps the bot answer correctly. If not chosen, questions go to your team.",
+  "english": "This helps the bot answer correctly. If not chosen, questions go to your team.",
+  "hindi": "This helps the bot answer correctly. If not chosen, questions go to your team."
  },
  "settings.audience_mens": {
-  "hinglish": "Sirf gents",
+  "hinglish": "Men only",
   "english": "Men only",
-  "hindi": "सिर्फ gents"
+  "hindi": "Men only"
  },
  "settings.audience_womens": {
-  "hinglish": "Sirf ladies",
+  "hinglish": "Women only",
   "english": "Women only",
-  "hindi": "सिर्फ ladies"
+  "hindi": "Women only"
  },
  "settings.audience_both": {
-  "hinglish": "Dono",
+  "hinglish": "Both",
   "english": "Both",
-  "hindi": "दोनों"
+  "hindi": "Both"
  },
  "settings.audience_unset": {
-  "hinglish": "Abhi nahi batana",
+  "hinglish": "Not set yet",
   "english": "Not set yet",
-  "hindi": "अभी नहीं बताना"
+  "hindi": "Not set yet"
  }
 };
 
 const EXTRA: Record<string, Record<Lang, string>> = {
-  saved: { hinglish: 'Save ho gaya', english: 'Saved', hindi: 'सेव हो गया' },
-  back: { hinglish: 'Peeche', english: 'Back', hindi: 'पीछे' },
+  saved: { hinglish: 'Saved', english: 'Saved', hindi: 'Saved' },
+  back: { hinglish: 'Back', english: 'Back', hindi: 'Back' },
   staff_note: {
     hinglish: 'Tum staff login se aaye ho — setup dekh sakte ho, badlav sirf owner kar sakta hai.',
     english: 'You are signed in with a staff login — you can view setup, only the owner can change it.',
     hindi: 'आप स्टाफ़ लॉगिन से आए हैं — सेटअप देख सकते हैं, बदलाव सिर्फ़ मालिक कर सकता है।',
   },
-  pdf_what_pre: { hinglish: 'Ek hi PDF me ', english: 'In one PDF: ', hindi: 'एक ही PDF में ' },
-  pdf_what_bold: { hinglish: 'services aur price, staff aur unka time, khulne ke hours, holidays aur sawal-jawab (FAQ)', english: 'services and prices, staff and their timings, opening hours, holidays and FAQs', hindi: 'services और कीमत, staff और उनका time, खुलने के hours, holidays और सवाल-जवाब (FAQ)' },
-  pdf_what_post: { hinglish: ' likh do — app khud sab set kar dega. Template download karke usi me bharna sabse easy hai.', english: ' — the app sets everything up itself. Downloading the template and filling it in is easiest.', hindi: ' लिख दें — app खुद सब set कर देगा। Template download करके उसी में भरना सबसे आसान है।' },
-  template_download: { hinglish: 'Template PDF download karo', english: 'Download template PDF', hindi: 'Template PDF download करें' },
-  pdf_choose_again: { hinglish: 'Doosri PDF chuno', english: 'Choose another PDF', hindi: 'दूसरी PDF चुनें' },
-  pdf_chosen: { hinglish: 'Chuni hui file', english: 'Chosen file', hindi: 'चुनी हुई file' },
-  pdf_not_pdf: { hinglish: 'Ye PDF nahi hai — PDF file chuno', english: 'This is not a PDF — choose a PDF file', hindi: 'यह PDF नहीं है — PDF file चुनें' },
-  pdf_too_big: { hinglish: 'File 10 MB se badi hai — chhoti PDF dalo', english: 'File is over 10 MB — add a smaller PDF', hindi: 'File 10 MB से बड़ी है — छोटी PDF डालें' },
-  pdf_read_done: { hinglish: 'PDF padh li — ab sab check karo', english: 'PDF read — now check everything', hindi: 'PDF पढ़ ली — अब सब देखें' },
-  pdf_note_pre: { hinglish: 'PDF dalne se kuch live nahi hota — ', english: 'Adding the PDF changes nothing live — ', hindi: 'PDF डालने से कुछ live नहीं होता — ' },
-  pdf_note_bold: { hinglish: 'Step 3 me Confirm karne par hi', english: 'only when you Confirm in Step 3', hindi: 'चरण 3 में Confirm करने पर ही' },
-  pdf_note_post: { hinglish: ' poora setup lagega.', english: ' does the full setup apply.', hindi: ' पूरा setup लगेगा।' },
-  draft_none: { hinglish: 'Abhi koi draft nahi hai — pehle Step 2 me business PDF dalo, phir yahan sab check hoga.', english: 'No draft yet — first add the business PDF in Step 2, then check everything here.', hindi: 'अभी कोई draft नहीं है — पहले चरण 2 में business PDF डालें, फिर यहाँ सब दिखेगा।' },
-  draft_check_pre: { hinglish: 'PDF se nikla ', english: 'Everything read from the PDF is below — ', hindi: 'PDF से निकला ' },
-  draft_check_bold: { hinglish: 'sab kuch neeche hai', english: 'check and fix anything', hindi: 'सब कुछ नीचे है' },
-  draft_check_post: { hinglish: ' — galat ho to yahin theek kar do. Confirm karne par poora app isi hisaab se set ho jayega.', english: '. On Confirm the whole app is set up exactly like this.', hindi: ' — गलत हो तो यहीं ठीक कर दें। Confirm करने पर पूरा app इसी हिसाब से set हो जाएगा।' },
-  draft_warnings: { hinglish: 'Dhyaan do', english: 'Please note', hindi: 'ध्यान दें' },
-  draft_bad_service: { hinglish: 'Har service ka naam aur sahi price rakho', english: 'Every service needs a name and a valid price', hindi: 'हर service का नाम और सही कीमत रखें' },
-  draft_apply: { hinglish: 'Confirm — poora setup lagao', english: 'Confirm — apply full setup', hindi: 'Confirm — पूरा setup लगाएँ' },
-  draft_applied: { hinglish: 'Setup lag gaya — services, staff, hours, FAQ sab set hai', english: 'Setup applied — services, staff, hours and FAQs are set', hindi: 'Setup लग गया — services, staff, hours, FAQ सब set है' },
-  draft_apply_note_pre: { hinglish: 'Confirm par ', english: 'On Confirm, ', hindi: 'Confirm पर ' },
-  draft_apply_note_bold: { hinglish: 'services, staff, hours, holidays aur FAQ ek saath', english: 'services, staff, hours, holidays and FAQs together', hindi: 'services, staff, hours, holidays और FAQ एक साथ' },
-  draft_apply_note_post: { hinglish: ' lag jayenge — baad me Settings se kabhi bhi badal sakte ho.', english: ' are applied — you can change anything later in Settings.', hindi: ' लग जाएँगे — बाद में Settings से कभी भी बदल सकते हैं।' },
+  pdf_what_pre: { hinglish: 'In one PDF: ', english: 'In one PDF: ', hindi: 'In one PDF: ' },
+  pdf_what_bold: { hinglish: 'services and prices, staff and their timings, opening hours, holidays and FAQs', english: 'services and prices, staff and their timings, opening hours, holidays and FAQs', hindi: 'services and prices, staff and their timings, opening hours, holidays and FAQs' },
+  pdf_what_post: { hinglish: ' — the app sets everything up itself.', english: ' — the app sets everything up itself.', hindi: ' — the app sets everything up itself.' },
+  template_download: { hinglish: 'Download template PDF', english: 'Download template PDF', hindi: 'Download template PDF' },
+  pdf_choose_again: { hinglish: 'Choose another PDF', english: 'Choose another PDF', hindi: 'Choose another PDF' },
+  pdf_chosen: { hinglish: 'Chosen file', english: 'Chosen file', hindi: 'Chosen file' },
+  pdf_not_pdf: { hinglish: 'This is not a PDF — choose a PDF file', english: 'This is not a PDF — choose a PDF file', hindi: 'This is not a PDF — choose a PDF file' },
+  pdf_too_big: { hinglish: 'File is over 10 MB — add a smaller PDF', english: 'File is over 10 MB — add a smaller PDF', hindi: 'File is over 10 MB — add a smaller PDF' },
+  pdf_read_done: { hinglish: 'PDF read — now check everything', english: 'PDF read — now check everything', hindi: 'PDF read — now check everything' },
+  pdf_note_pre: { hinglish: 'Adding the PDF changes nothing live — ', english: 'Adding the PDF changes nothing live — ', hindi: 'Adding the PDF changes nothing live — ' },
+  pdf_note_bold: { hinglish: 'only when you Confirm in Step 3', english: 'only when you Confirm in Step 3', hindi: 'only when you Confirm in Step 3' },
+  pdf_note_post: { hinglish: ' does the full setup apply.', english: ' does the full setup apply.', hindi: ' does the full setup apply.' },
+  draft_none: { hinglish: 'No draft yet — add the PDF in Step 2 first.', english: 'No draft yet — add the PDF in Step 2 first.', hindi: 'No draft yet — add the PDF in Step 2 first.' },
+  draft_check_pre: { hinglish: 'Everything read from the PDF is below — ', english: 'Everything read from the PDF is below — ', hindi: 'Everything read from the PDF is below — ' },
+  draft_check_bold: { hinglish: 'check and fix anything', english: 'check and fix anything', hindi: 'check and fix anything' },
+  draft_check_post: { hinglish: '. Confirm applies the setup.', english: '. Confirm applies the setup.', hindi: '. Confirm applies the setup.' },
+  draft_warnings: { hinglish: 'Please note', english: 'Please note', hindi: 'Please note' },
+  draft_bad_service: { hinglish: 'Every service needs a name and a valid price', english: 'Every service needs a name and a valid price', hindi: 'Every service needs a name and a valid price' },
+  draft_apply: { hinglish: 'Confirm — apply full setup', english: 'Confirm — apply full setup', hindi: 'Confirm — apply full setup' },
+  draft_applied: { hinglish: 'Setup applied — services, staff, hours and FAQs are set', english: 'Setup applied — services, staff, hours and FAQs are set', hindi: 'Setup applied — services, staff, hours and FAQs are set' },
+  draft_apply_note_pre: { hinglish: 'On Confirm, ', english: 'On Confirm, ', hindi: 'On Confirm, ' },
+  draft_apply_note_bold: { hinglish: 'services, staff, hours, holidays and FAQs together', english: 'services, staff, hours, holidays and FAQs together', hindi: 'services, staff, hours, holidays and FAQs together' },
+  draft_apply_note_post: { hinglish: ' are applied — you can change anything later in Settings.', english: ' are applied — you can change anything later in Settings.', hindi: ' are applied — you can change anything later in Settings.' },
   sec_business: { hinglish: 'Business', english: 'Business', hindi: 'Business' },
-  sec_services: { hinglish: 'Services aur price', english: 'Services and prices', hindi: 'Services और कीमत' },
-  sec_staff: { hinglish: 'Staff aur timing', english: 'Staff and timings', hindi: 'Staff और timing' },
-  sec_hours: { hinglish: 'Khulne ke hours', english: 'Opening hours', hindi: 'खुलने के hours' },
-  sec_holidays: { hinglish: 'Band din (holidays)', english: 'Closed days (holidays)', hindi: 'बंद दिन (holidays)' },
-  sec_faqs: { hinglish: 'Sawal-jawab (FAQ)', english: 'Questions and answers (FAQ)', hindi: 'सवाल-जवाब (FAQ)' },
-  f_name: { hinglish: 'Naam', english: 'Name', hindi: 'नाम' },
+  sec_services: { hinglish: 'Services and prices', english: 'Services and prices', hindi: 'Services and prices' },
+  sec_staff: { hinglish: 'Staff and timings', english: 'Staff and timings', hindi: 'Staff and timings' },
+  sec_hours: { hinglish: 'Opening hours', english: 'Opening hours', hindi: 'Opening hours' },
+  sec_holidays: { hinglish: 'Closed days (holidays)', english: 'Closed days (holidays)', hindi: 'Closed days (holidays)' },
+  sec_faqs: { hinglish: 'Questions and answers (FAQ)', english: 'Questions and answers (FAQ)', hindi: 'Questions and answers (FAQ)' },
+  f_name: { hinglish: 'Name', english: 'Name', hindi: 'Name' },
   f_type: { hinglish: 'Type', english: 'Type', hindi: 'Type' },
   f_phone: { hinglish: 'Phone', english: 'Phone', hindi: 'Phone' },
   f_address: { hinglish: 'Address', english: 'Address', hindi: 'Address' },
   f_service: { hinglish: 'Service', english: 'Service', hindi: 'Service' },
-  f_price: { hinglish: 'Price (₹)', english: 'Price (₹)', hindi: 'कीमत (₹)' },
-  f_duration: { hinglish: 'Time (minute)', english: 'Duration (minutes)', hindi: 'Time (minute)' },
-  f_staff_services: { hinglish: 'Kaunsi services (comma se alag)', english: 'Which services (comma separated)', hindi: 'कौनसी services (comma से अलग)' },
-  f_start: { hinglish: 'Shuru', english: 'Start', hindi: 'शुरू' },
-  f_end: { hinglish: 'Khatam', english: 'End', hindi: 'खत्म' },
-  f_break_start: { hinglish: 'Break shuru', english: 'Break start', hindi: 'Break शुरू' },
-  f_break_end: { hinglish: 'Break khatam', english: 'Break end', hindi: 'Break खत्म' },
-  f_weekly_off: { hinglish: 'Hafte ki chhutti (jaise Sunday)', english: 'Weekly off (like Sunday)', hindi: 'हफ़्ते की छुट्टी (जैसे Sunday)' },
-  f_open: { hinglish: 'Khula', english: 'Open', hindi: 'खुला' },
-  f_close: { hinglish: 'Band', english: 'Close', hindi: 'बंद' },
-  f_closed: { hinglish: 'Band din', english: 'Closed', hindi: 'बंद दिन' },
-  f_date: { hinglish: 'Tarikh', english: 'Date', hindi: 'तारीख़' },
-  f_label: { hinglish: 'Wajah (jaise Christmas)', english: 'Reason (like Christmas)', hindi: 'वजह (जैसे Christmas)' },
-  f_question: { hinglish: 'Sawal', english: 'Question', hindi: 'सवाल' },
-  f_answer: { hinglish: 'Jawab', english: 'Answer', hindi: 'जवाब' },
-  f_delete: { hinglish: 'Hatao', english: 'Remove', hindi: 'हटाएँ' },
-  add_service: { hinglish: 'Service jodo', english: 'Add service', hindi: 'Service जोड़ें' },
-  add_staff: { hinglish: 'Staff jodo', english: 'Add staff', hindi: 'Staff जोड़ें' },
-  add_holiday: { hinglish: 'Band din jodo', english: 'Add closed day', hindi: 'बंद दिन जोड़ें' },
-  add_faq: { hinglish: 'Sawal-jawab jodo', english: 'Add FAQ', hindi: 'सवाल-जवाब जोड़ें' },
+  f_price: { hinglish: 'Price (₹)', english: 'Price (₹)', hindi: 'Price (₹)' },
+  f_duration: { hinglish: 'Duration (minutes)', english: 'Duration (minutes)', hindi: 'Duration (minutes)' },
+  f_staff_services: { hinglish: 'Which services (comma separated)', english: 'Which services (comma separated)', hindi: 'Which services (comma separated)' },
+  f_start: { hinglish: 'Start', english: 'Start', hindi: 'Start' },
+  f_end: { hinglish: 'End', english: 'End', hindi: 'End' },
+  f_break_start: { hinglish: 'Break start', english: 'Break start', hindi: 'Break start' },
+  f_break_end: { hinglish: 'Break end', english: 'Break end', hindi: 'Break end' },
+  f_weekly_off: { hinglish: 'Weekly off (like Sunday)', english: 'Weekly off (like Sunday)', hindi: 'Weekly off (like Sunday)' },
+  f_open: { hinglish: 'Open', english: 'Open', hindi: 'Open' },
+  f_close: { hinglish: 'Close', english: 'Close', hindi: 'Close' },
+  f_closed: { hinglish: 'Closed', english: 'Closed', hindi: 'Closed' },
+  f_date: { hinglish: 'Date', english: 'Date', hindi: 'Date' },
+  f_label: { hinglish: 'Reason (like Christmas)', english: 'Reason (like Christmas)', hindi: 'Reason (like Christmas)' },
+  f_question: { hinglish: 'Question', english: 'Question', hindi: 'Question' },
+  f_answer: { hinglish: 'Answer', english: 'Answer', hindi: 'Answer' },
+  f_delete: { hinglish: 'Remove', english: 'Remove', hindi: 'Remove' },
+  add_service: { hinglish: 'Add service', english: 'Add service', hindi: 'Add service' },
+  add_staff: { hinglish: 'Add staff', english: 'Add staff', hindi: 'Add staff' },
+  add_holiday: { hinglish: 'Add closed day', english: 'Add closed day', hindi: 'Add closed day' },
+  add_faq: { hinglish: 'Add FAQ', english: 'Add FAQ', hindi: 'Add FAQ' },
   wa_number_id: { hinglish: 'WhatsApp Number ID', english: 'WhatsApp Number ID', hindi: 'WhatsApp Number ID' },
-  wa_guide_pre: { hinglish: 'Meta dashboard me ', english: 'In the Meta dashboard go to ', hindi: 'Meta dashboard में ' },
+  wa_guide_pre: { hinglish: 'In the Meta dashboard go to ', english: 'In the Meta dashboard go to ', hindi: 'In the Meta dashboard go to ' },
   wa_guide_bold: { hinglish: 'Use cases → Connect on WhatsApp → Customize → Basic setup', english: 'Use cases → Connect on WhatsApp → Customize → Basic setup', hindi: 'Use cases → Connect on WhatsApp → Customize → Basic setup' },
-  wa_guide_post: { hinglish: ' kholo — wahan Phone Number ID milega, wahi yahan dalo (sirf ank). Connect par 6-ank ka proof code dikhega, wo apne business WhatsApp number se hamare diye hue number par bhejna hai.', english: ' — you will find the Phone Number ID there; paste it here (digits only). On connect you will see a 6-digit proof code to send from your business WhatsApp number to the number we show you.', hindi: ' खोलें — वहाँ Phone Number ID मिलेगा, वही यहाँ डालें (सिर्फ़ अंक)। Connect पर 6-अंक का proof code दिखेगा, वह अपने business WhatsApp number से हमारे दिए हुए number पर भेजना है।' },
-  wa_id_bad: { hinglish: 'Number ID sahi dalo (sirf ank, 8–20 ank)', english: 'Enter a valid Number ID (digits only, 8–20 digits)', hindi: 'Number ID सही डालें (सिर्फ़ अंक, 8–20 अंक)' },
-  wa_saved: { hinglish: 'Number ID save ho gaya', english: 'Number ID saved', hindi: 'Number ID save हो गया' },
-  wa_saved_title: { hinglish: 'Number jud gaya', english: 'Number connected', hindi: 'Number जुड़ गया' },
-  wa_change: { hinglish: 'Number badlo', english: 'Change number', hindi: 'Number बदलें' },
+  wa_guide_post: { hinglish: ' — paste the Phone Number ID here (digits only). Then send the 6-digit code from your business WhatsApp.', english: ' — paste the Phone Number ID here (digits only). Then send the 6-digit code from your business WhatsApp.', hindi: ' — paste the Phone Number ID here (digits only). Then send the 6-digit code from your business WhatsApp.' },
+  wa_id_bad: { hinglish: 'Enter a valid Number ID (digits only, 8–20 digits)', english: 'Enter a valid Number ID (digits only, 8–20 digits)', hindi: 'Enter a valid Number ID (digits only, 8–20 digits)' },
+  wa_saved: { hinglish: 'Number ID saved', english: 'Number ID saved', hindi: 'Number ID saved' },
+  wa_saved_title: { hinglish: 'Number connected', english: 'Number connected', hindi: 'Number connected' },
+  wa_change: { hinglish: 'Change number', english: 'Change number', hindi: 'Change number' },
   wa_remove: { hinglish: 'Remove', english: 'Remove', hindi: 'Remove' },
-  wa_keep: { hinglish: 'Purana number rakho', english: 'Keep current number', hindi: 'पुराना number रखें' },
-  wa_removed: { hinglish: 'WhatsApp number hata diya', english: 'WhatsApp number removed', hindi: 'WhatsApp number हटा दिया' },
-  wa_remove_msg: { hinglish: 'WhatsApp number hatayein? Bot customer ko jawab nahi de payega jab tak naya number na jude.', english: 'Remove the WhatsApp number? The bot will not reply to customers until a new number is connected.', hindi: 'WhatsApp number हटाएँ? Bot customer को जवाब नहीं दे पाएगा जब तक नया number न जुड़े।' },
-  draft_row: { hinglish: 'Draft price', english: 'Draft price', hindi: 'ड्राफ़्ट कीमत' },
-  step_of: { hinglish: 'Step {n} of 4', english: 'Step {n} of 4', hindi: 'चरण {n} / 4' },
+  wa_keep: { hinglish: 'Keep current number', english: 'Keep current number', hindi: 'Keep current number' },
+  wa_removed: { hinglish: 'WhatsApp number removed', english: 'WhatsApp number removed', hindi: 'WhatsApp number removed' },
+  wa_remove_msg: { hinglish: 'Remove the WhatsApp number? The bot will not reply to customers until a new number is connected.', english: 'Remove the WhatsApp number? The bot will not reply to customers until a new number is connected.', hindi: 'Remove the WhatsApp number? The bot will not reply to customers until a new number is connected.' },
+  draft_row: { hinglish: 'Draft price', english: 'Draft price', hindi: 'Draft price' },
+  step_of: { hinglish: 'Step {n} of 4', english: 'Step {n} of 4', hindi: 'Step {n} of 4' },
 };
 
 type Obj = Record<string, unknown>;
@@ -368,7 +358,7 @@ const TYPE_META: Record<string, { label: string; meta: string; icon: keyof typeo
   salon: { label: 'Salon', meta: 'Service · Slot · Booking', icon: 'cut-outline' },
   kirana: { label: 'Kirana', meta: 'Item · Delivery time · Order', icon: 'basket-outline' },
   clinic: { label: 'Clinic', meta: 'Service · Slot · Appointment', icon: 'medkit-outline' },
-  coaching: { label: 'Coaching', meta: 'Course · Batch time · Admission', icon: 'school-outline' },
+  coaching: { label: 'Coaching', meta: 'Course · Batch', icon: 'school-outline' },
 };
 
 const DAYS: { key: string; label: string }[] = [
@@ -463,23 +453,21 @@ export function SetupReviewScreen({
   onOpenSettings?: () => void;
   onFinish?: () => void;
 } = {}) {
-  const { lang, t } = useI18n();
   const { showToast } = useToast();
-  const actionError = useActionError();
+  const actionError = useActionError('english');
   const qc = useQueryClient();
   const { state } = useSession();
   const user = state.status === 'signedIn' ? state.user : null;
-  const isOwner = user?.role === 'owner';
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
 
-  const s = useCallback(
-    (key: string, vars?: Record<string, string>) => {
-      let text = STRINGS[key]?.[lang] ?? EXTRA[key]?.[lang] ?? STRINGS[key]?.english ?? EXTRA[key]?.english;
-      if (!text) return t(key, vars);
-      if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, v);
-      return text;
-    },
-    [lang, t],
-  );
+  // Onboarding ke chaaron step sirf basic English me (Shivam, 2027-01-02) —
+  // app ki bhasha jo bhi ho, yahan Hinglish/Hindi nahi aayegi.
+  const s = useCallback((key: string, vars?: Record<string, string>) => {
+    let text = STRINGS[key]?.english ?? EXTRA[key]?.english;
+    if (!text) return translateIn('english', key, vars);
+    if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, v);
+    return text;
+  }, []);
 
   const q = useQuery({
     queryKey: ['setup-review'],
@@ -670,7 +658,7 @@ export function SetupReviewScreen({
   async function applyDraft() {
     if (!draft || !isOwner || lock.current.has('apply')) return;
     if (draft.can_confirm === false) {
-      setError(t('doc.blocked'));
+      setError(translateIn('english', 'doc.blocked'));
       return;
     }
     const badService = draft.services.some(
@@ -725,8 +713,15 @@ export function SetupReviewScreen({
     setBtnState((b) => ({ ...b, wa: 'busy' }));
     try {
       const res = await api.whatsappConnect(id);
-      setWaClaimCode(typeof res?.wa_claim_code === 'string' ? res.wa_claim_code : '');
-      setWaClaimMsg(typeof res?.message === 'string' ? res.message : '');
+      const claimCode = typeof res?.wa_claim_code === 'string' ? res.wa_claim_code : '';
+      const sendTo = typeof res?.wa_claim_send_to === 'string' ? res.wa_claim_send_to : '';
+      setWaClaimCode(claimCode);
+      // Server message Hinglish hai; onboarding me basic English hi dikhega.
+      setWaClaimMsg(
+        claimCode
+          ? `Send this code from your business WhatsApp${sendTo ? ` to ${sendTo}` : ''}. The code works for 30 minutes.`
+          : 'Meta could not verify this Number ID. Check it and connect again.',
+      );
       setBtnState((b) => ({ ...b, wa: 'success' }));
       setWaLocal('saved');
       setWaChange(false);
@@ -785,7 +780,7 @@ export function SetupReviewScreen({
       outerStyle={styles.primaryOuter}
       style={styles.primaryBtn}
       background={<Gradient colors={disabled ? ['#B9CBDC', '#9FB6CC'] : GRADIENTS.primary} style={styles.btnBg} />} // disabled: grey gradient, opacity nahi
-      busyContent={<Text style={styles.primaryText}>{t('common.loading')}</Text>}
+      busyContent={<Text style={styles.primaryText}>{translateIn('english', 'common.loading')}</Text>}
       successContent={<Text style={styles.successText}>✓ {s('saved')}</Text>}
     >
       <Text style={styles.primaryText}>{label}</Text>
@@ -898,9 +893,9 @@ export function SetupReviewScreen({
           <NoteLine icon="lock-closed-outline" text={s('staff_note')} />
         ) : null}
         {q.data && q.isError ? (
-          <NoteLine icon="cloud-offline-outline" text={t('audit.offline')} />
+          <NoteLine icon="cloud-offline-outline" text={translateIn('english', 'audit.offline')} />
         ) : q.data && q.dataUpdatedAt && Date.now() - q.dataUpdatedAt > 180000 ? (
-          <NoteLine icon="time-outline" text={t('audit.stale')} />
+          <NoteLine icon="time-outline" text={translateIn('english', 'audit.stale')} />
         ) : null}
         {!q.data && q.isPending ? <LoadingCard /> : null}
         {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
@@ -987,7 +982,6 @@ export function SetupReviewScreen({
                     <AudienceChips labels={{ mens: s('settings.audience_mens'), womens: s('settings.audience_womens'), both: s('settings.audience_both'), unset: s('settings.audience_unset') }} value={audience} disabled={!isOwner} onPick={(v) => setAudience(v)} />
                   </View>
                 </View>
-                {note(s('onboarding.step1_note'))}
                 {!bizType ? <Text style={styles.hint}>{s('onboarding.pick_type_hint')}</Text> : null}
                 {primaryBtn(
                   'step1',
@@ -1094,7 +1088,7 @@ export function SetupReviewScreen({
                       <View style={styles.warnBox}>
                         {(draft.removed_services ?? []).length ? (
                           <Text style={styles.warnText}>
-                            {t('audit.removed_services')}:{' '}
+                            {translateIn('english', 'audit.removed_services')}:{' '}
                             <Text style={styles.bold}>
                               {(draft.removed_services ?? [])
                                 .map((r) => (typeof r === 'string' ? r : (r.name ?? '—')))
@@ -1105,20 +1099,20 @@ export function SetupReviewScreen({
                         {Array.isArray(draft.profile_changes)
                           ? draft.profile_changes.map((c, i) => (
                               <Text key={`pc${i}`} style={styles.warnText}>
-                                {t('audit.profile_changes')}: {c.label}{' '}
+                                {translateIn('english', 'audit.profile_changes')}: {c.label}{' '}
                                 {String(c.old ?? '—')} → {String(c.new ?? '—')}
                               </Text>
                             ))
                           : draft.profile_changes
                             ? Object.entries(draft.profile_changes).map(([k, v]) => (
                                 <Text key={`pc-${k}`} style={styles.warnText}>
-                                  {t('audit.profile_changes')}: {k} → {String(v ?? '—')}
+                                  {translateIn('english', 'audit.profile_changes')}: {k} → {String(v ?? '—')}
                                 </Text>
                               ))
                             : null}
                         {draft.audience_change ? (
                           <Text style={styles.warnText}>
-                            {t('audit.audience_change')}:{' '}
+                            {translateIn('english', 'audit.audience_change')}:{' '}
                             {typeof draft.audience_change === 'string'
                               ? draft.audience_change
                               : `${String(draft.audience_change.old ?? '—')} → ${String(draft.audience_change.new ?? '—')}`}
@@ -1559,7 +1553,7 @@ export function SetupReviewScreen({
                             accessibilityLabel={s('wa_remove')}
                             outerStyle={styles.primaryOuter}
                             style={styles.removeBtn}
-                            busyContent={<Text style={styles.removeText}>{t('common.loading')}</Text>}
+                            busyContent={<Text style={styles.removeText}>{translateIn('english', 'common.loading')}</Text>}
                           >
                             <Text style={styles.removeText}>{s('wa_remove')}</Text>
                           </FxButton>
@@ -1611,7 +1605,6 @@ export function SetupReviewScreen({
                   <View style={styles.card}>
                     <View style={styles.formBlock}>
                       <Text style={styles.rowTitle}>{s('onboarding.checklist_title')}</Text>
-                      <Text style={styles.rowSub}>{s('onboarding.checklist_sub')}</Text>
                     </View>
                     {checklist.map((item, i) => (
                       <View key={`${item.label}-${i}`} style={[styles.row, styles.rowBorderTop]}>
@@ -1662,10 +1655,10 @@ export function SetupReviewScreen({
       </ScrollView>
       <ConfirmPopup
         visible={confirmRemoveWa}
-        title={t('hf.sure')}
+        title={translateIn('english', 'hf.sure')}
         message={s('wa_remove_msg')}
-        confirmLabel={t('doc.yes_sure')}
-        cancelLabel={t('common.confirm_no')}
+        confirmLabel={translateIn('english', 'doc.yes_sure')}
+        cancelLabel={translateIn('english', 'common.confirm_no')}
         danger
         busy={btnState.waRemove === 'busy'}
         onConfirm={() => void removeWhatsApp()}

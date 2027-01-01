@@ -61,6 +61,15 @@ export function MoreScreen({
   const { showToast } = useToast();
   const { state } = useSession();
   const user = state.status === 'signedIn' ? state.user : null;
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
+  // Team ko sirf roz ka kaam: Handoff, price list (badlav nahi),
+  // Settings (sirf apna password). Help Bot, Documents, Report,
+  // Evals, Security, Test Chat, Review setup owner ke hain.
+  const teamKeys = ['handoffs', 'services', 'settings'];
+  const groups = GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => isOwner || teamKeys.includes(item.key)),
+  })).filter((group) => group.items.length > 0);
   const biz = state.status === 'signedIn' ? state.business : null;
   const cat = categoryWords(biz?.business_type ?? biz?.type, lang);
   const [sound, setSound] = useState(true);
@@ -79,7 +88,7 @@ export function MoreScreen({
     <>
     <ScrollView style={styles.root} contentContainerStyle={styles.sheet} removeClippedSubviews>
       <Text style={styles.head}>{t('more.title')}</Text>
-      {GROUPS.map((group) => (
+      {groups.map((group) => (
         <View key={group.labelKey}>
           <Text style={styles.groupLabel}>{t(group.labelKey)}</Text>
           <View style={styles.groupCard}>
@@ -101,7 +110,13 @@ export function MoreScreen({
                   </View>
                   <View style={styles.main}>
                     <Text style={styles.title}>{item.key === 'services' ? cat.services : t(item.titleKey)}</Text>
-                    <Text style={styles.sub}>{t(item.subKey)}</Text>
+                    <Text style={styles.sub}>
+                      {!isOwner && item.key === 'services'
+                        ? t('team.services_sub')
+                        : !isOwner && item.key === 'settings'
+                          ? t('team.settings_sub')
+                          : t(item.subKey)}
+                    </Text>
                   </View>
                   <Ionicons name="chevron-forward" size={17} color={colors.faint} />
                 </Pressable>
@@ -124,8 +139,12 @@ export function MoreScreen({
                   setLang(option.value);
                   // Backend me bhi save (audit 29) — web wali hi
                   // setting; fail ho to app bhasha phir bhi badlegi,
-                  // agli login par backend wali aayegi.
-                  void api.setUiLanguage(option.value).catch(() => undefined);
+                  // agli login par backend wali aayegi. Team par
+                  // backend save nahi (business setting owner ki hai),
+                  // bhasha sirf is phone par badlegi.
+                  if (isOwner) {
+                    void api.setUiLanguage(option.value).catch(() => undefined);
+                  }
                   // Toast nayi bhasha me (audit low).
                   showToast(translateIn(option.value, 'msg.language_changed'));
                 }}

@@ -1,6 +1,12 @@
 {% extends "base.html" %}
 {% block main_class %} home{% endblock %}
 {% block content %}
+{# Team login (role staff): owner-only tile Home par nahi dikhenge
+   (Services/price, Documents, Settings, Report) — andar page
+   gate pehle se rokta hai, tile dikhana sirf confusion tha.
+   is_owner _ctx se aata hai (dashboard.py); na ho to admin.role
+   ka sakht check, khaali role owner nahi. #}
+{% set _owner = is_owner if is_owner is defined else (admin and admin.role == 'owner') %}
 <h1>{{ t('home.title') }}</h1>
 <p class="date">{{ today_label }} · {{ open_status }}</p>
 <div class="stats">
@@ -29,9 +35,10 @@
   {% if failed_jobs %}<a class="alert-line" href="/dashboard/chat">{{ t('home.alert_failed', n=failed_jobs) }} ›</a>{% endif %}
 </div>
 {% endif %}
-{% if failed_jobs %}
+{% if failed_jobs and _owner %}
 <a class="note" href="/dashboard/settings"><span><b data-live="failed_jobs">{{ failed_jobs }}</b>{{ t('home.failed_note_post') }}</span></a>
 {% endif %}
+{% if _owner %}
 <a class="doc-strip" href="/dashboard/documents" aria-label="{{ t('home.docs_aria') }}">
   <span class="set-ic"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>
   <span class="set-main"><b>{{ t('more.documents') }}</b><span>{% if docs_ready %}<i class="doc-dot ok"></i>{{ docs_ready }} {{ t('home.docs_ready') }}{% endif %}{% if docs_ready and docs_processing %} · {% endif %}{% if docs_processing %}<i class="doc-dot pend"></i>{{ docs_processing }} {{ t('home.docs_reading') }}{% endif %}{% if not docs_ready and not docs_processing %}{{ t('home.no_docs') }}{% endif %}{% if docs_stuck %}{{ t('home.docs_stuck') }}{% endif %}</span></span>
@@ -47,6 +54,7 @@
     <span class="set-main"><b>{{ t('home.add_document') }}</b><span>{{ t('home.upload_pdf') }}</span></span>
   </a>
 </div>
+{% endif %}
 <div class="panel">
   <div class="panel-head"><b>{{ t('home.week_collection') }}</b><span class="amt">{{ week_total }}</span></div>
   {# User faisla 2026-12-22 02:05 IST: week card ki samjhane wali
@@ -80,9 +88,11 @@
 {% else %}
 <div class="rows"><div class="empty-state"><div class="big">{{ t('home.no_action_today', action=tpl.action_singular) }}</div>{{ t('home.no_action_hint', action=tpl.action_singular) }}</div></div>
 {% endif %}
+{% if _owner %}
 <div class="cost-strip">
   <div class="cost-main"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5L13 2z"/></svg><div class="cost-lines"><div>{{ t('home.cost_today') }}: <b>₹{{ ai_cost_inr }}</b></div>{% if conv_count %}<div class="cost-sub">{{ t('home.cost_per', amt=per_conversation_inr) }} · {{ t('home.cost_7d') }}: <b>₹{{ cost_7d }}</b></div>{% else %}<div class="cost-sub">{{ t('home.no_conversations') }}</div>{% endif %}</div></div>
   <a class="cost-link" href="/dashboard/report">{{ t('home.see_report') }}</a>
 </div>
 <div class="note"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg><span><b>{{ t('home.price_note_bold') }}</b>{{ t('home.price_note_post', item=tpl.item_label) }}</span></div>
+{% endif %}
 {% endblock %}

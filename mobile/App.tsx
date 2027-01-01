@@ -75,7 +75,9 @@ import {
   initialNotificationTap,
   registerPushToken,
   setAppBadge,
+  setPushAllowed,
   showLocalNotification,
+  unregisterPushToken,
   watchNotificationReceived,
   watchNotificationTap,
   watchPushTokenRoll,
@@ -711,7 +713,9 @@ function Shell() {
   // Login ya app-restart par ye nahi hota (justSignedUp sirf
   // signUp set karta hai).
   const justSignedUp =
-    state.status === 'signedIn' && state.justSignedUp === true;
+    state.status === 'signedIn' &&
+    state.role === 'owner' &&
+    state.justSignedUp === true;
   const [detailStack, setDetailStack] = useState<Detail[]>(() =>
     justSignedUp
       ? [{ kind: 'more', titleKey: MORE_TITLE_KEYS.setup, moreKey: 'setup' }]
@@ -764,8 +768,9 @@ function Shell() {
       hide.remove();
     };
   }, []);
-  const isOwner =
-    state.status === 'signedIn' && state.user?.role === 'owner';
+  // Role session se pakka aata hai; role na mile to owner
+  // (purana session). Team = sirf roz ka kaam.
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
   const helpBotOpen = detail?.kind === 'more' && detail.moreKey === 'helpbot';
 
   // Bell badge — halka endpoint, 30 second me taza (web poll jaisa).
@@ -957,6 +962,12 @@ function Shell() {
     const moreKey = (byTitle ??
       (keyOrTitle === 'nav.settings' ? 'settings' : keyOrTitle)) as MoreKey;
     if (!(moreKey in MORE_TITLE_KEYS)) return;
+    // Team par owner screen kisi raaste se na khule — More tile,
+    // Home shortcut, notification link, push tap sab yahin rukte
+    // hain. Team ko Handoff, Services (sirf price list) aur
+    // Settings (sirf apna password) milega.
+    const teamKeys: MoreKey[] = ['handoffs', 'services', 'settings'];
+    if (!isOwner && !teamKeys.includes(moreKey)) return;
     pushDetail({ kind: 'more', titleKey: MORE_TITLE_KEYS[moreKey], moreKey });
   };
   const openBooking = (booking: BookingItem) =>
@@ -990,7 +1001,13 @@ function Shell() {
   // Go me chup-chaap skip, crash nahi), tap par sambandhit
   // screen, foreground me web jaisa toast + type ki awaaz.
   useEffect(() => {
-    void registerPushToken().then(async (status) => {
+    // Team login: push token register kabhi nahi, aur is phone
+    // par pehle se laga owner token bhi hata do taaki owner ki
+    // notification team ko na jaye. Tap/received listener phir
+    // bhi rahega (local notification ka tap kaam kare).
+    setPushAllowed(isOwner);
+    if (!isOwner) void unregisterPushToken();
+    else void registerPushToken().then(async (status) => {
       if (status !== 'denied') return;
       // Har login par wahi toast nahi (audit low) — ek baar batao.
       try {
@@ -1042,8 +1059,9 @@ function Shell() {
       tapSub.remove();
       recvSub.remove();
     };
+    // Role badle (user baad me taza ho) to push gate phir lage.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isOwner]);
 
   // Audit3-D offline queue: net wapas aane ka koi NetInfo
   // package nahi hai — app khulne/foreground par aur har 30
@@ -1139,12 +1157,14 @@ function Shell() {
                     </View>
                   </View>
                   <View style={styles.headerActions}>
-                    <HeaderIconButton
-                      icon="sparkles-outline"
-                      kind="help"
-                      label={t('help.title')}
-                      onPress={() => openMore('helpbot')}
-                    />
+                    {isOwner ? (
+                      <HeaderIconButton
+                        icon="sparkles-outline"
+                        kind="help"
+                        label={t('help.title')}
+                        onPress={() => openMore('helpbot')}
+                      />
+                    ) : null}
                     <HeaderIconButton
                       icon="settings-outline"
                       kind="gear"

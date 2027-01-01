@@ -986,10 +986,10 @@ _TYPE_ICONS = {
 }
 
 _TYPE_DETAILS = {
-    "salon": "Hair, skin aur grooming ki bookings",
-    "kirana": "Ghar ke saman ke order aur delivery",
-    "clinic": "Appointment aur jaanch ki booking",
-    "coaching": "Course admission aur batch ki jaankari",
+    "salon": "Hair, skin and grooming bookings",
+    "kirana": "Home goods orders and delivery",
+    "clinic": "Appointments and check-ups",
+    "coaching": "Courses and batches",
 }
 
 

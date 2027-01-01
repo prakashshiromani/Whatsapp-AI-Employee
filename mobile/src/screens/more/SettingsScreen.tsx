@@ -1250,7 +1250,8 @@ export function SettingsScreen({
   const qc = useQueryClient();
   const { state, refreshBusiness } = useSession();
   const user = state.status === 'signedIn' ? state.user : null;
-  const isOwner = user?.role === 'owner';
+  // Role session se pakka; role na mile to owner (purana session).
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
 
   const s = useCallback(
     (key: string, vars?: Record<string, string>) => {
@@ -1278,6 +1279,10 @@ export function SettingsScreen({
   const q = useQuery({
     queryKey: ['settings'],
     queryFn: () => apiRequest<Obj>('/settings'),
+    // Team ko poori settings nahi chahiye — sirf apna password.
+    // Query band rahegi to owner wali jaankari phone par aayegi
+    // hi nahi, aur password wala hissa iske bina bhi chalega.
+    enabled: isOwner,
   });
   const data = obj(q.data);
   const profile = obj(data.profile ?? data.business);
@@ -2169,6 +2174,60 @@ export function SettingsScreen({
   const sheetSelected = sheetEdit ? effectiveSvcIds(sheetEdit.serviceIds) : [];
   const sheetRows = servicesAll.filter((x) =>
     x.name.toLowerCase().includes(svcSearch.trim().toLowerCase()));
+
+  // Team login: Settings me sirf apna password. Business profile,
+  // logo, WhatsApp, Google, hours, AI, staff, team login, setup —
+  // kuch nahi dikhega. Bhasha/sound More me hai, logout yahan bhi.
+  if (!isOwner) {
+    return (
+      <View style={styles.root}>
+        <ScrollView
+          contentContainerStyle={styles.content}
+          removeClippedSubviews
+          keyboardShouldPersistTaps="handled"
+        >
+          {onBack ? (
+            <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={s('back')} hitSlop={6} style={styles.backBtn}>
+              <Ionicons name="chevron-back" size={20} color={colors.brandDeep} />
+              <Text style={styles.backText}>{s('back')}</Text>
+            </Pressable>
+          ) : null}
+          <PageTitle title={t('nav.settings')} sub={t('team.settings_note')} />
+          {section('sec-password', s('settings.change_password_btn'), s('settings.own_password'), 0, (
+            <View style={styles.formBlock}>
+              {field(s('settings.old_password'), curPw, setCurPw, { secure: true, placeholder: s('settings.old_password_ph') })}
+              {field(s('settings.new_password'), newPw, setNewPw, { secure: true, placeholder: s('settings.new_password_ph') })}
+              {field(s('settings.new_password2'), newPw2, setNewPw2, { secure: true, placeholder: s('settings.new_password2_ph') })}
+              {errLine('password')}
+              {saveBtn('password', s('settings.change_password_btn'), 'confirm', () => {
+                if (!curPw) return fail('password', s('required'));
+                if (newPw.length < 8) return fail('password', s('pw_short'));
+                if (newPw !== newPw2) return fail('password', s('pw_mismatch'));
+                void run('password', async () => {
+                  await apiRequest('/settings/password', {
+                    method: 'POST',
+                    body: { current_password: curPw, new_password: newPw, new_password2: newPw2 },
+                  });
+                  setCurPw('');
+                  setNewPw('');
+                  setNewPw2('');
+                });
+              })}
+              <Text style={styles.rowSub}>{s('settings.password_note')}</Text>
+              {sessionWarning ? (
+                <NoteLine icon="phone-portrait-outline" text={sessionWarning} />
+              ) : null}
+            </View>
+          ))}
+          {onLogout ? (
+            <Pressable onPress={onLogout} accessibilityRole="button" accessibilityLabel={t('more.logout')} hitSlop={6} style={styles.logoutBtn}>
+              <Text style={styles.logoutText}>{t('more.logout')}</Text>
+            </Pressable>
+          ) : null}
+        </ScrollView>
+      </View>
+    );
+  }
 
   let idx = 0;
   return (

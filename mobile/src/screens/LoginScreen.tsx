@@ -59,6 +59,9 @@ function errorText(e: unknown, t: (k: string) => string): string {
             : t('audit.err_rate');
         }
       case 'forbidden':
+        // Team login ab app me chalega — forbidden ka matlab
+        // login band hai, "app me nahi chalega" wala purana
+        // message gaya. Galat password upar wala saaf error hi hai.
         return t('login.forbidden');
       case 'network_error':
         return t('login.network');

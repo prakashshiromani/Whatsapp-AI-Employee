@@ -13,6 +13,7 @@ import {
   type ApprovalItem,
   type DecidedApproval,
 } from '../api/client';
+import { useSession } from '../auth/session';
 import { queryKeys } from '../cache/queryClient';
 import {
   displayName,
@@ -48,6 +49,8 @@ export function ApprovalsScreen({
   onOpenSettings: () => void;
 }) {
   const { t } = useI18n();
+  const { state } = useSession();
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
   const q = useInfiniteQuery({
     queryKey: queryKeys.approvals,
     queryFn: ({ pageParam }) => api.approvals(50, pageParam),
@@ -64,7 +67,10 @@ export function ApprovalsScreen({
 
   return (
     <ScreenScroll refreshing={q.isRefetching} onRefresh={() => void q.refetch()} query={q}>
-      <PageTitle title={t('nav.approvals')} sub={t('approvals.subtitle')} />
+      <PageTitle
+        title={t('nav.approvals')}
+        sub={isOwner ? t('approvals.subtitle') : t('team.approvals_sub')}
+      />
       {q.data ? (
         <Text style={styles.pendingLine}>
           {total ?? '—'} {t('approvals.pending_word')}
@@ -74,7 +80,11 @@ export function ApprovalsScreen({
       {!q.data && q.isError ? <ErrorCard onRetry={() => void q.refetch()} /> : null}
       {q.data && items.length === 0 ? (
         <View style={styles.emptyWrap}>
-          <EmptyCard big={t('approvals.empty')} sub={t('approvals.empty_sub')} />
+          <EmptyCard
+            big={t('approvals.empty')}
+            sub={isOwner ? t('approvals.empty_sub') : t('team.approvals_empty_sub')}
+          />
+          {isOwner ? (
           <Pressable
             onPress={onOpenSettings}
             hitSlop={6}
@@ -84,11 +94,12 @@ export function ApprovalsScreen({
           >
             <Text style={styles.limitText}>{t('approvals.limit_link')} ›</Text>
           </Pressable>
+          ) : null}
         </View>
       ) : null}
       {items.map((a, i) => (
         <FxSlide key={`approval-${a.id}`} index={i}>
-          <ApprovalCard item={a} />
+          <ApprovalCard item={a} canDecide={isOwner} />
         </FxSlide>
       ))}
       {decided.length ? (
@@ -106,7 +117,10 @@ export function ApprovalsScreen({
         busy={q.isFetchingNextPage}
         onPress={() => void q.fetchNextPage()}
       />
-      <NoteLine icon="shield-checkmark-outline" text={t('approvals.note')} />
+      <NoteLine
+        icon="shield-checkmark-outline"
+        text={isOwner ? t('approvals.note') : t('team.approvals_note')}
+      />
     </ScreenScroll>
   );
 }
@@ -159,7 +173,13 @@ function DecidedRow({ item, last }: { item: DecidedApproval; last?: boolean }) {
   );
 }
 
-function ApprovalCard({ item }: { item: ApprovalItem }) {
+function ApprovalCard({
+  item,
+  canDecide,
+}: {
+  item: ApprovalItem;
+  canDecide: boolean;
+}) {
   const { t } = useI18n();
   const qc = useQueryClient();
   const { showToast } = useToast();
@@ -230,7 +250,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
         : t('approvals.history_first');
 
   async function decide(decision: 'approved' | 'rejected') {
-    if (busy || expired) return;
+    if (!canDecide || busy || expired) return;
     const setState = decision === 'approved' ? setApproveState : setRejectState;
     setState('busy');
     try {
@@ -273,7 +293,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
           <Text style={styles.quote}>“{item.customer_message}”</Text>
         </View>
       ) : null}
-      {injection ? (
+      {injection && canDecide ? (
         <Text style={styles.injectionMeaning}>
           {t('approvals.injection_meaning')}
         </Text>
@@ -336,6 +356,7 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
               ? t('approvals.high_discount_warn', { pct: String(item.pct_off) })
               : t('approvals.high_discount_confirm')}
           </Text>
+          {canDecide ? (
           <Pressable
             onPress={() => setTick((v) => !v)}
             hitSlop={6}
@@ -351,12 +372,14 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
               {t('approvals.high_discount_confirm')}
             </Text>
           </Pressable>
+          ) : null}
         </>
       ) : null}
       <View style={styles.expiry}>
         <Ionicons name="time-outline" size={16} color="#B45309" />
         <Text style={styles.expiryText}>{expiryText(item.expires_at, t)}</Text>
       </View>
+      {canDecide ? (
       <View style={styles.actionRow}>
         <FxButton
           variant="morph"
@@ -423,6 +446,9 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
           <Text style={styles.rejectText}>{t('approvals.reject')}</Text>
         </FxButton>
       </View>
+      ) : (
+        <NoteLine icon="lock-closed-outline" text={t('team.owner_decides')} />
+      )}
     </View>
   );
 }

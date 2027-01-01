@@ -153,14 +153,14 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "hindi": "समय, छूट, आवाज़"
   },
   "more.setup_again": {
-    "hinglish": "Setup dobara dekho",
+    "hinglish": "Review setup",
     "english": "Review setup",
-    "hindi": "सेटअप फिर देखें"
+    "hindi": "Review setup"
   },
   "more.setup_again_sub": {
-    "hinglish": "Onboarding ke 4 step",
+    "hinglish": "The 4 onboarding steps",
     "english": "The 4 onboarding steps",
-    "hindi": "ऑनबोर्डिंग के 4 चरण"
+    "hindi": "The 4 onboarding steps"
   },
   "more.logout": {
     "hinglish": "Logout karo",
@@ -188,9 +188,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "hindi": "भाषा बदल गई"
   },
   "login.title": {
-    "hinglish": "Admin Login",
-    "english": "Admin login",
-    "hindi": "एडमिन लॉगिन"
+    "hinglish": "Login",
+    "english": "Log in",
+    "hindi": "लॉगिन"
   },
   "login.username": {
     "hinglish": "Username",
@@ -393,9 +393,44 @@ const STRINGS: Record<string, Record<Lang, string>> = {
     "hindi": "नेटवर्क नहीं मिल रहा। कनेक्शन जाँचकर फिर कोशिश करें।"
   },
   "login.forbidden": {
-    "hinglish": "Ye login abhi app me nahi chalega. Admin login use karo.",
-    "english": "This login cannot use the app yet. Please use the Admin login.",
-    "hindi": "यह लॉगिन अभी ऐप में नहीं चलेगा। एडमिन लॉगिन इस्तेमाल करें।"
+    "hinglish": "Ye login band hai. Owner se bolo.",
+    "english": "This login is disabled. Ask the owner.",
+    "hindi": "यह लॉगिन बंद है। मालिक से कहें।"
+  },
+  "team.settings_sub": {
+    "hinglish": "Apna password badlo",
+    "english": "Change your password",
+    "hindi": "अपना पासवर्ड बदलें"
+  },
+  "team.services_sub": {
+    "hinglish": "Price list dekho",
+    "english": "View the price list",
+    "hindi": "कीमत सूची देखें"
+  },
+  "team.settings_note": {
+    "hinglish": "Yahan sirf apna password badlo.",
+    "english": "Change only your own password here.",
+    "hindi": "यहाँ सिर्फ़ अपना पासवर्ड बदलें।"
+  },
+  "team.approvals_sub": {
+    "hinglish": "Faisla owner karega",
+    "english": "The owner decides",
+    "hindi": "फ़ैसला मालिक करेंगे"
+  },
+  "team.approvals_note": {
+    "hinglish": "Pending yahan dikhega. Approve/Reject sirf owner karega.",
+    "english": "Pending items show here. Only the owner can approve or reject.",
+    "hindi": "बाकी काम यहाँ दिखेगा। मंज़ूर/नामंज़ूर सिर्फ़ मालिक करेंगे।"
+  },
+  "team.approvals_empty_sub": {
+    "hinglish": "Bada discount aayega to yahan dikhega.",
+    "english": "Big discounts will show here.",
+    "hindi": "बड़ी छूट आएगी तो यहाँ दिखेगी।"
+  },
+  "team.owner_decides": {
+    "hinglish": "Owner ka faisla baki hai",
+    "english": "Waiting for the owner",
+    "hindi": "मालिक का फ़ैसला बाकी है"
   },
   "login.wrong": {
     "hinglish": "Username ya password galat hai. Dobara try karo.",

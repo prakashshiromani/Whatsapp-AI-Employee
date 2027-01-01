@@ -47,6 +47,7 @@ export function HomeScreen({
   const data = q.data;
   const today = data?.today;
   const biz = state.status === 'signedIn' ? state.business : null;
+  const isOwner = state.status === 'signedIn' && state.role === 'owner';
   const cat = categoryWords(data?.business_type ?? biz?.business_type ?? biz?.type, lang);
   const tz = data?.timezone ?? biz?.timezone;
   const todayBookings = data?.today_bookings ?? [];
@@ -121,7 +122,7 @@ export function HomeScreen({
               web ki duplicate note line app me nahi). Tap par web
               /dashboard/chat ki tarah Test Chat khulta hai, resend
               button wahi hai. Count asal failed_jobs, 0 ho to nahi. */}
-          {(today.failed_jobs ?? 0) > 0 ? (
+          {isOwner && (today.failed_jobs ?? 0) > 0 ? (
             <Pressable
               onPress={() => onOpenMore('more.test_chat')}
               hitSlop={6}
@@ -137,6 +138,9 @@ export function HomeScreen({
             </Pressable>
           ) : null}
 
+          {/* Documents + price badlav owner ke shortcut hain;
+              team ko Today par sirf roz ka kaam dikhega. */}
+          {isOwner ? (
           <FxSlide index={1}>
             <Pressable
               onPress={() => onOpenMore('more.documents')}
@@ -196,6 +200,7 @@ export function HomeScreen({
               </FxButton>
             </View>
           </FxSlide>
+          ) : null}
 
           <FxSlide index={2}>
             {/* Poora collection card tap par Report khulta hai
@@ -204,7 +209,7 @@ export function HomeScreen({
                 ka pata chalta hai. */}
             <FxButton
               variant="tap"
-              onPress={() => onOpenMore('more.report')}
+              onPress={isOwner ? () => onOpenMore('more.report') : () => undefined}
               accessibilityLabel={t('home.week_collection')}
               style={styles.panel}
             >
@@ -289,6 +294,8 @@ export function HomeScreen({
             />
           )}
 
+          {isOwner ? (
+          <>
           <View style={styles.costStrip}>
             <Ionicons name="flash-outline" size={20} color={colors.brand} />
             <View style={styles.costMain}>
@@ -314,6 +321,8 @@ export function HomeScreen({
             icon="document-text-outline"
             text={`${t('home.price_note_bold')}${t('home.price_note_post', { item: cat.services })}`}
           />
+          </>
+          ) : null}
         </>
       ) : null}
     </ScreenScroll>

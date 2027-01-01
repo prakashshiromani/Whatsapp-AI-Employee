@@ -25,6 +25,7 @@ import {
   setAuthLostHandler,
   type BusinessInfo,
   type UserInfo,
+  type UserRole,
 } from '../api/client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -51,6 +52,24 @@ function mergeMeta(payload: { business: BusinessInfo | null } & Record<string, u
     ai_active: (payload.ai_active as boolean) ?? b.ai_active,
   };
 }
+// Role ek hi jagah pakka karo: jawab ke top level `role` pehle,
+// phir `user.role`. Dono na milein (purana owner session/backend)
+// to owner — purana login bina role ke bhi chalta rahega. Sirf
+// saaf 'staff' aane par team mana jayega.
+function roleOf(payload: Record<string, unknown>): UserRole {
+  const user = payload.user as UserInfo | null | undefined;
+  return payload.role === 'staff' || user?.role === 'staff'
+    ? 'staff'
+    : 'owner';
+}
+function userWithRole(
+  payload: Record<string, unknown>,
+): UserInfo | null {
+  const user = payload.user as UserInfo | null | undefined;
+  if (!user) return null;
+  return { ...user, role: roleOf(payload) };
+}
+
 async function clearSetupDrafts(): Promise<void> {
   try {
     const keys = await AsyncStorage.getAllKeys();
@@ -67,6 +86,9 @@ export type SessionState =
   | {
       status: 'signedIn';
       user: UserInfo | null;
+      // Pakka role — user khali (net dikkat) ho tab bhi screens
+      // yahi padhein. Role na mile to owner (purana session).
+      role: UserRole;
       business: BusinessInfo | null;
       // Sirf abhi-abhi signup karke aaye hon to true — Shell pehli
       // baar seedha Review setup kholta hai. Login/app-restart par
@@ -154,7 +176,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             const me = await api.me();
             if (alive) {
               applyBackendLang(me.ui_language ?? me.user?.ui_language ?? me.business?.ui_language);
-              setState({ status: 'signedIn', user: me.user, business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
+              setState({ status: 'signedIn', user: userWithRole(me as unknown as Record<string, unknown>), role: roleOf(me as unknown as Record<string, unknown>), business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
             }
             return;
           } catch (e) {
@@ -174,7 +196,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         } else {
           // Net/server ki dikkat — token abhi bhi phone par hai, login
           // bana rakho. Naam baad me taza ho jayega.
-          setState({ status: 'signedIn', user: null, business: null });
+          setState({ status: 'signedIn', user: null, role: 'owner', business: null });
         }
       }
     })();
@@ -194,7 +216,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       queryClient.clear();
       clearHelpBotChat();
       applyBackendLang(pair.ui_language ?? pair.user?.ui_language ?? pair.business?.ui_language);
-      setState({ status: 'signedIn', user: pair.user, business: mergeMeta(pair as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
+      setState({ status: 'signedIn', user: userWithRole(pair as unknown as Record<string, unknown>), role: roleOf(pair as unknown as Record<string, unknown>), business: mergeMeta(pair as unknown as { business: BusinessInfo | null } & Record<string, unknown>) });
     },
     [],
   );
@@ -226,7 +248,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       applyBackendLang(pair.ui_language ?? pair.user?.ui_language ?? pair.business?.ui_language);
       setState({
         status: 'signedIn',
-        user: pair.user,
+        user: userWithRole(pair as unknown as Record<string, unknown>),
+        role: roleOf(pair as unknown as Record<string, unknown>),
         business: mergeMeta(pair as unknown as { business: BusinessInfo | null } & Record<string, unknown>),
         justSignedUp: true,
       });
@@ -254,7 +277,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       applyBackendLang(me.ui_language ?? me.user?.ui_language ?? me.business?.ui_language);
       setState((prev) =>
         prev.status === 'signedIn'
-          ? { ...prev, user: me.user, business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) }
+          ? { ...prev, user: userWithRole(me as unknown as Record<string, unknown>), role: roleOf(me as unknown as Record<string, unknown>), business: mergeMeta(me as unknown as { business: BusinessInfo | null } & Record<string, unknown>) }
           : prev,
       );
     } catch {

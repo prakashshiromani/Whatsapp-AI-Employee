@@ -8,7 +8,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { ApiError } from '../api/client';
-import { useI18n } from '../i18n';
+import { translateIn, useI18n, type Lang } from '../i18n';
 import { colors, fonts, icon, radius, shadow, touch, type } from '../theme';
 
 export interface SheetOption {
@@ -152,8 +152,11 @@ export function ActionSheet({
 }
 
 /** Server error code -> app bhasha ka saaf message. */
-export function useActionError(): (e: unknown) => string {
-  const { t } = useI18n();
+export function useActionError(langOverride?: Lang): (e: unknown) => string {
+  const { t: appT } = useI18n();
+  const t = langOverride
+    ? (key: string) => translateIn(langOverride, key)
+    : appT;
   return (e: unknown) => {
     if (e instanceof ApiError) {
       switch (e.code) {

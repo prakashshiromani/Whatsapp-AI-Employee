@@ -90,6 +90,18 @@ export function pushConfigMessage(): string | null {
 // rukega), aur fail hone par bhi 60 second tak dobara koshish
 // nahi. Asal token roll iske baad aaye to register ho jayega;
 // logout par ye haalat saaf ho jati hai.
+// Team login par push register kabhi nahi — owner ki
+// notification team ke phone par na jaye. App role dekh kar
+// ye gate band karta hai; token roll listener bhi yahi rukega.
+let pushAllowed = true;
+export function setPushAllowed(allowed: boolean): void {
+  pushAllowed = allowed;
+  if (!allowed) {
+    lastRegisteredToken = null;
+    lastRegisterStatus = null;
+    lastRegisterAt = 0;
+  }
+}
 let registerInFlight: Promise<PushStatus> | null = null;
 let lastRegisteredToken: string | null = null;
 let lastRegisterAt = 0;
@@ -128,6 +140,7 @@ async function doRegisterPushToken(): Promise<PushStatus> {
  * Token backend ko bhejna fail ho to bhi app chalta rahega.
  */
 export function registerPushToken(): Promise<PushStatus> {
+  if (!pushAllowed) return Promise.resolve('unsupported');
   if (registerInFlight) return registerInFlight;
   if (
     lastRegisterStatus &&

@@ -3,8 +3,14 @@
 Niyam (spec step0-mobile-api-spec-v1.md, Prakash 27 Dec 2026):
 - Website cookie login bilkul nahi chhuega: alag router, alag token.
   Dashboard ke routes/cookie waise ke waise hain.
-- Demo sirf owner login par hai; staff login sabse last step me
-  add hoga. Tab tak staff ko saaf 403 milega, session nahi banega.
+- Owner + team (role='staff', Dashboard access) dono app login
+  kar sakte hain. Roz ka kaam (Today, Bookings, Leads, Handoff,
+  Approvals list, apni notifications, apna password) team ko
+  milega; badlav wale kaam (approvals decide, Services & Price,
+  Settings, Documents, team login, Google, logo, staff, discount,
+  AI toggle, onboarding) require_mobile_owner se 403 rahenge.
+  Push token register bhi owner-only hai, taaki owner ke push
+  team ke phone par na jayein.
 - business_id hamesha token ke AdminUser row se server-injected hai.
   Client bhej bhi de to ignore hoga (query me padha hi nahi jata).
 - App web APK jaisa hi hoga (same screens/words/symbols/sounds/
@@ -188,6 +194,9 @@ def _contract_fields(admin: AdminUser, biz: Business) -> dict[str, Any]:
     """Mobile agent contract (audit-fix): ye fields /me aur /home
     dono par pakke milenge, top-level par bhi aur nested me bhi."""
     return {
+        # App UI chhupane ke liye role top-level par bhi (user.role
+        # ke saath-saath): "owner" ya "staff".
+        "role": admin.role,
         "business_type": biz.type or "salon",
         "timezone": biz.timezone or "Asia/Kolkata",
         "ui_language": admin.ui_language or "hinglish",
@@ -331,6 +340,7 @@ def _token_pair(
             "refresh_token": refresh_token,
             "access_expires_in": ACCESS_TTL_SECONDS,
             "refresh_expires_at": _iso(session.expires_at),
+            "role": admin.role,
             "user": _user_shape(admin),
             "business": _business_shape(biz),
         }
@@ -451,8 +461,10 @@ async def mobile_login(
         raise MobileError(401, "invalid_credentials",
                           "Username ya password galat hai.")
     await _reset_login_failures(db, ip)
-    if admin.role != "owner":
-        # Demo sirf owner login (Prakash, 27 Dec); staff last step me.
+    if admin.role not in ("owner", "staff"):
+        # Owner + team (staff) dono login karenge; koi aur role
+        # kabhi aaye to app me nahi ghusega. Galat password ka
+        # jawab upar owner/team dono ke liye ek hi 401 hai.
         db.add(_security_event(business_id, "auth_failure",
                                endpoint="/api/mobile/v1/auth/login",
                                action="role_reject",
@@ -460,7 +472,7 @@ async def mobile_login(
         await db.commit()
         raise MobileError(
             403, "forbidden",
-            "Demo app abhi sirf owner ke liye hai. Staff login baad me aayega.",
+            "Ye login app me nahi chal sakta.",
         )
     biz = await db.get(Business, admin.business_id)
     if biz is None:
@@ -681,11 +693,11 @@ async def mobile_refresh(
     # asal check require_mobile_admin me hai (access token par);
     # password badalne par sessions revoke hote hain, aur bacha
     # hua apna session refresh par naya tv wala token le lega.
-    if admin.role != "owner":
+    if admin.role not in ("owner", "staff"):
         session.revoked_at = now
         await db.commit()
         raise MobileError(403, "forbidden",
-                          "Demo app abhi sirf owner ke liye hai.")
+                          "Ye login app me nahi chal sakta.")
     # Rotation: naya refresh token, purana prev me grace ke saath.
     # prev_grace retry par bhi naya valid pair milta hai — hash-only
     # DB se wahi purana pair dobara dena mumkin nahi, aur zaroori
@@ -712,8 +724,10 @@ async def require_mobile_admin(
 ) -> MobileContext:
     """Bearer access token + sid session check, har request par.
 
-    Demo gate: sirf owner. Staff last step me add hoga, tab ye gate
-    khulega — API shape nahi badlega.
+    Owner + team (staff) dono chalenge — ye roz ke kaam wala
+    gate hai. Badlav wale endpoint require_mobile_owner par
+    hain, wahan team ko 403 milega. business_id token ke
+    AdminUser row se hi aata hai, client ka bheja kabhi nahi.
     """
     auth = request.headers.get("authorization") or ""
     token = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
@@ -753,7 +767,7 @@ async def require_mobile_admin(
     if _tv != int(getattr(admin, "token_version", 0) or 0):
         raise MobileError(401, "token_invalid",
                           "Session khatam ho gaya hai. Dobara login karo.")
-    if admin.role != "owner":
+    if admin.role not in ("owner", "staff"):
         db.add(_security_event(biz.id, "auth_failure",
                                endpoint=request.url.path,
                                action="role_reject",
@@ -761,7 +775,7 @@ async def require_mobile_admin(
                                ip=_client_ip(request)))
         await db.commit()
         raise MobileError(403, "forbidden",
-                          "Demo app abhi sirf owner ke liye hai.")
+                          "Ye login app me nahi chal sakta.")
     # Push-token spam apne bucket me rahega, baaki app nahi rukega.
     if request.url.path.endswith("/push-token"):
         retry_after = _read_rate_hit(
@@ -778,11 +792,14 @@ async def require_mobile_admin(
 async def require_mobile_owner(
     ctx: MobileContext = Depends(require_mobile_admin),
 ) -> MobileContext:
-    """Owner write gate — asal check (audit-fix).
+    """Owner-only gate — badlav wale saare endpoint yahan hain.
 
-    Abhi staff login band hai (require_mobile_admin owner-only),
-    isliye kuch tootta nahi; staff login khulte hi owner write
-    staff ko nahi milega, ye gate pehle se sach hai.
+    Team (staff) login khul gaya hai, isliye ye gate hi asal
+    rok hai: approvals decide, Services & Price, Settings,
+    Documents, team login, Google connect/disconnect, logo,
+    staff, discount limit, AI toggle, onboarding/Review setup
+    aur push-token register team ko 403 milega, chahe app UI
+    me button dikhe ya na dikhe.
     """
     if ctx.admin.role != "owner":
         raise MobileError(
@@ -862,6 +879,13 @@ async def mobile_push_token_register(
 ) -> Any:
     """Is device ka Expo push token current session se jodo.
 
+    Owner-only (require_mobile_owner): push owner ke liye hain
+    (nayi booking, approval, handoff alert). Team session par
+    token register hi nahi hoga, isliye owner ke push team ke
+    phone par ja hi nahi sakte — rok server par hai, sirf app
+    UI par nahi. Team ko yahan 403 milega; app team login par
+    register try hi na kare.
+
     business_id token se server-injected hai; client ka bheja
     business id padha hi nahi jata. Wahi token kisi aur session
     (doosra business bhi) par ho to wahan se saaf ho jayega —
@@ -893,7 +917,7 @@ async def mobile_push_token_register(
 
 @router.delete("/push-token")
 async def mobile_push_token_unregister(
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Is session ka push token saaf karo (logout se pehle app bulata hai)."""
@@ -906,7 +930,7 @@ async def mobile_push_token_unregister(
 
 @router.get("/push-token/status")
 async def mobile_push_token_status(
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
 ) -> Any:
     """Token server par hai ya nahi — sirf haan/na, token kabhi
     wapas nahi jata. Band-app push check ka step 1 yahi hai."""
@@ -946,9 +970,10 @@ def _booking_shape(
         "customer_name": customer.name or customer.wa_id,
         # Faisla (Prakash, 27 Dec 2026): customer ka poora number
         # app me dikhega, web par bhi poora dikhta hai. Suraksha:
-        # ye shape sirf authenticated owner ko jata hai aur query
-        # business_id server se bandhi hai (_booking_query), isliye
-        # doosre business ke customer ka number kabhi nahi jayega.
+        # ye shape sirf authenticated owner/team ko jata hai aur
+        # query business_id server se bandhi hai (_booking_query),
+        # isliye doosre business ke customer ka number kabhi
+        # nahi jayega.
         "customer_phone": customer.wa_id,
         "service_name": service.name,
         "staff_name": staff.name if staff is not None else None,
@@ -1639,8 +1664,8 @@ async def mobile_leads(
         {
             "id": lead.id,
             "customer_name": customer.name or customer.wa_id,
-            # Poora number sirf authenticated owner ko (Prakash ka
-            # faisla); query business_id se bandhi hai.
+            # Poora number sirf authenticated owner/team ko
+            # (Prakash ka faisla); query business_id se bandhi hai.
             "customer_phone": customer.wa_id,
             "interest": lead.interest or "—",
             "score": lead.score or "warm",
@@ -1776,7 +1801,7 @@ async def _booking_item(
 async def mobile_booking_status(
     booking_id: int,
     body: BookingStatusRequest,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Complete/Cancel/No-show — dashboard bookings_status wale
@@ -1847,7 +1872,7 @@ async def mobile_booking_status(
 @router.post("/bookings/{booking_id}/undo-complete")
 async def mobile_booking_undo_complete(
     booking_id: int,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Dashboard A-BK1 wala hi niyam: Done galti se dab gaya ho to
@@ -1892,7 +1917,7 @@ async def mobile_booking_undo_complete(
 async def mobile_booking_reschedule(
     booking_id: int,
     body: RescheduleRequest,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Time badlo — dashboard bookings_reschedule wala hi asal
@@ -2025,7 +2050,7 @@ async def mobile_approval_decide(
 @router.post("/notifications/{notification_id}/read")
 async def mobile_notification_read(
     notification_id: int,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Web par notification dabane se padha mark hota hai
@@ -2055,7 +2080,7 @@ async def mobile_notification_read(
 
 @router.post("/notifications/clear-all")
 async def mobile_notifications_clear_all(
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """Dashboard Q65 wala hi sach: is admin + is business ki
@@ -2076,13 +2101,14 @@ async def mobile_notifications_clear_all(
 # price draft, Report, Evals, Security, Test Chat, Settings,
 # Setup review (onboarding wizard).
 #
-# Gate web jaisa: Handoffs + Test Chat har login wale admin ke liye
-# (require_mobile_admin), baaki sab owner-only
-# (require_mobile_owner). Demo me staff login abhi band hai
-# (require_mobile_admin owner-only hai, Step 0 faisla) — staff
-# login khulne par ye gate apne aap web jaisa chalega, API shape
-# nahi badlega. Test Chat ka failed-resend web me owner-gated hai
-# (dashboard chat_retry_message _owner_gate), isliye wahi rakha.
+# Gate: roz ka kaam team (staff) ko bhi — Handoffs, Test Chat
+# (web jaisa, har login wale admin ke liye) require_mobile_admin
+# par hain. Baaki sab badlav owner-only (require_mobile_owner):
+# Services & Price, Documents + price draft, Report, Evals,
+# Security, Settings, Setup review. Team login khul gaya hai,
+# isliye ye gate hi asal rok hai. Test Chat ka clear/failed-
+# resend web me owner-gated hai (dashboard chat_retry_message
+# _owner_gate), isliye wahi rakha.
 # business_id hamesha token se; doosre business ki row 404.
 # Schema badlav nahi — koi nayi table/column nahi.
 
@@ -2546,11 +2572,12 @@ async def _own_service(
 
 @router.get("/services")
 async def mobile_services(
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Web Services & Price page (owner-only, web gate jaisa).
-    Price truth services table hi hai."""
+    """Services & Price list — team sirf padh sakta hai (app me
+    read-only price list), badlav owner-only hai. Price truth
+    services table hi hai."""
     return ok_body(await _services_payload(db, ctx))
 
 

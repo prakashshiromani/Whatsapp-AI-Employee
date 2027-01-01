@@ -1,6 +1,7 @@
 """Help Bot API — mobile + web, ek hi service (M7 Step 7).
 
-Mobile (owner-only, business_id token se):
+Mobile (business_id token se; Q&A + apni chat history owner/
+team dono ko, draft banana/confirm/reject/undo owner-only):
   GET  /api/mobile/v1/help-bot/qa
   GET  /api/mobile/v1/help-bot/state
        -> {ok, pending_draft|null, last_change|null,
@@ -45,8 +46,14 @@ Jawab shape contract wala hai: {ok:true, reply, kind, draft,
 warnings:[saari]} / {ok:false, error:{code,message}}. Draft
 payload me expires_at (ISO-8601 UTC) hamesha hota hai. Expire
 draft confirm = 410 draft_expired, reject kiya draft confirm =
-409 draft_rejected. Mobile auth maujooda require_mobile_owner
-reuse; web auth dashboard cookie session + _owner_gate.
+409 draft_rejected. Mobile auth: Q&A/history require_mobile_admin
+(owner+team),
+draft/badlav require_mobile_owner (team ko 403). Team ka
+message/photo/pdf/voice bhi owner-only hai kyunki usse draft
+ban sakta hai aur naya draft business ke purane pending draft
+ko expire kar deta hai — team owner ka draft nahi maar sakta.
+Web auth dashboard cookie session + _owner_gate (owner-only,
+waisa hi rakha hai; app token se web raaste nahi chalte).
 business_id client se kabhi nahi — token/session ke biz se.
 
 Voice: maujooda Sarvam STT (app/providers/voice.py) reuse.
@@ -83,6 +90,7 @@ from app.api.mobile import (
     MobileContext,
     MobileError,
     _counter_hit,
+    require_mobile_admin,
     require_mobile_owner,
 )
 from app.config import get_settings
@@ -1154,19 +1162,27 @@ async def _reject_draft(db, biz, admin_id, draft_id, language):
 
 
 async def _help_bot_state(db, biz, admin_id=None,
-                          chat_id=None, language=None) -> dict:
+                          chat_id=None, language=None,
+                          owner_view: bool = True) -> dict:
     """H12 + history: mount/refresh par pending draft, last
     change (Undo), purani chat list aur khuli chat ke message
     server se wapas. Khuli chat: jo maangi wo, warna pending
     draft wali chat, warna sabse nayi chat — draft/Undo apni
     chat ke saath sahi rehte hain. Expire ho chuka pending
     draft pending nahi dikhega."""
-    draft = (await db.execute(
-        select(HelpBotDraft).where(
-            HelpBotDraft.business_id == biz.id,
-            HelpBotDraft.status == "pending")
-        .order_by(HelpBotDraft.id.desc()).limit(1))
-    ).scalar_one_or_none()
+    # Team view (owner_view=False): pending draft + last change
+    # business-wide owner ki cheezein hain, team ko nahi dikhengi
+    # aur pending draft wali chat active bhi nahi banegi (wo
+    # owner ki chat ho sakti hai, uske message leak honge).
+    # Team ko sirf apni chat history + Q&A milega.
+    draft = None
+    if owner_view:
+        draft = (await db.execute(
+            select(HelpBotDraft).where(
+                HelpBotDraft.business_id == biz.id,
+                HelpBotDraft.status == "pending")
+            .order_by(HelpBotDraft.id.desc()).limit(1))
+        ).scalar_one_or_none()
     pending = None
     if draft is not None:
         if _is_expired(draft):
@@ -1183,12 +1199,14 @@ async def _help_bot_state(db, biz, admin_id=None,
                 if draft.chat_id is not None else None
             pending["warnings"] = list(
                 pending.get("warnings") or [])
-    change = (await db.execute(
-        select(HelpBotChange).where(
-            HelpBotChange.business_id == biz.id,
-            HelpBotChange.status == "applied")
-        .order_by(HelpBotChange.id.desc()).limit(1))
-    ).scalar_one_or_none()
+    change = None
+    if owner_view:
+        change = (await db.execute(
+            select(HelpBotChange).where(
+                HelpBotChange.business_id == biz.id,
+                HelpBotChange.status == "applied")
+            .order_by(HelpBotChange.id.desc()).limit(1))
+        ).scalar_one_or_none()
     last_change = None
     if change is not None:
         last_change = {
@@ -1233,7 +1251,7 @@ async def _help_bot_state(db, biz, admin_id=None,
 @router.get("/api/mobile/v1/help-bot/qa")
 async def mobile_help_bot_qa(
     language: str | None = None,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
 ) -> Any:
     lang = _lang(language)
     return {"ok": True, "items": hb.qa_items(ctx.biz, lang)}
@@ -1243,14 +1261,16 @@ async def mobile_help_bot_qa(
 async def mobile_help_bot_state(
     chat_id: int | None = None,
     language: str | None = None,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     """H12 + history: pending draft, Undo, chat list, khuli
-    chat ke message."""
+    chat ke message. Team ko pending draft/Undo nahi dikhega
+    (owner_view), sirf apni Q&A history milegi."""
     try:
         return await _help_bot_state(
-            db, ctx.biz, ctx.admin.id, chat_id, language)
+            db, ctx.biz, ctx.admin.id, chat_id, language,
+            owner_view=(ctx.admin.role == "owner"))
     except hb.HelpBotError as exc:
         raise MobileError(exc.status_code, exc.code,
                           exc.message) from None
@@ -1258,7 +1278,7 @@ async def mobile_help_bot_state(
 
 @router.get("/api/mobile/v1/help-bot/chats")
 async def mobile_help_bot_chats(
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     return {"ok": True,
@@ -1269,7 +1289,7 @@ async def mobile_help_bot_chats(
 @router.post("/api/mobile/v1/help-bot/chats")
 async def mobile_help_bot_new_chat(
     body: HelpBotLangBody | None = None,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     return await _create_chat(
@@ -1281,14 +1301,15 @@ async def mobile_help_bot_new_chat(
 async def mobile_help_bot_chat(
     chat_id: int,
     language: str | None = None,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     try:
         chat = await _own_chat(db, ctx.biz.id, ctx.admin.id,
                                chat_id, _lang(language))
         state = await _help_bot_state(
-            db, ctx.biz, ctx.admin.id, chat_id, language)
+            db, ctx.biz, ctx.admin.id, chat_id, language,
+            owner_view=(ctx.admin.role == "owner"))
     except hb.HelpBotError as exc:
         raise MobileError(exc.status_code, exc.code,
                           exc.message) from None
@@ -1300,7 +1321,7 @@ async def mobile_help_bot_chat(
 async def mobile_help_bot_delete_chat(
     chat_id: int,
     language: str | None = None,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     try:
@@ -1314,7 +1335,7 @@ async def mobile_help_bot_delete_chat(
 @router.post("/api/mobile/v1/help-bot/qa/save")
 async def mobile_help_bot_qa_save(
     body: HelpBotQaSaveBody,
-    ctx: MobileContext = Depends(require_mobile_owner),
+    ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
     try:

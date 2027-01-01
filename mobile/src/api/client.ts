@@ -57,10 +57,14 @@ export class ApiError extends Error {
   }
 }
 
+export type UserRole = 'owner' | 'staff';
+
 export interface UserInfo {
   id: number;
   username: string;
-  role: 'owner' | 'staff';
+  // Purana backend/session role na bheje to session layer owner
+  // maanega (backward compatible); team par 'staff' aayega.
+  role?: UserRole;
   ui_language?: string;
 }
 
@@ -146,6 +150,9 @@ export async function logoImageSource(
 }
 
 export interface SessionMeta {
+  // Backend login//me jawab me role top level par bhi aa sakta
+  // hai; user.role ke saath session layer dono padhta hai.
+  role?: UserRole;
   business_type?: string;
   timezone?: string;
   ui_language?: string;
