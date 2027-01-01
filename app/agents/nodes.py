@@ -1927,16 +1927,17 @@ async def _handle_order_confirm(
     _saved_loc = str((pending.get("delivery_context") or {}).get("last_location_text") or "")
     if _saved_loc:
         _lead_interest += f" | Saved location: {_saved_loc}"
-    ctx.db.add(
-        Lead(
-            customer_id=ctx.customer_id,
-            interest=_lead_interest,
-            score="hot",
-            stage="new",
-        )
-    )
+    # Lead ka sahi matlab (Shivam 2027-01-01): order confirm ho
+    # gaya to customer ban gaya, lead nahi. Khula lead converted
+    # hoga, naya lead NAHI banega.
     await ctx.db.flush()
-    # M6 Step 3: naya garam lead -> owner alert (notifications toggle gate).
+    try:
+        from app.services.leads import convert_open_leads
+
+        await convert_open_leads(ctx.db, customer_id=ctx.customer_id)
+    except Exception:
+        await ctx.db.rollback()
+    # M6 Step 3: naya order -> owner alert (notifications toggle gate).
     _biz_alert = await ctx.db.get(Business, ctx.business_id)
     if _biz_alert is not None:
         from app.services.approval import record_owner_alert
@@ -11862,7 +11863,16 @@ async def confirm_node(state: AgentState, *, ctx: ToolContext) -> AgentState:
         }
     ]
     if result.get("ok") and result.get("verified"):
-        human_summary = pending.get("human_summary") or ""
+        # Lead converted: booking pakki ho gayi, lead list se hate.
+        if tool_name == "book_appointment":
+            try:
+                from app.services.leads import convert_open_leads
+
+                await convert_open_leads(
+                    ctx.db, customer_id=ctx.customer_id)
+            except Exception:
+                await ctx.db.rollback()
+        human_summary = pending.get("human_summary") or "" 
         _lang_c = _lang(state)
         _done_key = {
             "cancel_appointment": "cancel_done",

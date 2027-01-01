@@ -1069,6 +1069,7 @@ async def mobile_home(
             .where(
                 Customer.business_id == ctx.biz.id,
                 Lead.score == "hot",
+                Lead.stage.in_(["new", "contacted"]),
                 Lead.customer_id.notin_(test_customer_ids()),
             )
         )
@@ -1620,6 +1621,8 @@ async def mobile_leads(
         .where(
             Customer.business_id == ctx.biz.id,
             Lead.customer_id.notin_(test_customer_ids()),
+            # Lead = booking nahi ki. Converted/lost list me nahi.
+            Lead.stage.in_(["new", "contacted"]),
         )
     )
     total = (
@@ -1701,6 +1704,7 @@ async def mobile_leads(
                     .where(
                         Customer.business_id == ctx.biz.id,
                         Lead.score == "hot",
+                        Lead.stage.in_(["new", "contacted"]),
                         Lead.customer_id.notin_(test_customer_ids()),
                     )
                 )

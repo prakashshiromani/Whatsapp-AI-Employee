@@ -5235,6 +5235,28 @@ async def _process_claimed_job(
             f"budget_ok={1 if _latency_budget_ok(_precheck_ms, _agent_ms, _send_ms) else 0}",
             flush=True,
         )
+        # Lead (Shivam 2027-01-01): iraada dikha par booking
+        # confirm nahi hui to lead bane. Confirm ho chuki ho to
+        # pending_* khaali hai, lead nahi banega.
+        try:
+            from app.services.leads import (
+                lead_intent_from_result,
+                record_lead_intent,
+            )
+
+            _intent = lead_intent_from_result(result)
+            if _intent is not None:
+                await record_lead_intent(
+                    db, customer_id=cust_id,
+                    interest=_intent[0], score=_intent[1],
+                )
+        except Exception as _lead_exc:
+            await db.rollback()
+            print(
+                f"job_id={job_id} lead record fail "
+                f"error={type(_lead_exc).__name__}",
+                flush=True,
+            )
         # Step 7 memory send ke baad (upar wajah hai). Send fail
         # ho to pasand nahi likhti — jawab gaya hi nahi, booking
         # confirm customer tak pahuncha hi nahi.
