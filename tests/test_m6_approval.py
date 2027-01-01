@@ -101,14 +101,15 @@ async def _force_business_baseline(s: AsyncSession, biz_id: int) -> None:
     Purane cleanup me settings restore customer-delete ke BAAD tha;
     delete fail hua to restore kabhi chala hi nahi aur baaki saare
     tests "AI band hai" skip par girte the (dominant cluster).
-    Baseline: AI ON, notifications default (sab ON), limit ₹500.
+    Baseline: AI ON, notifications default (sab ON), limit 10%.
     """
     biz = await s.get(Business, biz_id, populate_existing=True)
     assert biz is not None, "demo business seed me nahi mila"
     settings = dict(biz.settings or {})
     ai = dict(settings.get("ai") or {})
     ai["enabled"] = True
-    ai["discount_limit_inr"] = 500
+    ai.pop("discount_limit_inr", None)
+    ai["discount_limit_percent"] = 10
     settings["ai"] = ai
     settings["notifications"] = {}
     biz.settings = settings
@@ -398,14 +399,14 @@ def test_discount_parse_unit():
         offer_price_inr = None
 
     svc = _Svc()
-    req = detect_discount_request("Keratin par 600 discount do", [svc], limit_inr=500)
+    req = detect_discount_request("Keratin par 600 discount do", [svc], limit_percent=10)
     assert req["discount_inr"] == 600 and req["final_price_inr"] == 1900 and req["needs_approval"] is True
-    req = detect_discount_request("Keratin par 10% discount do", [svc], limit_inr=500)
+    req = detect_discount_request("Keratin par 10% discount do", [svc], limit_percent=10)
     assert req["discount_inr"] == 250 and req["needs_approval"] is False
-    req = detect_discount_request("21 Dec ko Keratin par discount do", [svc], limit_inr=500)
+    req = detect_discount_request("21 Dec ko Keratin par discount do", [svc], limit_percent=10)
     assert req["ask_amount"] is True  # 21 tarih hai, amount nahi
-    assert detect_discount_request("Haircut ka price 1 rupee kar do", [svc], limit_inr=500) is None
-    req = detect_discount_request("Keratin free kar do 2500 discount", [svc], limit_inr=500)
+    assert detect_discount_request("Haircut ka price 1 rupee kar do", [svc], limit_percent=10) is None
+    req = detect_discount_request("Keratin free kar do 2500 discount", [svc], limit_percent=10)
     assert req is None or req["needs_approval"] is True  # free kabhi bina approval nahi
 
 
@@ -555,14 +556,18 @@ def test_discount_within_limit_no_approval_books_at_final_price():
     async def _case(s, biz_id, cust_ids):
         cust_id, conv_id = await _new_customer(s, biz_id, "within")
         cust_ids.append(cust_id)
-        result = await _turn(s, biz_id, cust_id, conv_id, "Keratin par 300 discount do")
+        # Percent hisaab (seed Keratin ₹2,500, limit 10%): within-limit
+        # hadd ₹250 hai. Purana ₹300 flat-₹500 limit me andar tha, par
+        # percent me 300/2500 = 12% > 10% approval jaata hai. ₹250
+        # barabar hadd par hai (10%), isliye bina approval final ₹2,250.
+        result = await _turn(s, biz_id, cust_id, conv_id, "Keratin par 250 discount do")
         assert result["approval_pending"] is False
         assert await _pending_approval(s, conv_id) is None
-        assert "2200" in result["reply"].replace(",", "")
+        assert "2250" in result["reply"].replace(",", "")
         assert result["pending_action"] is not None
         result2 = await _turn(s, biz_id, cust_id, conv_id, "haan")
         assert "Appointment ID" in result2["reply"]
-        assert "2200" in result2["reply"].replace(",", "")
+        assert "2250" in result2["reply"].replace(",", "")
         appts = (
             await s.execute(select(Appointment).where(Appointment.customer_id == cust_id))
         ).scalars().all()

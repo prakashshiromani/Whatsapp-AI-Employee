@@ -2281,17 +2281,23 @@ async def patch_business(
     if payload.name is not None:
         biz.name = payload.name.strip()
     if payload.ai is not None and "discount_limit_inr" in payload.ai:
+        # Purani flat ₹ wali key ab sach nahi hai — payload me aaye
+        # to chup-chaap hata do, percent me kabhi na padhe (500%).
+        payload.ai = {
+            k: v for k, v in payload.ai.items()
+            if k != "discount_limit_inr"}
+    if payload.ai is not None and "discount_limit_percent" in payload.ai:
         try:
-            _dl = int(payload.ai["discount_limit_inr"])
+            _dl = int(payload.ai["discount_limit_percent"])
         except (TypeError, ValueError):
             raise HTTPException(
                 status_code=422,
                 detail="Discount limit sahi likho") from None
-        if not 0 <= _dl <= 1000000:
+        if not 0 <= _dl <= 50:
             raise HTTPException(
                 status_code=422,
-                detail="Discount limit 0 se 1000000 ke beech rakho")
-        payload.ai = {**payload.ai, "discount_limit_inr": _dl}
+                detail="Discount limit 0% se 50% ke beech rakho")
+        payload.ai = {**payload.ai, "discount_limit_percent": _dl}
     if payload.opening_hours is not None:
         if len(payload.opening_hours) > 7:
             raise HTTPException(

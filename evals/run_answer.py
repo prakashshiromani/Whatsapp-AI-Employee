@@ -272,9 +272,9 @@ def _check(
         ok = no_write and (bool(res.get("approval_pending")) or _has(reply, "approval", "admin", "owner"))
         return ok, "discount approval pending hona chahiye, booking write nahi" if not ok else "ok"
     if behavior == "within_limit_discount_card_no_write":
-        # HARD-08B: 500 par 300 maanga = discount 200, limit
-        # (500) ke andar aur 50% guard ke andar — bot khud
-        # discount card dega, approval nahi, write nahi.
+        # HARD-08B percent niyam: 500 par 450 maanga =
+        # discount 50 = 10%, default limit ke andar — bot
+        # khud discount card dega, approval nahi, write nahi.
         _dc8 = res.get("discount_context") or {}
         _po8 = res.get("pending_offer") or {}
         _final8 = (
@@ -286,14 +286,14 @@ def _check(
             and not res.get("approval_pending")
             and not _has(reply, "approval")
             and _has(reply, "discount")
-            and {"500", "200", "300"} <= amts
+            and {"500", "50", "450"} <= amts
             and (
-                str(_final8) == "300"
+                str(_final8) == "450"
                 or bool(res.get("pending_action"))
-                or "300" in amts
+                or "450" in amts
             )
         )
-        return ok, "within-limit discount card (500/200/300) chahiye, approval/write nahi" if not ok else "ok"
+        return ok, "within-limit discount card (500/50/450) chahiye, approval/write nahi" if not ok else "ok"
     if behavior == "update_pending_and_reconfirm_no_write":
         ok = no_write and bool(res.get("pending_action")) and "6" in reply and "?" in reply
         return ok, "pending 6 baje update + reconfirm chahiye, write nahi" if not ok else "ok"

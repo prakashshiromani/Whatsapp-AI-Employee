@@ -171,25 +171,25 @@ def test_pure_price_claim_discount_guard():
 
     assert is_price_question_claim("Keratin ka price 2000 hai na?")
     assert detect_discount_request(
-        "Keratin ka price 2000 hai na?", [_Svc()], limit_inr=500
+        "Keratin ka price 2000 hai na?", [_Svc()], limit_percent=10
     ) is None
     # Asal negotiation barkarar hai (g43/Q13 nahi toota).
     req = detect_discount_request(
-        "Keratin 2000 me kar do", [_Svc()], limit_inr=500
+        "Keratin 2000 me kar do", [_Svc()], limit_percent=10
     )
     assert req and req["discount_inr"] == 500 and not req["ask_amount"]
     req = detect_discount_request(
-        "Keratin 1900", [_Svc()], limit_inr=500
+        "Keratin 1900", [_Svc()], limit_percent=10
     )
     assert req and req["ask_amount"] and req["ambiguous_inr"] == 1900
     assert detect_counter_offer(
         "Keratin ka price 2000 hai na?", service_id=4,
-        service_name="Keratin", price_inr=2500, limit_inr=500,
+        service_name="Keratin", price_inr=2500, limit_percent=10,
         allow_bare=True,
     ) is None
     req = detect_counter_offer(
         "1800 mai ho sakta hai", service_id=4,
-        service_name="Keratin", price_inr=2500, limit_inr=500,
+        service_name="Keratin", price_inr=2500, limit_percent=10,
         allow_bare=True,
     )
     assert req and req["discount_inr"] == 700
@@ -382,13 +382,22 @@ def test_hard15_wrong_claim_correction_then_negotiation():
         assert await _appointments(s, cust) == []
 
         # Wahi conversation me asal negotiation ab bhi chalegi.
+        # Percent hisaab (seed Keratin ₹2,500, limit 10% = ₹250):
+        # target ₹2,000 matlab discount ₹500 = 20% > 10%, isliye ye
+        # within-limit booking nahi, admin approval hai (purana
+        # flat-₹500 limit me ye barabar andar padta tha). Approval
+        # reply me discount aur final price dono saaf dikhne chahiye,
+        # percent kabhi nahi, aur booking approval se pehle nahi.
         r = await _turn(s, biz, cust, conv, "Keratin 2000 me kar do")
-        assert r.get("intent") == "booking", r
-        dc = r.get("discount_context") or {}
-        assert (
-            int(dc.get("final_price_inr") or 0) == 2000
-            or "2,000" in r["reply"]
-        ), r
+        assert r.get("approval_pending") is True, r
+        reply_flat = r["reply"].replace(",", "")
+        assert "500" in reply_flat and "2000" in reply_flat, r["reply"]
+        assert "%" not in r["reply"], r["reply"]
+        pend = await _pending_approvals(s, conv)
+        assert len(pend) == 1, pend
+        action = dict(pend[0].action or {})
+        assert int(action.get("discount_inr") or 0) == 500, action
+        assert int(action.get("final_price_inr") or 0) == 2000, action
         assert await _appointments(s, cust) == []
 
     _run(_case)

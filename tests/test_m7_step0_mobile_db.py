@@ -759,6 +759,43 @@ def test_step4_booking_status_complete_undo_idempotent():
                             json={"status": "confirmed"},
                             headers=_auth(token))
             assert r.status_code == 422
+            # Audit-2 future-Done guard (30 Dec): seed booking
+            # aaj 17:00 IST hai, isliye subah ke run me complete
+            # sahi 409 future_booking deta tha aur test ghadi par
+            # nirbhar tha. Samay khud pakka karo: pehle future
+            # rakhkar guard sabit karo, phir beet gaya samay
+            # rakhkar asal complete/undo/cancel/no-show chalao.
+            def _shift(appt, hours):
+                async def _main():
+                    from sqlalchemy import update
+
+                    from app.db.models import Appointment
+
+                    engine, Session = _db()
+                    now_utc = datetime.now(timezone.utc)
+                    async with Session() as s:
+                        await s.execute(
+                            update(Appointment)
+                            .where(Appointment.id == appt)
+                            .values(
+                                starts_at=now_utc
+                                + timedelta(hours=hours),
+                                ends_at=now_utc
+                                + timedelta(hours=hours, minutes=30),
+                            ))
+                        await s.commit()
+                    await engine.dispose()
+
+                asyncio.run(_main())
+
+            _shift(appt_id, 2)
+            r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
+                            json={"status": "completed"},
+                            headers=_auth(token))
+            assert r.status_code == 409, r.text
+            assert r.json()["error"]["code"] == "future_booking"
+            _shift(appt_id, -2)
+            _shift(appt2, -1)
             # Complete safal
             r = client.post(f"/api/mobile/v1/bookings/{appt_id}/status",
                             json={"status": "completed"},
@@ -1225,11 +1262,30 @@ def _more_seed(ids):
                 Customer.business_id == ids["biz_a"]))).scalars().first()
             cust_b = (await s.execute(select(Customer).where(
                 Customer.business_id == ids["biz_b"]))).scalars().first()
-            conv_a = Conversation(customer_id=cust_a.id, status="human",
-                                  last_inbound_at=now)
-            conv_b = Conversation(customer_id=cust_b.id, status="human",
-                                  last_inbound_at=now)
-            s.add_all([conv_a, conv_b])
+            # Audit-2 (30 Dec) uq_conversations_open_customer:
+            # ek customer ki ek hi khuli asal conversation.
+            # _seed pehle hi bot conversation bana chuka hai,
+            # isliye nayi human row nahi — wahi khuli row human
+            # karo (migration ke keeper/merge wala hi sach).
+            # Har business ka customer alag hai, isolation wahi.
+            async def _open_conv(cust):
+                conv = (await s.execute(select(Conversation).where(
+                    Conversation.customer_id == cust.id,
+                    Conversation.is_test.is_not(True),
+                    Conversation.status != "closed",
+                ).order_by(Conversation.id.desc()))).scalars().first()
+                if conv is None:
+                    conv = Conversation(customer_id=cust.id,
+                                        status="human",
+                                        last_inbound_at=now)
+                    s.add(conv)
+                else:
+                    conv.status = "human"
+                    conv.last_inbound_at = now
+                return conv
+
+            conv_a = await _open_conv(cust_a)
+            conv_b = await _open_conv(cust_b)
             await s.flush()
             hand_a = Handoff(conversation_id=conv_a.id,
                              reason="unknown_price",
@@ -1667,7 +1723,8 @@ def test_more_settings_read_and_writes():
             data = r.json()["data"]
             assert data["business"]["id"] == ids["biz_a"]
             assert len(data["hours_rows"]) == 7
-            assert data["ai"]["discount_limit_inr"] == 500
+            assert data["ai"]["discount_limit_percent"] == 10
+            assert "discount_limit_inr" not in data["ai"]
             assert data["device"] == {
                 "sound": True, "volume": 70, "motion": "full"}
             assert any(a["is_self"] for a in data["team_logins"])
@@ -1699,9 +1756,9 @@ def test_more_settings_read_and_writes():
             # AI enabled barkarar raha (merge, reset nahi)
             assert r.json()["data"]["ai"]["enabled"] is True
             r = client.post("/api/mobile/v1/settings/discount",
-                            json={"discount_limit_inr": 300},
+                            json={"discount_limit_percent": 15},
                             headers=_auth(token))
-            assert r.json()["data"]["ai"]["discount_limit_inr"] == 300
+            assert r.json()["data"]["ai"]["discount_limit_percent"] == 15
             r = client.post("/api/mobile/v1/settings/booking", json={
                 "min_lead_minutes": 60, "buffer_min": 10},
                 headers=_auth(token))

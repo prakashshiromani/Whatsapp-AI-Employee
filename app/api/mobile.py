@@ -1382,12 +1382,9 @@ async def mobile_approvals(
             .offset(off)
         )
     ).all()
-    limit_inr = int(
-        ((ctx.biz.settings or {}).get("ai") or {}).get(
-            "discount_limit_inr", 500
-        )
-        or 500
-    )
+    from app.services.approval import discount_limit_percent
+
+    limit_percent = discount_limit_percent(ctx.biz)
     # Audit-fix N+1: page ke saare customer ka itihaas ek query me.
     _cust_ids = sorted({c.id for _a, c in rows})
     _history: dict[int, tuple[int, Any]] = {}
@@ -1438,12 +1435,14 @@ async def mobile_approvals(
                     action.get("kind") == "injection"
                     or action.get("type") == "injection"
                 ),
-                "limit_inr": limit_inr,
+                "limit_percent": limit_percent,
                 "limit_over": (
-                    int(action["discount_inr"]) - limit_inr
+                    max(1, round(parts["discount_inr"] * 100
+                                 / parts["list_inr"]) - limit_percent)
                     if action.get("type") == "discount"
-                    and action.get("discount_inr") is not None
-                    and int(action["discount_inr"]) > limit_inr
+                    and parts and parts.get("list_inr")
+                    and parts["discount_inr"] * 100
+                    > limit_percent * parts["list_inr"]
                     else None
                 ),
                 "visit_count": int(visit_count),
@@ -2842,6 +2841,7 @@ async def mobile_documents(
 
 @router.post("/documents/upload")
 async def mobile_document_upload(
+    request: Request,
     file: UploadFile = File(...),
     kind: str = Form(default=""),
     ctx: MobileContext = Depends(require_mobile_owner),
@@ -2862,6 +2862,7 @@ async def mobile_document_upload(
     # stream padhkar 10 MB cap asal bytes par lagata hai.
     try:
         result = await upload_document(
+            request=request,
             file=file,
             kind=kind,  # type: ignore[arg-type]
             admin=ctx.admin,
@@ -4250,6 +4251,19 @@ async def _google_payload(db: AsyncSession, business_id: int) -> dict:
     return await google_settings_payload(db, business_id)
 
 
+
+def _discount_limit_percent(ai: dict) -> int:
+    """Settings payload ke liye percent limit (default 10, hadd 50).
+
+    Purani discount_limit_inr key ignore hai — ₹500 kabhi 500%
+    bankar app screen par nahi aayega.
+    """
+    try:
+        val = int(float(ai.get("discount_limit_percent", 10)))
+    except (TypeError, ValueError):
+        return 10
+    return max(0, min(50, val))
+
 async def _settings_payload(
     db: AsyncSession, ctx: MobileContext
 ) -> dict[str, Any]:
@@ -4457,7 +4471,7 @@ async def _settings_payload(
             "photo": bool(ai.get("photo", True)),
             "reminder": bool(ai.get("reminder", True)),
             "memory": memory_enabled_from_settings(settings),
-            "discount_limit_inr": ai.get("discount_limit_inr", 500),
+            "discount_limit_percent": _discount_limit_percent(ai),
         },
         "notifications": {
             "approval_alert": bool(notif.get("approval_alert", True)),
@@ -4789,7 +4803,7 @@ async def mobile_settings_toggles(
 
 
 class SettingsDiscountBody(BaseModel):
-    discount_limit_inr: int = Field(ge=0, le=1000000)
+    discount_limit_percent: int = Field(ge=0, le=50)
 
 
 @router.post("/settings/discount")
@@ -4798,12 +4812,12 @@ async def mobile_settings_discount(
     ctx: MobileContext = Depends(require_mobile_owner),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
-    """Discount limit (₹) — web stepper wala hi DB write."""
+    """Discount limit (%) — web stepper wala hi DB write."""
     from app.api.admin import BusinessPatch, patch_business
 
     await patch_business(
         payload=BusinessPatch(
-            ai={"discount_limit_inr": int(body.discount_limit_inr)}),
+            ai={"discount_limit_percent": int(body.discount_limit_percent)}),
         admin=ctx.admin, db=db)
     await db.refresh(ctx.biz)
     return ok_body(await _settings_payload(db, ctx))

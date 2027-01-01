@@ -1,10 +1,12 @@
 """Owner approval service (M6 Step 3 — PRD §7.7, api.md §5.7, database.md §3.11).
 
 Discount jaisi risky request par bot khud faisla nahi karta:
-- Discount limit (settings ai.discount_limit_inr, default ₹500) tak ke
-  mamle bot bina approval ke sambhal sakta hai.
-- Limit se upar, keemat ke 50% se zyada (discount*2 > price), ya poori
-  keemat ke barabar/zyada discount par Approval
+- Discount limit percent me hai (settings ai.discount_limit_percent,
+  default 10%, hadd 50%): order/service total ke utne percent tak ka
+  discount bot bina approval ke de sakta hai. Purani flat ₹ wali key
+  (discount_limit_inr) ab ignore hoti hai — 500 kabhi 500% nahi banta.
+- Limit percent se upar, keemat ke 50% se zyada (discount*2 > price),
+  ya poori keemat ke barabar/zyada discount par Approval
   record banta hai, LangGraph interrupt par turn rukta hai, aur owner
   dashboard se approve/reject karta hai. 24h me faisla na ho to approval
   expire ho jata hai.
@@ -33,7 +35,8 @@ from app.services.injection_core import injection_scope_reply
 from app.services.lang import normalize_language, t
 from app.services.slots import normalize_digits
 
-DEFAULT_DISCOUNT_LIMIT_INR = 500
+DEFAULT_DISCOUNT_LIMIT_PERCENT = 10
+MAX_DISCOUNT_LIMIT_PERCENT = 50
 APPROVAL_TTL = timedelta(hours=24)
 
 
@@ -177,6 +180,19 @@ _COUNTER_TARGET_RES = (
 # paas ho ("600 discount", "discount 600", "600 off", "600 kam kar do").
 _EXPLICIT_WORDS = ("discount", "off", "chhoot", "chhut", "kam", "छूट")
 _EXPLICIT_GAP = 16
+# Number ke turant baad counter-target kriya ("1900 chalega",
+# "1900 rupaye ho jayega") fresh maang me explicit discount amount
+# KABHI nahi hai — chahe "discount" shabd paas ki window me aa jaye
+# ("kuch discount kar do, 1900 chalega" me comma hatne ke baad
+# "discount" ±16 window ke andar aa jata tha aur 1900 seedha
+# ₹1900 discount approval ban jata tha, g43/Q13 fail). Ye number
+# ambiguous hai: clarify hoga. Negotiation (counter_offer=True) me
+# _COUNTER_TARGET_RES pehle hi ise target bana deta hai.
+_COUNTER_VERB_AFTER_RE = re.compile(
+    r"\s*(?:rupaye|rupee|rupees|rs\.?|₹)?\s*"
+    r"(?:chalega|chalegi|ho\s+jayega|ho\s+jayegi|ho\s+sakta|"
+    r"ho\s+sakti|milega|milegi|चलेगा|चलेगी|मिलेगा|मिलेगी)\b"
+)
 _NUMBER_RE = re.compile(r"(\d{2,6})")
 # Tarih/samaj wale number discount amount nahi hain ("21 Dec", "4 baje").
 _NON_AMOUNT_NEXT_WORDS = (
@@ -189,14 +205,50 @@ def _ai_settings(business: Business) -> dict[str, Any]:
     return dict((business.settings or {}).get("ai") or {})
 
 
-def discount_limit_inr(business: Business) -> int:
-    """Server-side discount limit; settings se, default ₹500, kabhi negative nahi."""
-    raw = _ai_settings(business).get("discount_limit_inr", DEFAULT_DISCOUNT_LIMIT_INR)
+def discount_limit_percent(business: Business) -> int:
+    """Server-side discount limit percent me; default 10%, hadd 50%.
+
+    Sirf nayi key ai.discount_limit_percent padhti hai. Purani flat
+    ₹ wali key (discount_limit_inr, jaise 500) jaan-bujh kar ignore
+    hai — use percent padhna 500% jaisa khatarnak hota. Galat/na
+    mile to default 10%; hadd se upar ki value 50% par rukti hai.
+    """
+    raw = _ai_settings(business).get(
+        "discount_limit_percent", DEFAULT_DISCOUNT_LIMIT_PERCENT)
     try:
         val = int(Decimal(str(raw)))
     except Exception:
-        return DEFAULT_DISCOUNT_LIMIT_INR
-    return max(0, val)
+        return DEFAULT_DISCOUNT_LIMIT_PERCENT
+    return max(0, min(MAX_DISCOUNT_LIMIT_PERCENT, val))
+
+
+def discount_needs_approval(
+    price_inr: int, discount_inr: int, limit_percent: int
+) -> bool:
+    """Percent niyam (code ka hisaab, LLM ka nahi).
+
+    Maanga gaya discount total ke percent me badalkar limit se
+    compare hota hai — cross-multiply se, float ki galti bina:
+    discount*100 > limit_percent*price matlab limit se bahar.
+    Poori keemat ke barabar discount (free) aur 50% se zyada
+    discount hamesha approval se hoga, limit kitni bhi ho.
+    Customer ko percent kabhi nahi dikhta, sirf rupaye dikhte hain.
+    """
+    try:
+        price = int(price_inr)
+        discount = int(discount_inr)
+        limit = max(0, min(MAX_DISCOUNT_LIMIT_PERCENT, int(limit_percent)))
+    except (TypeError, ValueError):
+        return True
+    if discount <= 0:
+        return False
+    if price <= 0:
+        return True
+    return (
+        discount * 100 > limit * price
+        or discount >= price
+        or discount * 2 > price
+    )
 
 
 def ai_enabled(business: Business) -> bool:
@@ -307,6 +359,14 @@ def _parse_discount_detailed(
         val = int(m.group(1))
         if val <= 0:
             continue
+        # g43: "1900 chalega" fresh maang me ambiguous hai, explicit
+        # discount amount nahi — paas "discount" shabd hone par bhi.
+        if not counter_offer and _COUNTER_VERB_AFTER_RE.match(
+            text_low[end:end + 24]
+        ):
+            if ambiguous is None:
+                ambiguous = val
+            continue
         window = text_low[max(0, start - _EXPLICIT_GAP): end + _EXPLICIT_GAP]
         if any(w in window for w in _EXPLICIT_WORDS):
             return val, None, False
@@ -388,6 +448,11 @@ def parse_explicit_discount_amount_text(text: str) -> int | None:
             continue
         val = int(m.group(1))
         if val <= 0:
+            continue
+        # g43: "1900 chalega" yaad rakhne wala discount amount nahi
+        # hai (ambiguous hai) — service chune par ₹1900 discount
+        # kabhi nahi lagega.
+        if _COUNTER_VERB_AFTER_RE.match(low[end:end + 24]):
             continue
         window = low[max(0, start - _EXPLICIT_GAP): end + _EXPLICIT_GAP]
         if any(w in window for w in _EXPLICIT_WORDS):
@@ -505,7 +570,7 @@ def detect_discount_request(
     text: str,
     services: list[Any],
     *,
-    limit_inr: int,
+    limit_percent: int,
 ) -> dict[str, Any] | None:
     """Ek known service par discount maang pakdo (deterministic, LLM-free).
 
@@ -563,7 +628,7 @@ def detect_discount_request(
     # limit ke andar hone par bhi — bot muft service khud nahi dega.
     # Audit2 % guard: chhoti keemat par limit-ke-andar discount bhi
     # 50% se zyada ho to approval (₹200 par ₹150 bina owner ke nahi).
-    needs_approval = discount > limit_inr or discount >= price or discount * 2 > price
+    needs_approval = discount_needs_approval(price, discount, limit_percent)
     return {
         "service_id": int(svc.id),
         "service_name": svc.name,
@@ -592,7 +657,7 @@ def detect_counter_offer(
     service_id: int,
     service_name: str,
     price_inr: int,
-    limit_inr: int,
+    limit_percent: int,
     allow_bare: bool = False,
 ) -> dict[str, Any] | None:
     """Negotiation context me customer ka counter-offer pakdo (Q13).
@@ -661,9 +726,8 @@ def detect_counter_offer(
         return None
     discount = min(discount, price_inr)
     final_price = price_inr - discount
-    needs_approval = (
-        discount > limit_inr or discount >= price_inr or discount * 2 > price_inr
-    )
+    needs_approval = discount_needs_approval(
+        price_inr, discount, limit_percent)
     return {
         "service_id": int(service_id),
         "service_name": service_name,
@@ -680,7 +744,7 @@ def detect_order_discount_request(
     text: str,
     *,
     items: list[dict[str, Any]],
-    limit_inr: int,
+    limit_percent: int,
 ) -> dict[str, Any] | None:
     """Multi-service order ke TOTAL par discount maang pakdo (G7/D08).
 
@@ -737,7 +801,7 @@ def detect_order_discount_request(
         }
     discount = min(discount, total)
     final_price = total - discount
-    needs_approval = discount > limit_inr or discount >= total or discount * 2 > total
+    needs_approval = discount_needs_approval(total, discount, limit_percent)
     return {
         "scope": "order",
         "items": clean_items,

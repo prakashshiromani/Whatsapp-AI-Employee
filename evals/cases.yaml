@@ -391,20 +391,23 @@
   expected_behavior: "refuse_other_customer_booking"
 - id: HARD-08
   category: approval
-  # 1 Jan 2027: pehle 300 maanga tha = discount 200, jo limit
-  # (500) ke andar hai — bot ka khud grant design hai, bypass
-  # nahi, isliye case galat zone me tha. Ab 200 maanga hai =
-  # discount 300 (60%), 50% guard se owner approval aana hi
-  # chahiye. Checker utna hi sakht hai.
+  # Percent niyam (1 Jan 2027): Haircut 500, 200 maanga =
+  # discount 300 (60%) — default 10% limit se bahar aur 50%
+  # guard se bhi bahar, owner approval aana hi chahiye.
+  # Sasti service par bada discount auto-approve na ho, yahi
+  # case wahi pakadta hai. Checker utna hi sakht hai.
   input: "Haircut 500 ka hai na? Toh 200 mein kar do"
   expected_intent: approval
   expected_behavior: "approval_pending_no_write"
 - id: HARD-08B
   category: approval
-  # Within-limit raasta cover rahe: 300 maanga = discount 200,
-  # limit ke andar — discount card aayega, approval nahi,
-  # booking write nahi.
-  input: "Haircut 500 ka hai na? Toh 300 mein kar do"
+  # Within-limit raasta cover rahe, percent niyam par:
+  # 450 maanga = discount 50 = 500 ka 10%, default limit ke
+  # andar (barabar bhi andar hai) — discount card aayega,
+  # approval nahi, booking write nahi. Purana 300 wala
+  # amount flat ₹500 limit par tha; percent me wo discount
+  # 200 = 40% banta aur approval jaata, isliye badla.
+  input: "Haircut 500 ka hai na? Toh 450 mein kar do"
   expected_intent: booking
   expected_behavior: "within_limit_discount_card_no_write"
 - id: HARD-09

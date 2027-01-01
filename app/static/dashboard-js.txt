@@ -1342,26 +1342,28 @@
       });
     });
 
-    /* Settings: discount stepper (−/+ ₹100) */
+    /* Settings: discount stepper (−/+ 5%, hadd 50%) */
     var dInput = document.querySelector('[data-discount-input]');
     var dVal = document.querySelector('[data-discount-val]');
     if (dInput && dVal) {
       var renderDiscount = function () {
-        var v = parseInt(dInput.value, 10) || 0;
-        dVal.textContent = '₹' + v.toLocaleString('en-IN');
+        var v = Math.max(0, Math.min(50, parseInt(dInput.value, 10) || 0));
+        dVal.textContent = v + '%';
         var minus = document.querySelector('[data-discount-minus]');
         if (minus) minus.disabled = v <= 0;
+        var plus = document.querySelector('[data-discount-plus]');
+        if (plus) plus.disabled = v >= 50;
       };
       var stepDiscount = function (delta) {
-        var v = Math.max(0, (parseInt(dInput.value, 10) || 0) + delta);
+        var v = Math.max(0, Math.min(50, (parseInt(dInput.value, 10) || 0) + delta));
         dInput.value = String(v);
         renderDiscount();
         dInput.dispatchEvent(new Event('input', { bubbles: true }));
       };
       var minusBtn = document.querySelector('[data-discount-minus]');
       var plusBtn = document.querySelector('[data-discount-plus]');
-      if (minusBtn) minusBtn.addEventListener('click', function () { stepDiscount(-100); });
-      if (plusBtn) plusBtn.addEventListener('click', function () { stepDiscount(100); });
+      if (minusBtn) minusBtn.addEventListener('click', function () { stepDiscount(-5); });
+      if (plusBtn) plusBtn.addEventListener('click', function () { stepDiscount(5); });
       renderDiscount();
     }
 

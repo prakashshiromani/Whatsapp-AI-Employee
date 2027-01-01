@@ -26,7 +26,7 @@
       {% if a.save_label %}<span class="save save-neutral">{{ a.save_label }}</span>{% endif %}
     </div>
     {% if a.list_inr is not none and a.final_inr is not none %}<dl class="appr-breakdown"><div><dt>{{ t('approvals.old_price') }}</dt><dd>₹{{ a.list_inr }}</dd></div><div><dt>Discount</dt><dd>− ₹{{ a.discount_inr }}</dd></div><div><dt>{{ t('approvals.new_price') }}</dt><dd>₹{{ a.final_inr }}</dd></div></dl>{% endif %}
-    {% if a.final_inr is not none and a.discount_inr %}<p class="appr-you-get">{{ t('approvals.you_get', amt=a.final_inr, less=a.discount_inr) }}{% if a.limit_over %} · {{ t('approvals.limit_over', limit=a.limit_inr, over=a.limit_over) }}{% else %} · {{ t('approvals.limit_within') }}{% endif %}</p>{% endif %}
+    {% if a.final_inr is not none and a.discount_inr %}<p class="appr-you-get">{{ t('approvals.you_get', amt=a.final_inr, less=a.discount_inr) }}{% if a.limit_over %} · {{ t('approvals.limit_over', limit=a.limit_percent, over=a.limit_over) }}{% else %} · {{ t('approvals.limit_within') }}{% endif %}</p>{% endif %}
     {% endif %}
     <div class="expiry" data-expires-epoch="{{ a.expires_epoch }}"><svg viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span>{% for p in a.expires_parts %}{% if p.bold %}<b>{{ p.text }}</b>{% else %}{{ p.text }}{% endif %}{% endfor %}</span></div>
     {% if admin and (admin.role or 'owner') == 'owner' %}

@@ -236,8 +236,12 @@ def _invalid_time_once(low: str) -> str | None:
     if m and not 1 <= int(m.group(1)) <= 12:
         return m.group(0)
     # Ghanta + baje/typo: baje wala ghanta 1..12 hi hota hai,
-    # "13 baje"/"25 baje"/"0 bje" saaf galat hai.
-    for m in re.finditer(rf"\b(\d{{1,2}})\s*{_BAJE}\b", low):
+    # "13 baje"/"25 baje"/"0 bje" saaf galat hai. Colon/dot time
+    # ka minute hissa ghanta nahi hai — "2:30 baje"/"2.30 baje"
+    # sahi samay hai, "30 baje" galat nahi (86-fix group2:
+    # verified reschedule slot :30 par tha aur har resched_time
+    # cell invalid_time clarification par ruk jata tha).
+    for m in re.finditer(rf"(?<![\d:.])(\d{{1,2}})\s*{_BAJE}\b", low):
         if not 1 <= int(m.group(1)) <= 12:
             return m.group(0)
     # Colon time: "25:00", "4:75".

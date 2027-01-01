@@ -281,10 +281,10 @@ async def _free_slot(s, biz, service_name: str):
     "msg,allow_bare,exp_discount,exp_final,exp_approval",
     [
         ("Accha kya 1800 mai ho sakta hai", True, 700, 1800, True),
-        ("2100 me kar do", True, 400, 2100, False),
+        ("2250 me kar do", True, 250, 2250, False),
         ("1800 discount do", True, 1800, 700, True),
         ("700 kam kar do", True, 700, 1800, True),
-        ("20% discount milega", True, 500, 2000, False),
+        ("10% discount milega", True, 250, 2250, False),
         ("1800 chalega", True, 700, 1800, True),
         ("1800 ho jayega kya", True, 700, 1800, True),
         ("1800 mai ho sakta hai", False, 700, 1800, True),
@@ -294,7 +294,7 @@ async def _free_slot(s, biz, service_name: str):
 )
 def test_counter_offer_resolver_money_signals(msg, allow_bare, exp_discount, exp_final, exp_approval):
     r = detect_counter_offer(
-        msg, service_id=7, service_name="Keratin", price_inr=2500, limit_inr=500,
+        msg, service_id=7, service_name="Keratin", price_inr=2500, limit_percent=10,
         allow_bare=allow_bare,
     )
     assert r is not None, msg
@@ -317,30 +317,30 @@ def test_counter_offer_resolver_money_signals(msg, allow_bare, exp_discount, exp
 )
 def test_counter_offer_resolver_no_signal(msg):
     assert detect_counter_offer(
-        msg, service_id=7, service_name="Keratin", price_inr=2500, limit_inr=500,
+        msg, service_id=7, service_name="Keratin", price_inr=2500, limit_percent=10,
         allow_bare=True,
     ) is None, msg
 
 
 def test_counter_offer_resolver_bare_and_signals():
     ask = detect_counter_offer(
-        "1800", service_id=7, service_name="Keratin", price_inr=2500, limit_inr=500,
+        "1800", service_id=7, service_name="Keratin", price_inr=2500, limit_percent=10,
         allow_bare=True,
     )
     assert ask is not None and ask["ask_amount"] is True and ask["ambiguous_inr"] == 1800, ask
     # Sirf price-offer marker par akela number signal nahi.
     assert detect_counter_offer(
-        "1800", service_id=7, service_name="Keratin", price_inr=2500, limit_inr=500,
+        "1800", service_id=7, service_name="Keratin", price_inr=2500, limit_percent=10,
         allow_bare=False,
     ) is None
     full = detect_counter_offer(
         "2500 me kar do", service_id=7, service_name="Keratin", price_inr=2500,
-        limit_inr=500, allow_bare=True,
+        limit_percent=10, allow_bare=True,
     )
     assert full == {"signal": "full_price"}, full
     wd = detect_counter_offer(
         "discount nahi chahiye, full price book kar do", service_id=7,
-        service_name="Keratin", price_inr=2500, limit_inr=500, allow_bare=True,
+        service_name="Keratin", price_inr=2500, limit_percent=10, allow_bare=True,
     )
     assert wd == {"signal": "withdrawn"}, wd
 
@@ -354,7 +354,7 @@ def test_chalega_fresh_ambiguous_but_counter_offer_target():
     ) == (None, 1900, False)
     r = detect_counter_offer(
         "1900 chalega", service_id=7, service_name="Keratin",
-        price_inr=2500, limit_inr=500, allow_bare=True,
+        price_inr=2500, limit_percent=10, allow_bare=True,
     )
     assert r is not None, r
     assert r["discount_inr"] == 600, r
@@ -368,7 +368,7 @@ def test_counter_offer_resolver_discount_capped_at_price():
     # final ₹0, approval zaroori (muft bot khud nahi dega).
     r = detect_counter_offer(
         "700 discount do", service_id=9, service_name="Atta",
-        price_inr=450, limit_inr=500, allow_bare=True,
+        price_inr=450, limit_percent=10, allow_bare=True,
     )
     assert r is not None, r
     assert r["discount_inr"] == 450, r
@@ -410,32 +410,32 @@ def test_q13_reject_then_within_limit_counter_offer_discount_card():
         cust_ids.append(cust.id)
         await _reject_keratin_1200(s, biz, cust, conv)
 
-        r = await _turn(s, biz, cust, conv, "2100 me kar do")
+        r = await _turn(s, biz, cust, conv, "2250 me kar do")
         assert r.get("approval_pending") is not True, r
         assert await _pending_approval(s, conv) is None, "limit ke andar approval nahi"
         dc = r.get("discount_context") or {}
-        assert int(dc.get("discount_inr") or 0) == 400, dc
-        assert int(dc.get("final_price_inr") or 0) == 2100, dc
+        assert int(dc.get("discount_inr") or 0) == 250, dc
+        assert int(dc.get("final_price_inr") or 0) == 2250, dc
         reply_clean = r["reply"].replace(",", "")
-        assert "2100" in reply_clean, r["reply"]
+        assert "2250" in reply_clean, r["reply"]
         assert "Actual price" in r["reply"] or "actual" in r["reply"].lower(), r["reply"]
         assert await _appointments(s, cust) == [], "confirm ke bina booking nahi"
 
         # Q13b: card ke baad slot tap -> confirm (booking abhi
-        # nahi), phir Haan -> booking ₹2,100 par. Tap akela
+        # nahi), phir Haan -> booking ₹2,250 par. Tap akela
         # booking nahi karta (Step 8 contract).
         offer = r.get("pending_offer")
         assert offer is not None, r["reply"]
-        assert int(offer.get("final_price_inr") or 0) == 2100, offer
+        assert int(offer.get("final_price_inr") or 0) == 2250, offer
         proposed = datetime.fromisoformat(str(offer["proposed_starts_at"])).astimezone(IST)
         tap_id = build_slot_row_id(proposed, int(offer["staff_id"]))
         r2 = await _turn(s, biz, cust, conv, "slot", slot_tap_id=tap_id)
         assert r2.get("reply_kind") == "confirm", r2
-        assert "2100" in r2["reply"].replace(",", ""), r2["reply"]
+        assert "2250" in r2["reply"].replace(",", ""), r2["reply"]
         assert await _appointments(s, cust) == [], "tap akela booking nahi karta"
         r3 = await _turn(s, biz, cust, conv, "Haan")
         assert "Appointment ID" in r3["reply"], r3["reply"]
-        assert "2100" in r3["reply"].replace(",", ""), r3["reply"]
+        assert "2250" in r3["reply"].replace(",", ""), r3["reply"]
         appts = await _appointments(s, cust)
         assert len(appts) == 1 and appts[0].status == "confirmed", appts
         assert appts[0].starts_at.astimezone(IST) == proposed, appts[0].starts_at
@@ -450,8 +450,8 @@ def test_q13_within_limit_card_then_explicit_time_discounted_confirm():
         cust_ids.append(cust.id)
         await _reject_keratin_1200(s, biz, cust, conv)
 
-        r = await _turn(s, biz, cust, conv, "2100 me kar do")
-        assert "2100" in r["reply"].replace(",", ""), r["reply"]
+        r = await _turn(s, biz, cust, conv, "2250 me kar do")
+        assert "2250" in r["reply"].replace(",", ""), r["reply"]
         assert r.get("pending_offer") is not None, r["reply"]
 
         # Card ke baad pakka din+samay: discounted confirm card
@@ -459,17 +459,17 @@ def test_q13_within_limit_card_then_explicit_time_discounted_confirm():
         message, slot_ist = await _free_slot(s, biz, "Keratin")
         r2 = await _turn(s, biz, cust, conv, message)
         assert r2.get("reply_kind") == "confirm", r2
-        assert "2100" in r2["reply"].replace(",", ""), r2["reply"]
+        assert "2250" in r2["reply"].replace(",", ""), r2["reply"]
         offer = r2.get("pending_offer")
         assert offer is not None, r2["reply"]
-        assert int(offer.get("final_price_inr") or 0) == 2100, offer
+        assert int(offer.get("final_price_inr") or 0) == 2250, offer
         proposed = datetime.fromisoformat(str(offer["proposed_starts_at"])).astimezone(IST)
         assert proposed == slot_ist, (proposed, slot_ist)
         assert await _appointments(s, cust) == [], "confirm ke bina booking nahi"
 
         r3 = await _turn(s, biz, cust, conv, "Haan")
         assert "Appointment ID" in r3["reply"], r3["reply"]
-        assert "2100" in r3["reply"].replace(",", ""), r3["reply"]
+        assert "2250" in r3["reply"].replace(",", ""), r3["reply"]
         appts = await _appointments(s, cust)
         assert len(appts) == 1 and appts[0].status == "confirmed", appts
         assert appts[0].starts_at.astimezone(IST) == slot_ist, appts[0].starts_at
@@ -483,15 +483,15 @@ def test_q13_normal_within_limit_discount_word_card():
         cust_ids.append(cust.id)
 
         # Aam raasta (reject ke bina): "discount" shabd ke saath
-        # limit ke andar maang -> card ₹2,100, approval nahi.
-        r = await _turn(s, biz, cust, conv, "Keratin par 400 discount do")
+        # limit (10%) ke andar maang -> card ₹2,250, approval nahi.
+        r = await _turn(s, biz, cust, conv, "Keratin par 250 discount do")
         assert r.get("approval_pending") is not True, r
         assert await _pending_approval(s, conv) is None
-        assert "2100" in r["reply"].replace(",", ""), r["reply"]
+        assert "2250" in r["reply"].replace(",", ""), r["reply"]
         assert "Actual price" in r["reply"], r["reply"]
         offer = r.get("pending_offer")
         assert offer is not None, r["reply"]
-        assert int(offer.get("final_price_inr") or 0) == 2100, offer
+        assert int(offer.get("final_price_inr") or 0) == 2250, offer
         assert await _appointments(s, cust) == [], "confirm ke bina booking nahi"
 
     _run(_case)

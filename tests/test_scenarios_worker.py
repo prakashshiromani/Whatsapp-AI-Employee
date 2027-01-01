@@ -147,14 +147,15 @@ async def _force_business_baseline(s: AsyncSession, biz_id: int) -> None:
     deta tha (cleanup me settings restore customer-delete ke baad
     tha; delete fail hua to restore kabhi chala hi nahi) aur baaki
     saare worker tests "AI band hai" skip par girte the. Baseline:
-    AI ON, notifications default (sab ON), discount limit ₹500.
+    AI ON, notifications default (sab ON), discount limit 10%.
     """
     biz = await s.get(Business, biz_id, populate_existing=True)
     assert biz is not None, "demo business seed me nahi mila"
     settings = dict(biz.settings or {})
     ai = dict(settings.get("ai") or {})
     ai["enabled"] = True
-    ai["discount_limit_inr"] = 500
+    ai.pop("discount_limit_inr", None)
+    ai["discount_limit_percent"] = 10
     settings["ai"] = ai
     settings["notifications"] = {}
     biz.settings = settings
@@ -919,14 +920,16 @@ def test_g_order_discount_math_and_supersede_service_level():
             {"service_id": keratin_id, "name": "Keratin", "price_inr": 2500},
             {"service_id": spa_id, "name": "Hair Spa", "price_inr": 899},
         ]
-        req500 = detect_order_discount_request("500 kam kar do", items=items, limit_inr=500)
+        # Percent niyam: total ₹3,399 ka 10% = ₹339.9 — ₹300 andar,
+        # ₹600 bahar (purana flat ₹500 wala hisaab gaya).
+        req500 = detect_order_discount_request("300 kam kar do", items=items, limit_percent=10)
         assert req500 is not None, "order discount detect nahi hua"
         assert req500["price_inr"] == 3399, req500
-        assert req500["discount_inr"] == 500, req500
-        assert req500["final_price_inr"] == 2899, req500
+        assert req500["discount_inr"] == 300, req500
+        assert req500["final_price_inr"] == 3099, req500
         assert req500["needs_approval"] is False, req500
 
-        req600 = detect_order_discount_request("600 kam kar do", items=items, limit_inr=500)
+        req600 = detect_order_discount_request("600 kam kar do", items=items, limit_percent=10)
         assert req600 is not None and req600["final_price_inr"] == 2799, req600
         assert req600["needs_approval"] is True, req600
 
@@ -943,11 +946,11 @@ def test_g_order_discount_math_and_supersede_service_level():
         # Wahi conversation par naya amount -> supersede, dusra record nahi.
         appr2 = await create_discount_approval(
             s, conversation_id=conv_id, business=await _fresh_biz(s, biz_id), request=req500,
-            customer_message="500 kam kar do", now=NOW,
+            customer_message="300 kam kar do", now=NOW,
         )
         assert int(appr2.id) == appr_id
-        assert int(appr2.action["discount_inr"]) == 500, appr2.action
-        assert int(appr2.action["final_price_inr"]) == 2899, appr2.action
+        assert int(appr2.action["discount_inr"]) == 300, appr2.action
+        assert int(appr2.action["final_price_inr"]) == 3099, appr2.action
         assert int(appr2.action["superseded_from"]) == 600, appr2.action
 
         # Resume suraksha: approve ke baad purane amount se dhoondhne
@@ -1604,9 +1607,14 @@ def test_classify_pending_states_unrelated_question_escapes():
 
     services = [(1, "Haircut"), (2, "Keratin"), (3, "Hair Spa")]
     # approval_pending / switch_choice: escape intents
-    for kw in (
-        dict(has_pending_approval=True),
-        dict(has_pending_approval=True, has_switch_choice=True),
+    # 86-fix Group 3: dusri service ka price sawal support hai,
+    # M29 switch nahi. Haan ka matlab state par hai —
+    # approval_pending me waiting (owner ka faisla nahi),
+    # switch_choice me switch confirm (withdraw + nayi service).
+    for kw, haan_intent in (
+        (dict(has_pending_approval=True), "approval_wait"),
+        (dict(has_pending_approval=True, has_switch_choice=True),
+         "approval_switch_confirm"),
     ):
         base = dict(has_pending=False, service_names=services,
                     approval_service_ids=(2,), **kw)
@@ -1615,7 +1623,12 @@ def test_classify_pending_states_unrelated_question_escapes():
         assert classify_intent("meri booking kab hai", **base) == "booking"
         assert classify_intent("owner se baat karni hai", **base) == "handoff"
         assert classify_intent("Hair Spa ka price kya hai", **base) == "support"
-        assert classify_intent("haan", **base) == "approval_wait"
+        assert classify_intent("haan", **base) == haan_intent
+    # Asal switch maang escape nahi hai: approval_pending me
+    # dusri service book karna M29 choice kholega.
+    base = dict(has_pending=False, service_names=services,
+                approval_service_ids=(2,), has_pending_approval=True)
+    assert classify_intent("Hair Spa book kar do", **base) == "approval_switch"
     # baaki pending states: explicit cancel/price/handoff pehle se khule
     for kw in (
         dict(has_pending=True),

@@ -481,9 +481,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "ग्राहक फ़ोटो भेजे तो AI पहचाने — यह फ़ीचर अभी चालू नहीं है"
  },
  "settings.discount_limit": {
-  "hinglish": "Discount limit",
-  "english": "Discount limit",
-  "hindi": "छूट की सीमा"
+  "hinglish": "Bot kitna discount khud de sakta hai",
+  "english": "Discount the bot can give on its own",
+  "hindi": "बॉट खुद कितनी छूट दे सकता है"
  },
  "settings.discount_limit_sub": {
   "hinglish": "Isse bada discount Admin approval ke bina nahi hoga",
@@ -1347,7 +1347,11 @@ export function SettingsScreen({
       handoff: bool(togglesSrc, 'handoff_alert') ?? true,
       morning: bool(togglesSrc, 'morning_report') ?? true,
     });
-    setDiscount(num(data, 'discount_limit', 'discount_limit_inr') ?? num(togglesSrc, 'discount_limit_inr', 'discount_limit'));
+    // Percent limit hi sach hai; purani ₹ wali key kabhi nahi
+    // padhni (500 kabhi 500% na dikhe). Hadd 50%.
+    const discPct = num(data, 'discount_limit_percent')
+      ?? num(togglesSrc, 'discount_limit_percent');
+    setDiscount(discPct === null ? null : Math.max(0, Math.min(50, discPct)));
     const lead0 = num(bookingSrc, 'min_lead_minutes', 'booking_min_lead_minutes');
     const buf0 = num(bookingSrc, 'buffer_min', 'booking_buffer_min');
     setMinLead(lead0 === null ? '' : String(lead0));
@@ -2530,16 +2534,16 @@ export function SettingsScreen({
                   </View>
                   {isOwner ? (
                     <View style={styles.stepper}>
-                      <Pressable disabled={discount === null || discount <= 0} onPress={() => { if (discount === null) return; const v = Math.max(0, discount - 50); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="−" accessibilityState={{ disabled: discount === null || discount <= 0 }} hitSlop={6} style={styles.stepBtn}>
+                      <Pressable disabled={discount === null || discount <= 0} onPress={() => { if (discount === null) return; const v = Math.max(0, discount - 5); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_percent: v } }); })); }} accessibilityRole="button" accessibilityLabel="−" accessibilityState={{ disabled: discount === null || discount <= 0 }} hitSlop={6} style={styles.stepBtn}>
                         <Text style={styles.stepText}>−</Text>
                       </Pressable>
-                      <Text style={styles.stepVal}>{discount === null ? '—' : `₹${discount}`}</Text>
-                      <Pressable disabled={discount === null || discount >= 100000} onPress={() => { if (discount === null) return; const v = Math.min(100000, discount + 50); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_inr: v } }); })); }} accessibilityRole="button" accessibilityLabel="+" accessibilityState={{ disabled: discount === null || discount >= 100000 }} hitSlop={6} style={styles.stepBtn}>
+                      <Text style={styles.stepVal}>{discount === null ? '—' : `${discount}%`}</Text>
+                      <Pressable disabled={discount === null || discount >= 50} onPress={() => { if (discount === null) return; const v = Math.min(50, discount + 5); setDiscount(v); debounced('discount', () => void run('ai', async () => { await apiRequest('/settings/discount', { method: 'POST', body: { discount_limit_percent: v } }); })); }} accessibilityRole="button" accessibilityLabel="+" accessibilityState={{ disabled: discount === null || discount >= 50 }} hitSlop={6} style={styles.stepBtn}>
                         <Text style={styles.stepText}>+</Text>
                       </Pressable>
                     </View>
                   ) : (
-                    <Text style={styles.stepVal}>{discount === null ? '—' : `₹${discount}`}</Text>
+                    <Text style={styles.stepVal}>{discount === null ? '—' : `${discount}%`}</Text>
                   )}
                 </View>
                 <View style={[styles.row, styles.rowBorderTop]}>

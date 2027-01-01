@@ -528,6 +528,11 @@ async def confirm_draft(db: AsyncSession, biz: Business, doc: Document,
 
     for s in live_rows:
         s.status = "superseded"
+    # Flush pehle: live naam ka partial unique index
+    # (uq_services_business_name_live) ek hi flush me id-order
+    # update par tod sakta hai jab draft row ki id purani live
+    # row se chhoti ho. Supersede pehle pakka, phir live.
+    await db.flush()
     for r in draft_rows:
         r.status = "live"
         r.active = True
@@ -613,6 +618,11 @@ async def rollback_draft(db: AsyncSession, biz: Business,
 
     for r in new_rows:
         r.status = "superseded"
+    # Flush pehle: ek hi flush me update id-order me chalte hain,
+    # purani row (chhoti id) nayi row ke supersede se pehle live
+    # ho jati thi aur uq_services_business_name_live todta tha
+    # (rollback 500). Supersede pehle pakka, phir live.
+    await db.flush()
     for r in prev_rows:
         r.status = "live"
 

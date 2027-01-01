@@ -1838,6 +1838,55 @@ def _fresh_last_list(customer: Customer, now: datetime) -> dict[str, Any] | None
     return stored
 
 
+def _store_last_confirm_card(
+    customer: Customer,
+    *,
+    tool_name: str,
+    appointment_id: Any,
+    now: datetime,
+) -> None:
+    """Cancel/reschedule confirm card ka nishan preferences me.
+
+    86-fix Group 3: discount approval pending rehte dusri
+    booking ka cancel card khula ho to typed "haan" usi card ka
+    jawab hai. Worker precheck ko ye sach chahiye, warna wo
+    waiting reply dekar agent turn rok deta tha aur booking
+    cancel hoti hi nahi thi. Nishan sirf taaza card par banta/
+    badalta hai; purana nishan TTL ke baad bekaar hai aur
+    agent turn par supervisor checkpoint se asal faisla karega
+    (card na ho to approval_wait hi milega, write kabhi nahi).
+    """
+    prefs = dict(customer.preferences or {})
+    prefs["last_confirm_card"] = {
+        "tool_name": str(tool_name),
+        "appointment_id": appointment_id,
+        "shown_at": now.isoformat(),
+    }
+    customer.preferences = prefs
+
+
+def _fresh_last_confirm_card(
+    customer: Customer, now: datetime
+) -> dict[str, Any] | None:
+    stored = (customer.preferences or {}).get("last_confirm_card")
+    if not isinstance(stored, dict):
+        return None
+    if str(stored.get("tool_name") or "") not in (
+        "cancel_appointment",
+        "reschedule_appointment",
+    ):
+        return None
+    try:
+        shown_at = datetime.fromisoformat(str(stored.get("shown_at")))
+    except (TypeError, ValueError):
+        return None
+    if shown_at.tzinfo is None:
+        shown_at = shown_at.replace(tzinfo=timezone.utc)
+    if now - shown_at > LAST_LIST_TTL:
+        return None
+    return stored
+
+
 async def _send_list_page(
     db: AsyncSession,
     *,
@@ -2684,6 +2733,22 @@ async def _send_whatsapp_reply(
     # number ab us purani list par nahi lagega.
     if not list_stored:
         _clear_last_list(customer)
+    # 86-fix Group 3: cancel/reschedule confirm card gaya hai to
+    # uska nishan rakho — approval pending rehte typed "haan"
+    # precheck se escape hokar agent confirm tak jayega.
+    _card_tool = str((pending_action or {}).get("tool_name") or "")
+    if reply_kind == "confirm" and _card_tool in (
+        "cancel_appointment",
+        "reschedule_appointment",
+    ):
+        _store_last_confirm_card(
+            customer,
+            tool_name=_card_tool,
+            appointment_id=(pending_action or {}).get("arguments", {}).get(
+                "appointment_id"
+            ),
+            now=now,
+        )
 
     # Audit-fix: text outbound row + job-done ek hi commit me,
     # voice note se PEHLE. Voice banne/bhejne me crash ho to text
@@ -3716,6 +3781,19 @@ async def _approval_pending_precheck(
             "haan", "haan confirm", "ok", "okay", "yes", "theek hai",
             "haan kar do", "kar do", "confirm", "pakka", "haan pakka",
         )
+    ):
+        return None
+    # 86-fix Group 3 (BK-04 worker hissa): dusri booking ka
+    # cancel/reschedule confirm card khula ho to chhota Haan usi
+    # card ka jawab hai — waiting reply use nahi dabayega.
+    # Supervisor checkpoint ke pending_action se asal confirm
+    # chalega; approval apni jagah pending rahega. Card na ho
+    # to bare Haan purana waiting raasta hi lega (M28).
+    if _fresh_last_confirm_card(cust, now) is not None and _norm_text(
+        text
+    ) in (
+        "haan", "haan confirm", "ok", "okay", "yes", "theek hai",
+        "haan kar do", "kar do", "confirm", "pakka", "haan pakka",
     ):
         return None
     if _existing_booking_query(text):

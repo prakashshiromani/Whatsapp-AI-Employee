@@ -570,7 +570,7 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "approvals.new_price": {"hinglish": "naya price", "english": "new price", "hindi": "नई कीमत"},
   "approvals.discount": {"hinglish": "Discount", "english": "Discount", "hindi": "छूट"},
   "approvals.you_get": {"hinglish": "Aapko ₹{amt} milenge (₹{less} kam)", "english": "You will receive ₹{amt} (₹{less} less)", "hindi": "आपको ₹{amt} मिलेंगे (₹{less} कम)"},
-  "approvals.limit_over": {"hinglish": "Limit ₹{limit} se ₹{over} zyada", "english": "₹{over} over your ₹{limit} limit", "hindi": "सीमा ₹{limit} से ₹{over} ज़्यादा"},
+  "approvals.limit_over": {"hinglish": "Limit {limit}% se {over}% zyada", "english": "{over}% over your {limit}% limit", "hindi": "सीमा {limit}% से {over}% ज़्यादा"},
   "approvals.limit_within": {"hinglish": "Limit ke andar hai", "english": "Within your limit", "hindi": "सीमा के अंदर है"},
   "approvals.note": {"hinglish": "Limit ke andar ke discount AI khud de deta hai. Bade discount par pehle aapki haan, phir customer ko jawab jata hai.", "english": "The AI gives discounts within the limit on its own. For bigger discounts, your approval comes first, then the customer gets a reply.", "hindi": "सीमा के अंदर की छूट AI ख़ुद दे देता है। बड़ी छूट पर पहले आपकी मंज़ूरी, फिर ग्राहक को जवाब जाता है।"},
   "approvals.whatsapp_line": {"hinglish": "WhatsApp · {when}", "english": "WhatsApp · {when}", "hindi": "WhatsApp · {when}"},

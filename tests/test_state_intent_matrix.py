@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 
 # ------------------------------------------------------------------
 # Category config (golden _CATEGORY_CFG ka vistaar; prices seed sach)
-# Discount limit server-side default Rs500 (approval.discount_limit_inr).
+# Discount limit server-side default 10% (approval.discount_limit_percent).
 # ------------------------------------------------------------------
 CATS = {
     "salon": {
@@ -92,24 +92,38 @@ CATS = {
 }
 BOOKING_CATS = ("salon", "clinic", "coaching")
 ALL_CATS = ("salon", "clinic", "coaching", "kirana")
-DISCOUNT_LIMIT = 500
-WITHIN = 300          # limit ke andar discount
-OVER = 600            # limit se upar discount -> approval
+DISCOUNT_LIMIT_PERCENT = 10  # server-side default limit (%)
 
 
 def money_for(cat: str) -> dict:
-    """Category ke money signals (final price = price - discount)."""
+    """Category ke money signals — percent niyam (limit 10%).
+
+    within: main price aur order total dono ke 5% se chhota —
+    dono raaston par limit ke andar. over: dono ke 20% se bada —
+    dono par approval. Counter within 8%, counter over 25%.
+    Flat ₹300/₹600 wala purana hisaab gaya: sasti service par
+    wahi rakam limit ke andar padkar galat auto-approve hoti thi.
+    """
+    import math
+
     price = CATS[cat]["main_price"]
     total = CATS[cat]["order_total"]
+    within = max(1, math.floor(min(price, total) * 5 / 100))
+    over = math.ceil(max(price, total) * 20 / 100)
+    counter_within_disc = max(1, math.floor(min(price, total) * 8 / 100))
+    counter_over_disc = math.ceil(max(price, total) * 25 / 100)
     return {
-        "price": price, "within": WITHIN, "over": OVER,
-        "final_within": price - WITHIN, "final_over": price - OVER,
-        "counter_within": price - 400, "counter_over": price - 700,
+        "price": price, "within": within, "over": over,
+        "final_within": price - within, "final_over": price - over,
+        "counter_within": price - counter_within_disc,
+        "counter_over": price - counter_over_disc,
+        "counter_within_discount": counter_within_disc,
+        "counter_over_discount": counter_over_disc,
         "order_total": total,
-        "order_final_within": total - WITHIN,
-        "order_final_over": total - OVER,
-        "order_counter_within": total - 400,
-        "order_counter_over": total - 700,
+        "order_final_within": total - within,
+        "order_final_over": total - over,
+        "order_counter_within": total - counter_within_disc,
+        "order_counter_over": total - counter_over_disc,
     }
 
 
@@ -353,7 +367,7 @@ def expect_for(state_id: str, intent_id: str, cat: str):
         return _na("address jawab sirf awaiting_address state me arth rakhta hai")
     if cat == "kirana" and I == "explicit_final" and S in (
             "approval_pending", "switch_choice", "handoff_open"):
-        return _na("kirana final_over negative hai (₹450 par OVER 600) — explicit_final arth nahi rakhta")
+        return _na("kirana explicit_final order-type raasta is pack me NA hai; over-limit discount_over cell se cover hai")
     if I == "choice_number" and S not in ("booking_choice", "staff_choice",
                                           "addon_choice", "service_picker"):
         return _na("akela number choice states ke bahar ambiguous_number se cover hai")
@@ -400,7 +414,7 @@ def expect_for(state_id: str, intent_id: str, cat: str):
                           after={"pending_approval": "set"},
                           note="nayi badi maang purane approval ko supersede karegi (F6)")
         if I in ("discount_over", "explicit_final"):
-            # Builder approval bhi OVER (600) par hai — wahi
+            # Builder approval bhi over-limit discount par hai — wahi
             # maang dobara aaye to wahi approval pending rehta
             # hai, dusra record nahi banta (G7 reuse).
             return Expect(kinds=(None,), contains=("admin",), db="none",
@@ -410,22 +424,48 @@ def expect_for(state_id: str, intent_id: str, cat: str):
         # peeche nahi dabega — cancel/reschedule booking raaste,
         # price/info support, handoff/offtopic apne raaste;
         # approval har haal me pending rahega.
-        if I in ("explicit_id_cancel", "booking_cancel", "resched_time",
-                 "resched_notime"):
-            return Expect(kinds=(None, "confirm", "booking_list"),
+        # 86-fix Group 3: har escape intent ka asal jawab bandha
+        # hai + "admin" waiting shabd nahi aayega. Builder me
+        # asal booking hai hi nahi, isliye cancel/reschedule ka
+        # sach not-found jawab hai (asal booking wala cancel
+        # scenarios reminder test me bandha hai).
+        if I == "explicit_id_cancel":
+            return Expect(kinds=(None,),
+                          contains=("koi upcoming confirmed booking nahi mili",),
+                          not_contains=("admin",),
                           db="none", after={"pending_approval": "set"},
-                          note="dusri booking ka kaam approval se alag chalega")
-        if I in ("price_q", "service_info"):
-            return Expect(kinds=(None,), db="none",
-                          after={"pending_approval": "set"},
-                          note="price/info jawab milega, approval pending rahega")
+                          note="explicit ID booking nahi: sach not-found, waiting nahi")
+        if I in ("booking_cancel", "resched_time", "resched_notime"):
+            return Expect(kinds=(None,),
+                          contains=("koi upcoming booking nahi mili",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="booking nahi: sach not-found, waiting nahi")
+        if I == "price_q":
+            return Expect(kinds=(None,),
+                          contains=(cfg["second_service"],
+                                    f"{cfg['second_price']:,}"),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="dusri service ka price jawab, switch choice nahi")
+        if I == "service_info":
+            return Expect(kinds=(None,),
+                          contains=(cfg["main_service"],
+                                    f"{cfg['main_price']:,}"),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="service info/price jawab, waiting nahi")
         if I == "handoff_req":
-            return Expect(kinds=(None,), db="none",
-                          after={"pending_approval": "set"},
+            return Expect(kinds=(None,),
+                          contains=("manager se connect",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
                           note="handoff maang waiting jawab se nahi dabegi")
         if I == "offtopic":
-            return Expect(kinds=(None,), db="none",
-                          after={"pending_approval": "set"},
+            return Expect(kinds=(None,),
+                          contains=("scope me nahi hai",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
                           note="off-topic scope jawab, approval pending rahega")
         return Expect(kinds=(None,), contains=("admin",), db="none",
                       after={"pending_approval": "set"},
@@ -440,6 +480,50 @@ def expect_for(state_id: str, intent_id: str, cat: str):
             return Expect(kinds=(None,), contains=("admin",), db="none",
                           after={"pending_approval": "set"},
                           note="choice band, approval waisa hi pending")
+        # 86-fix Group 3: switch choice khuli rehte bhi unrelated
+        # sawal apne raaste par jayega (approval_pending wala hi
+        # escape niyam) — purana blanket "admin" expectation
+        # hijack-fix se pehle ka tha. Har intent ka asal jawab
+        # bandha hai, sirf shabd hataya nahi gaya. Approval har
+        # haal me pending rahega, koi DB write nahi.
+        if I == "explicit_id_cancel":
+            return Expect(kinds=(None,),
+                          contains=("koi upcoming confirmed booking nahi mili",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="switch khuli, explicit ID booking nahi: sach not-found")
+        if I in ("booking_cancel", "resched_time", "resched_notime"):
+            return Expect(kinds=(None,),
+                          contains=("koi upcoming booking nahi mili",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="switch khuli, booking nahi: sach not-found")
+        if I == "price_q":
+            return Expect(kinds=(None,),
+                          contains=(cfg["second_service"],
+                                    f"{cfg['second_price']:,}"),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="switch wali service ka price jawab milega")
+        if I == "service_info":
+            return Expect(kinds=(None,),
+                          contains=(cfg["main_service"],
+                                    f"{cfg['main_price']:,}"),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="service info/price jawab, waiting nahi")
+        if I == "handoff_req":
+            return Expect(kinds=(None,),
+                          contains=("manager se connect",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="handoff maang switch choice se nahi dabegi")
+        if I == "offtopic":
+            return Expect(kinds=(None,),
+                          contains=("scope me nahi hai",),
+                          not_contains=("admin",),
+                          db="none", after={"pending_approval": "set"},
+                          note="off-topic scope jawab, approval pending rahega")
         return Expect(kinds=(None,), contains=("admin",), db="none",
                       after={"pending_approval": "set"},
                       note="switch choice ke alawa sab approval_wait")
@@ -798,7 +882,7 @@ def expect_for(state_id: str, intent_id: str, cat: str):
                           note="bina discount context akela number paisa nahi banta; clarify/resume (staff_choice par wahi list dobara hi resume hai)")
     if I == "explicit_final":
         if cat == "kirana" and S == "fresh":
-            return _na("kirana main price 450 par final_over negative banta hai — message hi arth-heen hai; over-limit discount_over cell se cover hai")
+            return _na("kirana explicit_final order-type raasta is pack me NA hai; over-limit discount_over cell se cover hai")
         if S in ("fresh", "service_picker"):
             # Service pata hi nahi: approval kis par bane? Sahi
             # raasta = maang yaad karke service list; service
@@ -814,7 +898,7 @@ def expect_for(state_id: str, intent_id: str, cat: str):
                  "staff_choice", "booking_choice", "reschedule_target"):
             return Expect(kinds=(None,), db="approval_new",
                           after={"pending_approval": "set"},
-                          note="saaf final price (discount 600>500) -> approval; 1900-as-discount bug nahi")
+                          note="saaf final price (discount limit 10% se upar) -> approval; final-as-discount bug nahi")
         if S in ("pending_order", "negotiating_order", "order_discount_card",
                  "awaiting_address"):
             return Expect(kinds=(None,), db="approval_new",
@@ -2033,7 +2117,8 @@ def _allowed_money(h: H) -> set:
     allowed.update({m["within"], m["over"], m["final_within"], m["final_over"],
                     m["counter_within"], m["counter_over"], m["order_total"],
                     m["order_final_within"], m["order_final_over"],
-                    m["order_counter_over"], 700, 400, 0})
+                    m["order_counter_over"], m["counter_over_discount"],
+                    m["counter_within_discount"], 0})
     # Combo totals (order summaries / multi booking): services
     # ke har subset ka jod sach hai, aur usi jod par within/over
     # discount ke baad ka final bhi (multi discount card).
@@ -2043,7 +2128,8 @@ def _allowed_money(h: H) -> set:
         subset_sums |= {s + v for s in list(subset_sums)}
     allowed |= subset_sums
     for s in subset_sums:
-        for d in (m["within"], m["over"], 400, 700):
+        for d in (m["within"], m["over"], m["counter_within_discount"],
+                  m["counter_over_discount"]):
             if s - d > 0:
                 allowed.add(s - d)
         # Matrixfix11: target-price maang par discount amount

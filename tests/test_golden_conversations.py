@@ -1344,18 +1344,19 @@ def test_kirana_discount_order_final_price():
         cust, conv = await _new_customer(s, biz, "kirana-disc")
         cust_ids.append(cust.id)
         try:
-            # Within-limit (₹50): seedha final price wala order summary.
-            r = await _turn(s, biz, cust, conv, "Atta par 50 discount do")
+            # Within-limit (₹40 = Atta ₹450 ka ~9%, limit 10%):
+            # seedha final price wala order summary.
+            r = await _turn(s, biz, cust, conv, "Atta par 40 discount do")
             assert r.get("reply_kind") == "order", r
-            assert "₹400" in r["reply"], r["reply"]
+            assert "₹410" in r["reply"], r["reply"]
             assert "appointment" not in r["reply"].lower(), r["reply"]
             r = await _turn(s, biz, cust, conv, "Order confirm")
             orders = await _orders(s, cust)
-            assert len(orders) == 1 and float(orders[0].total_inr) == 400.0, orders
+            assert len(orders) == 1 and float(orders[0].total_inr) == 410.0, orders
             items = (
                 await s.execute(select(OrderItem).where(OrderItem.order_id == orders[0].id))
             ).scalars().all()
-            assert len(items) == 1 and float(items[0].unit_price_inr) == 400.0, items
+            assert len(items) == 1 and float(items[0].unit_price_inr) == 410.0, items
 
             # Over-limit (₹600): approval -> approve -> final price summary.
             r = await _turn(s, biz, cust, conv, "Chawal par 600 discount do")
@@ -2107,8 +2108,24 @@ def test_g13_single_slot_revision_readback():
 
         # Badlaav: Keratin + parso + 5 baje. Naya confirm card naye
         # values ke saath; booking abhi bhi nahi bani.
+        # Date-proof (86-fix group2): parso Sunday ho to salon band
+        # hai aur engine sahi band-din jawab deta hai — test ka
+        # maksad revision card hai, band din nahi. Isliye target
+        # parso se shuru karke pehla khula din (Sunday chhodkar)
+        # hai; expectation wahi pakki hai (confirm card, wahi
+        # date, 5 baje, Keratin). Friday ko parso=Sunday, target
+        # Monday explicit date se bola jayega.
+        _rev_target = NOW.date() + timedelta(days=2)
+        while _rev_target.weekday() == 6:
+            _rev_target += timedelta(days=1)
+        _rev_phrase = (
+            "parso"
+            if _rev_target == NOW.date() + timedelta(days=2)
+            else f"{_rev_target.day} {_rev_target.strftime('%B')}"
+        )
+        _rev_msg = f"Nahi, Keratin kar do {_rev_phrase} 5 baje"
         _before_g13b = snapshot_pending(r)
-        r = await _turn(s, biz, cust, conv, "Nahi, Keratin kar do parso 5 baje")
+        r = await _turn(s, biz, cust, conv, _rev_msg)
         assert CLARIFY_Q not in r["reply"], r["reply"]
         # UX fix 1: revision + pakka samay -> seedha confirm card
         # (purana loose assert regression chhupa sakta tha).
@@ -2118,7 +2135,7 @@ def test_g13_single_slot_revision_readback():
         keratin_id = await _service_id(s, biz, "Keratin")
         assert int(action["arguments"]["service_id"]) == keratin_id, action
         starts = datetime.fromisoformat(action["arguments"]["starts_at"]).astimezone(IST)
-        assert starts.date() == NOW.date() + timedelta(days=2), starts
+        assert starts.date() == _rev_target, starts
         assert starts.hour == 17, starts
         assert "Keratin" in r["reply"] and "2500" in r["reply"].replace(",", ""), r["reply"]
         # Fix18 regression guard: revision readback maanga gaya
@@ -2129,7 +2146,7 @@ def test_g13_single_slot_revision_readback():
         # pending naye Keratin card me aage badha, gayab nahi hua.
         assert_state_preserved(
             _before_g13b, snapshot_pending(r), r["reply"],
-            "Nahi, Keratin kar do parso 5 baje",
+            _rev_msg,
         )
 
         r = await _turn(s, biz, cust, conv, "haan")
@@ -2178,7 +2195,8 @@ def test_g14_time_only_revision_and_discount_residue():
 
         # Discount (limit ke andar) -> card -> Nahi -> nayi booking
         # par purana discount chipka nahi rehta.
-        r = await _turn(s, biz, cust, conv, "Haircut par 100 discount do")
+        # Haircut ₹500 par ₹50 = 10% limit ke andar.
+        r = await _turn(s, biz, cust, conv, "Haircut par 50 discount do")
         assert "Discount" in r["reply"], r["reply"]
         r = await _turn(s, biz, cust, conv, "nahi")
         assert r.get("pending_action") is None, r
@@ -2217,6 +2235,12 @@ def test_g15_hinglish_time_date_parser_pack():
         ("21/12 ko 4 baje", "2026-12-21", "16:00"),
         ("21 December ko 5 baje", "2026-12-21", "17:00"),
         ("parso 5 baje", "2026-12-22", "17:00"),
+        # 86-fix group2: colon/dot minute wala samay galat nahi
+        # hai — "2:30 baje" ka "30" ghanta nahi hai.
+        ("kal dopahar 2:30 baje", "2026-12-21", "14:30"),
+        ("kal dopahar 2.30 baje", "2026-12-21", "14:30"),
+        ("appointment reschedule kar do agle hafte somwar dopahar 2:30 baje",
+         "2026-12-28", "14:30"),
     ]
     for text, want_date, want_time in cases:
         parsed = parse_hinglish_datetime(text, now)
@@ -2244,6 +2268,13 @@ def test_g15_hinglish_time_date_parser_pack():
     # "dedh ghanta" duration sawal hai, 1:30 booking nahi.
     parsed = parse_hinglish_datetime("dedh ghanta lagega kya", now)
     assert parsed.target_time is None, parsed
+
+    # Asal galat samay ab bhi invalid hai (86-fix group2 colon
+    # chhoot se ye kamzor nahi hua).
+    for bad in ("kal 25 baje", "kal 4:75 baje", "kal 25:30 baje"):
+        parsed = parse_hinglish_datetime(bad, now)
+        assert parsed.invalid_time, (bad, parsed)
+        assert parsed.target_time is None, (bad, parsed)
 
     # 12 baje wala confirm card dopahar bolta hai.
     from app.services.slots import format_human_datetime
@@ -2710,7 +2741,7 @@ def test_g23_category_mid_booking_price_resume(biz_type):
 
 
 def test_g24_order_discount_within_limit_card_and_confirm():
-    """Order TOTAL par ₹500 discount: card ₹3,399−₹500=₹2,899, confirm final par."""
+    """Order TOTAL par ₹300 discount (10% limit ke andar): card ₹3,399−₹300=₹3,099."""
 
     async def _case(s, biz, cust_ids):
         cust, conv = await _new_customer(s, biz, "g24-order-disc")
@@ -2720,33 +2751,33 @@ def test_g24_order_discount_within_limit_card_and_confirm():
         assert "Total: ₹3,399" in r1["reply"], r1["reply"]
         assert r1.get("reply_kind") == "order", r1
 
-        # Limit ke andar (₹500): seedha discount card + Order buttons.
-        r2 = await _turn(s, biz, cust, conv, "500 discount do")
+        # Limit ke andar (₹300, total ka ~9%): seedha card + buttons.
+        r2 = await _turn(s, biz, cust, conv, "300 discount do")
         card = r2["reply"].replace(",", "")
         assert "Total price" in card and "₹3399" in card, card
-        assert "Discount" in card and "₹500" in card, card
-        assert "Actual price" in card and "₹2899" in card, card
+        assert "Discount" in card and "₹300" in card, card
+        assert "Actual price" in card and "₹3099" in card, card
         assert r2.get("reply_kind") == "order", r2
         pending = r2.get("pending_order") or {}
-        assert pending.get("total_inr") == "2899", pending
-        assert int(pending.get("discount_inr") or 0) == 500, pending
+        assert pending.get("total_inr") == "3099", pending
+        assert int(pending.get("discount_inr") or 0) == 300, pending
         assert (r2.get("discount_context") or {}).get("scope") == "order", r2
         sender2 = await _send_capture(s, biz, cust, conv, r2)
         assert sender2.button_ids() == ["order_confirm", "order_later"], vars(sender2)
         assert await _orders(s, cust) == [], "confirm ke bina order nahi"
 
-        # Order confirm: Order final total ₹2,899 par banta hai.
+        # Order confirm: Order final total ₹3,099 par banta hai.
         r3 = await _turn(s, biz, cust, conv, "Order confirm")
         assert "Order mil gaya hai" in r3["reply"], r3["reply"]
         orders = await _orders(s, cust)
-        assert len(orders) == 1 and float(orders[0].total_inr) == 2899.0, orders
+        assert len(orders) == 1 and float(orders[0].total_inr) == 3099.0, orders
         lead = (
             await s.execute(select(Lead).where(Lead.customer_id == cust.id))
         ).scalar_one()
-        assert "Discount ₹500" in (lead.interest or ""), lead.interest
+        assert "Discount ₹300" in (lead.interest or ""), lead.interest
 
         # Dusra customer: amount na mile to poochha jata hai, phir
-        # akela amount ("500 kar do") bhi order discount banta hai.
+        # akela amount ("300 kar do") bhi order discount banta hai.
         cust2, conv2 = await _new_customer(s, biz, "g24-ask")
         cust_ids.append(cust2.id)
         await _turn(s, biz, cust2, conv2, "Keratin ke saath hair spa bhi add kar do")
@@ -2754,9 +2785,9 @@ def test_g24_order_discount_within_limit_card_and_confirm():
         assert "3,399" in r["reply"] and "kitna discount" in r["reply"], r["reply"]
         assert r.get("pending_order") is not None, r
         assert await _orders(s, cust2) == []
-        r = await _turn(s, biz, cust2, conv2, "500 kar do")
+        r = await _turn(s, biz, cust2, conv2, "300 kar do")
         card = r["reply"].replace(",", "")
-        assert "Actual price" in card and "₹2899" in card, card
+        assert "Actual price" in card and "₹3099" in card, card
         assert r.get("reply_kind") == "order", r
 
         # Discount wapasi: card hata, full-price summary wapas.

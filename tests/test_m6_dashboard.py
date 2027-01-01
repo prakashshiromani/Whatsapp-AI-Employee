@@ -259,6 +259,40 @@ async def _seed_dashboard_rows(Session) -> dict:
     return ids
 
 
+async def _move_appointment_to_past(Session, appt_id: int):
+    """Booking ko beet chuke khaali slot par le jao, naya start return.
+
+    Audit2-18 niyam: future booking samay se pehle Done/No-show nahi
+    hoti (app/services/audit2_core.py future_done_blocked). Seed
+    booking future hai (now+2h, clash par aur aage), isliye Done/
+    No-show ka asal raasta test karne se pehle use past me le jana
+    padta hai. Clash check seed wala hi hai (usi staff ki confirmed
+    booking se takrao na ho — exclusion constraint)."""
+    async with Session() as s:
+        appt = await s.get(Appointment, appt_id)
+        duration = appt.ends_at - appt.starts_at
+        start = datetime.now(timezone.utc) - timedelta(hours=2)
+        for _ in range(72):
+            clash = (
+                await s.execute(
+                    select(Appointment.id).where(
+                        Appointment.staff_id == appt.staff_id,
+                        Appointment.id != appt_id,
+                        Appointment.status == "confirmed",
+                        Appointment.starts_at < start + duration,
+                        Appointment.ends_at > start,
+                    )
+                )
+            ).scalars().first()
+            if clash is None:
+                break
+            start -= timedelta(hours=1)
+        appt.starts_at = start
+        appt.ends_at = start + duration
+        await s.commit()
+        return start
+
+
 async def _cleanup_rows(Session, ids: dict) -> None:
     async with Session() as s:
         cust_id = ids.get("customer_id")
@@ -1276,11 +1310,18 @@ def test_dashboard_3bucket_audit_v2_text_claims():
     # template me key, "Price hamesha" i18n.py me.
     assert "documents.price_note_bold" in templates["documents.html"]
     assert "Price hamesha" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
-    # 2026-12-22 update: login hint i18n key se (login.hint) aur
-    # imaandaar copy delta-q60 spec §9 A-LG ke hisaab se hai —
-    # staff owner se bole, owner ke liye reset abhi nahi hai.
+    # 2026-12-22 update: login hint i18n key se (login.hint).
+    # 2027-01-01 update: password reset ab asal hai (forgot UI +
+    # /auth/forgot-password + reset link) — purana "abhi password
+    # reset nahi hai" daava ab jhootha hai, wapas nahi aayega.
+    # login.hint ka sach: reset link tabhi jab recovery email set ho.
     assert "login.hint" in templates["login.html"]
-    assert "abhi password reset nahi hai" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "login.forgot" in templates["login.html"]
+    assert "login.forgot_send" in templates["login.html"]
+    assert "Reset link tabhi, jab recovery email set ho" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "Forgot password" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "Send reset link" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
+    assert "abhi password reset nahi hai" not in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     assert "bookings.cancel_note" in templates["bookings.html"]
     assert "customer ko WhatsApp par alag se bata dein" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
     # #16: window band par template-queue ka jhootha vaada gaya —
@@ -1308,8 +1349,15 @@ def test_dashboard_3bucket_audit_v2_text_claims():
     assert '"latest_lead_id"' in py and '"latest_lead_hot"' in py
     assert '"notif_approval"' in py
 
-    # 10 MB daava ab code se sach (F-3)
-    assert "10 * 1024 * 1024" in py
+    # 10 MB daava ab code se sach (F-3). Audit3-D me cap
+    # pdf_guard me gaya — dashboard upload admin.upload_document
+    # se wahi read_upload_limited raasta leta hai.
+    assert "MAX_FILE_BYTES = 10 * 1024 * 1024" in (
+        root / "app" / "services" / "pdf_guard.py"
+    ).read_text(encoding="utf-8")
+    assert "read_upload_limited" in (
+        root / "app" / "api" / "admin.py"
+    ).read_text(encoding="utf-8")
 
     # A-framework: Step 4+ features active fake button ke roop me nahi
     assert "Dobara run" not in all_tpl
@@ -1342,8 +1390,12 @@ def test_dashboard_login_ui_and_security_markup():
     # 2026-12-22 update: Q8 login redesign (ui-fix spec-v1.md Q8)
     # me fields par leading user/lock SVG icons jaan-boojh kar hain
     # — purana plain-input assert loginfix ka tha, Q8 ne supersede
-    # kiya. Dono icon maujud hon, yahi pakka karo.
-    assert login.count('class="field-icon"') == 2
+    # kiya.
+    # 2027-01-01 update: teesra icon forgot-password view ke
+    # username/email field ka hai (login.html forgot-view) — kul 3.
+    assert login.count('class="field-icon"') == 3
+    assert 'id="forgot-view"' in login and "login.forgot_send" in login
+    assert "/auth/forgot-password" in login
     assert "data-eye-toggle" in login and 'aria-pressed="false"' in login
     assert 'name="remember"' in login and "login.remember" in login
     assert "Signed in rakho" in (root / "app" / "i18n.py").read_text(encoding="utf-8")
@@ -1891,19 +1943,33 @@ def test_dashboard_role_matrix_and_team_login_delete(monkeypatch):
                         )
 
                 assert asyncio.run(_rejects()) >= 5
-                # Roz ka kaam: booking complete staff kar sakta hai
+                # Roz ka kaam: booking complete staff kar sakta hai.
+                # Seed booking future hai — Audit2-18 niyam se samay
+                # se pehle Done block hoga (status confirmed rahega),
+                # beet chuki booking par staff ka Done asal me lagega.
+                async def _appt_status():
+                    async with Session() as s:
+                        row = await s.get(Appointment, ids["appointment_id"])
+                        return row.status
+
+                r_future = staff_client.post(
+                    f"/dashboard/bookings/{ids["appointment_id"]}/status",
+                    data={"status": "completed"},
+                    follow_redirects=False,
+                )
+                assert r_future.status_code == 303
+                assert "samay+se+pehle" in r_future.headers["location"]
+                assert asyncio.run(_appt_status()) == "confirmed"
+
+                asyncio.run(
+                    _move_appointment_to_past(Session, ids["appointment_id"])
+                )
                 r_book = staff_client.post(
                     f"/dashboard/bookings/{ids["appointment_id"]}/status",
                     data={"status": "completed"},
                     follow_redirects=False,
                 )
                 assert r_book.status_code == 303
-
-                async def _appt_status():
-                    async with Session() as s:
-                        row = await s.get(Appointment, ids["appointment_id"])
-                        return row.status
-
                 assert asyncio.run(_appt_status()) == "completed"
                 # Staff ko owner buttons nahi dikhte — P9b gate use
                 # home par owner-only err ke saath wapas bhejta hai.
@@ -2713,17 +2779,35 @@ def test_dashboard_no_show_and_reschedule(monkeypatch):
             got_date, got_time, _status = asyncio.run(_appt_state())
             assert (got_date, got_time) == (cand_date.isoformat(), cand_time)
 
-            # No-show
-            ns = client.post(
+            # No-show: reschedule ke baad booking future hai —
+            # Audit2-18 niyam se samay se pehle No-show block hoga
+            # (status confirmed rahega), beet chuki booking par
+            # No-show asal me lagega.
+            blocked = client.post(
                 f"/dashboard/bookings/{ids['appointment_id']}/status",
                 data={"status": "no_show", "date_q": cand_date.isoformat()},
+                follow_redirects=True,
+            )
+            assert "samay se pehle" in blocked.text
+            _d, _t, status_blocked = asyncio.run(_appt_state())
+            assert status_blocked == "confirmed"
+
+            past_start = asyncio.run(
+                _move_appointment_to_past(Session, ids["appointment_id"])
+            )
+            past_day = past_start.astimezone(
+                ZoneInfo("Asia/Kolkata")).date().isoformat()
+            ns = client.post(
+                f"/dashboard/bookings/{ids['appointment_id']}/status",
+                data={"status": "no_show", "date_q": past_day},
                 follow_redirects=True,
             )
             assert "no-show mark ho gayi" in ns.text
             _d, _t, status_after = asyncio.run(_appt_state())
             assert status_after == "no_show"
-            day_page = client.get(f"/dashboard/bookings?date_q={cand_date.isoformat()}")
+            day_page = client.get(f"/dashboard/bookings?date_q={past_day}")
             assert "No-show" in day_page.text
+            assert ids["customer_name"] in day_page.text
     finally:
         asyncio.run(_cleanup_rows(Session, ids))
         _cleanup_client(engine)
@@ -2772,7 +2856,7 @@ def test_dashboard_closed_dates_and_booking_settings_preserve(monkeypatch):
                 "name": biz_name,
                 "phone": settings_before.get("phone") or "",
                 "address": settings_before.get("address") or "",
-                "discount_limit_inr": str(_ai_before.get("discount_limit_inr", 500)),
+                "discount_limit_percent": str(_ai_before.get("discount_limit_percent", 10)),
                 "language": _ai_before.get("language", "hinglish"),
                 "min_lead_minutes": "45",
                 "buffer_min": "15",
@@ -2804,8 +2888,8 @@ def test_dashboard_closed_dates_and_booking_settings_preserve(monkeypatch):
             assert booking.get("buffer_min") == 15
             assert _closed_iso in (booking.get("closed_dates") or [])
             # Baaki keys barkarar: ai/notifications purane jaise
-            assert (settings_after.get("ai") or {}).get("discount_limit_inr") == (
-                (settings_before.get("ai") or {}).get("discount_limit_inr", 500)
+            assert (settings_after.get("ai") or {}).get("discount_limit_percent") == (
+                (settings_before.get("ai") or {}).get("discount_limit_percent", 10)
             )
 
             bad = client.post(

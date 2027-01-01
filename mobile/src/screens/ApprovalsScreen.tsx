@@ -317,12 +317,12 @@ function ApprovalCard({ item }: { item: ApprovalItem }) {
                 less: String(item.discount_inr),
               })}
               {' · '}
-              {item.limit_over && item.limit_inr !== undefined
+              {item.limit_over && item.limit_percent !== undefined
                 ? t('approvals.limit_over', {
-                    limit: String(item.limit_inr),
+                    limit: String(item.limit_percent),
                     over: String(item.limit_over),
                   })
-                : item.limit_inr !== undefined
+                : item.limit_percent !== undefined
                   ? t('approvals.limit_within')
                   : ''}
             </Text>

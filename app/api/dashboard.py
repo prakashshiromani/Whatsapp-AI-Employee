@@ -226,6 +226,19 @@ def _tpl(biz: Business | None) -> dict[str, str]:
     return tpl
 
 
+
+def _discount_limit_percent(ai: dict) -> int:
+    """Settings payload ke liye percent limit (default 10, hadd 50).
+
+    Purani discount_limit_inr key yahan bhi ignore hai — purani
+    ₹500 value kabhi 500% bankar screen par nahi aayegi.
+    """
+    try:
+        val = int(Decimal(str(ai.get("discount_limit_percent", 10))))
+    except Exception:
+        return 10
+    return max(0, min(50, val))
+
 async def _get_dashboard_admin(
     db: AsyncSession,
     token: str | None,
@@ -2741,6 +2754,8 @@ async def approvals_page(
                 )
         else:
             _history_line = _msg(admin, "approvals.history_first")
+        from app.services.approval import discount_limit_percent as _dlp
+        _limit_percent = _dlp(biz)
         approvals.append(
             {
                 "id": a.id,
@@ -2759,11 +2774,12 @@ async def approvals_page(
                 "final_inr": _money(_parts["final_inr"]) if _parts else None,
                 "discount_inr": _money(_parts["discount_inr"]) if _parts else None,
                 "service_name": str(action.get("service_name") or ""),
-                "limit_inr": _money(int(((biz.settings or {}).get("ai") or {}).get("discount_limit_inr", 500) or 500)),
+                "limit_percent": _limit_percent,
                 "limit_over": (
-                    int(action["discount_inr"]) - int(((biz.settings or {}).get("ai") or {}).get("discount_limit_inr", 500) or 500)
-                    if _is_discount and action.get("discount_inr") is not None
-                    and int(action["discount_inr"]) > int(((biz.settings or {}).get("ai") or {}).get("discount_limit_inr", 500) or 500)
+                    max(1, _pct_off - _limit_percent)
+                    if _is_discount and _parts and _pct_off is not None
+                    and _parts["discount_inr"] * 100
+                    > _limit_percent * _parts["list_inr"]
                     else None
                 ),
                 "high_discount": _high_discount,
@@ -3816,6 +3832,7 @@ async def documents_upload_ui(
     # stream padhkar 10 MB cap asal bytes par lagata hai.
     try:
         result = await upload_document(
+            request=request,
             file=file,
             kind=kind,  # type: ignore[arg-type]
             admin=admin,
@@ -4896,7 +4913,7 @@ async def settings_page(
                 # Step 7: memory default OFF — owner chalu kare
                 # tabhi chalegi (dashboard_step7 wala contract).
                 "memory": _memory_on(settings),
-                "discount_limit_inr": ai.get("discount_limit_inr", 500),
+                "discount_limit_percent": _discount_limit_percent(ai),
             },
             "notif": {
                 "approval_alert": bool(notif.get("approval_alert", True)),
@@ -4924,7 +4941,7 @@ async def settings_save(
     address: str = Form(default=""),
     biz_type: str = Form(default="salon"),
     audience: str | None = Form(default=None),
-    discount_limit_inr: str = Form(default="500"),
+    discount_limit_percent: str = Form(default="10"),
     ai_enabled: str | None = Form(default=None),
     voice: str | None = Form(default=None),
     photo: str | None = Form(default=None),
@@ -4951,8 +4968,8 @@ async def settings_save(
     # hai; purana closed_<key> bhi chalta hai (cached page suraksha).
     hours = _q60_parse_hours(form, DAY_KEYS)
     try:
-        limit_val = int(Decimal(discount_limit_inr.strip()))
-        if not 0 <= limit_val <= 1000000:
+        limit_val = int(Decimal(discount_limit_percent.strip()))
+        if not 0 <= limit_val <= 50:
             raise InvalidOperation
     except (InvalidOperation, ValueError):
         return RedirectResponse(url="/dashboard/settings?err=Discount+limit+sahi+likho", status_code=303)
@@ -5028,7 +5045,7 @@ async def settings_save(
                 "photo": bool(photo),
                 "reminder": bool(reminder),
                 "memory": bool(memory),
-                "discount_limit_inr": limit_val,
+                "discount_limit_percent": limit_val,
             },
             audience=audience,
             notifications={
@@ -5074,7 +5091,7 @@ async def settings_field_save(
     owner-only. Jawab {"ok": true, "field": ..., "value": ...}
     ya {"ok": false, "message": ...} sahi status ke saath.
     Fields: name, phone, address, audience, biz_type,
-    discount_limit_inr, ai_enabled, voice, photo, reminder,
+    discount_limit_percent, ai_enabled, voice, photo, reminder,
     memory, approval_alert, lead_alert, handoff_alert,
     morning_report, min_lead_minutes, buffer_min.
     Har field wahi DB write karta hai jo Save button karta hai
@@ -5136,16 +5153,16 @@ async def settings_field_save(
                 payload=BusinessTypeRequest(type=value),  # type: ignore[arg-type]
                 admin=admin, db=db)
         return _ok(value)
-    if field == "discount_limit_inr":
+    if field == "discount_limit_percent":
         try:
             limit_val = int(Decimal(str(value)))
         except (InvalidOperation, ValueError, TypeError):
             return _bad("Discount limit sahi likho.")
-        if not 0 <= limit_val <= 1000000:
-            return _bad("Discount limit 0 se 1000000 ke beech rakho.")
+        if not 0 <= limit_val <= 50:
+            return _bad("Discount limit 0% se 50% ke beech rakho.")
         await patch_business(
             payload=BusinessPatch(
-                ai={"discount_limit_inr": limit_val}),
+                ai={"discount_limit_percent": limit_val}),
             admin=admin, db=db)
         return _ok(limit_val)
     _ai_bool = {
