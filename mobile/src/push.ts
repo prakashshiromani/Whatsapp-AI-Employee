@@ -81,12 +81,22 @@ export function pushConfigMessage(): string | null {
   return null;
 }
 
-/**
- * Login ke baad bulao. Permission zabardasti nahi: pehle se mili
- * ho to seedha token, na mili ho to ek baar system prompt.
- * Token backend ko bhejna fail ho to bhi app chalta rahega.
- */
-export async function registerPushToken(): Promise<PushStatus> {
+// 2027-01-01 live bug: getExpoPushTokenAsync token listener ko
+// phir trigger karta hai, aur listener registerPushToken bulata
+// tha — loop me app 1 second me ~10 baar push-token POST bhej
+// raha tha, server 429 de raha tha aur Help Bot bhi block ho
+// gaya tha. Isliye: ek samay par ek hi register, safal register
+// ke 60 second ke andar dobara nahi (listener wala loop yahin
+// rukega), aur fail hone par bhi 60 second tak dobara koshish
+// nahi. Asal token roll iske baad aaye to register ho jayega;
+// logout par ye haalat saaf ho jati hai.
+let registerInFlight: Promise<PushStatus> | null = null;
+let lastRegisteredToken: string | null = null;
+let lastRegisterAt = 0;
+let lastRegisterStatus: PushStatus | null = null;
+const REGISTER_GUARD_MS = 60_000;
+
+async function doRegisterPushToken(): Promise<PushStatus> {
   try {
     if (!Device.isDevice) return 'unsupported';
     const projectId = easProjectId();
@@ -102,7 +112,9 @@ export async function registerPushToken(): Promise<PushStatus> {
     const token = (
       await Notifications.getExpoPushTokenAsync({ projectId })
     ).data;
+    if (token === lastRegisteredToken) return 'registered';
     await api.pushTokenRegister(token, Platform.OS);
+    lastRegisteredToken = token;
     return 'registered';
   } catch {
     // Expo Go (Android SDK 53+) yahin aayega — saaf skip.
@@ -110,8 +122,36 @@ export async function registerPushToken(): Promise<PushStatus> {
   }
 }
 
+/**
+ * Login ke baad bulao. Permission zabardasti nahi: pehle se mili
+ * ho to seedha token, na mili ho to ek baar system prompt.
+ * Token backend ko bhejna fail ho to bhi app chalta rahega.
+ */
+export function registerPushToken(): Promise<PushStatus> {
+  if (registerInFlight) return registerInFlight;
+  if (
+    lastRegisterStatus &&
+    Date.now() - lastRegisterAt < REGISTER_GUARD_MS
+  ) {
+    return Promise.resolve(lastRegisterStatus);
+  }
+  registerInFlight = doRegisterPushToken()
+    .then((status) => {
+      lastRegisterStatus = status;
+      lastRegisterAt = Date.now();
+      return status;
+    })
+    .finally(() => {
+      registerInFlight = null;
+    });
+  return registerInFlight;
+}
+
 /** Logout se pehle: backend se token saaf (best-effort). */
 export async function unregisterPushToken(): Promise<void> {
+  lastRegisteredToken = null;
+  lastRegisterStatus = null;
+  lastRegisterAt = 0;
   try {
     await api.pushTokenUnregister();
   } catch {

@@ -65,8 +65,24 @@
             "cropBackgroundColor": "#0F2A50"
           }
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "buildArchs": ["arm64-v8a", "armeabi-v7a"],
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true
+          }
+        }
       ]
     ],
-    "scheme": "whatsappaiemployee"
+    "scheme": "whatsappaiemployee",
+    "extra": {
+      "eas": {
+        "projectId": "0132a678-e1ee-40e7-82bd-8cc923f3b5ff"
+      }
+    },
+    "owner": "prakashshiromani"
   }
 }

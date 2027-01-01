@@ -102,6 +102,9 @@ _password_hash = PasswordHash.recommended()
 _DUMMY_PASSWORD_HASH = _password_hash.hash("dummy-password-timing-equalizer")
 
 READ_RATE_LIMIT = 120  # request / minute / admin
+# 2027-01-01: push-token ka alag bucket — purana app token loop
+# me spam kare to bhi Help Bot/notifications block nahi honge.
+PUSH_TOKEN_RATE_LIMIT = 30  # request / minute / admin
 REFRESH_RATE_LIMIT = 30  # koshish / 15 minute / IP
 BOOKING_STATUSES = ("confirmed", "cancelled", "completed", "no_show")
 APPROVAL_STATUSES = ("pending", "approved", "rejected", "expired")
@@ -293,17 +296,19 @@ async def _counter_hit(
 # Audit-fix: har read request par DB write-commit band. Read rate
 # limit process-memory me hai (ek process = Render free ka sach);
 # refresh/signup jaise suraksha counter DB atomic hi rehte hain.
-_read_rate_state: dict[int, tuple[datetime, int]] = {}
+_read_rate_state: dict[tuple[int, str], tuple[datetime, int]] = {}
 
 
 def _read_rate_hit(admin_id: int, *, limit: int = READ_RATE_LIMIT,
-                   window_seconds: int = 60) -> int | None:
+                   window_seconds: int = 60,
+                   bucket: str = "api") -> int | None:
     now = _now()
-    start, count = _read_rate_state.get(admin_id, (now, 0))
+    key = (admin_id, bucket)
+    start, count = _read_rate_state.get(key, (now, 0))
     if now - start >= timedelta(seconds=window_seconds):
         start, count = now, 0
     count += 1
-    _read_rate_state[admin_id] = (start, count)
+    _read_rate_state[key] = (start, count)
     if len(_read_rate_state) > 10000:  # memory cap, purane saaf
         for key in [k for k, (s, _c) in _read_rate_state.items()
                     if now - s >= timedelta(seconds=window_seconds)]:
@@ -757,7 +762,12 @@ async def require_mobile_admin(
         await db.commit()
         raise MobileError(403, "forbidden",
                           "Demo app abhi sirf owner ke liye hai.")
-    retry_after = _read_rate_hit(admin.id)
+    # Push-token spam apne bucket me rahega, baaki app nahi rukega.
+    if request.url.path.endswith("/push-token"):
+        retry_after = _read_rate_hit(
+            admin.id, limit=PUSH_TOKEN_RATE_LIMIT, bucket="push-token")
+    else:
+        retry_after = _read_rate_hit(admin.id)
     if retry_after:
         raise MobileError(429, "rate_limited",
                           "Bahut zyada request ho gayi. Thodi der baad try karo.",
