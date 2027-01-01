@@ -1994,6 +1994,24 @@ async def decide_approval(
     cust = await db.get(Customer, cust_id, populate_existing=True) or cust
     conv = await db.get(Conversation, conv_id, populate_existing=True) or conv
     biz = await db.get(Business, biz_id, populate_existing=True) or biz
+    # 2027-01-01 ID 16 bug: booking pehle ban chuki ho to approved
+    # discount usi par lage, warna collection poori price ginega.
+    if payload.decision == "approved":
+        try:
+            from app.services.approval import (
+                apply_approved_discount_to_booking,
+            )
+
+            await apply_approved_discount_to_booking(db, appr)
+            appr = await db.get(
+                Approval, appr_id, populate_existing=True) or appr
+        except Exception as exc:
+            await db.rollback()
+            print(
+                f"approval discount-apply fail approval_id={appr_id} "
+                f"error={type(exc).__name__}",
+                flush=True,
+            )
     try:
         send_out = await _send_approval_customer_message(
             db, appr=appr, conv=conv, cust=cust, biz=biz,

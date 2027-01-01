@@ -30,7 +30,14 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Approval, Business, Conversation, Customer, SecurityEvent
+from app.db.models import (
+    Appointment,
+    Approval,
+    Business,
+    Conversation,
+    Customer,
+    SecurityEvent,
+)
 from app.services.injection_core import injection_scope_reply
 from app.services.lang import normalize_language, t
 from app.services.slots import normalize_digits
@@ -1267,6 +1274,127 @@ async def cancel_pending_injection_approval(
     await db.commit()
     await db.refresh(appr)
     return appr
+
+
+async def apply_approved_discount_to_booking(
+    db: AsyncSession, appr: Approval
+) -> int | None:
+    """Approved discount pehle se bani booking par lagao.
+
+    2027-01-01 live bug (booking ID 16): Haircut booking poori
+    price par ban chuki thi, discount baad me approve hua, par
+    booking price/collection me kata hi nahi — collection galat
+    zyada gina. Normal raaste me booking approval ke baad final
+    price par banti hai; ye sirf us case ke liye hai jahan
+    booking pehle ban gayi ho.
+
+    Suraksha: sirf ek hi saaf candidate ho tabhi lagao — wahi
+    customer, wahi service, confirmed/completed, discount abhi
+    nahi laga, price list price ke barabar (ya snapshot nahi).
+    Ek se zyada candidate ho to kuch mat badlo, galat booking
+    par discount lagana collection se bada nuksan hai.
+    """
+    action = dict(appr.action or {})
+    if appr.status != "approved":
+        return None
+    if action.get("type") != "discount" or action.get("scope") == "order":
+        return None
+    if action.get("applied_appointment_id"):
+        return int(action["applied_appointment_id"])
+    if action.get("service_ids"):
+        return None  # multi-service: kul price hai, ek booking nahi
+    try:
+        service_id = int(action.get("service_id") or 0)
+        list_price = int(action.get("price_inr") or 0)
+        discount = int(action.get("discount_inr") or 0)
+        final_price = int(action.get("final_price_inr"))
+    except (TypeError, ValueError):
+        return None
+    if service_id <= 0 or discount <= 0 or final_price < 0:
+        return None
+    conv = await db.get(Conversation, appr.conversation_id)
+    if conv is None:
+        return None
+    cust = await db.get(Customer, conv.customer_id)
+    if cust is None:
+        return None
+    created = appr.created_at
+    if created is not None and created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    window_start = (created - timedelta(days=2)) if created else None
+    stmt = select(Appointment).where(
+        Appointment.business_id == cust.business_id,
+        Appointment.customer_id == cust.id,
+        Appointment.service_id == service_id,
+        Appointment.status.in_(["confirmed", "completed"]),
+    )
+    if window_start is not None:
+        stmt = stmt.where(Appointment.starts_at >= window_start)
+    rows = (await db.execute(stmt)).scalars().all()
+    starts_at_iso = action.get("starts_at")
+    candidates = []
+    for appt in rows:
+        if int(appt.discount_inr or 0) > 0:
+            continue
+        if appt.price_inr is not None and int(appt.price_inr) != list_price:
+            continue
+        if starts_at_iso:
+            want = str(starts_at_iso)[:16]
+            got = appt.starts_at.astimezone(timezone.utc).isoformat()[:16] \
+                if appt.starts_at.tzinfo else appt.starts_at.isoformat()[:16]
+            # Samay ka format alag ho sakta hai (IST/UTC) — sirf
+            # din match na ho to candidate chhodo, ghanta nahi.
+            if want[:10] != got[:10]:
+                continue
+        candidates.append(appt)
+    if len(candidates) != 1:
+        return None
+    appt = candidates[0]
+    appt.price_inr = final_price
+    appt.discount_inr = discount
+    action["applied_appointment_id"] = appt.id
+    action["applied_at"] = _as_utc(None).isoformat()
+    appr.action = action
+    await db.commit()
+    return appt.id
+
+
+async def repair_approved_discounts(
+    db: AsyncSession, *, business_id: int
+) -> int:
+    """Pehle approve hue discount jo booking par lage nahi, sudharo.
+
+    ID 16 jaisi purani booking deploy ke baad app khulte hi sahi
+    ho jayegi. Idempotent hai — applied marker wala dobara nahi
+    chhoota. Kitni booking sudhri, wo ginti wapas.
+    """
+    rows = (
+        await db.execute(
+            select(Approval)
+            .join(Conversation, Conversation.id == Approval.conversation_id)
+            .join(Customer, Customer.id == Conversation.customer_id)
+            .where(
+                Customer.business_id == business_id,
+                Approval.status == "approved",
+                Approval.created_at >= _as_utc(None) - timedelta(days=30),
+            )
+            .order_by(Approval.created_at.desc())
+            .limit(50)
+        )
+    ).scalars().all()
+    fixed = 0
+    for appr in rows:
+        action = appr.action or {}
+        if action.get("type") != "discount":
+            continue
+        if action.get("applied_appointment_id"):
+            continue
+        try:
+            if await apply_approved_discount_to_booking(db, appr):
+                fixed += 1
+        except Exception:
+            await db.rollback()
+    return fixed
 
 
 async def expire_stale_approvals(

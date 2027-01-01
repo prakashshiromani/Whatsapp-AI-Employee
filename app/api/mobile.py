@@ -1014,6 +1014,14 @@ async def mobile_home(
     ctx: MobileContext = Depends(require_mobile_admin),
     db: AsyncSession = Depends(get_db),
 ) -> Any:
+    # ID 16 bug repair: approved discount booking par laga na ho
+    # to collection galat ginega — pehle sudharo, phir ginno.
+    try:
+        from app.services.approval import repair_approved_discounts
+
+        await repair_approved_discounts(db, business_id=ctx.biz.id)
+    except Exception:
+        await db.rollback()
     tz = ZoneInfo(ctx.biz.timezone or "Asia/Kolkata")
     today = datetime.now(tz).date()
     day_start, day_end = _day_bounds(today, tz)
