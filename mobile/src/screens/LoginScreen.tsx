@@ -95,6 +95,7 @@ export function LoginScreen({
   const [forgotMsg, setForgotMsg] = useState<string | null>(null);
   const usernameRef = useRef<any>(null);
   const passwordRef = useRef<any>(null);
+  const forgotRef = useRef<any>(null);
   const shake = useRef(new Animated.Value(0)).current;
 
   // Web .shake: shakeX 280ms ease, 2 baar, ±6px.
@@ -134,6 +135,16 @@ export function LoginScreen({
     } finally {
       setBusy(false);
     }
+  };
+
+  const sendForgot = () => {
+    if (forgotBusy || !forgotId.trim()) return;
+    setForgotBusy(true);
+    setForgotMsg(null);
+    forgotPassword(forgotId.trim())
+      .then(() => setForgotMsg(t('auth.forgot_sent')))
+      .catch(() => setForgotMsg(t('login.network')))
+      .finally(() => setForgotBusy(false));
   };
 
   return (
@@ -199,18 +210,26 @@ export function LoginScreen({
                 <Text style={styles.forgotTitle} accessibilityRole="header">{t('auth.forgot_title')}</Text>
                 <Text style={styles.forgotSub}>{t('auth.forgot_sub')}</Text>
                 <Text style={styles.label}>{t('auth.forgot_id')}</Text>
-                <View style={[styles.field, focused === 'forgot' && styles.fieldFocus]}>
+                <View
+                  style={[styles.field, focused === 'forgot' && styles.fieldFocus]}
+                  onTouchStart={() => { if (focused !== 'forgot') forgotRef.current?.focus(); }}
+                >
                   <View style={styles.iconTile} pointerEvents="none"><Ionicons name="mail-outline" size={18} color={colors.brandDeep} /></View>
                   <TextInput
+                    ref={forgotRef}
                     style={styles.input}
                     value={forgotId}
                     onChangeText={setForgotId}
                     placeholder={t('auth.forgot_ph')}
                     placeholderTextColor={WEB.faint}
+                    editable={!forgotBusy}
+                    keyboardType="email-address"
                     autoCapitalize="none"
                     autoCorrect={false}
                     autoComplete="username"
+                    textContentType="username"
                     returnKeyType="send"
+                    onSubmitEditing={sendForgot}
                     onFocus={() => setFocused('forgot')}
                     onBlur={() => setFocused(null)}
                     accessibilityLabel={t('auth.forgot_id')}
@@ -221,14 +240,7 @@ export function LoginScreen({
                     variant="liquid"
                     state={forgotBusy ? 'busy' : 'idle'}
                     disabled={forgotBusy || !forgotId.trim()}
-                    onPress={() => {
-                      setForgotBusy(true);
-                      setForgotMsg(null);
-                      forgotPassword(forgotId.trim())
-                        .then(() => setForgotMsg(t('auth.forgot_sent')))
-                        .catch(() => setForgotMsg(t('login.network')))
-                        .finally(() => setForgotBusy(false));
-                    }}
+                    onPress={sendForgot}
                     accessibilityLabel={t('auth.forgot_send')}
                     style={styles.btn}
                     background={<LinearGradient colors={['#4DB2F0', '#1D7FE0']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} />}
