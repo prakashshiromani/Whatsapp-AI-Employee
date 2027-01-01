@@ -416,9 +416,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "आधा दिन"
  },
  "settings.ai_section_sub": {
-  "hinglish": "Band karne par bot chup ho jayega",
-  "english": "Turn it off and the bot goes quiet",
-  "hindi": "बंद करने पर बॉट चुप हो जाएगा"
+  "hinglish": "Bot ko kabhi bhi pause karo",
+  "english": "Pause the bot anytime",
+  "hindi": "बॉट को कभी भी रोकें"
  },
  "settings.ai_on": {
   "hinglish": "AI chalu hai",
@@ -426,9 +426,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "AI चालू है"
  },
  "settings.ai_on_sub": {
-  "hinglish": "Band karne par bot jawab nahi dega — customer ke message Handoff queue me tumhe dikhenge",
-  "english": "Turn it off and the bot stops replying — customer messages will show in your Handoff queue",
-  "hindi": "बंद करने पर बॉट जवाब नहीं देगा — ग्राहक के संदेश हैंडऑफ कतार में आपको दिखेंगे"
+  "hinglish": "Band ho to message Handoff queue me aayenge",
+  "english": "Off: messages go to the Handoff queue",
+  "hindi": "बंद हो तो संदेश हैंडऑफ कतार में आएँगे"
  },
  "settings.reminder_title": {
   "hinglish": "Auto reminder",
@@ -436,9 +436,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "ऑटो रिमाइंडर"
  },
  "settings.reminder_sub": {
-  "hinglish": "{action} se pehle customer ko WhatsApp par yaad dilana",
-  "english": "Remind the customer on WhatsApp before the {action}",
-  "hindi": "{action} से पहले ग्राहक को WhatsApp पर याद दिलाना"
+  "hinglish": "{action} se pehle WhatsApp reminder",
+  "english": "WhatsApp reminder before the {action}",
+  "hindi": "{action} से पहले WhatsApp रिमाइंडर"
  },
  "settings.memory_title": {
   "hinglish": "Customer memory",
@@ -446,9 +446,9 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "ग्राहक मेमोरी"
  },
  "settings.memory_sub": {
-  "hinglish": "Customer ki pasand (staff, service, samay) yaad rakhna — band ho to AI kuch yaad nahi rakhega",
-  "english": "Remember customer preferences (staff, service, time) — when off, the AI remembers nothing",
-  "hindi": "ग्राहक की पसंद (स्टाफ़, सेवा, समय) याद रखना — बंद हो तो AI कुछ याद नहीं रखेगा"
+  "hinglish": "Staff, service aur samay yaad rakhe",
+  "english": "Remembers staff, service & time",
+  "hindi": "स्टाफ़, सेवा और समय याद रखे"
  },
  "settings.coming_soon": {
   "hinglish": "Jald aa raha hai",
@@ -466,34 +466,34 @@ const STRINGS: Record<string, Record<Lang, string>> = {
   "hindi": "आवाज़ जवाब"
  },
  "settings.voice_sub": {
-  "hinglish": "Customer voice bheje to AI voice me jawab de — ye feature abhi chalu nahi hai",
-  "english": "When a customer sends a voice note, the AI replies by voice — this feature is not live yet",
-  "hindi": "ग्राहक आवाज़ भेजे तो AI आवाज़ में जवाब दे — यह फ़ीचर अभी चालू नहीं है"
+  "hinglish": "Voice jawab — abhi chalu nahi",
+  "english": "Voice replies — not live yet",
+  "hindi": "आवाज़ जवाब — अभी चालू नहीं"
  },
  "settings.photo_title": {
-  "hinglish": "Photo samajhna",
-  "english": "Understand photos",
-  "hindi": "फ़ोटो समझना"
+  "hinglish": "Photo message",
+  "english": "Photo messages",
+  "hindi": "फ़ोटो मैसेज"
  },
  "settings.photo_sub": {
-  "hinglish": "Customer photo bheje to AI pehchane — ye feature abhi chalu nahi hai",
-  "english": "When a customer sends a photo, the AI recognises it — this feature is not live yet",
-  "hindi": "ग्राहक फ़ोटो भेजे तो AI पहचाने — यह फ़ीचर अभी चालू नहीं है"
+  "hinglish": "Photo padhna — abhi chalu nahi",
+  "english": "Photo reading — not live yet",
+  "hindi": "फ़ोटो पढ़ना — अभी चालू नहीं"
  },
  "settings.discount_limit": {
-  "hinglish": "Bot kitna discount khud de sakta hai",
-  "english": "Discount the bot can give on its own",
-  "hindi": "बॉट खुद कितनी छूट दे सकता है"
+  "hinglish": "Bot ki discount hadd",
+  "english": "Bot's own discount limit",
+  "hindi": "बॉट की छूट की सीमा"
  },
  "settings.discount_limit_sub": {
-  "hinglish": "Isse bada discount Admin approval ke bina nahi hoga",
-  "english": "A bigger discount won't happen without Admin approval",
-  "hindi": "इससे बड़ी छूट एडमिन मंज़ूरी के बिना नहीं होगी"
+  "hinglish": "Zyada ke liye Admin approval",
+  "english": "More needs Admin approval",
+  "hindi": "ज़्यादा के लिए एडमिन मंज़ूरी"
  },
  "settings.reply_language_note": {
-  "hinglish": "AI customer ki bhasha me jawab deta hai — Hinglish, English ya Hindi, apne aap.",
-  "english": "The AI replies in the customer's language — Hinglish, English or Hindi, on its own.",
-  "hindi": "AI ग्राहक की भाषा में जवाब देता है — हिंग्लिश, अंग्रेज़ी या हिन्दी, अपने आप।"
+  "hinglish": "Customer ki bhasha me jawab de",
+  "english": "Replies in the customer's language",
+  "hindi": "ग्राहक की भाषा में जवाब दे"
  },
  "settings.booking_section": {
   "hinglish": "Booking settings",
@@ -1062,9 +1062,9 @@ const EXTRA: Record<string, Record<Lang, string>> = {
   activate_staff: { hinglish: 'Staff chalu karo', english: 'Activate staff', hindi: 'स्टाफ़ चालू करें' },
   break_remove: { hinglish: 'Break hatao', english: 'Remove break', hindi: 'ब्रेक हटाएँ' },
   voice_sub_live: {
-    hinglish: 'Customer voice bheje to AI voice me jawab de',
-    english: 'When a customer sends a voice note, the AI replies by voice',
-    hindi: 'ग्राहक आवाज़ भेजे तो AI आवाज़ में जवाब दे',
+    hinglish: 'Voice note ka jawab voice me',
+    english: 'Replies to voice notes by voice',
+    hindi: 'आवाज़ नोट का जवाब आवाज़ में',
   },
   hours_order: {
     hinglish: 'Band hone ka time khulne ke time se baad rakho',
@@ -1089,9 +1089,9 @@ const EXTRA: Record<string, Record<Lang, string>> = {
   minute_word: { hinglish: 'minute', english: 'minutes', hindi: 'मिनट' },
   fail_word: { hinglish: 'fail', english: 'failed', hindi: 'फ़ेल' },
   photo_sub_honest: {
-    hinglish: 'Customer photo bheje to AI photo ke saath likha text padhe — band karne par photo nahi liya jayega',
-    english: 'When a customer sends a photo, the AI reads the text written with it — turn off to stop taking photos',
-    hindi: 'ग्राहक फ़ोटो भेजे तो AI फ़ोटो के साथ लिखा टेक्स्ट पढ़े — बंद करने पर फ़ोटो नहीं लिया जाएगा',
+    hinglish: 'Sirf caption ka text padhe, photo nahi',
+    english: 'Reads caption text only, not the photo',
+    hindi: 'सिर्फ़ कैप्शन का टेक्स्ट पढ़े, फ़ोटो नहीं',
   },
 };
 

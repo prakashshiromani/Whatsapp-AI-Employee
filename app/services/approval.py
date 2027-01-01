@@ -38,6 +38,10 @@ from app.services.slots import normalize_digits
 DEFAULT_DISCOUNT_LIMIT_PERCENT = 10
 MAX_DISCOUNT_LIMIT_PERCENT = 50
 APPROVAL_TTL = timedelta(hours=24)
+# Shivam faisla 1 Jan 2027: ek customer ki 3 discount request tak
+# admin ko jayengi; chauthi par saaf cap message, 'discount cancel'
+# type karwana nahi.
+MAX_PENDING_DISCOUNT_APPROVALS = 3
 
 
 def is_high_discount(price_inr: int, discount_inr: int) -> bool:
@@ -70,15 +74,14 @@ def _as_utc(now: datetime | None) -> datetime:
         now = now.replace(tzinfo=ZoneInfo("Asia/Kolkata"))
     return now.astimezone(timezone.utc)
 
-# Customer ko approval pending par sach wala jawab (ui.md §2.3 copy).
+# Customer ko approval pending par sach wala jawab. Shivam niyam:
+# bot message short + meaningful, lambe detail wale nahi.
 APPROVAL_PENDING_REPLY = (
-    "Ye wala faisla admin ki approval se hoga. Maine aapki request bhej "
-    "di hai — approval milte hi yahin bata dunga."
+    "Discount request bhej di hai. Approval milte hi bata dunga."
 )
 APPROVAL_EXPIRED_REPLY = (
-    "Maafi, aapki approval request ka samay khatm ho gaya hai — admin "
-    "ka faisla samay par nahi mil paaya. Aap dobara koshish kar sakte "
-    "hain, ya main bina discount ke booking kar doon?"
+    "Maafi, discount request ka samay khatm ho gaya. "
+    "Dobara bhejun, ya bina discount booking kar doon?"
 )
 
 
@@ -94,23 +97,21 @@ def approval_expired_reply(
     Asal price ke saath aage ka raasta bhi hai — bina discount booking
     ya discount request dobara. Node resume aur fallback dono yahi
     line bolte hain taaki customer ko har raaste par ek hi sach mile.
-    P4: jawab customer ki bhasha me (default Hinglish — purani copy
-    hu-bahu, golden tests surakshit).
+    P4: jawab customer ki bhasha me (default Hinglish, short copy
+    Shivam niyam 1 Jan 2027). 
     """
     lang = normalize_language(lang)
     if lang == "hinglish":
         if not booking_type:
             return (
-                "Maafi, is discount request ka samay khatm ho gaya hai — admin "
-                f"ka faisla samay par nahi mil paaya. *{service_name}* ka price "
-                f"*₹{price_inr}* hai — kya main is price par order bana "
-                "doon, ya discount ki request dobara bhejun?"
+                "Maafi, discount request ka samay khatm ho gaya. "
+                f"*{service_name}* ₹{price_inr} hai — is price par order "
+                "bana doon, ya request dobara bhejun?"
             )
         return (
-            "Maafi, is discount request ka samay khatm ho gaya hai — admin "
-            f"ka faisla samay par nahi mil paaya. *{service_name}* ka price "
-            f"*₹{price_inr}* hai — kya main is price par appointment book "
-            "kar doon, ya discount ki request dobara bhejun?"
+            "Maafi, discount request ka samay khatm ho gaya. "
+            f"*{service_name}* ₹{price_inr} hai — is price par book "
+            "kar doon, ya request dobara bhejun?"
         )
     price_line = t(lang, "price_reply", name=service_name, price=f"₹{price_inr}")
     if lang == "en":
@@ -879,15 +880,22 @@ async def find_reusable_approval(
     return None
 
 
+async def get_pending_discount_approvals(
+    db: AsyncSession, *, conversation_id: int
+) -> list[Approval]:
+    """Conversation ki saari live pending discount requests (max 3 queue)."""
+    rows = await _recent_discount_approvals(db, conversation_id=conversation_id)
+    return [appr for appr in rows if appr.status == "pending"]
+
+
 async def get_pending_discount_approval(
     db: AsyncSession, *, conversation_id: int
 ) -> Approval | None:
     """Conversation ka live pending discount approval (worker G7)."""
-    rows = await _recent_discount_approvals(db, conversation_id=conversation_id)
-    for appr in rows:
-        if appr.status == "pending":
-            return appr
-    return None
+    pending = await get_pending_discount_approvals(
+        db, conversation_id=conversation_id
+    )
+    return pending[0] if pending else None
 
 
 async def supersede_discount_approval(

@@ -139,11 +139,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "grounding_handoff": "Main aapko exact details ke liye hamari team se connect kar raha hoon.",
         "provider_fail": "Thoda rukiye, abhi hamari team aapse connect kar rahi hai.",
         "unknown_price_connect": "Is service ki price ki sahi jaankari ke liye main aapko hamari team se connect kar raha hoon. Wo jald reply karenge.",
-        "approval_wait_discount": "*{name}* par *₹{discount}* discount ki request admin ke paas hai — unka faisla aate hi main aapko bata dunga. Tab tak koi booking pakki nahi hai.",
-        "approval_wait_plain": "Aapki discount request admin ke paas hai — unka faisla aate hi main aapko bata dunga. Tab tak koi booking pakki nahi hai.",
-        "approval_wait_status_discount": "*{name}* par *₹{discount}* discount ki request admin ke paas hai — unka faisla abhi baki hai.",
-        "approval_wait_status_plain": "Aapki discount request admin ke paas hai — unka faisla abhi baki hai.",
-        "approval_switch_ask": "Aap chahein to admin ke faisle ka intezaar karein, ya discount request withdraw karke *{name}* ki booking shuru kar dein — uske liye 'switch kar do' likh dijiye.",
+        "approval_wait_discount": "*{name}* ₹{discount} discount request pending hai. Booking abhi pakki nahi hai.",
+        "approval_wait_plain": "Discount request pending hai. Booking abhi pakki nahi hai.",
+        "approval_wait_status_discount": "*{name}* ₹{discount} discount request pending hai.",
+        "approval_wait_status_plain": "Discount request pending hai.",
+        "approval_switch_ask": "Discount request pending hai. *{name}* booking shuru karni hai to 'switch kar do' likh dijiye.",
         "switch_done": "Discount ki request withdraw kar di hai.",
         "ask_day_time": "kaun se din aur kitne baje appointment book karoon?",
         "order_ask_at_price": "kya main is price par order bana doon?",
@@ -203,8 +203,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "handoff_line_time": " Team jald sampark karke time pakka karegi.",
         "handoff_line_delivery": " Team jald sampark karke delivery pakka karegi.",
         "approval_pending": (
-            "Ye wala faisla admin ki approval se hoga. Maine aapki request bhej "
-            "di hai — approval milte hi yahin bata dunga."
+            "Discount request bhej di hai. Approval milte hi bata dunga."
         ),
         "discount_approved": "Badhaai ho! Admin ne *₹{discount}* discount approve kar diya hai.",
         "discount_approved_service": "Badhaai ho! Admin ne *{name}* par *₹{discount}* discount approve kar diya hai.",
@@ -212,8 +211,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "discount_final_price": "Aapke liye price *₹{final}* rahega.",
         "discount_rejected": "Maafi, admin ne is discount ko approve nahi kiya.",
         "discount_expired": (
-            "Maafi, is discount request ka samay khatm ho gaya hai — admin "
-            "ka faisla samay par nahi mil paaya."
+            "Maafi, discount request ka samay khatm ho gaya."
         ),
         "discount_book_ask": "Kis din aur kis samay appointment book karoon?",
         "discount_price_fixed": "Ye price aapke liye pakka hai. ",
@@ -243,11 +241,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "grounding_handoff": "Let me connect you with our team for the exact details.",
         "provider_fail": "Please wait a moment, our team is connecting with you.",
         "unknown_price_connect": "Let me connect you with our team for the correct price of this service. They will reply soon.",
-        "approval_wait_discount": "Your request for a *₹{discount}* discount on *{name}* is with the admin — I will let you know here as soon as they decide. No booking is confirmed until then.",
-        "approval_wait_plain": "Your discount request is with the admin — I will let you know here as soon as they decide. No booking is confirmed until then.",
-        "approval_wait_status_discount": "Your request for a *₹{discount}* discount on *{name}* is with the admin — their decision is still pending.",
-        "approval_wait_status_plain": "Your discount request is with the admin — their decision is still pending.",
-        "approval_switch_ask": "You can wait for the admin's decision, or withdraw the discount request and start booking *{name}* — just type 'switch kar do' for that.",
+        "approval_wait_discount": "*{name}* ₹{discount} discount request is pending. Booking is not confirmed yet.",
+        "approval_wait_plain": "Discount request is pending. Booking is not confirmed yet.",
+        "approval_wait_status_discount": "*{name}* ₹{discount} discount request is pending.",
+        "approval_wait_status_plain": "Discount request is pending.",
+        "approval_switch_ask": "Discount request is pending. To start booking *{name}*, type 'switch kar do'.",
         "switch_done": "I have withdrawn the discount request.",
         "ask_day_time": "which day and time shall I book the appointment for?",
         "order_ask_at_price": "shall I place the order at this price?",
@@ -307,8 +305,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "handoff_line_time": " Our team will contact you soon to confirm the time.",
         "handoff_line_delivery": " Our team will contact you soon to confirm delivery.",
         "approval_pending": (
-            "This decision needs the admin's approval. I have sent your "
-            "request — I will let you know here as soon as it is approved."
+            "Discount request sent. I will let you know once approved."
         ),
         "discount_approved": "Good news! The admin has approved a *₹{discount}* discount.",
         "discount_approved_service": "Good news! The admin has approved a *₹{discount}* discount on *{name}*.",
@@ -316,8 +313,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "discount_final_price": "Your price will be *₹{final}*.",
         "discount_rejected": "Sorry, the admin did not approve this discount.",
         "discount_expired": (
-            "Sorry, this discount request has expired — the admin's "
-            "decision did not come in time."
+            "Sorry, this discount request has expired."
         ),
         "discount_book_ask": "Which day and time shall I book your appointment?",
         "discount_price_fixed": "This price is fixed for you. ",
@@ -347,11 +343,11 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "grounding_handoff": "मैं आपको exact details के लिए हमारी टीम से connect कर रहा हूँ।",
         "provider_fail": "थोड़ा रुकिए, अभी हमारी टीम आपसे connect कर रही है।",
         "unknown_price_connect": "इस service की कीमत की सही जानकारी के लिए मैं आपको हमारी टीम से connect कर रहा हूँ। वे जल्द जवाब देंगे।",
-        "approval_wait_discount": "*{name}* पर *₹{discount}* छूट की रिक्वेस्ट admin के पास है — उनका फ़ैसला आते ही मैं आपको बता दूँगा। तब तक कोई बुकिंग पक्की नहीं है।",
-        "approval_wait_plain": "आपकी छूट रिक्वेस्ट admin के पास है — उनका फ़ैसला आते ही मैं आपको बता दूँगा। तब तक कोई बुकिंग पक्की नहीं है।",
-        "approval_wait_status_discount": "*{name}* पर *₹{discount}* छूट की रिक्वेस्ट admin के पास है — उनका फ़ैसला अभी बाकी है।",
-        "approval_wait_status_plain": "आपकी छूट रिक्वेस्ट admin के पास है — उनका फ़ैसला अभी बाकी है।",
-        "approval_switch_ask": "आप चाहें तो admin के फ़ैसले का इंतज़ार करें, या छूट रिक्वेस्ट वापस लेकर *{name}* की बुकिंग शुरू कर दें — उसके लिए 'switch kar do' लिख दीजिए।",
+        "approval_wait_discount": "*{name}* ₹{discount} छूट request pending है। Booking अभी पक्की नहीं है।",
+        "approval_wait_plain": "छूट request pending है। Booking अभी पक्की नहीं है।",
+        "approval_wait_status_discount": "*{name}* ₹{discount} छूट request pending है।",
+        "approval_wait_status_plain": "छूट request pending है।",
+        "approval_switch_ask": "छूट request pending है। *{name}* booking शुरू करनी है तो 'switch kar do' लिख दीजिए।",
         "switch_done": "छूट की रिक्वेस्ट वापस ले ली है।",
         "ask_day_time": "कौन से दिन और कितने बजे अपॉइंटमेंट बुक करूँ?",
         "order_ask_at_price": "क्या मैं इस कीमत पर ऑर्डर बना दूँ?",
@@ -411,8 +407,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "handoff_line_time": " टीम जल्द संपर्क करके समय पक्का करेगी।",
         "handoff_line_delivery": " टीम जल्द संपर्क करके डिलीवरी पक्का करेगी।",
         "approval_pending": (
-            "यह फैसला admin की approval से होगा। मैंने आपकी request भेज "
-            "दी है — approval मिलते ही यहीं बता दूँगा।"
+            "छूट request भेज दी है। Approval मिलते ही बता दूँगा।"
         ),
         "discount_approved": "बधाई हो! Admin ने *₹{discount}* छूट approve कर दी है।",
         "discount_approved_service": "बधाई हो! Admin ने *{name}* पर *₹{discount}* छूट approve कर दी है।",
@@ -420,8 +415,7 @@ TEMPLATES: dict[str, dict[str, str]] = {
         "discount_final_price": "आपके लिए कीमत *₹{final}* रहेगी।",
         "discount_rejected": "माफ़ कीजिए, admin ने यह छूट approve नहीं की।",
         "discount_expired": (
-            "माफ़ कीजिए, इस छूट request का समय खत्म हो गया है — admin "
-            "का फैसला समय पर नहीं मिल पाया।"
+            "माफ़ कीजिए, छूट request का समय खत्म हो गया।"
         ),
         "discount_book_ask": "किस दिन और किस समय अपॉइंटमेंट बुक करूँ?",
         "discount_price_fixed": "यह कीमत आपके लिए पक्की है। ",

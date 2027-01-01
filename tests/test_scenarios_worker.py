@@ -1005,14 +1005,14 @@ def test_g_approval_pending_price_question_and_haan_never_books():
         await _process(s, await _enqueue(s, conv_id, "Haircut kitne ka hai?"), fake2)
         sent = fake2.all_texts()
         assert sent and "500" in sent[0].replace(",", ""), sent
-        assert "faisla" in sent[0], sent
+        assert "pending" in sent[0], sent
         assert await _pending_approval(s, conv_id) is not None, "price sawal par approval gaya"
 
         fake3 = _FakeSender()
         await _process(s, await _enqueue(s, conv_id, "haan"), fake3)
         sent = fake3.all_texts()
-        assert sent and "faisla" in sent[0], sent
-        assert "koi booking pakki nahi" in sent[0], sent
+        assert sent and "pending" in sent[0], sent
+        assert "Booking abhi pakki nahi" in sent[0], sent
         assert await _appointments(s, cust_id) == [], "customer Haan par booking ban gayi"
 
         tap = await _enqueue(s, conv_id, "Haan, Confirm", mtype="interactive", reply_id="confirm_yes")
@@ -1020,7 +1020,7 @@ def test_g_approval_pending_price_question_and_haan_never_books():
         await _process(s, tap, fake4)
         assert await _appointments(s, cust_id) == [], "Haan tap par booking ban gayi"
         sent = fake4.all_texts()
-        assert sent and ("faisla" in sent[0] or "bhej di hai" in sent[0]), sent
+        assert sent and ("pending" in sent[0] or "bhej di hai" in sent[0]), sent
 
     _run(_case)
 

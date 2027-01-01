@@ -700,16 +700,9 @@ def _approval_status_line(state: AgentState) -> tuple[str, list[str]]:
     svc = str(pa.get("service_name") or "Service")
     disc = pa.get("discount_inr")
     if disc:
-        line = (
-            f" Saath me, *{svc}* par *₹{int(disc)}* discount ki "
-            "request admin ke paas baki hai — faisla aate hi "
-            "bata dunga."
-        )
+        line = f" Saath me, *{svc}* ₹{int(disc)} discount request pending hai."
         return line, [f"{svc} discount {int(disc)}"]
-    line = (
-        f" Saath me, *{svc}* ki discount request admin ke paas "
-        "baki hai — faisla aate hi bata dunga."
-    )
+    line = f" Saath me, *{svc}* discount request pending hai."
     return line, [svc]
 
 

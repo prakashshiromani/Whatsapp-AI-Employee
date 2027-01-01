@@ -3668,14 +3668,23 @@ async def _live_service_rows(db: AsyncSession, business_id: int) -> list[Service
 
 
 def _match_service_names(text: str, services: list[Service]) -> list[Service]:
-    low = (text or "").lower()
-    found: list[tuple[int, Service]] = []
-    for svc in services:
-        m = re.search(rf"\b{re.escape(svc.name.lower())}\b", low)
-        if m:
-            found.append((m.start(), svc))
-    found.sort(key=lambda x: x[0])
-    return [s for _, s in found]
+    """Supervisor wala hi matcher — ek hi sach.
+
+    Live bug 1 Jan 2027: worker exact naam hi pakadta tha, isliye
+    "kreatine" (Keratin) pending-approval precheck me match hi nahi
+    hua aur customer ko sirf waiting jawab mila, jabki supervisor
+    fuzzy (ratio/vowel-drop) se wahi naam pakad leta hai.
+    """
+    from app.agents.supervisor import match_services
+
+    by_id = {int(s.id): s for s in services}
+    return [
+        by_id[svc_id]
+        for svc_id, _name in match_services(
+            text, [(int(s.id), s.name) for s in services]
+        )
+        if svc_id in by_id
+    ]
 
 
 def _service_price_int(svc: Service) -> int:
@@ -3817,20 +3826,14 @@ async def _approval_pending_precheck(
             _when = _a.starts_at.astimezone(IST).strftime("%d %b, %I:%M %p").replace(" 0", " ")
             return (
                 f"Aapki *{_svc_b}* booking *{_when}* par hai "
-                f"({_staff_b} ke saath, Appointment ID: {_a.id}). "
-                "Samay badalna ho to 'time change ho sakta hai' "
-                "likh dijiye. Saath me, "
-                f"*{svc_name}* par *₹{current_discount}* discount ki "
-                "request admin ke paas baki hai — faisla aate hi "
-                "bata dunga."
+                f"({_staff_b}, Appointment ID: {_a.id}). "
+                f"*{svc_name}* ₹{current_discount} discount request pending hai."
             )
         # Booking nahi hai to sach + approval status; agent clarify
         # ya service list me nahi ghumega.
         return (
-            "Aapki koi upcoming confirmed booking nahi mili. "
-            f"Saath me, *{svc_name}* par *₹{current_discount}* "
-            "discount ki request admin ke paas baki hai — faisla "
-            "aate hi bata dunga."
+            "Koi upcoming booking nahi mili. "
+            f"*{svc_name}* ₹{current_discount} discount request pending hai."
         )
 
     if is_discount_withdrawal(text):
@@ -3852,20 +3855,20 @@ async def _approval_pending_precheck(
             )
         if price > 0:
             offer = (
-                f"kya main is price par appointment book kar doon?"
+                "is price par book kar doon?"
                 if booking_type
-                else "kya main is price par order bana doon?"
+                else "is price par order bana doon?"
             )
             return (
-                f"Discount ki request cancel kar di hai. *{svc_name}* ka "
-                f"price *₹{price}* hai — {offer}"
+                f"Discount request cancel kar di. *{svc_name}* "
+                f"₹{price} hai — {offer}"
             )
         return (
-            "Discount ki request cancel kar di hai. "
+            "Discount request cancel kar di. "
             + (
-                "Kya main aapki appointment book kar doon?"
+                "Appointment book kar doon?"
                 if booking_type
-                else "Kya main aapka order bana doon?"
+                else "Order bana doon?"
             )
         )
 
@@ -3891,32 +3894,90 @@ async def _approval_pending_precheck(
                 now=now,
             )
             return (
-                f"*{svc_name}* par *₹{amount}* discount ki updated request "
-                f"admin ko bhej di hai. Pehle *₹{current_discount}* manga "
-                f"tha — ab *₹{amount}* wala faisla hoga. Faisla aate hi "
-                "yahin bata dunga."
+                f"*{svc_name}* ₹{amount} discount request bhej di. "
+                f"Pehle ₹{current_discount} manga tha."
             )
         return (
-            f"*{svc_name}* par *₹{current_discount}* discount ki request "
-            "admin ke paas pending hai. Faisla aate hi yahin bata dunga."
+            f"*{svc_name}* ₹{current_discount} discount request "
+            "pending hai."
         )
 
-    if matched_other and (amount is not None or has_discount_words(text)):
+    # Dusri service ka amount usi ke price se pehle parse karo —
+    # pending wali ke price se parse karne par "kreatine 1600"
+    # (Keratin ₹2500, pending Haircut ₹500) target price se upar
+    # lagta tha aur branch ghusta hi nahi tha.
+    _other_discount = (
+        parse_discount_amount_text(text, _service_price_int(matched_other[0]))
+        if matched_other
+        else None
+    )
+    if matched_other and (_other_discount is not None or has_discount_words(text)):
+        # Shivam faisla 1 Jan 2027: 3 request tak queue — 'discount
+        # cancel' type karwana nahi. Dusri service ka amount usi
+        # service ke live price se parse hoga (pending wali ke nahi).
+        from app.services.approval import (
+            MAX_PENDING_DISCOUNT_APPROVALS,
+            create_discount_approval,
+            get_pending_discount_approvals,
+        )
+
+        other = matched_other[0]
+        other_price = _service_price_int(other)
+        other_discount = _other_discount
+        if other_discount is None:
+            return (
+                f"*{other.name}* ₹{other_price} hai. "
+                "Kitne me chahiye?"
+            )
+        pending_all = await get_pending_discount_approvals(
+            db, conversation_id=conversation_id
+        )
+        for _p in pending_all:
+            _pa = _p.action or {}
+            if (
+                int(_pa.get("service_id") or 0) == int(other.id)
+                and int(_pa.get("discount_inr") or 0) == int(other_discount)
+            ):
+                return (
+                    f"*{other.name}* ₹{other_discount} discount request "
+                    "pehle se pending hai."
+                )
+        if len(pending_all) >= MAX_PENDING_DISCOUNT_APPROVALS:
+            return (
+                f"Already {MAX_PENDING_DISCOUNT_APPROVALS} discount request "
+                "pending hain. Ek solve ho jaye, phir nayi bhej sakte hain."
+            )
+        # Pending rehte dusri service ki maang queue me hi jayegi,
+        # limit ke andar ho tab bhi — agent turn approval-switch me
+        # phans jata hai, aur customer ki maang kho jati hai.
+        await create_discount_approval(
+            db,
+            conversation_id=conversation_id,
+            business=biz,
+            request={
+                "service_id": int(other.id),
+                "service_name": other.name,
+                "price_inr": other_price,
+                "discount_inr": int(other_discount),
+                "final_price_inr": max(0, other_price - int(other_discount)),
+            },
+            customer_message=text,
+            now=now,
+        )
         return (
-            f"Pehle *{svc_name}* par *₹{current_discount}* discount ki "
-            "request admin ke paas pending hai. Nayi request ke liye "
-            "pehle wali cancel karni hogi — 'discount cancel' likh "
-            "dijiye, ya faisle ka intezaar karein."
+            f"*{other.name}* ₹{other_discount} discount request bhej di "
+            f"({len(pending_all) + 1}/{MAX_PENDING_DISCOUNT_APPROVALS})."
         )
 
     if matched and amount is None and not has_discount_words(text):
         low = _norm_text(text)
         if any(w in low for w in _PRICE_QUESTION_WORDS):
             svc = matched[0]
+            # Shivam niyam: bot message short + meaningful.
             return (
-                f"*{svc.name}* ka price *₹{_service_price_int(svc)}* hai. "
-                f"Aapki *₹{current_discount}* discount request ka faisla "
-                "admin ke paas baki hai — aate hi bata dunga."
+                f"*{svc.name}* ₹{_service_price_int(svc)} hai. "
+                f"*{svc_name}* ₹{current_discount} discount request "
+                "pending hai."
             )
     # Maujooda-booking sawal upar hi handle ho chuka hai (6a).
     # Dusri booking cancel/reschedule, handoff, timing/info,
@@ -3931,13 +3992,11 @@ async def _approval_pending_precheck(
     # yahan koi booking nahi banti.
     if current_discount > 0:
         return (
-            f"*{svc_name}* par *₹{current_discount}* discount ki request "
-            "admin ke paas hai — unka faisla aate hi main aapko bata "
-            "dunga. Tab tak koi booking pakki nahi hai."
+            f"*{svc_name}* ₹{current_discount} discount request pending "
+            "hai. Booking abhi pakki nahi hai."
         )
     return (
-        "Aapki discount request admin ke paas hai — unka faisla aate "
-        "hi main aapko bata dunga. Tab tak koi booking pakki nahi hai."
+        "Discount request pending hai. Booking abhi pakki nahi hai."
     )
 
 
